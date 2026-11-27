@@ -420,3 +420,97 @@ fn rebuildable_classes_keep_only_protected_paths() {
         assert!(path.exists());
     }
 }
+
+#[test]
+fn discovers_all_mounted_build_pools() {
+    use pg_worker_core::{
+        cargo_build_target::{BuildRoot, Sample},
+        disk_runtime::DiskSpace,
+    };
+    let (temp, repo, trees) = support::fixture();
+    let root = temp.path();
+    let (a, b, offline) = (
+        root.join("disk-a"),
+        root.join("disk-b"),
+        root.join("offline"),
+    );
+    let mounts = [&a, &b]
+        .into_iter()
+        .enumerate()
+        .map(|(index, mount)| BuildRoot {
+            mount: mount.clone(),
+            primary: mount.join("plangraph/cargo-target"),
+            device: index as u64 + 100,
+            inode: 7,
+            writable: true,
+        })
+        .collect::<Vec<_>>();
+    for entry in &mounts {
+        let pool = entry.primary.with_file_name("cargo-target-pool");
+        for name in ["slot-1", "slot-review-a"] {
+            super::tests::slot(&pool.join(name));
+        }
+    }
+    let kept = mounts[0]
+        .primary
+        .with_file_name("cargo-target-pool")
+        .join("slot-1");
+    let _lease = try_exclusive_lease(&kept).unwrap().unwrap();
+    let private = b.join("plangraph/preflight-cargo-fixture");
+    pg_worker_core::private_targets::seed_cargo_fixture(
+        &private,
+        SystemTime::now() - Duration::from_secs(7200),
+        true,
+    )
+    .unwrap();
+    fs::create_dir(&offline).unwrap();
+    let pins = root.join("pins.json");
+    fs::write(&pins, "[]").unwrap();
+    let args = vec![
+        "--repo".into(),
+        repo.display().to_string(),
+        "--root".into(),
+        trees.display().to_string(),
+        "--pins".into(),
+        pins.display().to_string(),
+        "--dry-run".into(),
+        "--shared-target-cap-bytes".into(),
+        "1".into(),
+    ];
+    let checked = RefCell::new(Vec::new());
+    let start = Instant::now();
+    let clock = || start;
+    let budget = Budget::new(start, &clock);
+    let report = super::execute_with(
+        &args,
+        root,
+        vec![],
+        &budget,
+        Duration::ZERO,
+        |_| Ok(HygieneInventory::default()),
+        |path| {
+            checked.borrow_mut().push(path.to_path_buf());
+            Ok(DiskSpace {
+                free: if path == a { 2 << 30 } else { 15 << 30 },
+                total: 100 << 30,
+            })
+        },
+        || Ok((vec![], vec![root.join("legacy")])),
+        (
+            mounts,
+            vec![Sample {
+                mount: offline.clone(),
+                reason: Some("work mount unavailable".into()),
+                ..Sample::default()
+            }],
+        ),
+    )
+    .unwrap();
+    assert!(checked.borrow().contains(&a) && checked.borrow().contains(&b));
+    assert!(report.kept.iter().any(|row| row.path == offline));
+    assert!(report.kept.iter().any(|row| row.path.starts_with(&kept)));
+    let actions = report.summary.actions.join("\n");
+    assert!(actions.contains("slot-review-a") && actions.contains("disk-b"));
+    assert!(!a.join("plangraph/cargo-target").exists());
+    assert_eq!(fs::read_dir(offline).unwrap().count(), 0);
+}

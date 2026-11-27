@@ -174,9 +174,24 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
     let target = env::var_os("CARGO_TARGET_DIR")
         .filter(|value| !value.is_empty())
         .ok_or_else(|| io::Error::other("CARGO_TARGET_DIR must name the shared target"))?;
-    let target = repo.join("rust").join(target);
+    let explicit = repo.join("rust").join(target);
+    let pin = pg_worker_core::cargo_build_target::resolve_child()?;
+    let expected = absolute_target(&pin.primary)?;
+    let explicit = absolute_target(&explicit)?;
+    let target = pg_worker_core::cargo_cache::require_writer_target(
+        &repo,
+        Some(explicit.as_os_str()),
+        &expected,
+    )?;
+    #[cfg(target_os = "linux")]
+    let _lease = pg_worker_core::cargo_cache::build_writer_lease(&pin, &target)?;
     let mut build = Command::new(cargo);
-    build.current_dir(repo.join("rust")).args(&build_args);
+    build
+        .current_dir(repo.join("rust"))
+        .args(&build_args)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_BUILD_BUILD_DIR", &target);
+    pin.revalidate()?;
     let status = build.status()?;
     if !status.success() {
         return Err(io::Error::other(format!("release build: {status}")));
@@ -227,6 +242,21 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
     staged.as_file().sync_all()?;
     staged.persist(stamp).map_err(|err| err.error)?;
     Ok(())
+}
+
+fn absolute_target(path: &Path) -> io::Result<PathBuf> {
+    let mut target = PathBuf::new();
+    for part in path.components() {
+        if part == std::path::Component::ParentDir {
+            target.pop();
+        } else {
+            target.push(part);
+            if target.is_absolute() && target.try_exists()? {
+                target = target.canonicalize()?;
+            }
+        }
+    }
+    Ok(target)
 }
 
 fn executable(name: &str) -> String {

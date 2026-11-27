@@ -1,1 +1,1 @@
-Added a Cargo build target resolver that records the selected work mount and its admission samples, while preserving the configured shared target when no build mounts are listed.
+Builds admitted with `PLANGRAPH_BUILD_MOUNTS` use the eligible work filesystem with the most available bytes and keep that placement for the run. Disk hygiene discovers caches on all available build mounts. Workers with an empty or unset list use their existing shared target.
