@@ -1,4 +1,5 @@
 use super::Result;
+use pg_worker_core::cargo_build_target::{self, Placement};
 use pg_worker_core::cargo_pool;
 use pg_worker_core::cargo_pool::{LockWaitSample, LockWaitTracker};
 #[cfg(all(test, unix))]
@@ -11,6 +12,43 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SLOT_WAIT_LIMIT: Duration = Duration::from_secs(30);
 const SLOT_RETRY_INTERVAL: Duration = Duration::from_millis(200);
+
+#[cfg(target_os = "linux")]
+#[test]
+fn build_target_refusal_precedes_slot_acquisition() {
+    const ROOT: &str = "PG_TEST_FAST_CHECK_BUILD_REFUSAL";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = PathBuf::from(root);
+        let expected = format!(
+            "disk_low: no work mount meets 5 GiB and 10% free ({}: work mount unavailable)",
+            root.join("missing").display()
+        );
+        assert_eq!(resolve_placement().unwrap_err(), expected);
+        assert!(!root.join("cache").exists() && !root.join("missing").exists());
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "fast_checks::target::build_target_refusal_precedes_slot_acquisition",
+        ])
+        .env(ROOT, temp.path())
+        .env("PLANGRAPH_BUILD_MOUNTS", temp.path().join("missing"))
+        .env_remove("PLANGRAPH_DISK_MIN_FREE_PERCENT")
+        .env_remove("PLANGRAPH_ADMITTED_CARGO_TARGET")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+pub(super) fn resolve_placement() -> Result<Placement> {
+    cargo_build_target::resolve_child().map_err(|error| error.to_string())
+}
+#[cfg(target_os = "linux")]
+pub(super) type MountGuard = Option<pg_worker_core::cargo_cache::BuildMount>;
+#[cfg(not(target_os = "linux"))]
+pub(super) type MountGuard = Option<()>;
 
 pub(super) fn jail_binary(target: &Path) -> PathBuf {
     target
@@ -78,19 +116,23 @@ pub(super) fn run_step(
     Ok(status)
 }
 
-pub(super) fn resolve_cargo_target(
-    root: &Path,
-    primary: &Path,
-    run: &str,
-) -> Result<cargo_pool::SlotLease> {
-    resolve_with_cap(root, primary, run, cargo_pool::configured_cap_bytes())
+#[cfg(test)]
+fn resolve_cargo_target(root: &Path, primary: &Path, run: &str) -> Result<cargo_pool::SlotLease> {
+    resolve_with_cap(
+        root,
+        primary,
+        run,
+        cargo_pool::configured_cap_bytes(),
+        &None,
+    )
 }
 
-fn resolve_with_cap(
+pub(super) fn resolve_with_cap(
     root: &Path,
     primary: &Path,
     run: &str,
     cap_bytes: u64,
+    guard: &MountGuard,
 ) -> Result<cargo_pool::SlotLease> {
     let worktree = root.canonicalize().map_err(|e| e.to_string())?;
     let count = cargo_pool::configured_slot_count(primary);
@@ -111,7 +153,7 @@ fn resolve_with_cap(
     }
     let mut report = pg_worker_core::disk_hygiene::Report::default();
     let _ = cargo_pool::enforce_pool(primary, cap_bytes, true, &mut report);
-    acquire_slot_with_wait(primary, slots.len(), run, SLOT_WAIT_LIMIT)
+    acquire_slot_with_wait(primary, slots.len(), run, SLOT_WAIT_LIMIT, guard)
 }
 
 /// Wait for a real pool lease so concurrent checks still respect the pool size.
@@ -120,11 +162,22 @@ fn acquire_slot_with_wait(
     count: usize,
     run: &str,
     timeout: Duration,
+    #[allow(unused_variables)] guard: &MountGuard,
 ) -> Result<cargo_pool::SlotLease> {
     let deadline = Instant::now() + timeout;
     let mut announced = false;
     loop {
-        let busy = match cargo_pool::acquire_slot(primary, count, run, None) {
+        #[cfg(target_os = "linux")]
+        let attempt = if let Some(mount) = guard {
+            cargo_pool::acquire_slot_with(primary, count, run, None, |path| {
+                mount.directory(path).map(Some)
+            })
+        } else {
+            cargo_pool::acquire_slot(primary, count, run, None)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let attempt = cargo_pool::acquire_slot(primary, count, run, None);
+        let busy = match attempt {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => error,
             result => return result.map_err(|error| format!("cargo pool: {error}")),
         };
@@ -201,7 +254,7 @@ fn wait_for_pool_slot_times_out_if_every_lease_stays_busy() {
     let timeout = Duration::from_millis(25);
     let start = Instant::now();
 
-    let error = acquire_slot_with_wait(&primary, 1, "waiting-run", timeout).unwrap_err();
+    let error = acquire_slot_with_wait(&primary, 1, "waiting-run", timeout, &None).unwrap_err();
 
     assert!(start.elapsed() >= timeout);
     assert!(error.contains("all 1 cargo pool slots are busy"), "{error}");
@@ -273,7 +326,7 @@ fn resolve_cargo_target_trims_an_over_cap_idle_slot_before_leasing() {
     std::fs::create_dir_all(idle.join("debug")).unwrap();
     std::fs::write(idle.join("debug/blob"), vec![0u8; 16384]).unwrap();
 
-    let lease = resolve_with_cap(&worktree, &primary, "fc-trim", 2048).unwrap();
+    let lease = resolve_with_cap(&worktree, &primary, "fc-trim", 2048, &None).unwrap();
     assert!(!idle.join("debug/blob").exists());
     assert_eq!(lease.path, primary);
 }

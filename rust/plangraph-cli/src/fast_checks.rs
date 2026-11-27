@@ -2,7 +2,7 @@
 use crate::fast_check_packages::packages;
 #[path = "fast_check_replay.rs"]
 mod replay;
-use pg_worker_core::cargo_cache;
+use pg_worker_core::cargo_build_target::PIN_ENV;
 use pg_worker_core::fast_check_stamp as stamp;
 use stamp::Check;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ mod fleet;
 mod owned;
 #[path = "fast_check_target.rs"]
 mod target;
-use target::{jail_binary, resolve_cargo_target, run_step};
+use target::{jail_binary, resolve_placement, resolve_with_cap, run_step};
 
 #[cfg(test)]
 #[rustfmt::skip]
@@ -422,8 +422,20 @@ fn execute(args: &[String]) -> Result<()> {
             }
         }
     }
-    let primary = cargo_cache::shared_cache_roots().map_err(|e| e.to_string())?;
-    let target = resolve_cargo_target(&root, &primary[0], "fast-checks")?;
+    let pin = resolve_placement()?;
+    let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    let mount =
+        pg_worker_core::cargo_cache::BuildMount::open(&pin).map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    let mount = None;
+    let target = resolve_with_cap(
+        &root,
+        &pin.primary,
+        "fast-checks",
+        pg_worker_core::cargo_pool::configured_cap_bytes(),
+        &mount,
+    )?;
     let mut failures = Vec::new();
     let mut checks = Vec::new();
     let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
@@ -437,6 +449,8 @@ fn execute(args: &[String]) -> Result<()> {
         }
         command
             .env("CARGO_TARGET_DIR", &target.path)
+            .env("CARGO_BUILD_BUILD_DIR", &target.path)
+            .env(PIN_ENV, &encoded)
             .env("CARGO_INCREMENTAL", "0")
             .env("PG_JAIL_BIN", jail_binary(&target.path));
         if step.label == "pg-worker/test" {
@@ -454,6 +468,7 @@ fn execute(args: &[String]) -> Result<()> {
             .env("FILESIZE_REQUIRE_BASE", &base)
             .env("NEWCODE_BASE", &base)
             .env("CHANGELOG_BASE", &base);
+        pin.revalidate().map_err(|error| error.to_string())?;
         let status = run_step(&mut command, &step.args[0], &target).map_err(|e| e.to_string())?;
         let seconds = tick.elapsed().as_secs_f64();
         #[rustfmt::skip]

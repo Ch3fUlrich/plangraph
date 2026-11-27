@@ -70,6 +70,16 @@ pub(crate) fn fd_path(dir: &fs::File) -> std::path::PathBuf {
     std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
 }
 
+pub(crate) fn anchored_slot(
+    #[allow(unused_variables)] parent: Option<&fs::File>,
+    #[allow(unused_variables)] slot: &Path,
+) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    return parent.and_then(|fd| slot.file_name().map(|name| fd_path(fd).join(name)));
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn create_dir_at(parent: &fs::File, name: &std::ffi::OsStr) -> io::Result<fs::File> {
     use std::os::{

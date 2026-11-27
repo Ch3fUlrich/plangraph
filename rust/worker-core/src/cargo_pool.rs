@@ -43,6 +43,7 @@ pub struct SlotLease {
     pub run_id: String,
     lease_file: PathBuf,
     _flock: ExclusiveLease,
+    _parent: Option<fs::File>,
 }
 
 impl Drop for SlotLease {
@@ -393,17 +394,31 @@ pub fn acquire_slot(
     run_id: &str,
     state: Option<&Path>,
 ) -> io::Result<SlotLease> {
+    acquire_slot_with(primary, count, run_id, state, |path| {
+        fs::create_dir_all(path)?;
+        Ok(None)
+    })
+}
+
+/// A mounted caller can provision directories from its open mount and retain the lease parent.
+pub fn acquire_slot_with(
+    primary: &Path,
+    count: usize,
+    run_id: &str,
+    state: Option<&Path>,
+    directory: impl Fn(&Path) -> io::Result<Option<fs::File>>,
+) -> io::Result<SlotLease> {
     let slots = pool_slots(primary, count)?;
     reap_stale_leases(&slots, state)?;
     for (slot_index, slot) in slots.iter().enumerate() {
-        if let Some(parent) = slot.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let Some(flock) = try_exclusive_lease(slot)? else {
+        let parent = slot.parent().map(&directory).transpose()?.flatten();
+        let anchored = crate::disk_runtime::anchored_slot(parent.as_ref(), slot);
+        let locked = anchored.as_deref().unwrap_or(slot);
+        let Some(flock) = try_exclusive_lease(locked)? else {
             continue;
         };
-        fs::create_dir_all(slot)?;
-        let lease_file = lease_file_path(slot)?;
+        directory(slot)?;
+        let lease_file = lease_file_path(locked)?;
         let record = SlotLeaseRecord {
             run_id: run_id.to_owned(),
             pid: std::process::id(),
@@ -417,6 +432,7 @@ pub fn acquire_slot(
             run_id: run_id.to_owned(),
             lease_file,
             _flock: flock,
+            _parent: parent,
         });
     }
     Err(io::Error::new(
