@@ -28,6 +28,64 @@ pub fn under_roots(path: &Path, roots: &[&Path]) -> bool {
     roots.iter().any(|root| resolved.starts_with(resolve(root)))
 }
 
+/// Inspect mounted Cargo paths and prospective slots without following their final components.
+pub(crate) fn validate_build_layout(
+    primary: &Path,
+    points: &[PathBuf],
+    probe: &impl crate::cargo_build_target::MountProbe,
+    device: u64,
+    writable: bool,
+) -> Result<(), &'static str> {
+    use crate::cargo_build_target::UNAVAILABLE;
+    use std::fs;
+    const UNSAFE: &str = "unsafe build cache layout";
+    let parent = primary.parent().expect("mounted primary has parent");
+    let pool = crate::cargo_pool::pool_root(primary).map_err(|_| UNSAFE)?;
+    let lock = primary.with_file_name("cargo-target.plangraph-lock");
+    if points
+        .iter()
+        .any(|p| p == parent || p.starts_with(primary) || p.starts_with(&pool) || p == &lock)
+    {
+        return Err(UNSAFE);
+    }
+    let check = |path: &Path, dir| match fs::symlink_metadata(path) {
+        Ok(meta)
+            if (if dir { meta.is_dir() } else { meta.is_file() })
+                && probe.identity(path).map_err(|_| UNAVAILABLE)?.0 == device
+                && (!writable || probe.writable(path, dir)) =>
+        {
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(UNSAFE),
+        Err(_) => Err(UNAVAILABLE),
+    };
+    for path in [parent, primary, &pool] {
+        check(path, true)?;
+    }
+    check(&lock, false)?;
+    match fs::read_dir(pool) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|_| UNAVAILABLE)?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("slot-") {
+                    if !name.contains('.') {
+                        check(&entry.path(), true)?;
+                    }
+                    if name.ends_with(".plangraph-lock") || name.ends_with(".lease.json") {
+                        check(&entry.path(), false)?;
+                    }
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(_) => return Err(UNAVAILABLE),
+    }
+    Ok(())
+}
+
 /// The shared target review seats use in place of one configured under the system temp
 /// directory, which no cap or trim would cover: `<home>/.cache/plangraph/cargo-target`.
 pub fn review_fallback_primary(primary: &Path, home: &Path) -> Option<PathBuf> {

@@ -13,7 +13,7 @@ pub const MIN_FREE_BYTES: u64 = 5 << 30;
 pub fn select_with<'a>(
     mounts: &[&'a Path],
     min_free_percent: u8,
-    sample: impl Fn(&Path) -> io::Result<DiskSpace>,
+    mut sample: impl FnMut(&Path) -> io::Result<DiskSpace>,
 ) -> io::Result<(&'a Path, DiskSpace)> {
     if !(1..100).contains(&min_free_percent) {
         return Err(io::Error::other(
@@ -58,10 +58,23 @@ pub fn configured_roots() -> impl Iterator<Item = PathBuf> {
 }
 
 pub fn configured_mounts() -> Vec<PathBuf> {
-    env::var_os(WORKTREE_MOUNTS)
+    configured_list(env::var_os(WORKTREE_MOUNTS).as_deref()).unwrap_or_default()
+}
+
+pub(crate) fn configured_list(value: Option<&OsStr>) -> Option<Vec<PathBuf>> {
+    value
         .filter(|value| !value.is_empty())
-        .map(|value| env::split_paths(&value).collect())
-        .unwrap_or_default()
+        .map(|value| env::split_paths(value).collect())
+}
+
+pub(crate) fn minimum_percent(percent: Option<&OsStr>) -> io::Result<u8> {
+    match percent {
+        Some(value) => value
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| io::Error::other("disk_low: invalid free percentage")),
+        None => Ok(10),
+    }
 }
 
 #[cfg(unix)]
@@ -112,18 +125,10 @@ pub fn worktree_disk_with(
     percent: Option<&OsStr>,
     sample: impl Fn(&Path) -> io::Result<DiskSpace>,
 ) -> io::Result<Option<(PathBuf, DiskSpace)>> {
-    let Some(configured) = configured.filter(|value| !value.is_empty()) else {
+    let Some(mounts) = configured_list(configured) else {
         return Ok(None);
     };
-    let mounts: Vec<_> = env::split_paths(configured).collect();
     let candidates: Vec<_> = mounts.iter().map(PathBuf::as_path).collect();
-    let percent = match percent {
-        Some(value) => value
-            .to_str()
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| io::Error::other("disk_low: invalid free percentage"))?,
-        None => 10,
-    };
-    let (mount, space) = select_with(&candidates, percent, sample)?;
+    let (mount, space) = select_with(&candidates, minimum_percent(percent)?, sample)?;
     Ok(Some((worktree_root(mount), space)))
 }
