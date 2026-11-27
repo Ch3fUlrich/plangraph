@@ -1,5 +1,9 @@
 //! Explicit foreground and user-unit launch for hand-started train jobs.
 use pg_spawnd::external_run::Registered;
+use pg_worker_core::{
+    cargo_build_target::{self, Placement, PIN_ENV},
+    cargo_cache,
+};
 use serde_json::json;
 use std::{
     env, fs, io,
@@ -10,14 +14,15 @@ use std::{
 
 const USAGE: &str = "Usage: pg-spawnd hand-run [--review | --unit NAME --result PATH [--review-output PATH]] -- PROGRAM [ARGS ...]";
 
-fn writer_target(cwd: &Path) -> Result<PathBuf, String> {
-    let pin = pg_worker_core::cargo_build_target::resolve_child().map_err(|e| e.to_string())?;
-    pg_worker_core::cargo_cache::require_writer_target(
+fn writer_target(cwd: &Path) -> Result<(PathBuf, Placement), String> {
+    let pin = cargo_build_target::resolve_child().map_err(|e| e.to_string())?;
+    let target = cargo_cache::require_writer_target(
         cwd,
         env::var_os("CARGO_TARGET_DIR").as_deref(),
         &pin.primary,
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    Ok((target, pin))
 }
 
 fn status_code(status: ExitStatus) -> i32 {
@@ -36,11 +41,17 @@ pub(crate) fn execute(args: &[String]) -> Result<i32, String> {
     let cwd = env::current_dir().map_err(|error| error.to_string())?;
     match &args[..separator] {
         [] => {
-            let target = writer_target(&cwd)?;
-            let _lease = pg_worker_core::cargo_cache::writer_lease(&target)
+            let (target, pin) = writer_target(&cwd)?;
+            let _lease = cargo_cache::build_writer_lease(&pin, &target)
                 .map_err(|error| error.to_string())?;
             let mut child = Command::new(program);
-            child.args(&command[1..]).env("CARGO_TARGET_DIR", target);
+            let encoded = serde_json::to_string(&pin).map_err(|e| e.to_string())?;
+            child
+                .args(&command[1..])
+                .env("CARGO_TARGET_DIR", &target)
+                .env("CARGO_BUILD_BUILD_DIR", &target)
+                .env(PIN_ENV, encoded);
+            pin.revalidate().map_err(|e| e.to_string())?;
             run_registered(&mut child, "implement")
                 .map(status_code)
                 .map_err(|error| format!("hand-run {program}: {error}"))
@@ -115,13 +126,16 @@ fn start_unit(
             unit_command.arg(format!("--setenv={key}={value}"));
         }
     }
-    if let Some(target) = target {
+    if let Some((target, pin)) = target {
+        pin.revalidate().map_err(|e| e.to_string())?;
+        let encoded = serde_json::to_string(&pin).map_err(|e| e.to_string())?;
         unit_command
             .arg(format!("--setenv=CARGO_TARGET_DIR={}", target.display()))
             .arg(format!(
                 "--setenv=PLANGRAPH_CARGO_TARGET_DIR={}",
                 target.display()
-            ));
+            ))
+            .arg(format!("--setenv={PIN_ENV}={encoded}"));
     }
     let status = unit_command
         .arg("--")
@@ -147,12 +161,15 @@ fn run_unit_child(
     child.args(&command[1..]);
     let target = review.is_none().then(|| writer_target(cwd)).transpose()?;
     let _lease = target
-        .as_deref()
-        .map(pg_worker_core::cargo_cache::writer_lease)
+        .as_ref()
+        .map(|(target, pin)| cargo_cache::build_writer_lease(pin, target))
         .transpose()
         .map_err(|error| error.to_string())?;
-    if let Some(target) = target {
-        child.env("CARGO_TARGET_DIR", target);
+    if let Some((target, pin)) = target {
+        child
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_BUILD_BUILD_DIR", &target);
+        pin.revalidate().map_err(|e| e.to_string())?;
     }
     let started = chrono::Utc::now();
     let (rc, failure) = match run_registered(

@@ -4,6 +4,48 @@ use std::{
     path::Path,
 };
 
+#[cfg(target_os = "linux")]
+use pg_worker_core::{cargo_build_target::Placement, cargo_cache};
+
+type CargoEnv = Vec<(&'static str, OsString)>;
+
+#[cfg(target_os = "linux")]
+pub(super) fn lease(
+    pin: Option<&Placement>,
+) -> std::io::Result<Option<(Option<cargo_cache::BuildMount>, cargo_cache::CacheLease)>> {
+    pin.map(|pin| cargo_cache::build_writer_lease(pin, &pin.primary))
+        .transpose()
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn launch_env(home: &Path, cwd: &Path) -> Result<(CargoEnv, Option<Placement>), String> {
+    use pg_worker_core::cargo_build_target::{self, BUILD_MOUNTS, PIN_ENV};
+    let vars = if std::env::var_os(PIN_ENV).is_some()
+        || std::env::var_os(BUILD_MOUNTS).is_some_and(|value| !value.is_empty())
+    {
+        let pin = cargo_build_target::resolve_child().map_err(|error| error.to_string())?;
+        let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
+        let target = pin.primary.clone().into_os_string();
+        return Ok((
+            vec![
+                ("CARGO_TARGET_DIR", target.clone()),
+                ("CARGO_BUILD_BUILD_DIR", target.clone()),
+                ("PLANGRAPH_CARGO_TARGET_DIR", target),
+                (PIN_ENV, encoded.into()),
+            ],
+            Some(pin),
+        ));
+    } else {
+        target_env(
+            std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+            std::env::var_os("PLANGRAPH_CARGO_TARGET_DIR").as_deref(),
+            home,
+            cwd,
+        )?
+    };
+    Ok((vars, None))
+}
+
 /// `CARGO_TARGET_DIR` (and `PLANGRAPH_CARGO_TARGET_DIR`, for children that resolve it themselves)
 /// of a session started here. `PLANGRAPH_CARGO_TARGET_DIR` in the host environment names the
 /// host's target, for example on its data drive; without it the default shared target applies. A
