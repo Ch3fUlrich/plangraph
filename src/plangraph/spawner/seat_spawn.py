@@ -16,16 +16,13 @@ from pathlib import Path
 
 from plangraph.routing_errors import SpawnRefused
 
+from .host_ready_source import (
+    ADMISSION_WAIT_ENV, ADMISSION_POLL_ENV, admission_window, admission_poll,
+    CARGO_BUILD, BUILD_PIN, build_target, capture_cargo_admission, live_runner, resources,
+)
 from .run_refusal import keep_lane, placement_refusal, retain_target_refusal
 from .seat_artifact import reserve_seat_families, seat_reasons, sync_seat, sync_seat_group
 
-def live_runner(runner):
-    """Default-equivalent runners use fresh code; injected transports stay local."""
-    from .runner import SpawnerRunner
-    from .proc_kill import oom_process_factory
-    from .git_guard import CODE_TREE
-    return (type(runner) is SpawnerRunner and runner.process_factory is oom_process_factory
-            and bool(os.environ.get('PLANGRAPH_SPAWNER_REPO') or (CODE_TREE / '.git').exists()))
 async def fresh_spawn(service, options, *, admission_passed=False):
     """Hand off to a durable Popen supervisor; detach once the admission reply arrives.
 
@@ -54,6 +51,8 @@ async def fresh_spawn(service, options, *, admission_passed=False):
         src = str(Path(tree['tree_path']) / 'src')
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [src, os.environ.get('PYTHONPATH')])),
                    PYTHONDONTWRITEBYTECODE='1')
+        if pin := CARGO_BUILD.get():
+            env[BUILD_PIN] = json.dumps(pin)
         state.mkdir(parents=True, exist_ok=True)
         _prune_supervisor_logs(state)
         log = state / ('supervisor-' + uuid.uuid4().hex + '.stderr.log')
@@ -168,27 +167,7 @@ raise SystemExit(code)
                 except BaseException: pass
             child.stdout.close()
 
-def resources(service):
-    from .overflow import available_memory_mb
-    return 0, available_memory_mb()
-
 _sleep = time.sleep   # test seam
-ADMISSION_WAIT_ENV, ADMISSION_POLL_ENV = 'PLANGRAPH_ADMISSION_WAIT_S', 'PLANGRAPH_ADMISSION_POLL_S'
-
-def _seconds(name, default):
-    try:
-        value = float(os.environ.get(name, default))
-    except ValueError:
-        return default
-    return value if value >= 0 else default
-
-def admission_window():
-    """Seconds a spawn without room keeps re-checking admission before it is refused."""
-    return _seconds(ADMISSION_WAIT_ENV, 120.0)
-
-def admission_poll():
-    """Seconds between re-checks (at most 60: a queued run is never left unchecked longer)."""
-    return min(max(_seconds(ADMISSION_POLL_ENV, 15.0), 0.01), 60.0)
 
 def _open_queue(service, role, decision, window, host=None, card=None, options=None):
     """The queued record of a spawn waiting for room, owned by this process; a native launch is checked and its keys admitted first."""
@@ -276,14 +255,14 @@ def admit(service, options, *, card=None, preview=False):
     movable = not named  # A run with no checkout named anywhere may be placed on any work drive.
     from .host_ready import local_disk_admission
     def disk_admission():
+        options.pop('_cargo_build', None)
         refusal = overflow.worker_host_refusal(local, state)
         if refusal:
             return None, refusal
         if review_workspace and not local_worker:
             return None, 'review workspace requires a registered worker host'
-        if native:
-            return local_disk_admission(repo, service, role, movable=movable, native=True)
-        return local_disk_admission(repo, service, role, movable=movable)
+        with capture_cargo_admission(None if review_workspace else options):
+            return local_disk_admission(repo, service, role, movable=movable, **({'native': True} if native else {}))
 
     selected, disk = disk_admission()
 
@@ -479,6 +458,7 @@ class SeatSpawnMixin:
 
     async def spawn(self, *args, **kwargs):
         options = {}
+        cargo_scope = None
         try:
             bound = inspect.signature(self._spawn).bind(*args, **kwargs)
             options = dict(bound.arguments)
@@ -506,6 +486,10 @@ class SeatSpawnMixin:
             admitted = None if parent_admitted else await asyncio.to_thread(self.admit_spawn, options, card=card)
             if admitted is not None:
                 return admitted
+            pin = options.pop('_cargo_build', None)
+            if parent_admitted and BUILD_PIN in os.environ:
+                pin = await asyncio.to_thread(build_target)
+            cargo_scope = CARGO_BUILD.set(pin)
             if (card or {}).get('run_kind') == 'native-codex':
                 from .overflow import native_spawn
                 return await native_spawn(self, card, options)
@@ -537,6 +521,9 @@ class SeatSpawnMixin:
                               card=options.get('card', kwargs.get('card', args[0] if args else None)),
                               **({'placement': options['_placement']} if options.get('_placement') else {}))
             raise
+        finally:
+            if cargo_scope is not None:
+                CARGO_BUILD.reset(cargo_scope)
 
     def _annotate_spawn(self, record, prompt, card, cwd, plan, explicit):
         """Surface explicit-leg advisories before the first save or launch."""

@@ -70,14 +70,9 @@ pub(crate) fn fd_path(dir: &fs::File) -> std::path::PathBuf {
     std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
 }
 
-pub(crate) fn anchored_slot(
-    #[allow(unused_variables)] parent: Option<&fs::File>,
-    #[allow(unused_variables)] slot: &Path,
-) -> Option<std::path::PathBuf> {
-    #[cfg(target_os = "linux")]
-    return parent.and_then(|fd| slot.file_name().map(|name| fd_path(fd).join(name)));
-    #[cfg(not(target_os = "linux"))]
-    None
+#[cfg(target_os = "linux")]
+pub(crate) fn anchored_slot(parent: Option<&fs::File>, slot: &Path) -> Option<std::path::PathBuf> {
+    parent.and_then(|fd| slot.file_name().map(|name| fd_path(fd).join(name)))
 }
 
 #[cfg(target_os = "linux")]
@@ -410,6 +405,9 @@ pub fn post_run_cargo(
     checkout: &Path,
     pin: &crate::cargo_build_target::Placement,
 ) -> io::Result<Report> {
+    #[cfg(target_os = "linux")]
+    let _mount = crate::cargo_cache::BuildMount::open(pin)?;
+    #[cfg(not(target_os = "linux"))]
     pin.revalidate()?;
     post_run_cargo_using(
         checkout,

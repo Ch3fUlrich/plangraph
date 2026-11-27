@@ -67,14 +67,36 @@ pub(crate) fn configured_list(value: Option<&OsStr>) -> Option<Vec<PathBuf>> {
         .map(|value| env::split_paths(value).collect())
 }
 
-pub(crate) fn minimum_percent(percent: Option<&OsStr>) -> io::Result<u8> {
-    match percent {
-        Some(value) => value
-            .to_str()
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| io::Error::other("disk_low: invalid free percentage")),
-        None => Ok(10),
+pub fn build_inventory_with(
+    list: Option<&OsStr>,
+    probe: &impl crate::cargo_build_target::MountProbe,
+) -> (
+    Vec<crate::cargo_build_target::BuildRoot>,
+    Vec<crate::cargo_build_target::Sample>,
+) {
+    use crate::cargo_build_target::{configured_mounts, verify, BuildRoot, Sample};
+    let (mut roots, mut skipped) = (Vec::new(), Vec::new());
+    let Some(mounts) = configured_mounts(list) else {
+        return (roots, skipped);
+    };
+    let points = probe.mount_points();
+    for mount in mounts {
+        match verify(&mount, &points, probe, false) {
+            Ok((device, inode)) => roots.push(BuildRoot {
+                primary: mount.join("plangraph/cargo-target"),
+                writable: verify(&mount, &points, probe, true).is_ok(),
+                mount,
+                device,
+                inode,
+            }),
+            Err(reason) => skipped.push(Sample {
+                mount: PathBuf::from(mount.to_string_lossy().as_ref()),
+                reason: Some(reason.into()),
+                ..Sample::default()
+            }),
+        }
     }
+    (roots, skipped)
 }
 
 #[cfg(unix)]
@@ -131,4 +153,15 @@ pub fn worktree_disk_with(
     let candidates: Vec<_> = mounts.iter().map(PathBuf::as_path).collect();
     let (mount, space) = select_with(&candidates, minimum_percent(percent)?, sample)?;
     Ok(Some((worktree_root(mount), space)))
+}
+
+pub(crate) fn minimum_percent(percent: Option<&OsStr>) -> io::Result<u8> {
+    let percent = match percent {
+        Some(value) => value
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| io::Error::other("disk_low: invalid free percentage"))?,
+        None => 10,
+    };
+    Ok(percent)
 }

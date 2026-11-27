@@ -1,5 +1,60 @@
 # Disk admission and Cargo cache limits
 
+## Build mounts
+
+Set `PLANGRAPH_BUILD_MOUNTS=/mnt/work-extra` on a worker with one additional
+filesystem. List separate work mounts in preference order, for example
+`PLANGRAPH_BUILD_MOUNTS=/mnt/work-a:/mnt/work-b`. Each entry must be an absolute,
+canonical Linux mount point on a different device from its parent. Spaces in
+names are preserved. The launcher skips missing, read-only and unsafe mounts.
+It never creates the mount directory.
+
+Admission chooses the verified filesystem with the most free bytes. The first
+listed mount wins a tie. An eligible filesystem must have at least 5 GiB free
+and meet `PLANGRAPH_DISK_MIN_FREE_PERCENT`, which defaults to 10 and accepts
+percentages from 1 through 99. A nonempty list with no eligible mounts refuses
+with `disk_low` and lists the bytes or rejection reason for each configured
+path. Unset or empty lists use `PLANGRAPH_CARGO_TARGET_DIR` or the conventional
+`~/.cache/plangraph/cargo-target` cache. Worktree placement is independent.
+
+Each run keeps its admitted primary at `<mount>/plangraph/cargo-target`. Ordinary
+and review slots use the sibling `cargo-target-pool`. A later run may choose a
+different disk and use the idle or empty cache already there. Disk hygiene
+discovers all configured, present build pools, including disks below the build
+admission floor. It reports offline or read-only roots and keeps paths protected
+by leases. At 32 GiB per slot, two full three-slot ordinary pools can retain
+about 192 GiB, plus private outputs, review caches and transient overshoot.
+
+Writers record `cargo_build` with the chosen mount, primary and admission
+samples. A resume retains its placement and rechecks the filesystem identity
+and admission floor. A running build rechecks identity at managed operations.
+If that identity is lost, it reports `disk_low: pinned work mount unavailable:`
+with the mount path. Keep retired mounts configured until their caches are
+reclaimed or removed during decommissioning.
+
+### Per-worker rollout
+
+Install matching worker tools before setting the mount list. Add the assignment
+to the per-worker `plangraph.env` read by receiving readiness, the feeder and
+disk hygiene. Give the long-lived worker the same setting through its existing
+environment file or user-unit drop-in. In that effective environment, run
+`pg-spawnd host build-target` before exporting its `primary` as `CARGO_TARGET_DIR`
+for `host-sync --install-release`.
+
+After rollout, retain an accepted run record with `cargo_build` and compare its
+admission samples with the selected mount. Confirm the filesystem with
+`df -PB1 -- "$CARGO_PRIMARY"`. After an operator-observed restart with a mount
+unavailable, run the bridge again and confirm it names the missing mount and
+leaves its placeholder untouched. Retain the `pg-disk-hygiene --dry-run` output
+from the service environment and verify that both present build pools appear
+when they contain Cargo artifacts.
+
+Pre-push uses the placement or configuration in its invocation environment.
+Without a pin, build mounts or a target override, its shared target and
+`policy-bin` use the conventional cache, and eligible private preflight output
+goes beside it. Bare Cargo without target or build-directory configuration still
+writes `rust/target` on the checkout filesystem.
+
 Disk admission uses the production Python CLI/MCP path (`seat_spawn.admit` and
 `overflow`), alongside RAM admission. `PLANGRAPH_DISK_FLOOR_GB` defaults to 5
 (GiB). With `work_drives` configured, an unnamed local run launches from the
@@ -17,8 +72,8 @@ A refusal reports `disk_low` and measured GB and uses RAM's overflow
 or queue mechanism. Remote readiness uses `disk_floor_gb` (default 5) and
 optional `work_drives`; the receiving spawner also checks live disk before launching.
 
-Writers, fixers, and reviews without a worker lease receive `CARGO_TARGET_DIR`
-from `PLANGRAPH_CARGO_TARGET_DIR` (default `~/.cache/plangraph/cargo-target`).
+Writers, fixers, and reviews without a worker lease receive the admitted Cargo
+placement in `CARGO_TARGET_DIR`.
 Spawned builds also use host-configured cache variables. See the sccache
 settings in [Worker disk rollout](worker-disks.md).
 Caller and per-worktree target overrides are replaced; children also receive

@@ -400,7 +400,6 @@ pub fn acquire_slot(
     })
 }
 
-/// A mounted caller can provision directories from its open mount and retain the lease parent.
 pub fn acquire_slot_with(
     primary: &Path,
     count: usize,
@@ -412,7 +411,10 @@ pub fn acquire_slot_with(
     reap_stale_leases(&slots, state)?;
     for (slot_index, slot) in slots.iter().enumerate() {
         let parent = slot.parent().map(&directory).transpose()?.flatten();
+        #[cfg(target_os = "linux")]
         let anchored = crate::disk_runtime::anchored_slot(parent.as_ref(), slot);
+        #[cfg(not(target_os = "linux"))]
+        let anchored: Option<PathBuf> = None;
         let locked = anchored.as_deref().unwrap_or(slot);
         let Some(flock) = try_exclusive_lease(locked)? else {
             continue;

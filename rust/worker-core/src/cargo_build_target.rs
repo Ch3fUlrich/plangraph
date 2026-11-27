@@ -41,6 +41,22 @@ pub struct Sample {
     pub eligible: Option<bool>,
 }
 
+/// A configured filesystem verified for maintenance independently of build headroom.
+#[derive(Clone, Debug, Serialize)]
+pub struct BuildRoot {
+    pub mount: PathBuf,
+    pub primary: PathBuf,
+    pub device: u64,
+    pub inode: u64,
+    pub writable: bool,
+}
+
+pub fn inventory() -> (Vec<BuildRoot>, Vec<Sample>) {
+    disks::build_inventory_with(
+        env::var_os(BUILD_MOUNTS).as_deref(),
+        &crate::host_readiness::BuildMountProbe,
+    )
+}
 pub trait MountProbe {
     fn mount_points(&self) -> io::Result<Vec<PathBuf>>;
     fn identity(&self, path: &Path) -> io::Result<(u64, u64)>;
@@ -177,7 +193,7 @@ pub fn resolve_with(
                 Ok(space)
             });
         let mut sample = Sample {
-            mount: mount.into(),
+            mount: PathBuf::from(mount.to_string_lossy().as_ref()),
             ..Sample::default()
         };
         match &result {
@@ -216,7 +232,7 @@ pub fn resolve_with(
     })
 }
 
-fn configured_mounts(list: Option<&OsStr>) -> Option<Vec<PathBuf>> {
+pub(crate) fn configured_mounts(list: Option<&OsStr>) -> Option<Vec<PathBuf>> {
     let mut seen = HashSet::new();
     disks::configured_list(list).map(|mut paths| {
         paths.retain(|path| seen.insert(path.as_os_str().to_owned()));
@@ -233,7 +249,7 @@ fn valid_path(path: &Path) -> bool {
         })
 }
 
-fn verify(
+pub(crate) fn verify(
     mount: &Path,
     points: &io::Result<Vec<PathBuf>>,
     probe: &impl MountProbe,

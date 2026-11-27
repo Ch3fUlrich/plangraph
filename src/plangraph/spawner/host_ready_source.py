@@ -2,12 +2,15 @@
 
 Also holds the host-readiness disk helpers (cargo cache roots, work drives, floor alarm)."""
 from datetime import datetime, timezone
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import json
 import math
 import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import subprocess
 import time
 
@@ -15,6 +18,121 @@ from . import doctor as host_doctor
 from .doctor import clean
 from .private_io import atomic_write_private
 from .remote_ps import configured_hosts
+
+BUILD_MOUNTS = 'PLANGRAPH_BUILD_MOUNTS'
+BUILD_PIN = 'PLANGRAPH_ADMITTED_CARGO_TARGET'
+CARGO_BUILD = ContextVar('cargo_build', default=None)
+CARGO_ADMISSION = ContextVar('cargo_admission', default=None)
+BUILD_PROBE_ERROR = 'disk_low: build target probe failed'
+
+
+@contextmanager
+def capture_cargo_admission(options):
+    token = CARGO_ADMISSION.set(options)
+    try:
+        yield
+    finally:
+        CARGO_ADMISSION.reset(token)
+
+
+def build_target_binary():
+    from plangraph.fleet_snapshot import _projection_binary
+    return _projection_binary()
+
+
+def placement_reply(raw):
+    row = json.loads(raw)
+    if (not isinstance(row, dict) or row.get('schema') != 1
+            or not Path(row.get('primary', '')).is_absolute() or not isinstance(row.get('skipped'), list)
+            or not {'mount', 'device', 'inode', 'samples', 'free_bytes', 'total_bytes'} <= row.keys()):
+        raise ValueError(BUILD_PROBE_ERROR)
+    mount = row['mount']
+    if mount is not None and (not Path(mount).is_absolute() or type(row['device']) is not int
+                              or type(row['inode']) is not int or not isinstance(row['samples'], list)):
+        raise ValueError(BUILD_PROBE_ERROR)
+    return row
+
+
+def build_target(*, pin=None, inventory=False, inherit=True):
+    """Resolve placement through the installed Rust projection on this host."""
+    env = dict(os.environ)
+    try:
+        argv = [build_target_binary(), 'host', 'build-target']
+        if inventory:
+            argv.append('--inventory')
+        elif pin is not None or (inherit and BUILD_PIN in env):
+            argv.append('--pin')
+            if pin is not None:
+                env[BUILD_PIN] = json.dumps(pin)
+        reply = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=15)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        raise OSError(BUILD_PROBE_ERROR) from None
+    if reply.returncode == 2 and reply.stderr.startswith('disk_low:') and not reply.stdout:
+        raise OSError(reply.stderr.rstrip('\n'))
+    if reply.returncode:
+        raise OSError(BUILD_PROBE_ERROR)
+    try:
+        return json.loads(reply.stdout) if inventory else placement_reply(reply.stdout)
+    except (TypeError, ValueError):
+        raise OSError(BUILD_PROBE_ERROR) from None
+
+
+def check_build_pin(pin):
+    if pin and pin['mount'] is not None:
+        build_target(pin=pin)
+
+
+def mounted_target(pin, target):
+    return bool(pin and pin['mount'] and Path(target).is_relative_to(Path(pin['primary']).parent))
+
+
+@contextmanager
+def build_parent(pin, path):
+    """Open managed directories underneath the verified mount, retaining the descriptors."""
+    check_build_pin(pin)
+    mount = Path(pin['mount'])
+    reason = f'disk_low: pinned work mount unavailable: {mount}'
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    relative = Path(path).relative_to(mount).parts
+    if not relative or relative[0] != 'plangraph' or '..' in relative:
+        raise OSError(reason)
+    with ExitStack() as stack:
+        try:
+            fd = os.open(mount, flags)
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) != (pin['device'], pin['inode']):
+                raise OSError(reason)
+            for part in relative:
+                try:
+                    os.mkdir(part, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                fd = os.open(part, flags, dir_fd=fd)
+                stack.callback(os.close, fd)
+                if os.fstat(fd).st_dev != pin['device']:
+                    raise OSError(reason)
+        except OSError:
+            raise OSError(reason) from None
+        yield fd
+
+
+def mounted_lease(pin, target, exclusive):
+    import fcntl
+    with ExitStack() as stack:
+        parent = stack.enter_context(build_parent(pin, target.parent))
+        path = target.name + '.plangraph-lock'
+        flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        fd = os.open(path, flags, 0o666, dir_fd=parent)
+        stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_dev != pin['device']:
+            raise OSError(f'disk_low: pinned work mount unavailable: {pin["mount"]}')
+        fcntl.flock(fd, (fcntl.LOCK_EX | fcntl.LOCK_NB) if exclusive else fcntl.LOCK_SH)
+        check_build_pin(pin)
+        if not exclusive:
+            stack.enter_context(build_parent(pin, target))
+        return stack.pop_all()
 
 
 def check_sources(name, config, command, fail):
@@ -298,6 +416,10 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                            text=True, encoding="utf-8", errors="replace", timeout=remaining, **extra)
             if body is not None and outputs and reply.returncode in outputs:
                 return outputs[reply.returncode] + '\n'  # A plan reports its branch as an exit code.
+            if check == 'build-target' and reply.returncode:
+                error = getattr(reply, 'stderr', '').rstrip('\n')
+                fail(check, error if reply.returncode == 2 and error.startswith('disk_low:') else BUILD_PROBE_ERROR)
+                return None
             if reply.returncode and not (check == 'doctor' and reply.returncode == 1):
                 fail(check, 'command_failed')
                 return None
@@ -321,7 +443,7 @@ def probe_host(name, config, state, runner, timeout, *, persist):
             try:
                 return parse(output)
             except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-                fail(check, 'invalid_response')
+                fail(check, BUILD_PROBE_ERROR if check == 'build-target' else 'invalid_response')
         return None
 
     try:
@@ -368,6 +490,10 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                 return plan
             if config.get('registry'):
                 session = config.get('session_unit') or ''
+                words = ['pg-spawnd', 'host', 'build-target']
+                plan = {'env_file': config['env_file']} if config.get('env_file') else {}
+                record['cargo_build'] = measure('build-target', shlex.join(words), placement_reply,
+                                                steps=[{'argv': words}], **plan)
                 record['python_ok'] = python_test_tools(
                     measure, fail, prefix, config['repo'],
                     session if session.endswith('.service') else None, spawner)
@@ -489,3 +615,103 @@ def probe_host(name, config, state, runner, timeout, *, persist):
         fail('state', 'write_failed')
         record['ok'] = False
     return record
+
+
+def _windows_available_memory_mb():
+    """MemAvailable's Windows twin: GlobalMemoryStatusEx ullAvailPhys."""
+    import ctypes
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong),
+                    *((name, ctypes.c_ulonglong) for name in (
+                        'ullTotalPhys', 'ullAvailPhys', 'ullTotalPageFile', 'ullAvailPageFile',
+                        'ullTotalVirtual', 'ullAvailVirtual', 'ullAvailExtendedVirtual'))]
+    status = MemoryStatus()
+    status.dwLength = ctypes.sizeof(status)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise OSError('GlobalMemoryStatusEx failed')
+    return status.ullAvailPhys // (1024 * 1024)
+
+
+def available_memory_mb():
+    # Windows has no /proc: every local spawn died with ENOENT before launch (2026-11-09).
+    if os.name == 'nt':
+        return _windows_available_memory_mb()
+    try:
+        memory = next(int(line.split()[1]) // 1024 for line in Path('/proc/meminfo').read_text().splitlines()
+                      if line.startswith('MemAvailable:'))
+    except (StopIteration, IndexError) as exc:
+        raise ValueError('MemAvailable missing') from exc
+    return memory
+
+
+ADMISSION_WAIT_ENV, ADMISSION_POLL_ENV = 'PLANGRAPH_ADMISSION_WAIT_S', 'PLANGRAPH_ADMISSION_POLL_S'
+
+def _seconds(name, default):
+    try:
+        value = float(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+def admission_window():
+    """Seconds a spawn without room keeps re-checking admission before it is refused."""
+    return _seconds(ADMISSION_WAIT_ENV, 120.0)
+
+def admission_poll():
+    """Seconds between re-checks (at most 60: a queued run is never left unchecked longer)."""
+    return min(max(_seconds(ADMISSION_POLL_ENV, 15.0), 0.01), 60.0)
+
+
+CACHEDIR_SIGNATURE = b'Signature: 8a477f597d28d172789f06886806bc55'
+
+
+def cargo_output(path):
+    """True when ``path`` holds a regular CACHEDIR.TAG with Cargo's signature or a real .rustc_info.json."""
+    tag, info = Path(path) / 'CACHEDIR.TAG', Path(path) / '.rustc_info.json'
+    try:
+        if tag.is_file() and not tag.is_symlink() and tag.read_bytes().startswith(CACHEDIR_SIGNATURE):
+            return True
+        if info.is_file() and not info.is_symlink() and info.stat().st_size <= 1 << 20:
+            data = json.loads(info.read_text())
+            return isinstance(data, dict) and 'rustc_fingerprint' in data
+    except (OSError, ValueError, TypeError):
+        pass
+    return False
+
+
+def live_runner(runner):
+    """Default-equivalent runners use fresh code; injected transports stay local."""
+    from .runner import SpawnerRunner
+    from .proc_kill import oom_process_factory
+    from .git_guard import CODE_TREE
+    return (type(runner) is SpawnerRunner and runner.process_factory is oom_process_factory
+            and bool(os.environ.get('PLANGRAPH_SPAWNER_REPO') or (CODE_TREE / '.git').exists()))
+
+
+def resources(service):
+    from .overflow import available_memory_mb
+    return 0, available_memory_mb()
+
+
+def cargo_artifact(output, name):
+    """The named executable Cargo reports, and the human-readable rest."""
+    executable, text = None, []
+    for line in output.splitlines():
+        try:
+            message = json.loads(line) if line.startswith('{') else None
+        except ValueError:
+            message = None
+        if message is None:
+            text.append(line)
+        elif message.get('reason') == 'compiler-message':
+            text.append(message.get('message', {}).get('rendered', ''))
+        elif (message.get('reason') == 'compiler-artifact' and message.get('executable')
+              and message.get('target', {}).get('name') == name
+              and 'bin' in message['target'].get('kind', [])):
+            executable = message['executable']
+    return executable, ''.join(line + '\n' for line in text if line)
+
+
+def policy_artifact(output):
+    return cargo_artifact(output, 'pg-policy')

@@ -1,5 +1,6 @@
 """Durable, bounded host readiness: python -m plangraph.spawner.host_ready."""
 import argparse
+from contextlib import nullcontext, suppress
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -15,6 +16,8 @@ import time
 
 from .private_io import atomic_write_private
 from .host_ready_source import (
+    BUILD_MOUNTS, BUILD_PIN, CARGO_ADMISSION, CARGO_BUILD, build_target, check_build_pin, build_parent,
+    mounted_target, mounted_lease, cargo_output, CACHEDIR_SIGNATURE,
     checkout_floor, admission_shortfall, work_drive_checkouts,
     configured_work_drives as _configured_work_drives,
     select_drive,
@@ -74,15 +77,32 @@ def harness_path(env, *, native_writer=False):
     return os.pathsep.join(path)
 
 
+def cargo_build():
+    return CARGO_BUILD.get() or build_target()
+
+def prune_stale_private_targets(parent, prefix, age, now=None):
+    cutoff = (time.time() if now is None else now) - age
+    with suppress(OSError):
+        for entry in parent.glob(prefix + '*'):
+            with suppress(OSError):
+                if entry.is_dir() and not entry.is_symlink() and entry.stat().st_mtime < cutoff:
+                    shutil.rmtree(entry, ignore_errors=True)
+
+
 def shared_cargo_target():
-    return Path(os.environ.get('PLANGRAPH_CARGO_TARGET_DIR',
-                               '~/.cache/plangraph/cargo-target')).expanduser().absolute()
+    return Path(cargo_build()['primary'])
 
 
 def cargo_child_env(env, *, pin_configured=False, target=None):
-    result = dict(_cargo_cache_env(env), CARGO_TARGET_DIR=str(target or shared_cargo_target()))
-    if target is not None:
-        result['CARGO_BUILD_BUILD_DIR'] = str(target)
+    pin = CARGO_BUILD.get()
+    if target is None and pin_configured and pin is None and os.environ.get(BUILD_MOUNTS):
+        raise OSError('disk_low: no admitted cargo target in this launch')
+    if target is None:
+        check_build_pin(pin)
+    actual = str(target if target is not None else shared_cargo_target())
+    result = dict(_cargo_cache_env(env), CARGO_TARGET_DIR=actual, CARGO_BUILD_BUILD_DIR=actual)
+    if target is None and pin:
+        result[BUILD_PIN] = json.dumps(pin)
     if pin_configured:
         for name in ('RUSTC_WRAPPER', 'SCCACHE_CACHE_SIZE', 'SCCACHE_DIR', 'CARGO_HOME',
                      'PIP_CACHE_DIR', 'npm_config_cache', 'UV_CACHE_DIR', 'TMPDIR'):
@@ -175,13 +195,18 @@ def cargo_target_size_gb(path):
 CLEANUP_WAIT_ENV = 'PLANGRAPH_CARGO_CLEANUP_WAIT_S'
 
 
-def _cargo_lease_for(target, exclusive=False, wait=0.0):
+def _cargo_lease_for(target, exclusive=False, wait=0.0, *, placement=None):
     target = Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    pin = placement if placement is not None else cargo_build()
+    mounted = mounted_target(pin, target)
+    if not mounted:
+        target.parent.mkdir(parents=True, exist_ok=True)
     path = target.with_name(target.name + '.plangraph-lock')
     deadline = time.monotonic() + wait
     while True:
         try:
+            if mounted:
+                return mounted_lease(pin, target, exclusive)
             if os.name == 'nt':
                 return _windows_cargo_lease(path, exclusive)
             lease = path.open('a+b')
@@ -200,7 +225,8 @@ def _cargo_lease_for(target, exclusive=False, wait=0.0):
 
 def cargo_lease(exclusive=False, wait=0.0):
     """Shared lease for a build; exclusive for cleanup, which waits up to ``wait`` seconds for live builds."""
-    return _cargo_lease_for(shared_cargo_target(), exclusive=exclusive, wait=wait)
+    pin = cargo_build()
+    return _cargo_lease_for(Path(pin['primary']), exclusive=exclusive, wait=wait, placement=pin)
 
 
 CLI_TESTS_KEEP_ENV = 'PLANGRAPH_CLI_TESTS_KEEP'
@@ -258,23 +284,8 @@ def prune_cli_tests(target, keep=None, max_age=CLI_TESTS_MAX_AGE_S, now=None):
 # Cargo's own output is the evidence that a directory is a cargo target: a CACHEDIR.TAG with
 # the signature Cargo writes, or a .rustc_info.json holding a rustc fingerprint. File names alone
 # prove nothing, and neither does a bare debug/.
-CACHEDIR_SIGNATURE = b'Signature: 8a477f597d28d172789f06886806bc55'
 CLI_TESTS_ROOT, POLICY_BIN_ROOT = 'cli-tests', 'policy-bin'
 BUILD_ROOTS = (CLI_TESTS_ROOT, POLICY_BIN_ROOT)
-
-
-def cargo_output(path):
-    """True when ``path`` holds a regular CACHEDIR.TAG with Cargo's signature or a real .rustc_info.json."""
-    tag, info = Path(path) / 'CACHEDIR.TAG', Path(path) / '.rustc_info.json'
-    try:
-        if tag.is_file() and not tag.is_symlink() and tag.read_bytes().startswith(CACHEDIR_SIGNATURE):
-            return True
-        if info.is_file() and not info.is_symlink() and info.stat().st_size <= 1 << 20:
-            data = json.loads(info.read_text())
-            return isinstance(data, dict) and 'rustc_fingerprint' in data
-    except (OSError, ValueError, TypeError):
-        pass
-    return False
 
 
 def unsafe_cache_dir(target, checkout):
@@ -304,11 +315,16 @@ def identified_cargo_target(target):
     return False
 
 
-def reclaim_cargo_target(target, cap, checkout, wait=None, identified=False):
+def reclaim_cargo_target(target, cap, checkout, wait=None, identified=False, *, placement=None):
     """Trim the shared target before a build: prune old cli-tests builds, then drop all of it if still over ``cap`` GB.
 
     Holds the exclusive lease (live builds hold shared ones) and raises OSError when it cannot get it,
     ValueError for a target that is unsafe next to ``checkout`` or, with ``identified``, holds no cargo markers."""
+    target = Path(target)
+    pin = placement if placement is not None else cargo_build()
+    mounted = mounted_target(pin, target)
+    if mounted:
+        check_build_pin(pin)
     unsafe_cache_dir(target, checkout)
     if identified and Path(target).exists() and not identified_cargo_target(target):
         raise ValueError(f'{target} is not an identified cargo target; not touched')
@@ -318,14 +334,23 @@ def reclaim_cargo_target(target, cap, checkout, wait=None, identified=False):
         except ValueError:
             wait = 30.0
         wait = wait if math.isfinite(wait) and wait >= 0 else 30.0
-    with cargo_lease(exclusive=True, wait=wait):
-        for root in BUILD_ROOTS:   # refuse before any build root is pruned
-            if (Path(target) / root).is_symlink():
-                raise ValueError(f'{Path(target) / root} is a symbolic link; build root not pruned')
-        prune_cli_tests(target)
-        prune_builds(target, POLICY_BIN_ROOT, CLI_TESTS_KEEP)
-        if target.exists() and cargo_target_size_gb(target) >= cap:
-            shutil.rmtree(target)
+    with _cargo_lease_for(target, exclusive=True, wait=wait, placement=pin):
+        parent = build_parent(pin, target.parent) if mounted else nullcontext(None)
+        with parent as fd:
+            if fd is not None:
+                check_build_pin(pin)
+                target = Path('/proc/self/fd') / str(fd) / target.name
+            _prune_and_reclaim(target, cap)
+
+
+def _prune_and_reclaim(target, cap):
+    for root in BUILD_ROOTS:   # refuse before any build root is pruned
+        if (target / root).is_symlink():
+            raise ValueError(f'{target / root} is a symbolic link; build root not pruned')
+    prune_cli_tests(target)
+    prune_builds(target, POLICY_BIN_ROOT, CLI_TESTS_KEEP)
+    if target.exists() and cargo_target_size_gb(target) >= cap:
+        shutil.rmtree(target)
 
 
 def _cap_gb(raw):
@@ -409,8 +434,10 @@ def _clean_single_cache(target, service, cap=None):
 
 def _cleanup_before_disk_refusal(worktree, service):
     """Reclaim idle rebuildable build caches before refusing disk_low."""
-    cleaned = False
-    for root in _shared_cache_roots():
+    from .overflow import reclaim_build_inventory
+    active = os.environ.get(BUILD_MOUNTS)
+    cleaned = reclaim_build_inventory(worktree) if active else False
+    for root in [] if active else _shared_cache_roots():
         if _safe_cache_dir(root, worktree) and _clean_single_cache(root, service):
             cleaned = True
     try:
@@ -460,11 +487,15 @@ def local_disk_admission(worktree, service, role='implement', movable=False, *, 
         policy = _policy_data(worktree) or {}
     except SettingsError as exc:
         raise as_spawn_refused(exc) from None
+    placement_out = CARGO_ADMISSION.get()
+    token = None
     try:
         floor = float(os.environ.get('PLANGRAPH_DISK_FLOOR_GB', '5'))
         cap = cargo_target_cap_gb()
         if not all(math.isfinite(v) and v >= 0 for v in (floor, cap)):
             raise ValueError('invalid disk limits')
+        if placement_out is not None:
+            token = CARGO_BUILD.set(cargo_build())
         configured_target = shared_cargo_target()
         target = configured_target.resolve() if native else configured_target
         unsafe_cache_dir(target, worktree)
@@ -486,7 +517,7 @@ def local_disk_admission(worktree, service, role='implement', movable=False, *, 
                     reclaim_cargo_target(target, cap, worktree)
                 except OSError:
                     return None, measured + '; busy or cleanup unavailable'
-        if building:
+        if building and not os.environ.get(BUILD_MOUNTS):
             # The legacy caches and the pool slots stay under the same cap.
             for extra in _legacy_cache_roots() + _pool_slot_roots(target):
                 if extra != target and _safe_cache_dir(extra, worktree) and cargo_target_size_gb(extra) >= cap:
@@ -514,16 +545,23 @@ def local_disk_admission(worktree, service, role='implement', movable=False, *, 
             reason = f'disk_low: free {free:.2f} GB, floor {need:g} GB'
             _record_disk_floor_alarm(service, free, need, reason)
             return None, reason
+        if placement_out is not None:
+            placement_out['_cargo_build'] = CARGO_BUILD.get()
         return selected if place else None, None
     except SettingsError as exc:
         raise as_spawn_refused(exc) from None
     except OSError as error:
-        if str(error).startswith('disk_low:'):
-            return None, str(error)
+        reason = str(error)
+        if reason.startswith('disk_low: no work mount meets '):
+            _cleanup_before_disk_refusal(worktree, service)
+        if reason.startswith('disk_low:'):
+            return None, reason
         return None, 'disk_low: measurement or configuration unavailable'
     except (ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
         return None, 'disk_low: measurement or configuration unavailable'
-
+    finally:
+        if token is not None:
+            CARGO_BUILD.reset(token)
 
 def local_disk_refusal(worktree, service, role='implement', movable=False, *, native=False):
     """Return only the disk refusal for callers that do not launch a run."""
@@ -586,6 +624,7 @@ def running_disk_refusal(worktree, role='implement'):
     try:
         from plangraph.settings import _policy_data
         policy = _policy_data(worktree) or {}
+        check_build_pin(CARGO_BUILD.get())
         target = shared_cargo_target()
         paths = [worktree, target]
         if policy.get('worktree_root'):
@@ -598,7 +637,9 @@ def running_disk_refusal(worktree, role='implement'):
         size = cargo_target_size_gb(target) if building else 0
         if building and size >= cap:
             return f'cargo_target_cap: measured {size:.2f} GB in {target}, cap {cap:g} GB'
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        if str(error).startswith('disk_low:'):
+            return str(error)
         return 'disk_low: runtime measurement or configuration unavailable'
     return None
 

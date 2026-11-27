@@ -1,6 +1,62 @@
 use std::process::Command;
 
 #[cfg(unix)]
+#[path = "../../test_support/python.rs"]
+mod test_python;
+
+#[cfg(unix)]
+#[test]
+fn python_build_target_agrees_with_rust() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let binary = env!("CARGO_BIN_EXE_pg-spawnd");
+    for (config, mounts) in [("", ""), ("relative target", ""), ("", "relative-mount")] {
+        let configure = |cmd: &mut Command| {
+            cmd.current_dir(temp.path())
+                .env("HOME", temp.path())
+                .env("PLANGRAPH_BUILD_MOUNTS", mounts)
+                .env_remove("PLANGRAPH_DISK_MIN_FREE_PERCENT")
+                .env_remove("PLANGRAPH_ADMITTED_CARGO_TARGET")
+                .env_remove("PLANGRAPH_CARGO_TARGET_DIR");
+            if !config.is_empty() {
+                cmd.env("PLANGRAPH_CARGO_TARGET_DIR", config);
+            }
+        };
+        let mut rust = Command::new(binary);
+        configure(&mut rust);
+        let rust = rust.args(["host", "build-target"]).output().unwrap();
+        let mut python = test_python::command();
+        configure(&mut python);
+        let python = python.env("PYTHONPATH", repo.join("src")).env("PLANGRAPH_TEST_SPAWND", binary)
+            .args(["-c", r#"
+import os, sys
+from unittest.mock import patch
+from plangraph.spawner.host_ready import shared_cargo_target
+with patch('plangraph.spawner.host_ready_source.build_target_binary', return_value=os.environ['PLANGRAPH_TEST_SPAWND']):
+    try:
+        print(shared_cargo_target())
+    except OSError as exc:
+        sys.exit(str(exc))
+"#]).output().unwrap();
+        assert_eq!(
+            python.status.success(),
+            rust.status.success(),
+            "{python:?} {rust:?}"
+        );
+        if mounts.is_empty() {
+            let row: serde_json::Value = serde_json::from_slice(&rust.stdout).unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&python.stdout).trim_end(),
+                row["primary"].as_str().unwrap()
+            );
+        } else {
+            assert_eq!(rust.status.code(), Some(2));
+            assert_eq!(python.stderr, rust.stderr);
+        }
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn work_disk_cli_and_native_writer_name_the_unavailable_mount() {
     let temp = tempfile::tempdir().unwrap();
