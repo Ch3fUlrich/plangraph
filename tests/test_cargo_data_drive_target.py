@@ -47,6 +47,20 @@ def mounted_placement(mount):
                 total_bytes=100 << 30, samples=[], skipped=[dict(mount='/mnt/offline', reason='work mount unavailable')])
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='fixture uses a symlink to an executable')
+def test_cargo_checks_use_bridge_from_their_leased_slot(tmp_path, monkeypatch):
+    from plangraph import fleet_snapshot
+
+    expected = tmp_path / 'pg-spawnd'
+    expected.symlink_to(sys.executable)
+    monkeypatch.setenv('CARGO_MANIFEST_DIR', str(tmp_path / 'checkout/rust/pg-spawnd'))
+    monkeypatch.setenv('PG_JAIL_BIN', str(tmp_path / 'pg-jail'))
+    monkeypatch.setattr(fleet_snapshot, '_projection_binary', lambda: '/fixture/installed/pg-spawnd')
+    assert source.build_target_binary() == str(expected)
+    expected.unlink()
+    assert source.build_target_binary() == '/fixture/installed/pg-spawnd'
+
+
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='mounted targets use Linux descriptors')
 @pytest.mark.parametrize('reclaim', [False, True])
 @pytest.mark.parametrize('replacement', ['directory', 'symlink'])

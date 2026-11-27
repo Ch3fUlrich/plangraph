@@ -19,10 +19,8 @@ from .doctor import clean
 from .private_io import atomic_write_private
 from .remote_ps import configured_hosts
 
-BUILD_MOUNTS = 'PLANGRAPH_BUILD_MOUNTS'
-BUILD_PIN = 'PLANGRAPH_ADMITTED_CARGO_TARGET'
-CARGO_BUILD = ContextVar('cargo_build', default=None)
-CARGO_ADMISSION = ContextVar('cargo_admission', default=None)
+BUILD_MOUNTS, BUILD_PIN = 'PLANGRAPH_BUILD_MOUNTS', 'PLANGRAPH_ADMITTED_CARGO_TARGET'
+CARGO_BUILD, CARGO_ADMISSION = ContextVar('cargo_build', default=None), ContextVar('cargo_admission', default=None)
 BUILD_PROBE_ERROR = 'disk_low: build target probe failed'
 
 
@@ -37,6 +35,10 @@ def capture_cargo_admission(options):
 
 def build_target_binary():
     from plangraph.fleet_snapshot import _projection_binary
+    if os.environ.get('CARGO_MANIFEST_DIR') and (jail := os.environ.get('PG_JAIL_BIN')):
+        built = Path(jail).parent / ('pg-spawnd.exe' if os.name == 'nt' else 'pg-spawnd')
+        if built.is_absolute() and built.is_file() and os.access(built, os.X_OK):
+            return str(built)
     return _projection_binary()
 
 
