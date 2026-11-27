@@ -28,62 +28,81 @@ pub fn under_roots(path: &Path, roots: &[&Path]) -> bool {
     roots.iter().any(|root| resolved.starts_with(resolve(root)))
 }
 
-/// Inspect mounted Cargo paths and prospective slots without following their final components.
-pub(crate) fn validate_build_layout(
-    primary: &Path,
-    points: &[PathBuf],
-    probe: &impl crate::cargo_build_target::MountProbe,
-    device: u64,
-    writable: bool,
-) -> Result<(), &'static str> {
-    use crate::cargo_build_target::UNAVAILABLE;
-    use std::fs;
-    const UNSAFE: &str = "unsafe build cache layout";
-    let parent = primary.parent().expect("mounted primary has parent");
-    let pool = crate::cargo_pool::pool_root(primary).map_err(|_| UNSAFE)?;
-    let lock = primary.with_file_name("cargo-target.plangraph-lock");
-    if points
-        .iter()
-        .any(|p| p == parent || p.starts_with(primary) || p.starts_with(&pool) || p == &lock)
-    {
-        return Err(UNSAFE);
-    }
-    let check = |path: &Path, dir| match fs::symlink_metadata(path) {
-        Ok(meta)
-            if (if dir { meta.is_dir() } else { meta.is_file() })
-                && probe.identity(path).map_err(|_| UNAVAILABLE)?.0 == device
-                && (!writable || probe.writable(path, dir)) =>
-        {
-            Ok(())
+#[cfg(target_os = "linux")]
+use {crate::cargo_build_target::Placement, std::os::unix::fs::OpenOptionsExt};
+
+#[cfg(target_os = "linux")]
+pub struct BuildMount {
+    pin: Placement,
+    root: File,
+}
+
+#[cfg(target_os = "linux")]
+impl BuildMount {
+    pub fn open(pin: &Placement) -> io::Result<Option<Self>> {
+        pin.revalidate()?;
+        let Some(mount) = &pin.mount else {
+            return Ok(None);
+        };
+        let root = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(mount)
+            .map_err(|_| pin.lost_mount())?;
+        let (device, inode) = crate::disk_hygiene::file_identity(&root.metadata()?);
+        if (Some(device), Some(inode)) != (pin.device, pin.inode) {
+            return Err(pin.lost_mount());
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(UNSAFE),
-        Err(_) => Err(UNAVAILABLE),
-    };
-    for path in [parent, primary, &pool] {
-        check(path, true)?;
+        Ok(Some(Self {
+            pin: pin.clone(),
+            root,
+        }))
     }
-    check(&lock, false)?;
-    match fs::read_dir(pool) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(|_| UNAVAILABLE)?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("slot-") {
-                    if !name.contains('.') {
-                        check(&entry.path(), true)?;
-                    }
-                    if name.ends_with(".plangraph-lock") || name.ends_with(".lease.json") {
-                        check(&entry.path(), false)?;
-                    }
-                }
+    pub fn directory(&self, path: &Path) -> io::Result<File> {
+        self.pin.revalidate()?;
+        let relative = path
+            .strip_prefix(self.pin.mount.as_ref().unwrap())
+            .map_err(io::Error::other)?;
+        let mut dir = self.root.try_clone()?;
+        for component in relative.components() {
+            let std::path::Component::Normal(part) = component else {
+                return Err(self.pin.lost_mount());
+            };
+            dir = crate::disk_runtime::create_dir_at(&dir, part)?;
+            if Some(crate::disk_hygiene::file_identity(&dir.metadata()?).0) != self.pin.device {
+                return Err(self.pin.lost_mount());
             }
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        Err(_) => return Err(UNAVAILABLE),
+        Ok(dir)
     }
-    Ok(())
+    pub fn writer_lease(&self) -> io::Result<CacheLease> {
+        let target = &self.pin.primary;
+        let parent = self.directory(target.parent().unwrap())?;
+        self.directory(target)?;
+        let opened = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(crate::disk_runtime::fd_path(&parent).join("cargo-target.plangraph-lock"))?;
+        let meta = opened.metadata()?;
+        if !meta.is_file() || Some(crate::disk_hygiene::file_identity(&meta).0) != self.pin.device {
+            return Err(self.pin.lost_mount());
+        }
+        try_lock_file(opened, libc::LOCK_SH)?.ok_or_else(writer_busy)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn build_writer_lease(
+    pin: &Placement,
+    target: &Path,
+) -> io::Result<(Option<BuildMount>, CacheLease)> {
+    let mount = BuildMount::open(pin)?;
+    let lease = mount
+        .as_ref()
+        .map_or_else(|| writer_lease(target), BuildMount::writer_lease)?;
+    Ok((mount, lease))
 }
 
 /// The shared target review seats use in place of one configured under the system temp
@@ -112,14 +131,18 @@ pub fn review_fallback_primary_in(
 }
 
 /// Check the actual child setting against the host's configured writer target.
-pub fn require_writer_target(checkout: &Path, value: Option<&OsStr>) -> io::Result<PathBuf> {
+pub fn require_writer_target(
+    checkout: &Path,
+    value: Option<&OsStr>,
+    primary: &Path,
+) -> io::Result<PathBuf> {
     let refuse = |reason: &str| io::Error::other(format!("CARGO_TARGET_DIR: {reason}"));
     let value = value
         .filter(|value| !value.is_empty())
         .ok_or_else(|| refuse("writer requires an explicit shared target"))?;
     let actual = crate::workspace_launch::resolved(Path::new(value))
         .map_err(|_| refuse("expected an absolute, resolvable shared target"))?;
-    let configured = crate::workspace_launch::resolved(&shared_cache_roots()?.remove(0))
+    let configured = crate::workspace_launch::resolved(primary)
         .map_err(|_| refuse("configured shared target cannot be resolved"))?;
     let cwd = checkout.canonicalize()?;
     let checkout = cwd
@@ -253,12 +276,15 @@ pub fn writer_lease(target: &Path) -> io::Result<CacheLease> {
         .parent()
         .ok_or_else(|| io::Error::other("cache root needs a parent"))?;
     std::fs::create_dir_all(parent)?;
-    try_lease(target, libc::LOCK_SH)?.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "CARGO_TARGET_DIR: shared cache is being reclaimed",
-        )
-    })
+    try_lease(target, libc::LOCK_SH)?.ok_or_else(writer_busy)
+}
+
+#[cfg(target_os = "linux")]
+fn writer_busy() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "CARGO_TARGET_DIR: shared cache is being reclaimed",
+    )
 }
 
 #[cfg(unix)]

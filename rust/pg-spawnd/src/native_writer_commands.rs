@@ -1,6 +1,7 @@
 use super::{native_writer, writer_effort, Driver, Host, WRITER_EFFORT};
 #[cfg(unix)]
 use crate::native_writer_remote_resume as remote_resume;
+use pg_worker_core::cargo_build_target::{self, Placement};
 use pg_worker_core::run::record::{run_dir, valid_run_id};
 use serde_json::{json, Value};
 use std::{
@@ -12,6 +13,20 @@ use std::{
 fn read_record(path: &Path) -> Result<Value, String> {
     crate::records::read_record_file(path)
         .map_err(|error| error.into_error_data().message.into_owned())
+}
+
+fn cargo_admission(value: Option<&Value>, resume: bool) -> Result<Placement, String> {
+    let pin = value
+        .map(|value| serde_json::from_value::<Placement>(value.clone()))
+        .transpose()
+        .map_err(|_| "disk_low: invalid admitted cargo target")?;
+    match pin {
+        Some(pin) if !resume => {
+            pin.revalidate().map_err(|error| error.to_string())?;
+            Ok(pin)
+        }
+        pin => cargo_build_target::resolve(pin.as_ref()).map_err(|error| error.to_string()),
+    }
 }
 
 fn mark_process(record: &mut Value) {
@@ -114,14 +129,20 @@ pub(crate) fn execute(args: Vec<String>) -> Result<(), String> {
         .filter(|id| valid_run_id(id))
         .ok_or("invalid run id")?;
     let default = directory.join("worktree");
-    let cwd = match pg_worker_core::work_disks::worktree_disk() {
-        Ok(Some((root, _))) => root.join(id),
-        Ok(None) => default,
-        Err(error) => {
+    let admission = (|| {
+        let placement = cargo_admission(request.get("cargo_build"), false)?;
+        let cwd = pg_worker_core::work_disks::worktree_disk()
+            .map_err(|error| error.to_string())?
+            .map_or_else(|| default.clone(), |(root, _)| root.join(id));
+        Ok::<_, String>((cwd, placement))
+    })();
+    let (cwd, placement) = match admission {
+        Ok(admission) => admission,
+        Err(reason) => {
             record["cwd"] = json!(default);
             record["status"] = json!("refused");
             record["exit_code"] = json!(8);
-            record["reason"] = json!(error.to_string());
+            record["reason"] = json!(reason);
             return pg_worker_core::run::record_io::atomic_write_private(
                 &record_path,
                 record.to_string().as_bytes(),
@@ -130,6 +151,7 @@ pub(crate) fn execute(args: Vec<String>) -> Result<(), String> {
         }
     };
     record["cwd"] = json!(cwd);
+    record["cargo_build"] = json!(placement);
     execute_request(&request, record)
 }
 
@@ -178,10 +200,13 @@ pub(crate) fn resume_saved(args: Vec<String>) -> Result<(), String> {
     let _supervisor = crate::writer_control::supervisor_guard(record)?;
     // Before `take_resume` persists the landing resume and removes landing-stop.json.
     crate::card_sandbox::refuse(&request["card"])?;
+    let prior = read_record(record)?;
+    let placement = cargo_admission(prior.get("cargo_build"), true)?;
     let mut resumed = crate::writer_control::take_resume(record)?;
     resumed.as_object().ok_or("invalid saved writer record")?;
     native_writer::clear_ended(&mut resumed, native_writer::SAVED_REOPEN_FIELDS);
     resumed["status"] = json!("running");
+    resumed["cargo_build"] = json!(placement);
     execute_request(&request, resumed)
 }
 
@@ -297,7 +322,8 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
     if record["final_head"] != head {
         return Err("native worktree HEAD differs from the ended run".into());
     }
-    if host.disk_gb()? < 5 {
+    let placement = cargo_admission(record.get("cargo_build"), true)?;
+    if host.worktree_free()? < 5 {
         return Err("disk_low: need 5 GB free to start".into());
     }
     let prompt = match &mode {
@@ -319,6 +345,7 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
         .checked_add(1)
         .ok_or("resume number overflow")?);
     record["status"] = json!("running");
+    record["cargo_build"] = json!(placement);
     record["started"] = json!(chrono::Utc::now().timestamp_millis() as f64 / 1000.0);
     record["review_rounds"] = json!(0);
     native_writer::clear_ended(&mut record, native_writer::RESUME_REOPEN_FIELDS);

@@ -45,7 +45,9 @@ pub trait MountProbe {
     fn mount_points(&self) -> io::Result<Vec<PathBuf>>;
     fn identity(&self, path: &Path) -> io::Result<(u64, u64)>;
     fn writable(&self, path: &Path, directory: bool) -> bool;
-    fn sample(&self, path: &Path) -> io::Result<DiskSpace>;
+    fn sample(&self, path: &Path) -> io::Result<DiskSpace> {
+        crate::disk_runtime::disk_space(path)
+    }
 }
 
 /// Resolve a new admission or revalidate the headroom on a saved run's mount.
@@ -55,7 +57,7 @@ pub fn resolve(pin: Option<&Placement>) -> io::Result<Placement> {
         env::var_os(FREE_PERCENT).as_deref(),
         pin,
         || Ok(cargo_cache::shared_cache_roots()?.remove(0)),
-        &SystemProbe,
+        &crate::host_readiness::BuildMountProbe,
     )
 }
 
@@ -96,7 +98,7 @@ impl Placement {
 
     /// Check a trusted pin at an operation boundary without changing the admission record.
     pub fn revalidate(&self) -> io::Result<()> {
-        self.validate_with(&SystemProbe)
+        self.validate_with(&crate::host_readiness::BuildMountProbe)
     }
 
     pub fn lost_mount(&self) -> io::Error {
@@ -265,51 +267,43 @@ fn verify(
     if writable && !probe.writable(mount, true) {
         return Err("work mount is not writable");
     }
-    cargo_cache::validate_build_layout(&mount.join(PRIMARY), points, probe, device, writable)?;
+    validate_build_layout(&mount.join(PRIMARY), points, probe, device, writable)?;
     Ok((device, inode))
 }
 
-struct SystemProbe;
-
-impl MountProbe for SystemProbe {
-    #[cfg(target_os = "linux")]
-    fn mount_points(&self) -> io::Result<Vec<PathBuf>> {
-        crate::reap_journal::mount_points()
+/// Inspect mounted Cargo paths and prospective slots without following their final components.
+fn validate_build_layout(
+    primary: &Path,
+    points: &[PathBuf],
+    probe: &impl MountProbe,
+    device: u64,
+    writable: bool,
+) -> Result<(), &'static str> {
+    const UNSAFE: &str = "unsafe build cache layout";
+    let parent = primary.parent().expect("mounted primary has parent");
+    let pool = crate::cargo_pool::pool_root(primary).map_err(|_| UNSAFE)?;
+    let lock = primary.with_file_name("cargo-target.plangraph-lock");
+    if points
+        .iter()
+        .any(|p| p == parent || p.starts_with(primary) || p.starts_with(&pool) || p == &lock)
+    {
+        return Err(UNSAFE);
     }
-    #[cfg(not(target_os = "linux"))]
-    fn mount_points(&self) -> io::Result<Vec<PathBuf>> {
-        Err(io::Error::other(UNAVAILABLE))
-    }
-    #[cfg(unix)]
-    fn identity(&self, path: &Path) -> io::Result<(u64, u64)> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = fs::symlink_metadata(path)?;
-        Ok((meta.dev(), meta.ino()))
-    }
-    #[cfg(not(unix))]
-    fn identity(&self, _: &Path) -> io::Result<(u64, u64)> {
-        Err(io::Error::other(UNAVAILABLE))
-    }
-    #[cfg(target_os = "linux")]
-    fn writable(&self, path: &Path, directory: bool) -> bool {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-            return false;
-        };
-        let mode = libc::W_OK | if directory { libc::X_OK } else { 0 };
-        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-        // SAFETY: path is NUL-terminated, and stat is initialized by a successful statvfs.
-        unsafe {
-            libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) == 0
-                && libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) == 0
-                && stat.assume_init().f_flag & libc::ST_RDONLY == 0
+    let check = |path: &Path, dir| match fs::symlink_metadata(path) {
+        Ok(meta)
+            if (if dir { meta.is_dir() } else { meta.is_file() })
+                && probe.identity(path).map_err(|_| UNAVAILABLE)?.0 == device
+                && (!writable || probe.writable(path, dir)) =>
+        {
+            Ok(())
         }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(UNSAFE),
+        Err(_) => Err(UNAVAILABLE),
+    };
+    for path in [parent, primary, &pool] {
+        check(path, true)?;
     }
-    #[cfg(not(target_os = "linux"))]
-    fn writable(&self, _: &Path, _: bool) -> bool {
-        false
-    }
-    fn sample(&self, path: &Path) -> io::Result<DiskSpace> {
-        crate::disk_runtime::disk_space(path)
-    }
+    check(&lock, false)?;
+    crate::cargo_pool_trim::validate_mounted_slots(&pool, check)
 }

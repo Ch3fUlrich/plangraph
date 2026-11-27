@@ -11,9 +11,11 @@ use std::{
 const USAGE: &str = "Usage: pg-spawnd hand-run [--review | --unit NAME --result PATH [--review-output PATH]] -- PROGRAM [ARGS ...]";
 
 fn writer_target(cwd: &Path) -> Result<PathBuf, String> {
+    let pin = pg_worker_core::cargo_build_target::resolve_child().map_err(|e| e.to_string())?;
     pg_worker_core::cargo_cache::require_writer_target(
         cwd,
         env::var_os("CARGO_TARGET_DIR").as_deref(),
+        &pin.primary,
     )
     .map_err(|error| error.to_string())
 }

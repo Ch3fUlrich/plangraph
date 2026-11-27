@@ -129,12 +129,10 @@ impl Host {
             #[cfg(target_os = "linux")]
             let _policy_lease =
                 if policy_gate && self.cwd.join("rust/pg-policy/Cargo.toml").is_file() {
-                    let target = pg_worker_core::cargo_cache::shared_cache_roots()
-                        .map_err(|e| e.to_string())?
-                        .remove(0);
-                    command.env("CARGO_TARGET_DIR", &target);
+                    let build = self.cargo_build()?;
+                    self.apply_cargo_build(&mut command)?;
                     Some(
-                        pg_worker_core::cargo_cache::writer_lease(&target)
+                        pg_worker_core::cargo_cache::build_writer_lease(&build, &build.primary)
                             .map_err(|e| format!("{gate}: {e}"))?,
                     )
                 } else {

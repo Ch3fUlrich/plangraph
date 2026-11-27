@@ -1,5 +1,6 @@
 //! Target-host execution for the placed native-Codex run kind.
 use crate::native_writer::{self, Driver};
+use pg_worker_core::cargo_build_target::{Placement, PIN_ENV};
 use pg_worker_core::run::lifecycle;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -105,30 +106,53 @@ fn output(command: &mut Command) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&result.stdout).trim().into())
 }
 impl Host {
-    /// The shared exact-head fast checks: always `plangraph fast-checks --owned-worktree`.
-    #[cfg(not(test))]
-    fn fast_checks_command(&self) -> Command {
-        let mut command = self.command("plangraph");
-        command.args(["fast-checks", "--owned-worktree"]);
-        command
-    }
-    /// The same, or the stand-in a test gave this host, marked for the child process only.
-    #[cfg(test)]
-    fn fast_checks_command(&self) -> Command {
-        match &self.fast_checks_stand_in {
-            Some(argv) => {
-                let mut command = self.command(&argv[0]);
-                command
-                    .args(&argv[1..])
-                    .env(review_tests::STAND_IN_MARKER, "1");
-                command
-            }
-            None => {
-                let mut command = self.command("plangraph");
-                command.args(["fast-checks", "--owned-worktree"]);
-                command
+    fn cargo_build(&self) -> Result<Placement, String> {
+        if let Ok(record) = fs::read(&self.record_path) {
+            let record: Value =
+                serde_json::from_slice(&record).map_err(|error| error.to_string())?;
+            if let Some(value) = record.get("cargo_build") {
+                let pin: Placement =
+                    serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+                pin.revalidate().map_err(|error| error.to_string())?;
+                return Ok(pin);
             }
         }
+        #[cfg(test)]
+        return Ok(Placement::legacy(
+            pg_worker_core::cargo_cache::shared_cache_roots()
+                .map_err(|error| error.to_string())?
+                .remove(0),
+        ));
+        #[cfg(not(test))]
+        Err("disk_low: native writer has no admitted cargo target".into())
+    }
+
+    fn apply_cargo_build(&self, command: &mut Command) -> Result<(), String> {
+        let pin = self.cargo_build()?;
+        command
+            .env(
+                PIN_ENV,
+                serde_json::to_string(&pin).map_err(|error| error.to_string())?,
+            )
+            .env("CARGO_TARGET_DIR", &pin.primary)
+            .env("CARGO_BUILD_BUILD_DIR", &pin.primary);
+        Ok(())
+    }
+
+    fn fast_checks_command(&self) -> Result<Command, String> {
+        #[cfg(test)]
+        if let Some(argv) = &self.fast_checks_stand_in {
+            let mut command = self.command(&argv[0]);
+            command
+                .args(&argv[1..])
+                .env(review_tests::STAND_IN_MARKER, "1");
+            self.apply_cargo_build(&mut command)?;
+            return Ok(command);
+        }
+        let mut command = self.command("plangraph");
+        command.args(["fast-checks", "--owned-worktree"]);
+        self.apply_cargo_build(&mut command)?;
+        Ok(command)
     }
     /// Push `head` to `target` with its receipt in one push (a lane gets its designated receipt
     /// ref, any other branch is pushed alone). The caller holds the mutation guard.
@@ -148,7 +172,9 @@ impl Host {
             argv.truncate(4);
         }
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        self.git(&argv).map(|_| ())
+        let mut command = self.command("git");
+        self.apply_cargo_build(&mut command)?;
+        output(command.arg("-C").arg(&self.cwd).args(argv)).map(|_| ())
     }
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
@@ -179,9 +205,7 @@ impl Host {
         session: Option<&str>,
         directory: &Path,
     ) -> Result<Command, String> {
-        let cargo_target = pg_worker_core::cargo_cache::shared_cache_roots()
-            .map_err(|e| e.to_string())?
-            .remove(0);
+        let cargo_target = self.cargo_build()?.primary;
         let git_dirs = crate::native_writer_sandbox::git_dirs(&self.cwd, Some(&self.tool_path))
             .map_err(|e| e.to_string())?;
         let roots = crate::native_writer_sandbox::writable_roots(
@@ -204,7 +228,9 @@ impl Host {
             command.args(["resume", id]);
         }
         command
+            .env("PLANGRAPH_CARGO_TARGET_DIR", &cargo_target)
             .env("CARGO_TARGET_DIR", &cargo_target)
+            .env("CARGO_BUILD_BUILD_DIR", &cargo_target)
             .env("CARGO_INCREMENTAL", "0")
             .args(["--json"])
             .args(model_args(&self.effort))
@@ -284,7 +310,7 @@ impl Host {
     fn base_pin(&self) -> String {
         format!("refs/plangraph/native/{}/base", self.run_id)
     }
-    fn free(&self) -> Result<u64, String> {
+    fn worktree_free(&self) -> Result<u64, String> {
         // State and repository may be on different filesystems. Probe the worktree's
         // nearest existing parent before creation, then the worktree itself.
         let mut path = self.cwd.as_path();
@@ -298,6 +324,16 @@ impl Host {
             .and_then(|n| n.parse::<u64>().ok())
             .map(|kb| kb / (1024 * 1024))
             .ok_or_else(|| "disk probe failed".into())
+    }
+    fn free(&self) -> Result<u64, String> {
+        let pin = self.cargo_build()?;
+        let checkout = self.worktree_free()?;
+        match pin.mount {
+            Some(mount) => pg_worker_core::disk_runtime::disk_usage(&mount)
+                .map(|bytes| checkout.min(bytes >> 30))
+                .map_err(|error| error.to_string()),
+            None => Ok(checkout),
+        }
     }
 }
 impl Driver for Host {
@@ -403,7 +439,7 @@ impl Driver for Host {
         // The shared exact-head fast checks (affected tests, lints, formatting): the same command
         // a human writer runs, and the only producer of the receipt a lane push needs.
         let shared = self
-            .fast_checks_command()
+            .fast_checks_command()?
             .current_dir(&self.cwd)
             .output()
             .map_err(|e| format!("plangraph fast-checks: {e}"))?;

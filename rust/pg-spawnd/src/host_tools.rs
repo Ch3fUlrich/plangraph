@@ -1,4 +1,5 @@
 //! Local host maintenance commands.
+use pg_worker_core::cargo_build_target;
 use std::{
     fs,
     io::{self, Write},
@@ -19,9 +20,23 @@ pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String
             let path = root.to_str().ok_or("worktree root is not UTF-8")?;
             serde_json::to_string(path).map_err(|error| error.to_string())?
         }
+        ["build-target"] | ["build-target", "--pin"] => {
+            let placement = if args.len() == 2 {
+                let pin = cargo_build_target::inherited_pin()
+                    .map_err(|e| e.to_string())?
+                    .ok_or("disk_low: invalid admitted cargo target")?;
+                pin.revalidate().map_err(|e| e.to_string())?;
+                pin
+            } else {
+                cargo_build_target::resolve(None).map_err(|e| e.to_string())?
+            };
+            serde_json::to_string(&placement).map_err(|e| e.to_string())?
+        }
         ["post-run-cargo"] => {
             let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-            let report = pg_worker_core::disk_runtime::post_run_cargo(&cwd)
+            let pin =
+                pg_worker_core::cargo_build_target::resolve_child().map_err(|e| e.to_string())?;
+            let report = pg_worker_core::disk_runtime::post_run_cargo(&cwd, &pin)
                 .map_err(|error| error.to_string())?;
             serde_json::to_string(&report).map_err(|error| error.to_string())?
         }
@@ -36,7 +51,12 @@ pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String
             wsl_guard(min)?
         }
         ["wsl-cache-guard", ..] => return Err(WSL_GUARD_USAGE.into()),
-        _ => return Err("Usage: pg-spawnd host <work-disk|post-run-cargo|wsl-cache-guard>".into()),
+        _ => {
+            return Err(
+                "Usage: pg-spawnd host <work-disk|build-target|post-run-cargo|wsl-cache-guard>"
+                    .into(),
+            )
+        }
     };
     writeln!(out, "{line}").map_err(|error| error.to_string())
 }
