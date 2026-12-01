@@ -122,3 +122,68 @@ fn an_incomplete_spec_write_set_is_reported_before_claim() {
         );
     }
 }
+
+#[test]
+fn feeder_specs_canonicalizes_aliases_and_rejects_parent_components() {
+    let repo = tempfile::tempdir().unwrap();
+    let specs = repo.path().join("docs/specs");
+    std::fs::create_dir_all(&specs).unwrap();
+    std::fs::write(
+        specs.join("ALIAS.card.yaml"),
+        r#"{"cards":{"ALIAS":{"write_set":["src//./shared.rs"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        specs.join("PARENT.card.yaml"),
+        r#"{"cards":{"PARENT":{"write_set":["src/sub/../shared.rs"]}}}"#,
+    )
+    .unwrap();
+    let ready = json!({"items":[item("plangraph:PARENT", 9), item("plangraph:ALIAS", 8)]});
+    let (admitted, skipped) = with_spec_write_sets(&ready, repo.path());
+    assert_eq!(
+        skipped,
+        [json!({"item_key":"plangraph:PARENT","reason":"no_spec: write_set has an invalid file"})]
+    );
+    assert_eq!(admitted["items"][0]["files"], json!(["src/shared.rs"]));
+    let runs = [Run {
+        run_id: "run-active".into(),
+        item_key: "plangraph:ACTIVE".into(),
+        files: vec!["src/./shared.rs".into()],
+        status: "running".into(),
+        role: "implement".into(),
+        ..Run::default()
+    }];
+    let mut fake = Fake::default();
+    let row = tick(
+        &admitted,
+        &runs,
+        &facts(),
+        &Policy::default(),
+        "rules",
+        "/repo",
+        "/reviews",
+        false,
+        &mut fake,
+    );
+    assert_eq!(row["decision"], "idle", "{row}");
+    assert!(fake.calls.is_empty());
+}
+
+#[test]
+fn feeder_specs_reports_unreadable_and_invalid_cards_before_claim() {
+    let repo = tempfile::tempdir().unwrap();
+    let specs = repo.path().join("docs/specs");
+    std::fs::create_dir_all(&specs).unwrap();
+    let path = specs.join("A.card.yaml");
+    let ready = json!({"items":[item("plangraph:A", 10)]});
+    for (invalid, reason) in [
+        (b"{".as_slice(), "no_spec: spec card is not JSON"),
+        (b"\xff".as_slice(), "no_spec: spec card unreadable"),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        let (admitted, skipped) = with_spec_write_sets(&ready, repo.path());
+        assert_eq!(admitted["items"], json!([]));
+        assert_eq!(skipped[0]["item_key"], "plangraph:A");
+        assert!(skipped[0]["reason"].as_str().unwrap().starts_with(reason));
+    }
+}

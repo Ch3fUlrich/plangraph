@@ -7,6 +7,7 @@ pub(crate) mod pool;
 pub(crate) mod quota;
 mod receipts;
 mod runtime;
+mod scope;
 mod selection;
 mod sources;
 mod specs;

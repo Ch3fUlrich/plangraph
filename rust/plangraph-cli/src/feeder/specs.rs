@@ -52,8 +52,8 @@ pub(super) fn write_set(repo: &Path, key: &str) -> Result<Option<Vec<String>>, S
         .iter()
         .map(|file| {
             file.as_str()
-                .filter(|path| !path.trim().is_empty())
-                .map(str::to_owned)
+                .and_then(super::scope::normalized)
+                .map(std::borrow::Cow::into_owned)
                 .ok_or_else(|| "no_spec: write_set has an invalid file".to_owned())
         })
         .collect::<Result<Vec<_>, _>>()

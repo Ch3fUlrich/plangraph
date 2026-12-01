@@ -22,6 +22,7 @@ Routine admission refusals exit 0 so the timer stays healthy; adapter/envelope/
 start errors before the first launch carry `error: true` and exit 2.
 A ready item needs a spec card with a nonempty write set. If any entry is blank or is not a string, the feeder reports the item as `no_spec` before claiming it.
 When the feeder checks another live claim for overlap, it checks both its recorded files and its spec write set.
+Write sets use repository-relative paths. The feeder collapses redundant slash and dot components, rejects parent components in specs, and treats invalid recorded paths as conflicting.
 Each batch consumes one slot and one run's RAM. The next batch avoids all files
 held by earlier batches in the tick. A dry run lists each batch, card and brief
 under `would_start`. A live tick lists accepted launches under `started`.

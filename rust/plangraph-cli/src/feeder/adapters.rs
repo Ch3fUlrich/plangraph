@@ -300,7 +300,7 @@ impl<T: Transport> Launch for Adapters<'_, T> {
             let overlap = |paths: &[String]| {
                 paths
                     .iter()
-                    .any(|a| files.iter().any(|b| crate::paths::paths_overlap(a, b)))
+                    .any(|a| files.iter().any(|b| super::scope::overlaps(a, b)))
             };
             let note_conflict = decode_task(other).map_or(true, |task| overlap(&task.files));
             // A writer launched from a spec holds its entire write set, even if the keeper note predates it.
@@ -588,6 +588,68 @@ print(json.dumps(dict(host=decide(100,2000,3000,rows,True).host)))
             Some("plangraph:THEIRS")
         );
     }
+    #[test]
+    fn rival_reserves_a_file_aliased_in_either_spec_or_keeper_note() {
+        let env = Env::new();
+        let repo = tempfile::tempdir().unwrap();
+        let specs = repo.path().join("docs/specs");
+        std::fs::create_dir_all(&specs).unwrap();
+        std::fs::write(
+            specs.join("SPEC.card.yaml"),
+            r#"{"cards":{"SPEC":{"write_set":["src//./shared.rs"]}}}"#,
+        )
+        .unwrap();
+        for (key, note) in [
+            ("plangraph:SPEC", r#"files: ["src/old.rs"]"#),
+            ("plangraph:NOTE", r#"files: ["src//./shared.rs"]"#),
+            ("plangraph:PARENT", r#"files: ["src/sub/../shared.rs"]"#),
+        ] {
+            let snapshot = json!({"items":[{"key":key,"state":"claimed","note":note}]});
+            let mut adapter = Adapters {
+                keeper: Snapshot(snapshot),
+                env: &env,
+                repo: repo.path().into(),
+                state: repo.path().into(),
+                host: "test".into(),
+            };
+            assert_eq!(
+                adapter
+                    .rival("plangraph:MINE", &["src/shared.rs".into()], &[])
+                    .unwrap()
+                    .as_deref(),
+                Some(key)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_or_unreadable_spec_claim_is_a_rival_even_with_a_disjoint_note() {
+        let env = Env::new();
+        let repo = tempfile::tempdir().unwrap();
+        let specs = repo.path().join("docs/specs");
+        std::fs::create_dir_all(&specs).unwrap();
+        let spec = specs.join("BROKEN.card.yaml");
+        let snapshot = json!({"items":[{"key":"plangraph:BROKEN","state":"claimed",
+            "note":r#"files: ["src/elsewhere.rs"]"#}]});
+        let mut adapter = Adapters {
+            keeper: Snapshot(snapshot),
+            env: &env,
+            repo: repo.path().into(),
+            state: repo.path().into(),
+            host: "test".into(),
+        };
+        for invalid in [b"{".as_slice(), b"\xff"] {
+            std::fs::write(&spec, invalid).unwrap();
+            assert_eq!(
+                adapter
+                    .rival("plangraph:MINE", &["src/shared.rs".into()], &[])
+                    .unwrap()
+                    .as_deref(),
+                Some("plangraph:BROKEN")
+            );
+        }
+    }
+
     #[test]
     fn a_claim_with_unreadable_files_is_a_rival() {
         let env = Env::new();
