@@ -1,0 +1,1 @@
+- Train deploy apply refuses plans until protected GO approval can bind the target list and digest. Dry runs still report the targets.

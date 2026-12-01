@@ -4,7 +4,8 @@
 //!
 //! It plans the landed range (`merge^1..merge` when the merge is a commit of its own, else `base..merge`),
 //! saves the plan beside its state under the state directory and runs `deploy-apply` on it, so a rerun
-//! derives the same plan and resumes from the same state. `PG_LAND_DEPLOY=apply` installs, with
+//! derives the same plan and resumes from the same state. `PG_LAND_DEPLOY=apply` requires protected GO
+//! evidence binding the plan, with
 //! `PG_LAND_DEPLOY_HOSTS` (the host registry), `PG_LAND_DEPLOY_ROLE_HOSTS` (`host=role+role,...`, else the
 //! registry's `PG_HOST_ROLES`) and `PG_LAND_DEPLOY_ROW_CMD` (the deploy row command); a failed first run
 //! fails the step. `PG_LAND_DEPLOY=off` skips it. Anything else is the dry run, which reports a failure

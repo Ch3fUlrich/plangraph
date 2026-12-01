@@ -66,8 +66,8 @@ authorized. `CMD HOST FAMILY` is the host install dry run: exit 0 with no output
 the GO-REQ (only passing targets) and one `blocker` line per refused target; `--blockers-out` writes a
 `pg define` file with a blocker item for each.
 
-The deploy runner (`land/deploy_post.rs`, `deploy_run.rs`; no CLI yet) installs the targets of a given plan: it
-reads every unit before the install (`{"is_active":"absent"}` for one not installed yet; a failed read stops that
+The deploy CLI refuses apply until protected GO evidence binds the plan. The deploy runner reads every unit
+before the install (`{"is_active":"absent"}` for one not installed yet; a failed read stops that
 target first), installs it (printing the invocation it started), reads one run and writes the keeper `deploy`
 rows only after that run is proven. A oneshot needs `result=success`, an exit time (to the microsecond, written
 to the row as RFC 3339) after the landed head and the one shown before, not after the clock, and an active

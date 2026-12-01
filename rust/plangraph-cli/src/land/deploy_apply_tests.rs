@@ -307,3 +307,27 @@ fn a_train_deploy_plans_the_landed_range_and_binds_plan_and_state_to_the_merge()
         ("b0", "dry-run")
     );
 }
+
+#[test]
+fn real_deploy_apply_refuses_a_plan_without_protected_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = dir.path().join("plan.json");
+    let state = dir.path().join("state.json");
+    std::fs::write(
+        &plan,
+        r#"{"targets":[{"family":"bin:app","host":"fixture","parts":[1]}],"blockers":[]}"#,
+    )
+    .unwrap();
+    let flags = [
+        ("plan", plan.display().to_string()),
+        ("state", state.display().to_string()),
+        ("repo", dir.path().display().to_string()),
+        ("landed-head", REV.to_owned()),
+        ("mode", "apply".into()),
+    ]
+    .map(|(key, value)| (key.to_owned(), value))
+    .into();
+    let err = run_cli(&flags).unwrap_err();
+    assert!(err.contains("protected GO approval"), "{err}");
+    assert!(!state.exists());
+}

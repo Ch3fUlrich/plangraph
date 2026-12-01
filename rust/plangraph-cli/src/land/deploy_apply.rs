@@ -1,7 +1,7 @@
 //! `land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--hosts FILE]
 //! [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]`: installs the targets of a saved deploy plan on their
 //! hosts through `land-train deploy-host`, verifies each first run and writes the keeper deploy rows
-//! ([`apply`]).
+//! ([`apply`]). Apply is blocked until protected GO evidence binds the deploy plan.
 //!
 //! The dry run (the default) changes nothing: it checks the state belongs to this plan and prints each target
 //! as `would install` or `already done`. A rerun of the apply skips the finished targets the state records,
@@ -196,7 +196,7 @@ pub fn dry_run(
         ));
     }
     let mut lines = vec![format!(
-        "dry run of plan {pid} at {revision}; --mode apply installs"
+        "dry run of plan {pid} at {revision}; apply requires protected GO approval"
     )];
     if targets.is_empty() {
         lines.push("deploy: none".into());
@@ -235,6 +235,13 @@ fn now_micros() -> i64 {
     chrono::Utc::now().timestamp_micros()
 }
 
+fn require_protected_deploy_approval(revision: &str) -> Result<(), String> {
+    // The existing GO evidence covers the train but has no approved deploy target list or digest.
+    Err(format!(
+        "deploy-apply: protected GO approval cannot bind the deploy plan for {revision}"
+    ))
+}
+
 pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
     let need = |k: &str| {
         flags
@@ -254,7 +261,7 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     };
     match flags.get("mode").map_or("dry-run", String::as_str) {
         "dry-run" => return dry_run(&targets, &rev, &state),
-        "apply" => {}
+        "apply" => require_protected_deploy_approval(&rev)?,
         m => return Err(format!("deploy-apply: unknown --mode {m} (dry-run, apply)")),
     }
     let repo = flags.get("repo").cloned().unwrap_or_else(|| ".".into());
