@@ -1,4 +1,4 @@
-use super::hygiene::{place, resolve_hygiene, scan_hygiene_processes, scan_own_hygiene_processes};
+use super::hygiene::{place, resolve_hygiene, scan_degraded_processes, scan_hygiene_processes};
 use crate::{disk_hygiene::HygieneInventory, proc_mounts::Mount};
 use std::{
     fs, io,
@@ -18,7 +18,7 @@ fn process(proc: &Path, pid: u32, uid: u32, comm: &str, cwd: &Path, denied: bool
     fs::write(dir.join("stat"), stat).unwrap();
     fs::write(
         dir.join("status"),
-        format!("Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+        format!("Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nCapPrm:\t0000000000000000\n"),
     )
     .unwrap();
     fs::write(dir.join("comm"), format!("{comm}\n")).unwrap();
@@ -30,7 +30,7 @@ fn process(proc: &Path, pid: u32, uid: u32, comm: &str, cwd: &Path, denied: bool
 }
 
 #[test]
-fn reader_fault_falls_back_to_own_processes_and_names_the_fault() {
+fn reader_fault_retains_readable_foreign_paths_and_names_the_fault() {
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
     let tmp = tempfile::tempdir().unwrap();
@@ -40,29 +40,25 @@ fn reader_fault_falls_back_to_own_processes_and_names_the_fault() {
     for tree in [&busy, &idle, &foreign_tree] {
         fs::create_dir(tree).unwrap();
     }
+    fs::set_permissions(&idle, fs::Permissions::from_mode(0o700)).unwrap();
     let proc = tmp.path().join("proc");
     process(&proc, 100, uid, "cargo", &busy, false);
     // Another user's process with a denied fd table: the strict scan cannot see past it.
     process(&proc, 200, uid + 1, "rustc", &foreign_tree, uid != 0);
-    // An own process that is not dumpable (denied) and no build tool: skipped.
-    process(&proc, 300, uid, "gpg-agent", &idle, uid != 0);
     let deadline = Instant::now() + Duration::from_secs(10);
-    let own = || scan_own_hygiene_processes(&proc, deadline, uid);
+    let fallback = || scan_degraded_processes(&proc, deadline, uid);
     let strict = scan_hygiene_processes(&proc, deadline);
     if uid != 0 {
         assert_eq!(strict.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
     let old_helper = || Err(io::Error::other("usage: pg-process-cwds [--references]"));
     let denied = || Err(io::Error::from(io::ErrorKind::PermissionDenied));
-    let rows = resolve_hygiene(denied(), old_helper, own).unwrap();
+    let rows = resolve_hygiene(denied(), old_helper, fallback).unwrap();
     assert!(rows.blocks(&busy));
+    assert!(!rows.blocks(&idle), "the idle tree is owner-private");
     assert!(
-        !rows.blocks(&idle),
-        "a denied own non-build process is skipped"
-    );
-    assert!(
-        !rows.blocks(&foreign_tree),
-        "other users' processes are not read"
+        rows.cwds.contains(foreign_tree.as_os_str().as_bytes()),
+        "readable foreign cwd still protects the tree"
     );
     let fault = rows.degraded.as_deref().unwrap();
     assert!(
@@ -74,17 +70,22 @@ fn reader_fault_falls_back_to_own_processes_and_names_the_fault() {
     let rows = resolve_hygiene(denied(), reader, || panic!("no fallback")).unwrap();
     assert!(rows.degraded.is_none() && !rows.blocks(&busy));
     // A readable direct scan needs neither.
-    let direct = resolve_hygiene(own(), || panic!("no reader"), || panic!("no fallback"));
+    let direct = resolve_hygiene(fallback(), || panic!("no reader"), || panic!("no fallback"));
     assert!(direct.unwrap().blocks(&busy));
     if uid != 0 {
-        // A denied own build process leaves no usable inventory.
-        fs::write(proc.join("300/comm"), "cargo\n").unwrap();
-        let error = resolve_hygiene(denied(), old_helper, own).unwrap_err();
+        // The missing evidence may cover even private paths if a process can bypass DAC.
+        let status = proc.join("200/status");
+        let row = fs::read_to_string(&status).unwrap();
+        fs::write(&status, row.replace("0000000000000000", "0000000000000004")).unwrap();
+        let error = resolve_hygiene(denied(), old_helper, fallback).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        for pid in ["200", "300"] {
-            let fd = proc.join(pid).join("fd");
-            fs::set_permissions(fd, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        fs::set_permissions(proc.join("200/fd"), fs::Permissions::from_mode(0o700)).unwrap();
+
+        // A denied same-UID process also makes the fallback unusable.
+        process(&proc, 300, uid, "gpg-agent", &idle, true);
+        let error = resolve_hygiene(denied(), old_helper, fallback).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        fs::set_permissions(proc.join("300/fd"), fs::Permissions::from_mode(0o700)).unwrap();
     }
 }
 
@@ -136,4 +137,104 @@ fn container_references_map_through_both_mount_tables() {
     // The same name in this namespace names another object: a same-namespace reference fails
     // closed as before.
     assert!(place(&host.join("data"), Some(&meta), None).is_err());
+}
+
+#[test]
+fn round2_degraded_inventory_keeps_exposed_candidates_and_allows_private_idle_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exposed = tmp.path().canonicalize().unwrap();
+    fs::set_permissions(&exposed, fs::Permissions::from_mode(0o755)).unwrap();
+    let private = exposed.join("private");
+    let public_target = exposed.join("target");
+    let private_target = private.join("target");
+    fs::create_dir_all(&public_target).unwrap();
+    fs::create_dir_all(&private_target).unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut rows = HygieneInventory::default();
+    rows.degraded = Some("reader unavailable".into());
+    assert!(rows.blocks(&public_target), "the other UID could reach it");
+    assert!(!rows.blocks(&private_target), "private idle target");
+    rows.cwds
+        .insert(private_target.as_os_str().as_bytes().to_vec());
+    assert!(
+        rows.blocks(&private_target),
+        "known references still protect private targets"
+    );
+}
+
+#[test]
+fn round2_reader_timeout_has_a_distinct_kind_and_the_next_call_can_succeed() {
+    use super::hygiene::read_cached_hygiene_processes;
+    use std::sync::OnceLock;
+    let tmp = tempfile::tempdir().unwrap();
+    let reader = tmp.path().join("reader");
+    let write = |script| crate::executable_test_support::write_private_executable(&reader, script);
+    write("#!/bin/sh\nif [ ! -f \"$0.tried\" ]; then : > \"$0.tried\"; exec sleep 5; fi\nprintf '%s\\n' '{\"version\":1,\"cwds\":[],\"open_paths\":[],\"cargo_targets\":[]}'\n");
+    let fault = OnceLock::new();
+    let read = |timeout| read_cached_hygiene_processes(&reader, Instant::now() + timeout, &fault);
+    let timed_out = read(Duration::from_millis(400));
+    assert_eq!(timed_out.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(fault.get().is_none());
+    assert_eq!(
+        read(Duration::from_secs(2)).unwrap(),
+        HygieneInventory::default()
+    );
+    write("#!/bin/sh\nprintf '%s\\n' 'unsupported option' >&2\nexit 2\n");
+    let unsupported = read(Duration::from_secs(2)).unwrap_err();
+    assert_eq!(unsupported.kind(), io::ErrorKind::Other);
+    assert_eq!(fault.get(), Some(&unsupported.to_string()));
+}
+
+#[test]
+fn round2_stacked_container_mounts_follow_the_visible_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = tmp.path().canonicalize().unwrap();
+    let cw = top.join("cwd");
+    fs::create_dir(&cw).unwrap();
+    let meta = cw.metadata().unwrap();
+    let dev = meta.dev();
+    let theirs = vec![
+        Mount {
+            dev: dev + 1,
+            root: "/stale".into(),
+            point: "/app".into(),
+        },
+        Mount {
+            dev,
+            root: top.clone(),
+            point: "/app".into(),
+        },
+    ];
+    let ours = vec![
+        Mount {
+            dev: dev + 1,
+            root: "/".into(),
+            point: "/other".into(),
+        },
+        Mount {
+            dev,
+            root: "/".into(),
+            point: "/".into(),
+        },
+    ];
+    let foreign = (theirs, ours);
+    assert_eq!(
+        place(Path::new("/app/cwd"), Some(&meta), Some(&foreign)).unwrap(),
+        vec![cw.into_os_string().into_encoded_bytes()]
+    );
+    for root in [&foreign.0[..1], &foreign.0[1..]] {
+        let mut hidden = root.to_vec();
+        hidden.push(Mount {
+            dev: dev + 1,
+            root: "/wrong".into(),
+            point: "/app".into(),
+        });
+        assert!(place(
+            Path::new("/app/cwd"),
+            Some(&meta),
+            Some(&(hidden, foreign.1.clone()))
+        )
+        .is_err());
+    }
 }

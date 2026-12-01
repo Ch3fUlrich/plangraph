@@ -19,9 +19,15 @@ fn execute(
     budget: &Budget<'_>,
     started: Duration,
 ) -> io::Result<HygieneReport> {
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("HOME unset"))?;
+    let units = sweep_facts::systemd_user_dir()?;
     execute_with(
         args,
         state,
+        &home,
+        &units,
         work_disks::configured_mounts(),
         budget,
         started,
@@ -49,6 +55,8 @@ fn execute(
 fn execute_with(
     args: &[String],
     state: &Path,
+    home: &Path,
+    unit_dir: &Path,
     mounts: Vec<PathBuf>,
     budget: &Budget<'_>,
     started: Duration,
@@ -106,9 +114,6 @@ fn execute_with(
     }
     let pins = pins.ok_or_else(|| io::Error::other("--pins required"))?;
     let thresholds = thresholds.validate()?;
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| io::Error::other("HOME unset"))?;
     let mut report = HygieneReport::new(started, !apply);
     for mount in mounts {
         let root = work_disks::worktree_root(&mount);
@@ -147,12 +152,12 @@ fn execute_with(
         roots: &roots,
         scratch: &scratch,
         shared: &shared,
-        home: &home,
+        home,
         cache: None,
         shm: shm.as_deref(),
         cap,
     };
-    // A degraded inventory (reader fault, own-process fallback) is reported once per run.
+    // Report incomplete process evidence once per run.
     let degraded = std::cell::RefCell::new(None);
     let inventory = |end| {
         inventory(end).inspect(|rows| {
@@ -178,24 +183,14 @@ fn execute_with(
             .take()
             .unwrap_or_else(|| inventory(end))
     };
-    // Pins, live run checkouts and unit file references, reloaded once they are older than the
-    // refresh budget: reading every run record per candidate does not fit a run's budget.
-    let loaded = std::cell::RefCell::new(None::<(Instant, Guards, Vec<PathBuf>)>);
-    let protection = |item: &Candidate, end| {
-        let mut loaded = loaded.borrow_mut();
-        let now = (budget.clock)();
-        if loaded
-            .as_ref()
-            .is_none_or(|(at, _, _)| now.duration_since(*at) >= budget.refresh_for)
-        {
-            let units = sweep_facts::unit_file_refs(&sweep_facts::systemd_user_dir()?, &home)?;
-            // A unit run from the home directory (`WorkingDirectory=%h`) needs the directory,
-            // not every tree below it; its other paths still pin.
-            let units = units.into_iter().map(|r| r.path);
-            let units = units.filter(|path| !home.starts_with(path)).collect();
-            *loaded = Some((now, Guards::load(&pins, state)?, units));
-        }
-        let (_, guards, units) = loaded.as_ref().unwrap();
+    let load = || {
+        let units = sweep_facts::unit_file_refs(unit_dir, home)?;
+        // WorkingDirectory=%h protects the directory itself, leaving its descendants eligible.
+        let units = units.into_iter().map(|r| r.path);
+        let units = units.filter(|path| !home.starts_with(path)).collect();
+        Ok::<_, io::Error>((Guards::load(&pins, state)?, units))
+    };
+    let is_protected = |item: &Candidate, (guards, units): &(Guards, Vec<PathBuf>)| {
         let unit_pins = Guards {
             pinned: units
                 .iter()
@@ -205,12 +200,35 @@ fn execute_with(
             live: vec![],
         };
         if guards.pin_protects(&item.scope) || unit_pins.pin_protects(&item.scope) {
-            return Ok(Some("pinned"));
+            Some("pinned")
+        } else if guards.protects(&item.scope) {
+            Some("busy")
+        } else {
+            None
         }
-        if guards.protects(&item.scope) {
-            return Ok(Some("busy"));
+    };
+    // Ranking can share a snapshot. Publishers can change any of these files within the interval,
+    // including replacing an existing record, so the final guard reloads their contents.
+    let loaded = std::cell::RefCell::new(None);
+    let protection = |item: &Candidate, end| {
+        let mut loaded = loaded.borrow_mut();
+        let now = (budget.clock)();
+        if loaded
+            .as_ref()
+            .is_none_or(|(at, _)| now.duration_since(*at) >= budget.refresh_for)
+        {
+            *loaded = Some((now, load()?));
         }
-        layout.protection(item, state, end)
+        match is_protected(item, &loaded.as_ref().unwrap().1) {
+            Some(reason) => Ok(Some(reason)),
+            None => layout.protection(item, state, end),
+        }
+    };
+    let final_protection = |item: &Candidate, end| {
+        if let Some(reason) = layout.protection(item, state, end)? {
+            return Ok(Some(reason));
+        }
+        Ok(is_protected(item, &load()?))
     };
     let free = |path: &Path| sample(path).map(|space| space.free);
     let checks = ReclaimChecks {
@@ -218,7 +236,13 @@ fn execute_with(
         inventory: &inventory,
         space: &free,
     };
-    let usable = disk_hygiene::reclaim(&mut report, candidates, budget, &checks);
+    let usable = disk_hygiene::reclaim_with_final_protection(
+        &mut report,
+        candidates,
+        budget,
+        &checks,
+        &final_protection,
+    );
     let usable = std::cell::Cell::new(usable);
     report
         .stage_durations
@@ -247,12 +271,12 @@ fn execute_with(
                 apply,
                 |tree| {
                     let item = Candidate::new(tree.to_path_buf(), root.clone(), SystemTime::now())?;
-                    if !usable.get() || (budget.clock)() >= end || protection(&item, end)?.is_some()
-                    {
+                    if !usable.get() || (budget.clock)() >= end {
                         return Ok(false);
                     }
                     let facts = inventory(end).inspect_err(|_| usable.set(false))?;
                     Ok(!facts.blocks(tree)
+                        && final_protection(&item, end)?.is_none()
                         && (!apply || (tree.to_str().is_some() && budget.before_unlink(end))))
                 },
             )?;
@@ -346,6 +370,10 @@ fn main() -> std::process::ExitCode {
 mod pressure_tests;
 
 #[cfg(all(test, target_os = "linux"))]
+#[path = "pg_disk_hygiene/protection_tests.rs"]
+mod protection_tests;
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::{fs, time::Duration};
@@ -422,6 +450,8 @@ mod tests {
         let report = execute_with(
             &args,
             fixture.path(),
+            fixture.path(),
+            &path("units"),
             vec![offline.clone()],
             &Budget::new(Instant::now(), &Instant::now),
             Duration::ZERO,
@@ -447,6 +477,8 @@ mod tests {
         let report = execute_with(
             &args,
             fixture.path(),
+            fixture.path(),
+            &path("units"),
             vec![],
             &Budget::new(Instant::now(), &Instant::now),
             Duration::ZERO,
@@ -490,9 +522,6 @@ mod tests {
 
     #[test]
     fn execute_with_trims_configured_and_fallback_review_pools() {
-        // `HOME` places the fallback pool; no other test of this binary may read it meanwhile.
-        static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let fixture = tempfile::tempdir().unwrap();
         let path = |name: &str| fixture.path().join(name);
         let repo = path("repo");
@@ -526,7 +555,6 @@ mod tests {
             // An ordinary slot below its cap: only the review budget is this run's business.
             slot(&pool.join("slot-1"));
         }
-        std::env::set_var("HOME", &home);
         let mut report = None;
         for flag in ["--dry-run", "--apply"] {
             let args = [
@@ -550,6 +578,8 @@ mod tests {
             let result = execute_with(
                 &args,
                 fixture.path(),
+                &home,
+                &path("units"),
                 vec![],
                 &Budget::new(Instant::now(), &Instant::now),
                 Duration::ZERO,

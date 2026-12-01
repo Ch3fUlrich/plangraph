@@ -293,7 +293,7 @@ fn partial_progress_below_alarm_floor_enqueues_and_reports_end_sample() {
 }
 
 #[path = "../../../tests/support/disk_hygiene.rs"]
-mod support;
+pub(super) mod support;
 #[test]
 fn rebuildable_classes_keep_only_protected_paths() {
     use pg_worker_core::{
@@ -423,7 +423,7 @@ fn rebuildable_classes_keep_only_protected_paths() {
 }
 
 /// Age `path` and everything below it to `at`, files before their directories.
-fn age_tree(path: &Path, at: SystemTime) {
+pub(super) fn age_tree(path: &Path, at: SystemTime) {
     for entry in fs::read_dir(path).unwrap().flatten() {
         if entry.file_type().unwrap().is_dir() {
             age_tree(&entry.path(), at);
@@ -470,7 +470,8 @@ fn idle_sweep_removes_idle_targets_and_dead_shm_runs_keeping_busy_ones_and_caps_
     fs::create_dir_all(dead.join("fixture/.git")).unwrap();
     fs::write(dead.join("fixture/.git/HEAD"), "").unwrap();
     fs::write(dead.join("fixture/later"), "x").unwrap();
-    fs::create_dir_all(&live).unwrap();
+    scratch_tests::mark_pytest(&dead);
+    scratch_tests::mark_pytest(&live);
     for run in [&dead, &live] {
         age_tree(run, hours(7));
     }
@@ -547,3 +548,6 @@ fn idle_sweep_removes_idle_targets_and_dead_shm_runs_keeping_busy_ones_and_caps_
     };
     assert!(evicted("big"));
 }
+
+#[path = "scratch_tests.rs"]
+mod scratch_tests;

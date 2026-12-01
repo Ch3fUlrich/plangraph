@@ -76,16 +76,18 @@ pub(crate) fn host_paths(
     }
     let Some(mount) = theirs
         .iter()
-        .rev()
         .filter(|mount| name.starts_with(&mount.point))
         .max_by_key(|mount| mount.point.components().count())
     else {
         return Some(vec![]);
     };
+    if mount.dev != dev {
+        return Some(vec![]);
+    }
     let source = mount.root.join(name.strip_prefix(&mount.point).unwrap());
     Some(
         ours.iter()
-            .filter(|host| host.dev == mount.dev)
+            .filter(|host| host.dev == dev)
             .filter_map(|host| Some(host.point.join(source.strip_prefix(&host.root).ok()?)))
             .collect(),
     )
