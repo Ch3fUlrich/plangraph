@@ -284,7 +284,10 @@ impl Layout<'_> {
         state: &Path,
         end: Instant,
     ) -> io::Result<Option<&'static str>> {
-        if item.fixtures && !pytest_run(&item.path, || Instant::now() < end) {
+        if item.fixtures
+            && !item.selector_scratch
+            && !pytest_run(&item.path, || Instant::now() < end)
+        {
             return Ok(Some("unrecognized"));
         }
         if item.cap.is_some() {

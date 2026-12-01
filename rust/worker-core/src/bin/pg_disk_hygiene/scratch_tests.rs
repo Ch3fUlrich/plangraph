@@ -34,13 +34,15 @@ fn round2_unmarked_dead_pid_directory_does_not_get_pytest_exceptions() {
     let shm = tmp.path().join("shm");
     let survivor = shm.join("pg999999999-project");
     let marked = shm.join("pg999999999-fixtures");
-    for path in [&survivor, &marked] {
+    let lost_marker = shm.join("pg999999999-lost-marker");
+    let old = SystemTime::now() - Duration::from_secs(7 * 3600);
+    for path in [&survivor, &marked, &lost_marker] {
         fs::create_dir_all(path.join("project")).unwrap();
         support::git(&path.join("project"), &["init", "-q"]);
-        if path == &marked {
+        if path != &survivor {
             mark_pytest(path);
         }
-        age_tree(path, SystemTime::now() - Duration::from_secs(7 * 3600));
+        age_tree(path, old);
     }
 
     let layout = Layout {
@@ -64,6 +66,9 @@ fn round2_unmarked_dead_pid_directory_does_not_get_pytest_exceptions() {
     let found = layout
         .discover(&mut report, &budget, limits, disk_space, None)
         .unwrap();
+    assert!(found.iter().any(|item| item.path == lost_marker));
+    fs::remove_file(lost_marker.join("pytest-of-fixture/pytest-current")).unwrap();
+    age_tree(&lost_marker, old);
     let checks = ReclaimChecks {
         inventory: &|_| Ok(HygieneInventory::default()),
         protection: &|item, end| layout.protection(item, tmp.path(), end),
@@ -72,6 +77,68 @@ fn round2_unmarked_dead_pid_directory_does_not_get_pytest_exceptions() {
     assert!(reclaim(&mut report, found, &budget, &checks));
     assert!(survivor.join("project/.git/HEAD").is_file(), "{report:?}");
     assert!(!marked.exists(), "{report:?}");
+    assert!(lost_marker.is_dir(), "{report:?}");
+    assert!(report
+        .kept
+        .iter()
+        .any(|item| item.path == lost_marker && item.reason == "unrecognized"));
+}
+
+#[test]
+fn selector_scratch_reclaim_uses_the_selector_lease_marker() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let (tmp, repo, _) = support::fixture();
+    let scratch = [tmp.path().join("scratch")];
+    fs::create_dir(&scratch[0]).unwrap();
+    let valid = scratch[0].join("pg-affected-valid");
+    let invalid = scratch[0].join("pg-affected-invalid");
+    for (target, marker) in [
+        (&valid, "plangraph-affected-pytest-v1\n"),
+        (&invalid, "other lease\n"),
+    ] {
+        fs::DirBuilder::new().mode(0o700).create(target).unwrap();
+        fs::write(target.join(".lease"), marker).unwrap();
+        fs::create_dir(target.join("pytest-0")).unwrap();
+        age_tree(target, SystemTime::now() - Duration::from_secs(7 * 3600));
+    }
+
+    let layout = Layout {
+        repo: &repo,
+        roots: &[],
+        scratch: &scratch,
+        shared: &[],
+        home: tmp.path(),
+        cache: Some(&tmp.path().join("absent")),
+        shm: None,
+        cap: 1,
+    };
+    let start = Instant::now();
+    let clock = || start;
+    let budget = Budget::new(start, &clock);
+    let mut report = HygieneReport::new(Duration::ZERO, false);
+    let limits = Thresholds {
+        cleanup_free_bytes: 1,
+        alarm_free_bytes: 1,
+    };
+    let found = layout
+        .discover(&mut report, &budget, limits, disk_space, None)
+        .unwrap();
+    for target in [&valid, &invalid] {
+        assert!(found.iter().any(|item| &item.path == target));
+    }
+    let checks = ReclaimChecks {
+        inventory: &|_| Ok(HygieneInventory::default()),
+        protection: &|item, end| layout.protection(item, tmp.path(), end),
+        space: &disk_usage,
+    };
+    assert!(reclaim(&mut report, found, &budget, &checks));
+    assert!(!valid.exists(), "{report:?}");
+    assert!(invalid.is_dir(), "{report:?}");
+    assert!(report
+        .kept
+        .iter()
+        .any(|item| item.path == invalid && item.reason == "unrecognized"));
 }
 
 #[test]
