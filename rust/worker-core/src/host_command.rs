@@ -82,8 +82,9 @@ pub fn isolate_git(command: &mut Command) {
 pub fn output(command: &mut Command, timeout: Duration) -> io::Result<Vec<u8>> {
     let stdout = tempfile::tempfile()?;
     command.stdout(stdout.try_clone()?).stderr(Stdio::null());
-    if !run_bounded(command, timeout)?.is_some_and(|status| status.success()) {
-        return Err(io::Error::other("command failed or timed out"));
+    let status = run_bounded(command, timeout)?;
+    if !status.success() {
+        return Err(io::Error::other("command failed"));
     }
     read_bounded(stdout)
 }
@@ -95,8 +96,7 @@ pub fn capture(command: &mut Command, timeout: Duration) -> io::Result<Output> {
     command
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?);
-    let status = run_bounded(command, timeout)?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "command timed out"))?;
+    let status = run_bounded(command, timeout)?;
     Ok(Output {
         status,
         stdout: read_bounded(stdout)?,
@@ -104,10 +104,7 @@ pub fn capture(command: &mut Command, timeout: Duration) -> io::Result<Output> {
     })
 }
 
-fn run_bounded(
-    command: &mut Command,
-    timeout: Duration,
-) -> io::Result<Option<std::process::ExitStatus>> {
+fn run_bounded(command: &mut Command, timeout: Duration) -> io::Result<std::process::ExitStatus> {
     isolate_git(command);
     #[cfg(unix)]
     {
@@ -134,7 +131,7 @@ fn run_bounded(
         let _ = child.kill();
     }
     let _ = child.wait();
-    Ok(status)
+    status.ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "command timed out"))
 }
 
 fn read_bounded(mut file: File) -> io::Result<Vec<u8>> {

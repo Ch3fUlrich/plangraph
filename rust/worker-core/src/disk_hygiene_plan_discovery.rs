@@ -8,6 +8,9 @@ use crate::{
     idle_targets,
 };
 use std::{os::unix::fs::MetadataExt, time::SystemTime};
+#[path = "disk_hygiene_shm.rs"]
+mod shm;
+use shm::pytest_run;
 pub(super) fn rank_candidate(
     row: &mut Ranked,
     item: &Candidate,
@@ -231,13 +234,16 @@ impl Layout<'_> {
         self.pool_candidates(&mut found, &mut report.summary, now, &mut permit)?;
         self.nested_targets(&mut found, &mut sweep, now, &mut permit)?;
         self.shm_runs(&mut found, &mut sweep, now, &mut permit)?;
+        let shm = self.shm.and_then(|root| root.canonicalize().ok());
         for path in self
             .roots
             .iter()
-            .chain([&self.repo.to_path_buf()])
-            .chain(self.scratch)
-            .chain(self.shared)
-            .chain(found.iter().map(|item| &item.path))
+            .map(PathBuf::as_path)
+            .chain([self.repo])
+            .chain(self.scratch.iter().map(PathBuf::as_path))
+            .chain(self.shared.iter().map(PathBuf::as_path))
+            .chain(shm.as_deref())
+            .chain(found.iter().map(|item| item.boundary.as_path()))
         {
             let Ok(root) = path.canonicalize() else {
                 continue;
@@ -253,9 +259,8 @@ impl Layout<'_> {
                 continue;
             };
             // A RAM-backed shm root is far smaller than the work disk: its floors are shares.
-            let shm = self.shm.and_then(|shm| shm.canonicalize().ok());
-            let limits = match shm {
-                Some(shm) if root.starts_with(&shm) => crate::disk_hygiene::Thresholds {
+            let limits = match &shm {
+                Some(shm) if root.starts_with(shm) => crate::disk_hygiene::Thresholds {
                     alarm_free_bytes: 0,
                     cleanup_free_bytes: 0,
                 },
@@ -279,6 +284,12 @@ impl Layout<'_> {
         state: &Path,
         end: Instant,
     ) -> io::Result<Option<&'static str>> {
+        if item.fixtures
+            && !item.selector_scratch
+            && !pytest_run(&item.path, || Instant::now() < end)
+        {
+            return Ok(Some("unrecognized"));
+        }
         if item.cap.is_some() {
             if crate::cargo_pool_trim::hygiene_slot_leased(&item.scope, state)? {
                 return Ok(Some("leased"));
@@ -360,7 +371,7 @@ impl Layout<'_> {
                     // A build in a target nested in this root does not use the root's own
                     // profiles.
                     let nested = Some(nested_dirs(&root).into());
-                    if !capped_artifacts(&root, cap, nested, now, found, permit)? {
+                    if !capped_artifacts(&root, &root, cap, nested, now, found, permit)? {
                         return Ok(());
                     }
                 }
@@ -394,51 +405,10 @@ impl Layout<'_> {
                 found.push(whole);
                 let group: std::sync::Arc<[PathBuf]> = vec![path.clone()].into();
                 let cap = crate::shared_target::PoolCap(self.cap, self.cap, group);
-                if !capped_artifacts(&path, cap, None, now, found, permit)? {
+                if !capped_artifacts(&path, &primary, cap, None, now, found, permit)? {
                     return Ok(());
                 }
             }
-        }
-        Ok(())
-    }
-
-    /// Run dirs `pg<pid>-*` that pytest made in the shm root, whose pid no longer runs.
-    fn shm_runs(
-        &self,
-        found: &mut Vec<Candidate>,
-        sweep: &mut Vec<usize>,
-        now: SystemTime,
-        permit: &mut impl FnMut() -> bool,
-    ) -> io::Result<()> {
-        let Some(root) = self.shm.and_then(|root| root.canonicalize().ok()) else {
-            return Ok(());
-        };
-        let Ok(entries) = fs::read_dir(&root) else {
-            return Ok(());
-        };
-        for entry in entries.flatten() {
-            if !permit() {
-                break;
-            }
-            let pid = entry.file_name().to_str().and_then(|name| {
-                let (pid, rest) = name.strip_prefix("pg")?.split_once('-')?;
-                let pid: libc::pid_t = pid.parse().ok().filter(|pid| *pid > 0)?;
-                (!rest.is_empty()).then_some(pid)
-            });
-            let Some(pid) = pid else {
-                continue;
-            };
-            // SAFETY: signal 0 only checks that the pid exists.
-            let dead = unsafe { libc::kill(pid, 0) } != 0
-                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-            if !dead || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                continue;
-            }
-            let mut item = Candidate::new(entry.path(), root.clone(), now - IDLE_SCRATCH)?;
-            item.lease_root = root.join("pg-hygiene");
-            item.fixtures = true;
-            sweep.push(found.len());
-            found.push(item);
         }
         Ok(())
     }
@@ -469,6 +439,7 @@ pub const SWEEP_AFTER: Duration = Duration::from_secs(6 * 3600);
 /// target). False when the discovery budget ran out.
 fn capped_artifacts(
     root: &Path,
+    boundary: &Path,
     cap: crate::shared_target::PoolCap,
     nested: Option<std::sync::Arc<[PathBuf]>>,
     now: SystemTime,
@@ -487,7 +458,7 @@ fn capped_artifacts(
         if !permit() {
             return Ok(false);
         }
-        let mut item = Candidate::new(path, root.to_path_buf(), now - STALE_AFTER)?;
+        let mut item = Candidate::new(path, boundary.to_path_buf(), now - STALE_AFTER)?;
         item.scope = root.to_path_buf();
         item.lease_root = root.to_path_buf();
         item.maintenance = true;
@@ -634,3 +605,7 @@ impl FinalProof {
         Ok(removed.then_some(self.walk.credit))
     }
 }
+
+#[cfg(test)]
+#[path = "disk_hygiene_discovery_tests.rs"]
+mod tests;

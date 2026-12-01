@@ -178,6 +178,17 @@ pub fn reclaim(
     budget: &Budget<'_>,
     checks: &ReclaimChecks<'_>,
 ) -> bool {
+    reclaim_with_final_protection(report, candidates, budget, checks, checks.protection)
+}
+
+/// Reclaim using a protection probe that is refreshed at the removal boundary.
+pub fn reclaim_with_final_protection(
+    report: &mut HygieneReport,
+    candidates: Vec<Candidate>,
+    budget: &Budget<'_>,
+    checks: &ReclaimChecks<'_>,
+    final_protection: &dyn Fn(&Candidate, Instant) -> io::Result<Option<&'static str>>,
+) -> bool {
     // SAFETY: geteuid takes no arguments.
     let uid = unsafe { libc::geteuid() };
     let now = budget.clock;
@@ -204,9 +215,7 @@ pub fn reclaim(
                     Ok(inv) => item.safe(uid).err().or_else(|| {
                         match (checks.protection)(&item, ranking_end) {
                             Ok(reason) => reason.or_else(|| {
-                                let held =
-                                    inv.blocks_outside(&item.scope, Path::new(""), &item.nested);
-                                held.then_some("busy")
+                                inv.blocking_reason(&item.scope, Path::new(""), &item.nested)
                             }),
                             Err(error) => {
                                 report
@@ -354,7 +363,26 @@ pub fn reclaim(
             let result = proof.as_ref().unwrap().remove(
                 apply,
                 || {
-                    match (checks.protection)(item, end) {
+                    if now() >= end {
+                        return Ok(false);
+                    }
+                    let Ok(inventory) = (checks.inventory)(end) else {
+                        usable = false;
+                        return Ok(false);
+                    };
+                    let mut lease = item.lease_root.as_os_str().to_os_string();
+                    let suffix = [".plangraph-lock", "/.lease"];
+                    lease.push(suffix[usize::from(item.selector_scratch)]);
+                    if let Some(reason) =
+                        inventory.blocking_reason(&item.scope, Path::new(&lease), &item.nested)
+                    {
+                        row.reason = Some(reason);
+                        return Ok(false);
+                    }
+                    if now() >= end {
+                        return Ok(false);
+                    }
+                    match final_protection(item, end) {
                         Ok(None) => (),
                         Ok(reason) => {
                             row.reason = reason;
@@ -369,21 +397,7 @@ pub fn reclaim(
                             return Ok(false);
                         }
                     }
-                    if now() >= end {
-                        return Ok(false);
-                    }
-                    let Ok(inventory) = (checks.inventory)(end) else {
-                        usable = false;
-                        return Ok(false);
-                    };
-                    let mut lease = item.lease_root.as_os_str().to_os_string();
-                    let suffix = [".plangraph-lock", "/.lease"];
-                    lease.push(suffix[usize::from(item.selector_scratch)]);
-                    if inventory.blocks_outside(&item.scope, Path::new(&lease), &item.nested) {
-                        row.reason = Some("busy");
-                        return Ok(false);
-                    }
-                    Ok(true)
+                    Ok(now() < end)
                 },
                 || budget.before_unlink(end),
             );
