@@ -1,6 +1,7 @@
 //! Cancels the CI-FIX items of pull requests that closed, turned into a probe, or moved to a new head.
 use super::github::Github;
-use super::{load_tasks, update_tasks, Result, Task};
+use super::keeper::Cancellation;
+use super::{load_tasks, read, save, update_tasks, Result, Task};
 use crate::atomic;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -67,13 +68,12 @@ fn keeper_keys(task: &Task) -> Vec<String> {
 }
 
 /// Cancels every tracked CI-FIX item whose pull request is no longer a live fix-lane pull request or
-/// whose head is no longer the failing run's head, then forgets it. `cancel(keeper_key, reason)` failures
-/// leave the item for the next pass.
+/// whose head moved. A quarantined key is only looked up until it becomes terminal.
 pub(super) fn sweep(
     gh: &mut impl Github,
     dir: &Path,
     dry: bool,
-    mut cancel: impl FnMut(&str, &str) -> Result<()>,
+    mut cancel: impl FnMut(&str, Option<&str>) -> Result<Cancellation>,
 ) -> Result<Vec<String>> {
     let path = dir.join("tasks.jsonl");
     if !path.exists() {
@@ -88,6 +88,8 @@ pub(super) fn sweep(
     if tasks.values().all(|t| t.pr.is_none()) {
         return Ok(Vec::new());
     }
+    let refusals_path = dir.join("cancel-active-dependents.json");
+    let mut refusals: BTreeMap<String, i64> = read(&refusals_path)?;
     let mut live = BTreeMap::new();
     for pr in gh.pages("pulls?state=open&per_page=100", None)? {
         if !not_a_fix_lane_pr(&pr) {
@@ -123,25 +125,50 @@ pub(super) fn sweep(
                 }
             }
         };
-        output.push(format!(
-            "{}cancel: {} ({reason})",
-            if dry { "would " } else { "" },
-            task.key
-        ));
+        let keys = keeper_keys(&task);
+        if dry || keys.iter().all(|key| !refusals.contains_key(key)) {
+            output.push(format!(
+                "{}cancel: {} ({reason})",
+                if dry { "would " } else { "" },
+                task.key
+            ));
+        }
         if dry {
             continue;
         }
         // Every key the item can live under is closed (a missing or finished item counts as closed), so
         // an item whose creation reply was lost is not left open behind a deleted row.
-        let closed: Vec<bool> = keeper_keys(&task)
-            .iter()
-            .map(|key| cancel(key, &reason).is_ok())
-            .collect();
-        let done = closed.iter().all(|closed| *closed);
+        let mut done = true;
+        let mut pending = false;
+        for key in keys {
+            let quarantined = refusals.contains_key(&key);
+            match cancel(&key, (!quarantined).then_some(reason.as_str())) {
+                Ok(Cancellation::Closed) => {
+                    if refusals.remove(&key).is_some() {
+                        save(&refusals_path, &refusals)?;
+                    }
+                }
+                Ok(Cancellation::ActiveDependents) => {
+                    done = false;
+                    if !quarantined {
+                        refusals.insert(key.clone(), chrono::Utc::now().timestamp());
+                        save(&refusals_path, &refusals)?;
+                        output.push(format!(
+                            "cancel refused: {key}: HTTP 409 conflict (active dependents)"
+                        ));
+                    }
+                }
+                Ok(Cancellation::Open) => done = false,
+                Err(_) => {
+                    done = false;
+                    pending = true;
+                }
+            }
+        }
         if done {
             tasks.remove(&task.key);
             removed.push(task.key.clone());
-        } else {
+        } else if pending {
             output.push(format!("cancel pending: {}", task.key));
         }
     }

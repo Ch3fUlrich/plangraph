@@ -1,4 +1,5 @@
 use super::github::Github;
+use super::keeper::Cancellation::Closed;
 use super::main_freeze_gh::{load_failures, route_owned};
 use super::sweep::{not_a_fix_lane_pr, sweep};
 use super::{cancel_item, load_tasks, save_tasks, scan, scan_and_sweep, Result, Task};
@@ -109,8 +110,8 @@ fn closing_the_pull_request_cancels_its_open_items() {
         temp.path(),
         false,
         |key, reason| {
-            cancelled.push((key.to_owned(), reason.to_owned()));
-            Ok(())
+            cancelled.push((key.to_owned(), reason.unwrap().to_owned()));
+            Ok(Closed)
         },
     )
     .unwrap();
@@ -140,7 +141,7 @@ fn a_new_head_or_a_probe_conversion_cancels_the_old_items() {
     };
     let rows = sweep(&mut { world }, temp.path(), false, |_, _| {
         cancelled += 1;
-        Ok(())
+        Ok(Closed)
     })
     .unwrap();
     assert_eq!((rows.len(), cancelled), (2, 2));
@@ -213,7 +214,7 @@ fn pass(
         |key, _| {
             if keeper_up {
                 cancelled.push(key.to_owned());
-                Ok(())
+                Ok(Closed)
             } else {
                 Err("keeper down".into())
             }
@@ -373,7 +374,7 @@ fn a_row_without_a_stored_head_is_cancelled_when_its_run_belongs_to_an_older_hea
         false,
         |_, _| {
             cancelled += 1;
-            Ok(())
+            Ok(Closed)
         },
     )
     .unwrap();
@@ -383,7 +384,13 @@ fn a_row_without_a_stored_head_is_cancelled_when_its_run_belongs_to_an_older_hea
 
 #[test]
 fn without_the_keeper_a_cancel_fails_so_the_row_is_kept() {
-    assert!(cancel_item(false, &BTreeMap::new(), "plangraph:CI-FIX-x", "closed").is_err());
+    assert!(cancel_item(
+        false,
+        &BTreeMap::new(),
+        "plangraph:CI-FIX-x",
+        Some("closed")
+    )
+    .is_err());
     let temp = tempfile::tempdir().unwrap();
     scan(
         &mut World {
@@ -434,7 +441,7 @@ fn a_failing_landing_train_goes_to_its_recorded_batch_and_files_no_fix_item() {
             Ok(true)
         },
         |task| route_owned(temp.path(), task, 100),
-        |_, _| Ok(()),
+        |_, _| Ok(Closed),
     )
     .unwrap();
     // Only the live pull request files a fix item; train 7 is recorded for its batch, train 8 has none.
@@ -464,7 +471,7 @@ fn a_failing_landing_train_goes_to_its_recorded_batch_and_files_no_fix_item() {
         false,
         |_| Ok(true),
         |task| route_owned(temp.path(), task, 200),
-        |_, _| Ok(()),
+        |_, _| Ok(Closed),
     )
     .unwrap();
     assert_eq!(load_failures(temp.path()).unwrap().len(), 1);
@@ -536,7 +543,7 @@ fn an_item_whose_create_reply_was_lost_is_cancelled_under_every_key_before_its_r
         if key.contains("-R") {
             Err("keeper down".into())
         } else {
-            Ok(())
+            Ok(Closed)
         }
     })
     .unwrap();
@@ -553,12 +560,9 @@ fn an_item_whose_create_reply_was_lost_is_cancelled_under_every_key_before_its_r
         1,
         "row kept until every key is closed"
     );
-    sweep(
-        &mut World { prs: vec![] },
-        temp.path(),
-        false,
-        |_, _| Ok(()),
-    )
+    sweep(&mut World { prs: vec![] }, temp.path(), false, |_, _| {
+        Ok(Closed)
+    })
     .unwrap();
     assert!(tasks(temp.path()).is_empty());
 }
@@ -598,7 +602,7 @@ fn an_older_successor_key_survives_a_later_run_replacing_the_row() {
     let mut asked = Vec::new();
     sweep(&mut World { prs: vec![] }, temp.path(), false, |key, _| {
         asked.push(key.to_owned());
-        Ok(())
+        Ok(Closed)
     })
     .unwrap();
     assert!(
@@ -703,7 +707,7 @@ fn a_train_and_an_ordinary_pull_request_on_one_commit_are_both_handled() {
             Ok(true)
         },
         |task| route_owned(temp.path(), task, 100),
-        |_, _| Ok(()),
+        |_, _| Ok(Closed),
     )
     .unwrap();
     assert_eq!(defined, [Some(6)], "{rows:?}");
