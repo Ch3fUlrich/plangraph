@@ -96,3 +96,24 @@ fn only_an_item_with_a_spec_write_set_is_claimed_and_its_card_carries_files_and_
     assert!(fake.briefs[0].contains("Files:\nrust/a.rs\nrust/a_tests.rs"));
     assert!(fake.briefs[0].contains("Lane branch: lane/feeder-with-spec"));
 }
+
+#[test]
+fn an_incomplete_spec_write_set_is_reported_before_claim() {
+    let repo = tempfile::tempdir().unwrap();
+    let specs = repo.path().join("docs/specs");
+    std::fs::create_dir_all(&specs).unwrap();
+    for invalid in [json!(null), json!(""), json!("   ")] {
+        std::fs::write(
+            specs.join("A.card.yaml"),
+            json!({"cards":{"A":{"write_set":["src/a.rs",invalid]}}}).to_string(),
+        )
+        .unwrap();
+        let ready = json!({"items":[item("plangraph:A", 10)]});
+        let (admitted, skipped) = with_spec_write_sets(&ready, repo.path());
+        assert_eq!(admitted["items"], json!([]));
+        assert_eq!(
+            skipped[0]["reason"],
+            "no_spec: write_set has an invalid file"
+        );
+    }
+}

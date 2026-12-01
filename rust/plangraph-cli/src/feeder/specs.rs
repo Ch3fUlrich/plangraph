@@ -11,9 +11,13 @@ pub fn with_spec_write_sets(ready: &Value, repo: &Path) -> (Value, Vec<Value>) {
     if let Some(items) = admitted["items"].as_array_mut() {
         items.retain_mut(
             |item| match write_set(repo, item["key"].as_str().unwrap_or("")) {
-                Ok(files) => {
+                Ok(Some(files)) => {
                     item["files"] = json!(files);
                     true
+                }
+                Ok(None) => {
+                    skipped.push(json!({"item_key":item["key"],"reason":"no_spec"}));
+                    false
                 }
                 Err(reason) => {
                     skipped.push(json!({"item_key":item["key"],"reason":reason}));
@@ -26,7 +30,7 @@ pub fn with_spec_write_sets(ready: &Value, repo: &Path) -> (Value, Vec<Value>) {
 }
 
 /// The write set of the spec card of `key` (`project:KEY`); the card file is JSON, which YAML reads too.
-fn write_set(repo: &Path, key: &str) -> Result<Vec<String>, String> {
+pub(super) fn write_set(repo: &Path, key: &str) -> Result<Option<Vec<String>>, String> {
     let bare = key.rsplit(':').next().unwrap_or_default();
     let safe = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     if bare.is_empty() || !bare.bytes().all(safe) {
@@ -35,19 +39,23 @@ fn write_set(repo: &Path, key: &str) -> Result<Vec<String>, String> {
     let path = repo.join("docs/specs").join(format!("{bare}.card.yaml"));
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("no_spec".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("no_spec: spec card unreadable: {e}")),
     };
     let card: Value =
         serde_json::from_str(&text).map_err(|e| format!("no_spec: spec card is not JSON: {e}"))?;
-    let files: Vec<String> = card["cards"][bare]["write_set"]
+    let entries = card["cards"][bare]["write_set"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|file| file.as_str().filter(|f| !f.is_empty()).map(str::to_owned))
-        .collect();
-    if files.is_empty() {
-        return Err("no_spec: spec card names no write_set".into());
-    }
-    Ok(files)
+        .filter(|files| !files.is_empty())
+        .ok_or("no_spec: spec card names no write_set")?;
+    entries
+        .iter()
+        .map(|file| {
+            file.as_str()
+                .filter(|path| !path.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| "no_spec: write_set has an invalid file".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }

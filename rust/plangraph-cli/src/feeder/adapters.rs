@@ -294,12 +294,19 @@ impl<T: Transport> Launch for Adapters<'_, T> {
                 continue;
             }
             // A claim whose scope cannot be read is a rival: unknown files may overlap.
-            let overlaps = decode_task(other).is_ok_and(|task| {
-                task.files
+            let overlap = |paths: &[String]| {
+                paths
                     .iter()
                     .any(|a| files.iter().any(|b| crate::paths::paths_overlap(a, b)))
-            });
-            if overlaps || decode_task(other).is_err() {
+            };
+            let note_conflict = decode_task(other).map_or(true, |task| overlap(&task.files));
+            // A writer launched from a spec holds its entire write set, even if the keeper note predates it.
+            let spec_conflict = match super::specs::write_set(&self.repo, name) {
+                Ok(Some(paths)) => overlap(&paths),
+                Ok(None) => false,
+                Err(_) => true,
+            };
+            if note_conflict || spec_conflict {
                 return Ok(Some(name.to_owned()));
             }
         }
@@ -539,6 +546,33 @@ print(json.dumps(dict(host=decide(100,2000,3000,rows,True).host)))
         assert_eq!(
             a.rival("plangraph:ME", &files, &batch).unwrap().as_deref(),
             Some("plangraph:MATE")
+        );
+    }
+    #[test]
+    fn rival_keeps_the_files_assigned_by_its_spec_even_if_its_note_names_older_files() {
+        let env = Env::new();
+        let temp = tempfile::tempdir().unwrap();
+        let specs = temp.path().join("docs/specs");
+        std::fs::create_dir_all(&specs).unwrap();
+        std::fs::write(
+            specs.join("THEIRS.card.yaml"),
+            r#"{"cards":{"THEIRS":{"write_set":["src/shared.rs"]}}}"#,
+        )
+        .unwrap();
+        let snapshot =
+            json!({"items":[{"key":"plangraph:THEIRS","state":"claimed","files":["src/old.rs"]}]});
+        let mut a = Adapters {
+            keeper: Snapshot(snapshot),
+            env: &env,
+            repo: temp.path().into(),
+            state: temp.path().into(),
+            host: "test".into(),
+        };
+        assert_eq!(
+            a.rival("plangraph:MINE", &["src/shared.rs".into()], &[])
+                .unwrap()
+                .as_deref(),
+            Some("plangraph:THEIRS")
         );
     }
     #[test]
