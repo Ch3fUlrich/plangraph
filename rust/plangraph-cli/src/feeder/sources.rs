@@ -37,35 +37,6 @@ pub(super) fn registry_policy(home: &Path, p: &mut Policy) -> Result<Option<Stri
     }
     Ok(r["self"].as_str().map(str::to_string))
 }
-fn associations(state: &Path, runs: &[Run], dry: bool) -> Result<Vec<Value>, String> {
-    let mut found = vec![];
-    let entries = match fs::read_dir(state) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(found),
-        Err(_) => return Err("cannot read launch associations".into()),
-    };
-    for e in entries {
-        let e = e.map_err(|_| "cannot read launch association")?;
-        if e.file_name().to_string_lossy().starts_with("launch-") {
-            let path = e.path().join("receipt.json");
-            if path.exists() {
-                if let Ok(receipt) = read_json(&path) {
-                    let terminal = runs
-                        .iter()
-                        .any(|r| !r.active() && receipt["run_id"].as_str() == Some(&r.run_id));
-                    if terminal {
-                        if !dry {
-                            let _ = fs::remove_file(&path);
-                        }
-                    } else {
-                        found.push(receipt);
-                    }
-                }
-            }
-        }
-    }
-    Ok(found)
-}
 // Older run producers stored the identity only in the launch card.
 fn read_runs(data: &Value) -> Result<Vec<Run>, String> {
     let rows = data.get("runs").ok_or("ps missing runs")?;
@@ -201,7 +172,12 @@ pub(super) fn runs(
     // Snapshot is the existing API with full persisted notes, including claimed
     // items. Show omits note; brief only includes its final line and truncates it.
     let raw = read_runs(&data)?;
-    let receipts = associations(state, &raw, dry)?;
+    let receipts = super::receipts::associations(
+        state,
+        data["runs"].as_array().expect("decoded runs"),
+        dry,
+        &Keeper { env },
+    )?;
     let need_snapshot = raw
         .iter()
         .any(|r| r.writer() && (r.item_key.starts_with("plangraph:") || r.item_key.is_empty()));
@@ -635,27 +611,41 @@ mod tests {
     }
     #[test]
     fn corrupt_receipts_do_not_stall_and_only_live_ticks_prune_terminal_receipts() {
-        let d = tempfile::tempdir().unwrap();
-        let bad = d.path().join("launch-bad");
-        fs::create_dir(&bad).unwrap();
-        fs::write(bad.join("receipt.json"), "{").unwrap();
-        let done = d.path().join("launch-done");
-        fs::create_dir(&done).unwrap();
-        crate::atomic::write(
-            &done.join("receipt.json"),
-            br#"{"run_id":"run-done","item_key":"p:A"}"#,
+        let state = tempfile::tempdir().unwrap();
+        let path = |name| {
+            let dir = state.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            dir.join("receipt.json")
+        };
+        let bad = path("launch-bad");
+        fs::write(&bad, "{").unwrap();
+        let legacy = path("launch-legacy");
+        crate::atomic::write(&legacy, br#"{"run_id":"run-legacy","item_key":"p:A"}"#).unwrap();
+        let done = path("launch-done");
+        super::super::receipts::write_admission(
+            &done,
+            &json!({"run_id":"run-done","item_key":"p:B"}),
+            &BTreeMap::from([("p:B".into(), 16)]),
         )
         .unwrap();
-        let rs = vec![Run {
-            run_id: "run-done".into(),
-            status: "completed".into(),
-            ..Run::default()
-        }];
-        assert!(associations(d.path(), &rs, true).unwrap().is_empty());
-        assert!(done.join("receipt.json").exists());
-        assert!(associations(d.path(), &rs, false).unwrap().is_empty());
-        assert!(!done.join("receipt.json").exists());
-        assert!(bad.join("receipt.json").exists());
+        let runs = [
+            json!({"run_id":"run-legacy","role":"implement","status":"failed","ended":2.0,
+                "exit_code":7,"reason":"no_commit: no new commit"}),
+            json!({"run_id":"run-done","status":"completed"}),
+        ];
+        let keeper = Keeper { env: &Env::new() };
+        assert!(
+            super::super::receipts::associations(state.path(), &runs, true, &keeper)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(done.exists() && legacy.exists());
+        assert!(
+            super::super::receipts::associations(state.path(), &runs, false, &keeper)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!done.exists() && !legacy.exists() && bad.exists());
     }
     #[test]
     fn finished_writers_without_identity_do_not_consume_capacity_or_ram() {

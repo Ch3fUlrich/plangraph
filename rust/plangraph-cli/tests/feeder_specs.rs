@@ -13,7 +13,12 @@ impl Launch for Fake {
         self.calls.push(format!("claim {key}"));
         Ok(3)
     }
-    fn start(&mut self, card: &Value, brief: &str) -> Result<Value, String> {
+    fn start(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        _claims: &std::collections::BTreeMap<String, u64>,
+    ) -> Result<Value, String> {
         self.cards.push(card.clone());
         self.briefs.push(brief.into());
         Ok(json!({"run_id":"run-ok","status":"running"}))

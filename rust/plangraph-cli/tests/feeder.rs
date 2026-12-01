@@ -282,7 +282,12 @@ impl Launch for Fake {
             Ok(7)
         }
     }
-    fn start(&mut self, card: &Value, brief: &str) -> Result<Value, String> {
+    fn start(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        _claims: &std::collections::BTreeMap<String, u64>,
+    ) -> Result<Value, String> {
         self.calls.push(format!(
             "spawn {} {brief}",
             card["item_key"].as_str().unwrap()

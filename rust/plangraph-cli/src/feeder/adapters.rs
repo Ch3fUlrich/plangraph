@@ -43,6 +43,11 @@ fn snapshot_rows(env: &Env, repo: &Path, latest: &str) -> Result<Value, String> 
 pub trait Transport {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String>;
 }
+pub(super) fn release_claim(keeper: &impl Transport, key: &str, epoch: u64) -> Result<(), String> {
+    keeper
+        .call("release?fmt=json", Some(json!({"key":key,"epoch":epoch})))
+        .map(|_| ())
+}
 pub(super) struct Keeper<'a> {
     pub env: &'a Env,
 }
@@ -232,9 +237,7 @@ impl<T: Transport> Launch for Adapters<'_, T> {
         })
     }
     fn release(&mut self, key: &str, epoch: u64) -> Result<(), String> {
-        self.keeper
-            .call("release?fmt=json", Some(json!({"key":key,"epoch":epoch})))
-            .map(|_| ())
+        release_claim(&self.keeper, key, epoch)
     }
     /// Create the status file with `create_new`, so no two launches (of any feeder host on this
     /// filesystem) ever hold the same file; a taken name gets a numeric suffix.
@@ -312,12 +315,17 @@ impl<T: Transport> Launch for Adapters<'_, T> {
         }
         Ok(None)
     }
-    fn start(&mut self, card: &Value, brief: &str) -> Result<Value, String> {
+    fn start(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, String> {
         // The reserved status file is given back only while no writer can have started: when
         // the spawner never ran. Once it ran, a lost or malformed receipt does not prove that
         // no writer started, and a freed name could be reserved again while that writer appends.
         let mut spawner_ran = false;
-        let result = self.launch(card, brief, &mut spawner_ran);
+        let result = self.launch(card, brief, claims, &mut spawner_ran);
         if result.is_err() && !spawner_ran {
             if let Some(path) = card["writer_status_path"].as_str() {
                 let _ = fs::remove_file(path);
@@ -327,7 +335,13 @@ impl<T: Transport> Launch for Adapters<'_, T> {
     }
 }
 impl<T: Transport> Adapters<'_, T> {
-    fn launch(&self, card: &Value, brief: &str, spawner_ran: &mut bool) -> Result<Value, String> {
+    fn launch(
+        &self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+        spawner_ran: &mut bool,
+    ) -> Result<Value, String> {
         let dir = tempfile::Builder::new()
             .prefix("launch-")
             .tempdir_in(&self.state)
@@ -363,8 +377,7 @@ impl<T: Transport> Adapters<'_, T> {
         if card["item_keys"].is_array() {
             run["item_keys"] = card["item_keys"].clone();
         }
-        if crate::atomic::write(&dir.path().join("receipt.json"), run.to_string().as_bytes())
-            .is_err()
+        if super::receipts::write_admission(&dir.path().join("receipt.json"), &run, claims).is_err()
         {
             run["feeder_warning"] = json!("receipt persistence failed; claim retained");
         }

@@ -5,6 +5,7 @@ mod capacity;
 mod lanes;
 pub(crate) mod pool;
 pub(crate) mod quota;
+mod receipts;
 mod runtime;
 mod selection;
 mod sources;
@@ -262,7 +263,12 @@ pub fn same_host(a: &str, b: &str, p: &Policy) -> bool {
 /// HTTP claim result carries its epoch through compensation; no priority writes.
 pub trait Launch {
     fn claim(&mut self, key: &str) -> Result<u64, ClaimError>;
-    fn start(&mut self, card: &Value, brief: &str) -> Result<Value, String>;
+    fn start(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, String>;
     /// Reserve the status file of one launch exclusively and return its path. `wanted` is the
     /// preferred path; the result is unique among every launch that shares the review
     /// directory. The default has no shared directory to arbitrate and keeps `wanted`.
@@ -287,7 +293,8 @@ pub fn spawn(card: &Value, brief: &str, claim: &mut impl Launch) -> Result<Value
         .as_str()
         .ok_or_else(|| SpawnError::Start("card missing item_key".into()))?;
     let epoch = claim.claim(key).map_err(SpawnError::Claim)?;
-    match claim.start(card, brief) {
+    let claims = BTreeMap::from([(key.to_owned(), epoch)]);
+    match claim.start(card, brief, &claims) {
         Ok(run) => Ok(run),
         Err(e) => match claim.release(key, epoch) {
             Ok(()) => Err(SpawnError::Start(format!(

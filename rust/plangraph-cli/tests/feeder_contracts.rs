@@ -29,7 +29,12 @@ impl Launch for Fake {
             Ok(9)
         }
     }
-    fn start(&mut self, c: &Value, _: &str) -> Result<Value, String> {
+    fn start(
+        &mut self,
+        c: &Value,
+        _: &str,
+        _claims: &std::collections::BTreeMap<String, u64>,
+    ) -> Result<Value, String> {
         self.calls
             .push(format!("start {}", c["item_key"].as_str().unwrap()));
         if self.fail_start {

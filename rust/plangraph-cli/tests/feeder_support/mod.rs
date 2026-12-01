@@ -123,7 +123,12 @@ impl Launch for Host {
             })
             .map(|(other, _)| other.clone()))
     }
-    fn start(&mut self, card: &Value, brief: &str) -> Result<Value, String> {
+    fn start(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, String> {
         let mut registry = self.registry.lock().unwrap();
         if self.fail_start || self.fail_start_after == Some(registry.started.len()) {
             return Err("spawner denied".into());
@@ -135,6 +140,13 @@ impl Launch for Host {
                     .map(|k| k.as_str().unwrap().to_owned())
                     .collect()
             },
+        );
+        assert_eq!(
+            claims,
+            &keys
+                .iter()
+                .map(|key| (key.clone(), registry.epochs[key]))
+                .collect()
         );
         if let Some((_, payload)) = brief
             .split_once('\n')

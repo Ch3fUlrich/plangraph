@@ -274,7 +274,11 @@ pub fn tick(
                 }
             };
             let card = batch_card(&items, repo, reviews, &status, policy);
-            match launch.start(&card, &batch_brief(&items, rules, &status)) {
+            let claims = held
+                .iter()
+                .map(|(item, epoch)| (item.key.clone(), *epoch))
+                .collect();
+            match launch.start(&card, &batch_brief(&items, rules, &status), &claims) {
                 Ok(run) => (items, decided(run)),
                 Err(e) => {
                     let failures = release_held(&held, launch);
