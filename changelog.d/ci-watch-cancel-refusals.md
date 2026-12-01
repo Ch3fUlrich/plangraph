@@ -1,0 +1,1 @@
+- CI Watch records active-dependent cancel refusals and checks those items for closure without retrying the write. A missing keeper item counts as closed.

@@ -5,28 +5,61 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 const PARENT: &str = "plangraph:PH-ORCH-SETUP";
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Cancellation {
+    Closed,
+    Open,
+    ActiveDependents,
+}
+
 trait Keeper {
     fn show(&mut self, key: &str) -> Result<Option<Value>>;
     fn create(&mut self, item: Value) -> Result<()>;
-    /// Cancels an item (the fix task of a main that is green again).
-    fn cancel(&mut self, _key: &str, _reason: &str) -> Result<()> {
-        Err("cancel is not supported".into())
-    }
 }
 struct Http {
     agent: ureq::Agent,
     base: String,
     token: String,
 }
-impl Keeper for Http {
-    fn cancel(&mut self, key: &str, reason: &str) -> Result<()> {
-        self.agent
+impl Http {
+    fn cancel(&mut self, key: &str, reason: &str) -> Result<Cancellation> {
+        let mut response = self
+            .agent
             .post(format!("{}/v1/cancel?fmt=json", self.base))
             .header("Authorization", format!("Bearer {}", self.token))
+            .config()
+            .http_status_as_error(false)
+            .build()
             .send_json(serde_json::json!({"key": key, "reason": reason}))
-            .map_err(|_| "keeper cancel refused; check token permissions".to_owned())?;
-        Ok(())
+            .map_err(|_| "keeper cancel request failed".to_owned())?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(Cancellation::Closed);
+        }
+        if matches!(status.as_u16(), 404 | 409) {
+            if let Ok(body) = response.body_mut().with_config().limit(4096).read_json() {
+                if let Some(result) = cancel_refusal(status.as_u16(), key, &body) {
+                    return Ok(result);
+                }
+            }
+        }
+        Err(format!("keeper cancel returned HTTP {status}"))
     }
+}
+
+fn cancel_refusal(status: u16, key: &str, body: &Value) -> Option<Cancellation> {
+    match (status, body["error"].as_str()) {
+        (404, Some("not_found")) => Some(Cancellation::Closed),
+        (409, Some("conflict")) => {
+            let prefix = format!("{key} has active dependents");
+            let suffix = body["msg"].as_str()?.strip_prefix(&prefix)?;
+            (suffix.is_empty() || suffix.starts_with(';')).then_some(Cancellation::ActiveDependents)
+        }
+        _ => None,
+    }
+}
+
+impl Keeper for Http {
     fn show(&mut self, key: &str) -> Result<Option<Value>> {
         match self
             .agent
@@ -56,18 +89,29 @@ impl Keeper for Http {
 }
 /// Cancels the fix task `key` in the keeper (main is green again).
 pub fn cancel(env: &BTreeMap<String, String>, key: &str) -> Result<()> {
-    cancel_for(env, key, "main is green again")
+    match cancel_for(env, key, Some("main is green again"))? {
+        Cancellation::Closed => Ok(()),
+        Cancellation::ActiveDependents => Err("keeper cancel refused: active dependents".into()),
+        Cancellation::Open => Err("keeper item is still open".into()),
+    }
 }
 
-/// Cancels the fix task `key` with the reason the keeper records.
-pub fn cancel_for(env: &BTreeMap<String, String>, key: &str, reason: &str) -> Result<()> {
+/// Checks the fix task and cancels it when a reason is provided.
+pub(super) fn cancel_for(
+    env: &BTreeMap<String, String>,
+    key: &str,
+    reason: Option<&str>,
+) -> Result<Cancellation> {
     let mut http = http(env)?;
     // A task whose creation reply was lost may not exist: there is nothing to close then.
     match http.show(key)? {
-        None => Ok(()),
+        None => Ok(Cancellation::Closed),
         // Already done or cancelled: nothing left to close.
-        Some(item) if terminal(&item)? => Ok(()),
-        Some(_) => http.cancel(key, reason),
+        Some(item) if terminal(&item)? => Ok(Cancellation::Closed),
+        Some(_) => match reason {
+            Some(reason) => http.cancel(key, reason),
+            None => Ok(Cancellation::Open),
+        },
     }
 }
 

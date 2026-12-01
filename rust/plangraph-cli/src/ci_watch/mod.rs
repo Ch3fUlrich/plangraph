@@ -17,6 +17,8 @@ mod main_freeze_gh_tests;
 mod main_freeze_tests;
 mod sweep;
 #[cfg(test)]
+mod sweep_keeper_tests;
+#[cfg(test)]
 mod sweep_match_tests;
 #[cfg(test)]
 mod sweep_tests;
@@ -177,7 +179,7 @@ pub fn run(home: &Path, env: &BTreeMap<String, String>, args: &[String]) -> Resu
             main_freeze_gh::route_or_define(&dir, task, now, keeper_define)
         },
         |task| main_freeze_gh::route_owned(&dir, task, now),
-        |key: &str, reason: &str| cancel_item(use_keeper, env, key, reason),
+        |key, reason| cancel_item(use_keeper, env, key, reason),
     )?;
     if args.iter().any(|a| a == "--main-freeze") && !dry {
         rows.extend(run_main_freeze(
@@ -213,8 +215,8 @@ fn cancel_item(
     use_keeper: bool,
     env: &BTreeMap<String, String>,
     key: &str,
-    reason: &str,
-) -> Result<()> {
+    reason: Option<&str>,
+) -> Result<keeper::Cancellation> {
     if use_keeper {
         keeper::cancel_for(env, key, reason)
     } else {
@@ -289,7 +291,7 @@ fn scan_and_sweep(
     dry: bool,
     define: impl FnMut(&mut Task) -> Result<bool>,
     owner: impl FnMut(&mut Task) -> Result<bool>,
-    cancel: impl FnMut(&str, &str) -> Result<()>,
+    cancel: impl FnMut(&str, Option<&str>) -> Result<keeper::Cancellation>,
 ) -> Result<Vec<String>> {
     let mut rows = sweep::sweep(gh, dir, dry, cancel)?;
     rows.extend(scan_with_owner(gh, repo, dir, flakes, dry, define, owner)?);

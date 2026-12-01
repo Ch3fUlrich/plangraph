@@ -36,6 +36,11 @@ lane while the local head/test row stays unique. A closed lane for the same run
 is already handled. Recurrence sightings are deduplicated by run/attempt/action.
 A rerun reservation is written before the request to prevent repeat requests
 if GitHub's response is lost; inspect GitHub before manually removing one.
+For obsolete PR tasks, keeper `not_found` counts as closed. A cancel refused
+because of active dependents is reported once and recorded by keeper key and
+first refusal time in `cancel-active-dependents.json`. Later sweeps check that
+key without sending another cancel and remove the record when the item closes.
+Other keeper errors leave the cancel eligible for retry.
 
 `deploy/ci-watch/flakes.toml` maps exact pytest/Rust test IDs to keeper items.
 Known flakes get one failed-job rerun per run ID; a GitHub attempt greater than
