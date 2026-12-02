@@ -1076,3 +1076,46 @@ def test_spawn_wait_timeout_does_not_report_a_provisional_native_refusal(tmp_pat
     result = capsys.readouterr()
     assert result.out == '' and run_id in result.err
     assert service.result(run_id)['ended'] is None
+
+
+def test_clean_native_review_binds_exact_head_and_observed_main(repository):
+    from types import SimpleNamespace
+    from plangraph.spawner.base_fresh import admit_base
+
+    origin, repo = repository
+    base = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'commit', '--allow-empty', '-m', 'Writer head')
+    head = git(repo, 'rev-parse', 'HEAD')
+    advance(origin, repo)
+    main = git(origin, 'rev-parse', 'refs/heads/main')
+    binding = dict(head=head, base=base, main=main, observed_main=main, mode='clean')
+    writer = dict(run_id='run-fixture', role='implement', status='running',
+                  run_kind='native-codex', base_admitted=True, repo=str(repo),
+                  base_sha=base, final_head=head, review_base=binding,
+                  fast_checks=dict(head=head, status='passed'))
+    service = SimpleNamespace(result=lambda _: writer, _save=lambda _: None)
+    card = dict(review_workspace=True, native_writer_run=writer['run_id'],
+                diff_ref=dict(repo=str(repo), base=base, head=head))
+
+    def admit(launch, **overrides):
+        record = dict(role='review', cwd=str(repo))
+        ok = asyncio.run(admit_base(service, record, dict(card, **overrides), launch=launch))
+        return ok, record
+
+    for launch in (False, True):
+        ok, record = admit(launch)
+        assert ok, record
+        assert record['checked_base_sha'] == head
+        assert record['base_sha'] == main
+        assert record['review_base'] == binding
+        assert not admit(launch, native_writer_run=None, review_base=binding)[0]
+        assert not admit(launch, diff_ref=dict(card['diff_ref'], head=base))[0]
+        assert not admit(launch, diff_ref=dict(card['diff_ref'], base=main))[0]
+        binding['main'] = base
+        assert not admit(launch)[0]
+        binding['main'] = main
+
+    upstream = repo.parent / 'upstream'
+    git(upstream, 'commit', '--allow-empty', '-m', 'Advance after admission')
+    git(upstream, 'push', 'origin', 'HEAD:main')
+    assert not admit(True)[0]
