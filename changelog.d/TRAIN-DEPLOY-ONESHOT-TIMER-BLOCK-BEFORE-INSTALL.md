@@ -1,0 +1,1 @@
+Train deploy dry runs report a landed oneshot blocked by its preflight-refused timer. The deploy runner also checks the existing service type before installing it and leaves the blocked service untouched. Protected GO approval remains required for apply. The normal host tooling deployment publishes the updated CLI via `host-sync --install-release`.
