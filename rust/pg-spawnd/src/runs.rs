@@ -16,13 +16,13 @@ use std::{
 
 pub(crate) struct Runs {
     pub supervisor: Arc<Supervisor>,
-    pub jobs: Mutex<BTreeMap<String, String>>,
+    pub jobs: Arc<Mutex<BTreeMap<String, String>>>,
 }
 impl Runs {
     pub fn new(supervisor: Arc<Supervisor>) -> Self {
         Self {
             supervisor,
-            jobs: Mutex::new(BTreeMap::new()),
+            jobs: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
     pub fn spawn(
@@ -291,6 +291,10 @@ impl Runs {
         } else {
             base.as_object_mut().unwrap().remove("job_id");
             let hook_group = group_meta.map(|(_, i, t, p)| (i, t, p.to_vec()));
+            let followup = (hook_group.is_none()
+                && crate::seat_admission::automatic_review(args)
+                && crate::seat_fallback::smart_alternates(&plan).is_some())
+            .then(|| crate::seat_fallback::Followup::new(self, host));
             let spec = RunSpec {
                 run_id: run_id.to_owned(),
                 job_id: job_id.to_owned(),
@@ -312,6 +316,7 @@ impl Runs {
                     checkout,
                     allow_shas.clone(),
                     hook_group,
+                    followup,
                 )),
                 allow_shas,
             };

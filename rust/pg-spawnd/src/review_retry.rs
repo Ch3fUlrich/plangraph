@@ -14,6 +14,7 @@ pub(crate) fn hook_with_group(
     checkout: Option<tempfile::TempDir>,
     allow_shas: BTreeSet<String>,
     group: Option<(usize, usize, Vec<String>)>,
+    mut followup: Option<crate::seat_fallback::Followup>,
 ) -> FinishHook {
     Box::new(move |record, status| {
         let _checkout = checkout;
@@ -59,7 +60,20 @@ pub(crate) fn hook_with_group(
             &allow_shas,
             args.get("card").unwrap_or(&Value::Null),
         );
-        let may_retry = (quota.is_some() || weak)
+        let missing_smart_verdict = followup.is_some()
+            && ((status == Status::Completed
+                && record.get("review_result") != Some(&json!("verdict")))
+                || ordinary_no_verdict_exit(record, status));
+        if missing_smart_verdict {
+            record.set("review_status", json!("no_verdict"));
+            record.set(
+                "reason",
+                json!("no_verdict: smart review did not return a verdict"),
+            );
+            record.set("exit_code", json!(6));
+            record.set("chosen_leg", Value::Null);
+        }
+        let may_retry = (quota.is_some() || weak || missing_smart_verdict)
             && !crate::cli_review::binding_completed(record)
             && status != Status::Cancelled
             && record.status().is_some_and(|status| !status.is_terminal())
@@ -68,18 +82,48 @@ pub(crate) fn hook_with_group(
             && args.get("no_fallthrough") != Some(&json!(true))
             && status != Status::DryRun;
         if may_retry {
-            match next(record, args, &leg, attempt, group) {
+            match next(record, args.clone(), &leg, attempt, group, &mut followup) {
                 Ok(Some(next)) => return Some(next),
+                Ok(None) if !record.path().with_file_name("cancelled").exists() => {
+                    if let Some(pair) = followup {
+                        match pair.start(state_of(record), &args, &record.to_value()) {
+                            Ok(group) => record.set("seat_fallback", group),
+                            Err(error) => record.set(
+                                "seat_fallback",
+                                json!({
+                                    "status": "failed", "error": error.into_error_data().message
+                                }),
+                            ),
+                        }
+                    }
+                }
                 Ok(None) => {}
                 Err(error) => record.set("error", json!(error.into_error_data().message)),
             }
         }
-        if weak && !record.path().with_file_name("cancelled").exists() {
+        if (weak || missing_smart_verdict) && !record.path().with_file_name("cancelled").exists() {
             let _ = record.transition(Status::Failed, pg_worker_core::run::finalize::now());
         }
         None
     })
 }
+fn ordinary_no_verdict_exit(record: &RunRecord, status: Status) -> bool {
+    let Some(code @ 1..=123) = record.get("exit_code").and_then(Value::as_i64) else {
+        return false;
+    };
+    // The finalizer names an ordinary blank-stderr exit. Keep named safety
+    // stops, kill failures, timeouts and actual dissent outside fallback.
+    status == Status::Failed
+        && record.get("reason") == Some(&json!(format!("harness exit {code}")))
+        && matches!(
+            record.get("review_result").and_then(Value::as_str),
+            Some("missing_verdict" | "empty_reply")
+        )
+        && pg_worker_core::review_text::record_answer(&record.to_value())
+            .and_then(|answer| pg_worker_core::review_split::parse_verdict_text(&answer))
+            .is_none()
+}
+
 fn weak_acceptance(record: &RunRecord) -> bool {
     use pg_worker_core::review_split::{has_files_read, parse_verdict_text, SeatVerdict};
     let Some(state) = record
@@ -101,6 +145,7 @@ fn next(
     previous: &Value,
     attempt: u32,
     group: Option<(usize, usize, Vec<String>)>,
+    followup: &mut Option<crate::seat_fallback::Followup>,
 ) -> Result<Option<RunSpec>, crate::errors::ToolError> {
     let value = record.to_value();
     let legs = value["plan"]["legs"].as_array();
@@ -109,6 +154,12 @@ fn next(
         return Ok(None);
     };
     for leg in &legs.unwrap()[index + 1..] {
+        if followup.is_some()
+            && !crate::seat_fallback::smart_alternates(&value["plan"])
+                .is_some_and(|ids| ids.contains(&leg["id"]))
+        {
+            continue;
+        }
         // The routed plan and launch admission share the Python writer resolver.
         if record
             .get("attempts")
@@ -149,6 +200,7 @@ fn next(
                     prepared,
                     group,
                     slot,
+                    followup.take(),
                 )
                 .map(Some)
             }
@@ -234,6 +286,7 @@ fn advance(
     prepared: Prepared,
     group: Option<(usize, usize, Vec<String>)>,
     slot: Option<crate::seat_admission::Reservation>,
+    followup: Option<crate::seat_fallback::Followup>,
 ) -> Result<RunSpec, crate::errors::ToolError> {
     let value = record.to_value();
     let state = record
@@ -353,6 +406,7 @@ fn advance(
             checkout,
             allow_shas.clone(),
             group,
+            followup,
         )),
         allow_shas,
     })
@@ -460,6 +514,7 @@ mod tests {
             (new_job_id(), launch, review),
             None,
             None,
+            None,
         )
         .is_ok());
         let saved = crate::records::read_record(state.path(), &json!(run_id))
@@ -501,7 +556,7 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        assert!(next(&mut record, args, &weak, 1, None)
+        assert!(next(&mut record, args, &weak, 1, None, &mut None)
             .ok()
             .unwrap()
             .is_none());
@@ -581,6 +636,7 @@ mod tests {
             (new_job_id(), launch, review),
             None,
             slot,
+            None,
         )
         .is_ok();
         let held = slot_file.exists();

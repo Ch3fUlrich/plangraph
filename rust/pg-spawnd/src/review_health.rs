@@ -153,6 +153,10 @@ pub(crate) fn report(state: &Path, records: &[Value], since: i64, until: i64) ->
 }
 
 pub(crate) fn demote(state: &Path, plan: &mut Value, records: &[Value]) {
+    let smart = crate::seat_fallback::smart_alternates(plan).map(|ids| ids.to_vec());
+    let weak_pair = plan["reasons"]
+        .as_array()
+        .is_some_and(|tags| tags.iter().any(|tag| tag == "smart_review_weak_pair"));
     let Some(legs) = plan.get_mut("legs").and_then(Value::as_array_mut) else {
         return;
     };
@@ -176,9 +180,22 @@ pub(crate) fn demote(state: &Path, plan: &mut Value, records: &[Value]) {
             );
         }
     }
-    if !alerts.is_empty() {
-        legs.sort_by_key(|leg| leg["id"].as_str().is_some_and(|id| alerts.contains_key(id)));
+    if !alerts.is_empty() && !weak_pair {
+        legs.sort_by_key(|leg| {
+            let other = smart.as_ref().is_some_and(|ids| !ids.contains(&leg["id"]));
+            let unhealthy = leg["id"].as_str().is_some_and(|id| alerts.contains_key(id));
+            (other, unhealthy)
+        });
         if let Some(first) = legs.first().cloned() {
+            if smart.is_some() {
+                plan["review_seats"] = json!([first.clone()]);
+                if let Some(coverage) = plan["seat_coverage"]
+                    .as_array_mut()
+                    .and_then(|v| v.first_mut())
+                {
+                    coverage["leg"] = first["id"].clone();
+                }
+            }
             plan["first_leg"] = first;
         }
     }
@@ -263,6 +280,16 @@ mod tests {
         assert_eq!(plan["first_leg"]["id"], "b");
         assert_eq!(plan["review_health_alerts"][0]["no_verdict"], 4);
         assert_eq!(plan["review_health_alerts"][0]["leg"], "a");
+
+        let mut smart = json!({
+            "first_leg": {"id":"a"}, "legs": [{"id":"a"},{"id":"weak"},{"id":"b"}],
+            "review_seats": [{"id":"a"}], "seat_coverage": [{"leg":"a","covers":["claude"]}],
+            "smart_review_candidates": ["a","b"],
+        });
+        demote(Path::new(""), &mut smart, &records);
+        assert_eq!(smart["first_leg"]["id"], "b");
+        assert_eq!(smart["review_seats"], json!([{"id":"b"}]));
+        assert_eq!(smart["seat_coverage"][0]["leg"], "b");
 
         records[1]["status"] = json!("running");
         records[0]["stdout_tail"] = json!("VERDICT: PASS");

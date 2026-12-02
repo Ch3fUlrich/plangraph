@@ -1,0 +1,1 @@
+- Route ordinary reviews to one independent smart seat and launch both weak seats when fallback is needed. Native review does not wait behind a full smart seat and records the weak group when the smart alternatives expire without a verdict.
