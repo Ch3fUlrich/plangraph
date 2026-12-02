@@ -1,0 +1,1 @@
+- Prepare a single documentation writeback commit during train settlement and report direct reference edits across the landed train's commits.

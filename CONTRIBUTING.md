@@ -1,20 +1,12 @@
 # Contributing
 
-Run `python3 tools/preflight.py --base origin/main --head HEAD` before pushing:
-it blocks on scrub, CI policy (including commit trailers), changed-crate Rust checks,
-and affected tests, in that order. Each family ends with a timed PASS/FAIL/SKIP/INFRA
-summary; failed checks with HTTP 5xx output in any family (including policy) are
-inferred as INFRA and retried once; persistent INFRA exits 3, other failures exit 1.
-The Rust step prints `CARGO_TARGET_DIR` (or its default `rust/target`) before running
-Cargo. pg-spawnd CLI integration tests reuse Cargo's executable unless
-`CARGO_TARGET_DIR` (or `CARGO_BUILD_TARGET_DIR`) points outside the checkout. For
-that shared case they build into `<shared target>/cli-tests/<checkout path hash>`,
-so another checkout cannot replace their CLI and extra output stays under the shared cap.
-Preflight pins Cargo to `PLANGRAPH_CARGO_TARGET_DIR` (default
-`~/.cache/plangraph/cargo-target`), disables incremental builds and holds the
-shared cleanup lease. Cached policy reuse tries once. Builds wait up to five
-seconds for the lease and check the cache cap before and after Cargo. Keep the configured shared target. See [disk limits and
-cleanup](docs/operations/spawner-disk-admission.md). For md-sync changes, use a temporary `XDG_STATE_HOME` when testing repeated syncs so the invalid-row diagnostics ledger starts empty. md-sync screens closes using verified deploy evidence from the snapshot's current item epoch. Moving an open item into review advances its epoch, so the importer holds its close until the next import if it needs deploy proof. Keeper checks the latest landing when it applies a close.
+Run `python3 tools/preflight.py --base origin/main --head HEAD` before pushing: it blocks on scrub, CI policy (including commit trailers), changed-crate Rust checks, and affected tests, in that order. Each family ends with a timed
+PASS/FAIL/SKIP/INFRA summary; failed checks with HTTP 5xx output in any family (including policy) are inferred as INFRA and retried once; persistent INFRA exits 3, other failures exit 1. The Rust step prints `CARGO_TARGET_DIR` (or its default
+`rust/target`) before running Cargo. pg-spawnd CLI integration tests reuse Cargo's executable unless `CARGO_TARGET_DIR` (or `CARGO_BUILD_TARGET_DIR`) points outside the checkout. For that shared case they build into `<shared
+target>/cli-tests/<checkout path hash>`, so another checkout cannot replace their CLI and extra output stays under the shared cap. Preflight pins Cargo to `PLANGRAPH_CARGO_TARGET_DIR` (default `~/.cache/plangraph/cargo-target`), disables incremental
+builds and holds the shared cleanup lease. Cached policy reuse tries once. Builds wait up to five seconds for the lease and check the cache cap before and after Cargo. Keep the configured shared target. See [disk limits and
+cleanup](docs/operations/spawner-disk-admission.md). For md-sync changes, use a temporary `XDG_STATE_HOME` when testing repeated syncs so the invalid-row diagnostics ledger starts empty. md-sync screens closes using verified deploy evidence from the
+snapshot's current item epoch. Moving an open item into review advances its epoch, so the importer holds its close until the next import if it needs deploy proof. Keeper checks the latest landing when it applies a close.
 
 On Linux, preflight calls `pg-spawnd host post-run-cargo` after all checks
 finish and the build leases have been released. Older pg-spawnd installs

@@ -182,3 +182,17 @@ seen; for a merge they are read against every parent, except that a two-parent m
 edit while a conflict resolved by keeping one parent is. The pinned gate then runs on the same range as the backstop.
 `--grants` and `--gate-edits` are refused with `grants are not accepted yet: LAND-CUT-GRANT-RECORD-PRODUCER`: a router-issued
 grant record is a separate slice, and until it lands an operator cuts a gate-path or `Gate-Edit` range by hand.
+
+## Documentation writeback
+
+After verifying the landed train, settlement prepares its documentation writeback on
+`land/docs-fold-<PR>` when the train added foldable item fragments. The commit is based
+on the verified merge and contains the folded references and the corresponding fragment
+deletions. Retrying reuses the commit if its parent and tree match. Fragments that exceed
+a reference's line budget or conflict with an existing block stay in place and are reported.
+
+The branch is local. Publish and land the writeback through the existing approval and
+protected-main path. If main has advanced, use the normal train admission checks against
+the new base. Settlement reports direct reference edits in the original train range. To
+repeat the query, run `plangraph land-train fold-docs --repo-dir DIR --measure BASE..MERGE`
+with the frozen base and the verified merge so the writeback itself is outside the range.
