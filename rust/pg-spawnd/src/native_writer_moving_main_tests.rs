@@ -222,7 +222,7 @@ fn native_writer_reviews_and_publishes_when_main_moves() {
                 .into_owned(),
             "-c".into(),
             r#"
-import asyncio, json, pathlib, sys, tempfile
+import asyncio, json, os, pathlib, sys, tempfile
 from types import SimpleNamespace
 sys.path.insert(0, sys.argv[1])
 from plangraph.spawner.base_fresh import admit_base
@@ -250,6 +250,7 @@ with tempfile.TemporaryDirectory() as checkout:
     assert record['checked_base_sha'] == head, record
     binding = service.result(card['native_writer_run'])['review_base']
     assert record['review_base'] == binding, record
+    assert os.environ['PLANGRAPH_PLACED_HOST'] == os.environ['PLANGRAPH_HOST_NAME'] == 'fixture'
     assert record['base_sha'] == binding['main'], record
     with (state / 'counted-seats').open('a') as log:
         print(head, file=log)
@@ -275,7 +276,7 @@ print(json.dumps(record))
             original_head: String::new(),
         };
         let record = json!({"run_id": driver.host.run_id, "run_kind": "native-codex", "role": "implement",
-                            "status": "running", "repo": driver.host.repo});
+                            "status": "running", "repo": driver.host.repo, "host": "fixture"});
         let record = native_writer::run(&mut driver, record, "fixture brief");
         if absorbed {
             assert_eq!(record["exit_code"], 7, "{record}");

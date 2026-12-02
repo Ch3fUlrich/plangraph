@@ -236,34 +236,36 @@ def _close_queue(service, queued, **fields):
 def admit(service, options, *, card=None, preview=False):
     """Enforce disk and RAM admission even without overflow configuration."""
     from plangraph.planner.route_policy import refuse_card_sandbox
+    from .prompt_input import review_source_cwd, workspace_review
     refuse_card_sandbox(card)   # before the dry-run preview, placement or forwarding
+    role = options.get('role', 'implement')
+    review_workspace = workspace_review(card, role)
     if options.get('dry_run'):
-        if not preview and options.get('role') == 'review' and (card or {}).get('review_workspace') is True:
+        if not preview and review_workspace:
             options['_placement'] = admit(service, dict(options, dry_run=False), card=card, preview=True) or {}
         return None
     from . import overflow
     from .item_key import native_writer_review
     from .remote_ps import native_receipt
-    role = options.get('role', 'implement')
     registry = overflow.registry_caps()
     config = overflow.placement_config(registry, role)
     local, orchestration_only = overflow.placement_policy(registry, config)
     remote_first = orchestration_only
     state = getattr(service, 'state', None)
-    review_workspace = role == 'review' and (card or {}).get('review_workspace') is True
     native = (card or {}).get('run_kind') == 'native-codex'
     placed = bool(local) and os.environ.get('PLANGRAPH_PLACED_HOST') == local
     local_repository_review = (role == 'review' and (card or {}).get('repository_review_required') is True
                                and not review_workspace)
     explicit_cwd = options.get('cwd') is not None or 'cwd' in (card or {})
-    compare_local = (config.get('registry') and not (placed or explicit_cwd or local_repository_review)
+    pinned_cwd = explicit_cwd and not (config.get('registry') and review_source_cwd(card, role, options.get('cwd')))
+    compare_local = (config.get('registry') and not (placed or pinned_cwd or local_repository_review)
                      and (native or role == 'review' and (card or {}).get('diff_ref') is not None))
     if review_workspace:
         remote_first = False
-        compare_local = not (placed or explicit_cwd)
+        compare_local = not (placed or pinned_cwd)
     if placed or local_repository_review:
         config['hosts'] = {}
-    # A repository review stays local but still needs orchestration fallback health.
+    # A repository review without a diff still needs orchestration fallback health.
     if placed and not local_repository_review:
         remote_first = False
     local_host = overflow.host_config(registry, local)
@@ -373,7 +375,7 @@ def admit(service, options, *, card=None, preview=False):
             placement = dict(host=decision.host or local, reason=decision.reason,
                              free_mb=rows[decision.host]['mem_available_mb'] if decision.host else memory)
             if preview:
-                return placement
+                return dict(placement, overflow_remote=True) if decision.host else placement
             if compare_local and decision.host is None and not health and not overflow.memory_refusal(memory, role_mb, floor):
                 options['_placement'] = placement
                 return use_local()
@@ -412,13 +414,20 @@ def admit(service, options, *, card=None, preview=False):
                 break
             name = decision.host
             try:
-                if options.get('cwd') is not None or 'cwd' in (card or {}):
+                if pinned_cwd:
                     raise overflow.RemoteRefusal('explicit cwd cannot overflow to another checkout')
                 if refusal := overflow.worker_host_refusal(name, state):
                     raise overflow.RemoteRefusal(refusal)
                 target = dict(config['hosts'][name], placement_reason=decision.reason,
                               public_repo_ids=config.get('public_repo_ids', {}))
-                result = overflow.remote_spawn(name, target, card or {},
+                forwarded = card or {}
+                if explicit_cwd:
+                    if not (target.get('registry') and target.get('remote_placement') is True):
+                        raise overflow.RemoteRefusal('explicit cwd cannot overflow to another checkout')
+                    # A matching source cwd has served its purpose. The worker uses its registered repo.
+                    forwarded = dict(forwarded, review_workspace=True)
+                    forwarded.pop('cwd', None)
+                result = overflow.remote_spawn(name, target, forwarded,
                                                options.get('prompt', ''), flags, automatic=True)
                 refusal = 'remote spawn failed'
             except overflow.RemoteRefusal as exc:

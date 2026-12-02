@@ -942,13 +942,13 @@ def spawn_service(*args, **kwargs):
             if rounds_exhausted(self, card, role):
                 from plangraph.routing_errors import SpawnRefused
                 raise SpawnRefused('question_rounds_exhausted')
-            # The base service owns the disposable checkout lifecycle for workspace reviews.
-            workspace_review = role == 'review' and (card or {}).get('review_workspace') is True
-            if seats or model is not None or leg is not None or not card or workspace_review:
+            from .prompt_input import workspace_review
+            disposable = workspace_review(card, role)
+            if seats or model is not None or leg is not None or not card or disposable:
                 return await super()._spawn(
                     card=card, prompt=prompt, role=role, writer_families=writer_families,
                     review_of=review_of, model=model, leg=leg, override_reason=override_reason,
-                    dry_run=dry_run, wait_seconds=wait_seconds, no_fallthrough=no_fallthrough or not (seats or workspace_review),
+                    dry_run=dry_run, wait_seconds=wait_seconds, no_fallthrough=no_fallthrough or not (seats or disposable),
                     benchmark=benchmark, require_bench=require_bench, review_scope=review_scope,
                     seats=seats, run_worktree=run_worktree, _plan=_plan, _placement=_placement, cwd=cwd,
                 )

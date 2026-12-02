@@ -394,6 +394,8 @@ class SpawnService(SeatSpawnMixin):
         from plangraph.planner.routing import hand_picked, SpawnRefused, SpawnPlan
         from plangraph.planner.legs import mimo_pro_review, spawnable_legs
         if not card: raise ParameterRefused('spawn by card; card required')
+        from .prompt_input import workspace_review
+        disposable = workspace_review(card, role)
         if seats:
             return await self._spawn_seats(card=card, prompt=prompt, role=role,
                 writer_families=writer_families, review_of=review_of, model=model, leg=leg,
@@ -503,7 +505,7 @@ class SpawnService(SeatSpawnMixin):
             # The spawn wrapper owns refusal persistence; route() owns it only
             # for standalone route requests, otherwise one error is saved twice.
             plan = self._route(card, role, writer_families, review_of, benchmark=benchmark, require_bench=require_bench)
-            if role == 'review' and card.get('review_workspace') is True:
+            if disposable:
                 from .resolver import plan_for_launch_async
                 plan = await plan_for_launch_async(replace(plan, placement=_placement or plan.placement), dry_run=dry_run)
         if plan.error or not plan.first_leg:
@@ -519,14 +521,14 @@ class SpawnService(SeatSpawnMixin):
             cwd=cwd or getattr(self.runner, 'default_cwd', os.getcwd()), **({'placement': _placement} if _placement else {}),
             **({'route_reason': CODEX_LIMITED} if CODEX_LIMITED in plan.reasons else {}))   # D-6652: a Sonnet writer served while Codex is limited
         if not (run_worktree and not dry_run) and not await admit_base(self, record, card): return self.result(record['run_id'])
-        if role == 'review' and card.get('review_workspace') is True and _placement and _placement.get('host'):
+        if disposable and _placement and _placement.get('host'):
             record['host'] = _placement['host']
         pack = await asyncio.to_thread(self._annotate_spawn, record, prompt, card, record['cwd'], plan, model is not None or leg is not None); annotate_item(record, card); self._save(record)  # D-3622, D-3649: one pack per spawn, off the loop
         async def execute():
             lease = None
             review_launch = {}
             try:
-                if role == 'review' and card.get('review_workspace') is True and not dry_run:
+                if disposable and not dry_run:
                     import tempfile
                     from .prompt_input import checkout_review
                     lease = tempfile.TemporaryDirectory(prefix='review-', dir=self._path(record['run_id']).parent)

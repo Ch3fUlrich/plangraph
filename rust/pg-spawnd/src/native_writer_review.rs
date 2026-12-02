@@ -388,8 +388,32 @@ impl Host {
         if let Some(item) = item {
             card["item_key"] = json!(item);
         }
+        let review_command = |host: &Self| {
+            let mut command = host.command(&host.review_cli[0]);
+            if let Some(host) = writer["host"].as_str().filter(|host| !host.is_empty()) {
+                command
+                    .env("PLANGRAPH_HOST_NAME", host)
+                    .env("PLANGRAPH_HOST", host);
+                // Only the owning host has the proof for a head that needs an ancestry exception.
+                let basis = &writer["review_base"];
+                if basis["head"] == head
+                    && matches!(basis["mode"].as_str(), Some("current" | "rebased"))
+                {
+                    command.env_remove("PLANGRAPH_PLACED_HOST");
+                } else {
+                    command.env("PLANGRAPH_PLACED_HOST", host);
+                }
+            }
+            command
+        };
         if self.review_override.is_none() {
-            if let Some(deferred) = self.review_preflight(&self.repo, &card, &families, head)? {
+            if let Some(deferred) = self.review_preflight(
+                &mut review_command(self),
+                &self.repo,
+                &card,
+                &families,
+                head,
+            )? {
                 return Ok(deferred);
             }
         }
@@ -407,14 +431,7 @@ impl Host {
         let prompt_path = self.reviews.join(format!("review-{tag}.prompt.txt"));
         atomic_write_private(&prompt_path, prompt.as_bytes()).map_err(|e| e.to_string())?;
         let serialized_card = card.to_string();
-        let mut command = self.command(&self.review_cli[0]);
-        if let Some(host) = writer["host"].as_str().filter(|host| !host.is_empty()) {
-            // The owning host has the private writer record used at review admission.
-            command
-                .env("PLANGRAPH_HOST_NAME", host)
-                .env("PLANGRAPH_HOST", host)
-                .env("PLANGRAPH_PLACED_HOST", host);
-        }
+        let mut command = review_command(self);
         command
             .args(&self.review_cli[1..])
             .arg("--state")
