@@ -94,21 +94,42 @@ const EXEC_KEYS: [&str; 7] = [
 /// `\u002f`, `\U0000002f`; `\xc3\xa9` is the two bytes of one character), and only then do the prefix
 /// characters (`@ - : + !`) come off the decoded word.
 fn first_word(value: &str) -> String {
-    let mut word: Vec<u8> = Vec::new();
-    let mut quote: Option<char> = None;
-    let mut chars = value.trim_start().chars().peekable();
+    systemd_words(value)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches(['@', '-', ':', '+', '!'])
+        .to_owned()
+}
+
+/// Decode whitespace-separated systemd command words, including quotes and escapes.
+pub(crate) fn systemd_words(value: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut bytes = Vec::new();
+    let mut quote = None;
+    let mut started = false;
+    let mut chars = value.chars().peekable();
     while let Some(c) = chars.next() {
+        if c.is_whitespace() && quote.is_none() {
+            if started {
+                words.push(String::from_utf8_lossy(&bytes).into_owned());
+                bytes.clear();
+                started = false;
+            }
+            continue;
+        }
+        started = true;
         match c {
-            '\\' => word.extend(unescape(&mut chars)),
+            '\\' => bytes.extend(unescape(&mut chars)),
             c if quote == Some(c) => quote = None,
             '"' | '\'' if quote.is_none() => quote = Some(c),
-            c if c.is_whitespace() && quote.is_none() => break,
-            c => word.extend(c.to_string().into_bytes()),
+            c => bytes.extend(c.to_string().into_bytes()),
         }
     }
-    let word = String::from_utf8_lossy(&word);
-    word.trim_start_matches(['@', '-', ':', '+', '!'])
-        .to_owned()
+    if started {
+        words.push(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    words
 }
 
 type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;

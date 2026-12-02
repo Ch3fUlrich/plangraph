@@ -18,6 +18,7 @@ pub mod deploy_derive;
 #[cfg(test)]
 mod deploy_derive_tests;
 pub mod deploy_host;
+mod deploy_host_check;
 #[cfg(all(test, unix))]
 mod deploy_path_tests;
 mod deploy_plan_cli;

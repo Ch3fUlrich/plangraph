@@ -137,13 +137,24 @@ fn prepare(
     Ok((binaries, args))
 }
 
+pub(crate) fn artifacts_dir(repo: &Path) -> io::Result<PathBuf> {
+    let target = env::var_os("CARGO_TARGET_DIR")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| io::Error::other("CARGO_TARGET_DIR must name the shared target"))?;
+    Ok(repo.join("rust").join(target).join("release"))
+}
+
+pub(crate) fn binary_dir(home: &Path) -> PathBuf {
+    home.join(".local/bin")
+}
+
 fn install(repo: &Path, home: &Path, keeper: bool) -> io::Result<()> {
     install_with(repo, home, keeper, plan::plan)
 }
 
 fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io::Result<()> {
     let repo = repo.canonicalize()?;
-    let bin = home.join(".local/bin");
+    let bin = binary_dir(home);
     let state = state_path(home);
     fs::create_dir_all(&state)?;
     let _lock = pg_worker_core::lockfile::try_lock(&state.join("release-install.lock"))
@@ -171,10 +182,7 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
     if !git(&repo, &["status", "--porcelain", "--", "rust"])?.is_empty() {
         return Err(io::Error::other("Rust checkout has local changes"));
     }
-    let target = env::var_os("CARGO_TARGET_DIR")
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| io::Error::other("CARGO_TARGET_DIR must name the shared target"))?;
-    let target = repo.join("rust").join(target);
+    let artifacts = artifacts_dir(&repo)?;
     let mut build = Command::new(cargo);
     build.current_dir(repo.join("rust")).args(&build_args);
     let status = build.status()?;
@@ -188,7 +196,6 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
             "Rust checkout changed during release build",
         ));
     }
-    let artifacts = target.join("release");
     for (_, name) in &binaries {
         let path = artifacts.join(executable(name));
         if !is_executable(&path) {
@@ -229,7 +236,7 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
     Ok(())
 }
 
-fn executable(name: &str) -> String {
+pub(crate) fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
 }
 
@@ -296,7 +303,7 @@ fn readback(
         ));
     }
     let receipt = load_receipt(&stamp, &tree)?;
-    verify_installed(&home.join(".local/bin"), &receipt)?;
+    verify_installed(&binary_dir(home), &receipt)?;
     if git(repo, &["rev-parse", "HEAD"])? != head {
         return Err(io::Error::other(
             "checkout HEAD moved during release readback",
