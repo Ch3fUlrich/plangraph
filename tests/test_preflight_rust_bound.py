@@ -48,13 +48,14 @@ def test_a_loaded_host_gets_a_bound_above_the_failed_655_seconds():
     assert preflight.rust_bound(40, 27.0, 32) > 655
 
 
-def test_check_timeout_uses_the_scaled_bound_for_cargo(tmp_path, monkeypatch):
+@pytest.mark.parametrize("runner", [["cargo", "test"], ["cargo", "nextest", "run"]])
+def test_check_timeout_uses_the_scaled_bound_for_cargo(tmp_path, monkeypatch, runner):
     crate(tmp_path, "pg-spawnd", ["a"] * 1)
     monkeypatch.setattr(preflight, "host_load", lambda: (0.0, 32))
-    assert preflight.check_timeout(["cargo", "test", "-p", "pg-spawnd"], tmp_path, {}) == 600
+    assert preflight.check_timeout([*runner, "-p", "pg-spawnd"], tmp_path, {}) == 600
     monkeypatch.setattr(preflight, "planned_test_binaries", lambda commands, root: 100)
     monkeypatch.setattr(preflight, "host_load", lambda: (0.0, 32))
-    assert preflight.check_timeout(["cargo", "test", "-p", "pg-spawnd"], tmp_path, {}) == 1500
+    assert preflight.check_timeout([*runner, "-p", "pg-spawnd"], tmp_path, {}) == 1500
 
 
 @pytest.mark.parametrize("cores,load,expected", [

@@ -772,7 +772,7 @@ def planned_test_binaries(commands, root):
         owners[str(manifest.resolve())] = manifest.parent
     total = 0
     for command in commands:
-        if command[:2] != ["cargo", "test"]:
+        if command[:2] != ["cargo", "test"] and command[:3] != ["cargo", "nextest", "run"]:
             continue
         crates = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == "-p"]
         crates += [str(Path(command[i + 1]).resolve()) for i, arg in enumerate(command[:-1])
@@ -791,6 +791,10 @@ def running_test_binary(partial):
     found = re.findall(r"^\s*Running (\S+(?: \S+)?) \(", partial or "", re.M)
     return found[-1] if found else None
 
+
+def nextest_hangs(output):
+    return dict.fromkeys(re.findall(r"^ *TIMEOUT +\[ *[\d.]+s\] +(?:\( *\d+/ *\d+\) +)?(\S+) +(\S+) *$",
+                                    output, re.M))
 
 if __name__ == "__main__":
     raise SystemExit(main())
