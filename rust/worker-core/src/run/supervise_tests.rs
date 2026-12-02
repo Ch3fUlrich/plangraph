@@ -161,7 +161,7 @@ fn outcomes_and_hook_order() {
         let rt = runtime(d.path());
         let mut r = create_record(&rt, &mut spec()).unwrap();
         r.transition(Status::Running, finalize::now()).unwrap();
-        let mut hook: Option<FinishHook> = Some(Box::new(move |r, status| {
+        let mut hook = Some(FinishHook::new(move |r, status| {
             assert_eq!(status, expected);
             assert_eq!(r.status(), Some(Status::Running));
             assert_eq!(r.get("exit_code"), Some(&json!(expected_code)));
@@ -214,7 +214,7 @@ fn final_capture_and_panicking_hook() {
     );
     c.finish(Stream::Stdout);
     c.finish(Stream::Stderr);
-    let mut hook: Option<FinishHook> = Some(Box::new(|_, _| panic!("test hook")));
+    let mut hook = Some(FinishHook::new(|_, _| panic!("test hook")));
     finalize::finish(&mut r, &mut hook, 3, false, StopOutcome::Empty, Some(&c));
     let v = r.to_value();
     assert_eq!(v["status"], "failed");

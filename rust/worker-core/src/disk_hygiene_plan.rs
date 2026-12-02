@@ -275,13 +275,14 @@ pub fn reclaim_with_final_protection(
         }
         if first {
             rank_slices(&mut rows, budget, ranking_end, false, None);
-        } else if !maintenance {
+        } else {
             refresh_with_lease(
                 &mut rows,
                 budget,
                 proof.as_ref().map(|held| held.item.lease_root.as_path()),
             );
-        } else {
+        }
+        if maintenance {
             // Keep the device-pressure order and the ordinary pool order. Only the legacy
             // review target's cap pass prefers its oldest eligible variants.
             let order = |item: &Candidate| {

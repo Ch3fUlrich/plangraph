@@ -126,7 +126,7 @@ pub fn finish(
     };
     record.set("exit_code", json!(code));
     if let Some(h) = hook.take() {
-        match catch_unwind(AssertUnwindSafe(|| h(record, status))) {
+        match catch_unwind(AssertUnwindSafe(|| h.run(record, status))) {
             Ok(Some(next))
                 if !cancelled
                     && record.get("survivors").is_none()

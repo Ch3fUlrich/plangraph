@@ -15,7 +15,7 @@ pub(crate) fn hook_with_group(
     allow_shas: BTreeSet<String>,
     group: Option<(usize, usize, Vec<String>)>,
 ) -> FinishHook {
-    Box::new(move |record, status| {
+    FinishHook::new(move |record, status| {
         let _checkout = checkout;
         let quota = if record.get("role") == Some(&json!("review")) {
             pg_worker_core::run::review_quota::reason(
@@ -596,3 +596,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "review_retry_cargo_tests.rs"]
+mod cargo_tests;

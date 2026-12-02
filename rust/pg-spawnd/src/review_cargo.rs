@@ -10,11 +10,8 @@ pub(crate) fn finishing(
 ) -> FinishHook {
     #[cfg(unix)]
     if let Some((boundary, target, owned)) = private_target(state, run_id, env) {
-        return Box::new(move |record, status| {
-            let reason = if record
-                .get("survivors")
-                .is_some_and(|value| !value.is_null())
-            {
+        let cleanup = move |record: &mut pg_worker_core::run::record::RunRecord, survivors| {
+            let reason = if survivors {
                 Some("survivors")
             } else {
                 match pg_worker_core::cargo_cache::reclaim_finished_review_target(
@@ -31,7 +28,22 @@ pub(crate) fn finishing(
                     "reason": reason,
                 }));
             }
-            hook(record, status)
+            reason.is_none()
+        };
+        let finish_cleanup = cleanup.clone();
+        return FinishHook::new(move |record, status| {
+            let survivors = record
+                .get("survivors")
+                .is_some_and(|value| !value.is_null());
+            finish_cleanup(record, survivors);
+            hook.run(record, status)
+        })
+        .with_survivor_cleanup(move |record| {
+            if cleanup(record, false) {
+                let _ = record.push_event(serde_json::json!({
+                    "event": "review_cargo_reclaimed_after_survivors",
+                }));
+            }
         });
     }
     #[cfg(not(unix))]
