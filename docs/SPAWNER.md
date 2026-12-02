@@ -117,6 +117,24 @@ health thresholds. In-worker native reviews with a disposable checkout can run l
 without host registration if worker placement is allowed and the host meets disk and RAM limits.
 See [placement rules](placement-rules.md).
 
+A spawn request that names a host needs a matching `host_exceptions` row when
+the fleet launch policy lists hosts. Routing records the host, a numeric
+`D-<n>` decision, and an `until` date in `YYYY-MM-DD` format. The exception
+applies through that date in UTC. Spawn admission and explicit overflow use
+the same policy as fleet sessions, including the `FLEET_HOST_POLICY` override.
+For installed spawners, set `FLEET_HOST_POLICY` to the policy file or
+`PLANGRAPH_FLEET_OPS` to the fleet ops directory. `ROUTER_HOME/ops` and an
+installed router's adjacent `ops` directory are also recognized. A missing
+default file at a known location means placement is off. Invalid or unreadable
+policy and an unresolved fleet ops location refuse caller-selected hosts.
+
+Python MCP and explicit overflow require a local `pg-spawnd` that supports
+`host check-spawn-host`. Stage the matching Rust helper with the Python
+release using the standard host-sync release bundle. Python resolves it on
+`PATH`, in `~/.local/bin`, or in the checkout's `rust/target/release`.
+Older helpers refuse explicit targets with an upgrade message. Hosts selected
+by overflow placement continue through ordinary transport on mixed versions.
+
 SSH overflow uses `overflow.remote_spawn` with per-call nonce begin/end sentinel
 lines around the remote spawn JSON. Only the single bracketed JSON receipt is
 accepted; shell-init banners, env-file echoes and JSON after the end are ignored.

@@ -8,10 +8,19 @@ use std::{
 };
 
 const WSL_GUARD_USAGE: &str = "Usage: pg-spawnd host wsl-cache-guard [--min-free-mb N]";
+const HOST_USAGE: &str =
+    "Usage: pg-spawnd host <work-disk|post-run-cargo|wsl-cache-guard|check-spawn-host>";
 
 pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let line = match args.as_slice() {
+        ["check-spawn-host", name] => {
+            if name.trim().is_empty() {
+                return Err("host must be a nonempty string".into());
+            }
+            serde_json::to_string(&pg_spawnd::host_policy::named_spawn_refusal(name))
+                .map_err(|error| error.to_string())?
+        }
         ["work-disk"] => {
             let (root, _) = pg_worker_core::work_disks::worktree_disk()
                 .map_err(|error| error.to_string())?
@@ -36,7 +45,7 @@ pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String
             wsl_guard(min)?
         }
         ["wsl-cache-guard", ..] => return Err(WSL_GUARD_USAGE.into()),
-        _ => return Err("Usage: pg-spawnd host <work-disk|post-run-cargo|wsl-cache-guard>".into()),
+        _ => return Err(HOST_USAGE.into()),
     };
     writeln!(out, "{line}").map_err(|error| error.to_string())
 }

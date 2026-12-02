@@ -20,7 +20,7 @@ from plangraph.fleet_sync.genconfig import REMOTE_PLACEMENT_CLOSED, config_dir, 
 from plangraph.routing_errors import ParameterRefused
 
 from .private_io import atomic_write_private
-from .run_refusal import remote_refusal_fields
+from .run_refusal import named_spawn_refusal, remote_refusal_fields
 
 
 def __getattr__(name):
@@ -405,7 +405,7 @@ def stage_review_diff(diff, directory):
     return [bundle]
 
 
-def remote_spawn(name, host, card, prompt, options):
+def remote_spawn(name, host, card, prompt, options, *, automatic=False):
     """Use private staging, quote every remote argument, never echo SSH stderr."""
     from plangraph.planner.route_policy import refuse_card_sandbox
     refuse_card_sandbox(card)   # a wider card never leaves this host
@@ -413,6 +413,8 @@ def remote_spawn(name, host, card, prompt, options):
     if 'cwd' in card or any(v == '--cwd' or v.startswith('--cwd=') for v in options):
         raise RemoteRefusal('explicit cwd cannot overflow to another checkout')
     from .remote_ps import invocation
+    if not automatic and (refusal := named_spawn_refusal(name)) is not None:
+        raise RemoteRefusal(refusal)
     alias = host['ssh']
     checkout = target_checkout(host, card)
     def ssh(command, *, binary=False, steps=None, plan=None, **kwargs):
@@ -777,7 +779,7 @@ def main(argv=None):
             try:
                 if refusal := worker_host_refusal(name, args.state):
                     raise RemoteRefusal(refusal)
-                result = remote_spawn(name, config['hosts'][name], card, prompt, options)
+                result = remote_spawn(name, config['hosts'][name], card, prompt, options, automatic=True)
                 refusal = 'remote spawn failed'
             except RemoteRefusal as exc:
                 result, refusal = None, str(exc)

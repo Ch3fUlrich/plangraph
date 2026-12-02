@@ -419,7 +419,7 @@ def admit(service, options, *, card=None, preview=False):
                 target = dict(config['hosts'][name], placement_reason=decision.reason,
                               public_repo_ids=config.get('public_repo_ids', {}))
                 result = overflow.remote_spawn(name, target, card or {},
-                                               options.get('prompt', ''), flags)
+                                               options.get('prompt', ''), flags, automatic=True)
                 refusal = 'remote spawn failed'
             except overflow.RemoteRefusal as exc:
                 result, refusal = None, str(exc)

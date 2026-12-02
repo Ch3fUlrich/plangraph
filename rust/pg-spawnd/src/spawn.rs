@@ -61,6 +61,15 @@ pub(crate) fn validate(args: &Args) -> Result<(), ToolError> {
     {
         return Err(parameter("role must be implement, review or research"));
     }
+    if let Some(host) = args.get("host").filter(|host| !host.is_null()) {
+        let name = host
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| parameter("host must be a nonempty string"))?;
+        if let Some(refusal) = pg_spawnd::host_policy::named_spawn_refusal(name) {
+            return Err(parameter(refusal));
+        }
+    }
     for option in [
         "seats",
         "model_or_combo",
