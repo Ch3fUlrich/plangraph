@@ -114,6 +114,40 @@ impl Host {
             .map(drop)
     }
 
+    /// Exclude upstream work only when the recorded main falls inside the initial writer range.
+    pub(super) fn clean_ledger_main<'a>(
+        &self,
+        record: &'a serde_json::Value,
+        base: &str,
+        head: &str,
+    ) -> Option<&'a str> {
+        let review = &record["review_base"];
+        if record["resume_from"]["head"].is_string()
+            || review["mode"] != "clean"
+            || review["head"] != head
+        {
+            return None;
+        }
+        let main = review["main"].as_str()?;
+        let canonical_commit = |sha: &str| {
+            self.git(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{sha}^{{commit}}"),
+            ])
+            .is_ok_and(|resolved| resolved == sha)
+        };
+        if ![base, main, head].into_iter().all(canonical_commit) {
+            return None;
+        }
+        self.git(&["merge-base", "--is-ancestor", base, main])
+            .ok()?;
+        self.git(&["merge-base", "--is-ancestor", main, head])
+            .ok()?;
+        Some(main)
+    }
+
     /// Record the main tested by merge-tree while preserving the original package range.
     pub(super) fn prepare_review_base(&self, head: &str) -> Result<ReviewBase, String> {
         let _guard = crate::writer_control::mutation_guard(&self.record_path)?;

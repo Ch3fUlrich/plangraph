@@ -266,7 +266,11 @@ impl Host {
                 .or_else(|| record["base_sha"].as_str()),
             record["final_head"].as_str(),
         ) {
-            let stat = self.git(&["diff", "--numstat", base, head, "--"])?;
+            let numstat = |from| self.git(&["diff", "--numstat", from, head, "--"]);
+            let stat = match self.clean_ledger_main(record, base, head) {
+                Some(main) => numstat(main).or_else(|_| numstat(base)),
+                None => numstat(base),
+            }?;
             let mut total = 0u64;
             for line in stat.lines() {
                 for count in line.split('\t').take(2) {

@@ -246,8 +246,12 @@ Each metric also has an `<metric>_unknown` count; unknown data never means zero.
 Malformed rows refuse the report. Interrupted runs without an end record have no row.
 
 Rows include the host, requested model/effort, exit code, elapsed wall minutes,
-committed additions plus deletions from the admitted base to final head (binary
-files contribute no text lines), and tokens. Text `tokens used` summaries accept
+committed additions plus deletions through the final head (binary files contribute
+no text lines), and tokens. An initial row measures from the admitted package base.
+When a clean review-base record matches the final head and Git proves that its
+recorded main descends from the package base and is contained in the final head,
+the line count starts at that main commit to exclude upstream work. A resumed row
+starts at the previous writer head when recorded. Text `tokens used` summaries accept
 comma separators; native `turn.completed` usage sums input plus output across
 resumes. Cached input is already included in input. If both representations are
 present they must agree, and are counted once. Missing usage is null.
