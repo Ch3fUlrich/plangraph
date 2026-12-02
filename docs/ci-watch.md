@@ -54,6 +54,23 @@ credential URLs and sensitive query parameters are scrubbed before persistence
 or printing. Raw logs are never stored. Failures beyond the cap may be represented
 by a job fallback instead of their test IDs.
 
+For a completed red test run, CI Watch looks for the same-attempt `flake-*`
+artifacts. It checks the archive layout, run, attempt and head SHA, and ties the
+upload to the failed suite job’s time window. It verifies each fail-pass
+classification against both logs. With
+`--keeper`, it creates one priority-10 lesson under
+`plangraph:LESSONS-ENFORCE` per suite and test. The definition links the
+artifact and names both log files. CI Watch builds the definition locally.
+A fail-fail classification continues through the regular failure path.
+Unrelated failures still receive their usual handling. The workflow stays red.
+
+`flake-sightings.json` holds the first corroborated sighting, the Keeper
+delivery status, and verified archive identities for replay. Later run/attempt
+sightings of that suite and test add one record each to `recurrences.jsonl`,
+even when the lesson has since closed.
+The Keeper token needs create access under the lessons parent. Dry runs
+report corroborated sightings and leave state untouched.
+
 The supplied user service/timer run every five minutes with `--keeper`.
 Adjust `WorkingDirectory` and `ExecStart` for the host, then install/enable them
 explicitly as user units. This change does not install units. `gh`, the built

@@ -1,10 +1,11 @@
-use super::{logs, Result, Task};
+use super::{flake_artifact::Evidence, logs, Result, Task};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 const PARENT: &str = "plangraph:PH-ORCH-SETUP";
+const LESSONS: &str = "plangraph:LESSONS-ENFORCE";
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Cancellation {
     Closed,
@@ -12,7 +13,7 @@ pub(super) enum Cancellation {
     ActiveDependents,
 }
 
-trait Keeper {
+pub(super) trait Keeper {
     fn show(&mut self, key: &str) -> Result<Option<Value>>;
     fn create(&mut self, item: Value) -> Result<()>;
 }
@@ -138,25 +139,48 @@ pub fn define(
     task: &mut Task,
     tasks: &std::path::Path,
 ) -> Result<bool> {
-    let base = env.get("PG_URL").ok_or("PG_URL required")?;
-    let token_path = env.get("PG_TOKEN_FILE").ok_or("PG_TOKEN_FILE required")?;
-    let token = std::fs::read_to_string(token_path).map_err(|_| "cannot read keeper token file")?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .into();
-    deliver_with(
-        &mut Http {
-            agent,
-            base: base.trim_end_matches('/').into(),
-            token: token.trim().into(),
-        },
-        task,
-        &mut |task| persist_row(tasks, task),
-    )
+    deliver_with(&mut http(env)?, task, &mut |task| persist_row(tasks, task))
 }
+
+pub(super) fn define_flake(env: &BTreeMap<String, String>, evidence: &Evidence) -> Result<()> {
+    ensure_flake(&mut http(env)?, evidence)
+}
+
+/// A closed lesson still owns its stable key and all later same-test sightings.
+pub(super) fn ensure_flake(keeper: &mut impl Keeper, evidence: &Evidence) -> Result<()> {
+    let key = format!("plangraph:{}", evidence.id);
+    if keeper.show(&key)?.is_some() {
+        return Ok(());
+    }
+    active_parent(keeper, LESSONS)?;
+    let title = format!("Fix flaky {} test {}", evidence.suite, evidence.test);
+    let description = format!(
+        "Why: A {} test failed and passed on a same-SHA retry. CI stayed red. \
+         Runner {}, run {} attempt {}, SHA {}.\n\
+         Logs: {} and {} in {}\n\
+         Test: {}\n\
+         How: Use both logs to reproduce the nondeterminism, fix its cause and add a regression test.",
+        evidence.suite, evidence.runner, evidence.run_id, evidence.attempt, evidence.sha,
+        evidence.first_log, evidence.second_log, evidence.artifact_url, evidence.test,
+    );
+    keeper.create(serde_json::json!({
+        "project": "plangraph", "id": evidence.id, "kind": "task", "under": LESSONS,
+        "priority": 10, "source": "ci-watch:flake-artifact", "title": contract_text(&title, 200),
+        "description": contract_text(&description, 2000),
+        "done_criteria": "The test passes five same-head runs, including one full-worker run"
+    }))
+}
+
+fn active_parent(keeper: &mut impl Keeper, key: &str) -> Result<()> {
+    let parent = keeper
+        .show(key)?
+        .ok_or_else(|| format!("keeper parent {key} is missing"))?;
+    if terminal(&parent)? {
+        return Err(format!("keeper parent {key} must be active"));
+    }
+    Ok(())
+}
+
 fn terminal(item: &Value) -> Result<bool> {
     match item["state"].as_str() {
         Some("done" | "cancelled") => Ok(true),
@@ -206,12 +230,7 @@ fn deliver_with(
             return Ok(true);
         }
     }
-    let parent = keeper
-        .show(PARENT)?
-        .ok_or("keeper parent plangraph:PH-ORCH-SETUP is missing")?;
-    if terminal(&parent)? {
-        return Err("keeper parent plangraph:PH-ORCH-SETUP must be active".into());
-    }
+    active_parent(keeper, PARENT)?;
     // The key is kept on the row before the create: a reply lost after the item exists must not lose
     // the key the sweep has to close.
     task.keeper_key = Some(key.clone());

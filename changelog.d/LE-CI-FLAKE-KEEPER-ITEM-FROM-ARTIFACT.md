@@ -1,0 +1,1 @@
+- CI Watch reads same-attempt flake artifacts from red test runs, checks both archived logs against the classification and ties the evidence to the observed GitHub run and suite job. It constructs one priority-10 Keeper lesson per suite and test, retries pending deliveries, and records later sightings locally.

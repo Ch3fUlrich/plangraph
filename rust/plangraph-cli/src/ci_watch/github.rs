@@ -9,6 +9,12 @@ pub trait Github {
     fn page(&mut self, endpoint: &str, field: Option<&str>) -> Result<Vec<Value>, String>;
     fn log(&mut self, job: u64) -> Result<String, String>;
     fn rerun(&mut self, run: u64) -> Result<(), String>;
+    fn flake_artifacts(&mut self, _run: u64) -> Result<Vec<Value>, String> {
+        Ok(Vec::new())
+    }
+    fn flake_archive(&mut self, _artifact: u64) -> Result<Vec<u8>, String> {
+        Err("artifact downloads are not supported here".into())
+    }
     /// `gh run <verb> <run>`: verb is `rerun-failed`, `rerun` or `cancel`.
     fn run_verb(&mut self, _run: u64, _verb: &str) -> Result<(), String> {
         Err("run verbs are not supported here".into())
@@ -112,6 +118,41 @@ impl Github for Gh {
             log.push_str("\n[log truncated at 1 MiB]");
         }
         Ok(log)
+    }
+    fn flake_artifacts(&mut self, run: u64) -> Result<Vec<Value>, String> {
+        self.pages(
+            &format!("actions/runs/{run}/artifacts?per_page=100"),
+            Some("artifacts"),
+        )
+    }
+    fn flake_archive(&mut self, artifact: u64) -> Result<Vec<u8>, String> {
+        let endpoint = format!("repos/{}/actions/artifacts/{artifact}/zip", self.repo);
+        let mut child = Command::new("gh")
+            .args(["api", &endpoint])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "cannot download flake artifact")?;
+        let cap = super::flake_artifact::ZIP_CAP;
+        let mut data = Vec::new();
+        let read = child
+            .stdout
+            .take()
+            .unwrap()
+            .take(cap as u64 + 1)
+            .read_to_end(&mut data);
+        if read.is_err() || data.len() > cap {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|_| "flake download wait failed")?;
+        read.map_err(|_| "flake download read failed")?;
+        if data.len() > cap {
+            return Err("flake download exceeds compressed size limit".into());
+        }
+        if !status.success() {
+            return Err("gh flake artifact request failed".into());
+        }
+        Ok(data)
     }
     fn run_verb(&mut self, run: u64, verb: &str) -> Result<(), String> {
         let run = run.to_string();
