@@ -5,14 +5,16 @@
 //!
 //! Capacity comes from the existing probe: this host reads it directly, other hosts
 //! answer `pg-spawnd probe --json`. The memory floor is the registry's `mem_floor_mb`.
-use crate::fast_check_dispatch::{dispatch, summarize, Candidate, Fleet, Outcome, Sample, Verdict};
+use crate::fast_check_dispatch::{
+    dispatch, summarize, Candidate, Fleet, Outcome, Sample, Verdict, PROBE_TIMEOUT,
+};
 use pg_worker_core::host_command;
 use pg_worker_core::host_probe::{self, HostProbe};
 use pg_worker_core::hosts::HostRegistry;
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct Machines {
     command: Vec<String>,
@@ -72,22 +74,22 @@ fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
-/// A host whose probe takes longer than this is treated as having no probe, so one hung
-/// host cannot hold placement before the busy-host retry.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
-
-fn read_probe(mut command: Command, timeout: Duration) -> Option<HostProbe> {
-    let bytes = host_command::output(&mut command, timeout).ok()?;
+fn read_probe(mut command: Command, timeout: Duration, cutoff: Instant) -> Option<HostProbe> {
+    let bytes = host_command::output_before(&mut command, timeout, Some(cutoff)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 impl Fleet for Machines {
-    fn sample(&mut self, host: &Candidate) -> Option<Sample> {
+    fn sample(&self, host: &Candidate, cutoff: Instant) -> Option<Sample> {
         let probe: HostProbe = match &host.route {
             None => host_probe::probe(&self.local).ok()?,
             Some(_) => {
                 let probe = words(&["pg-spawnd", "probe", "--json", "--host-id", &host.name]);
-                read_probe(remote_command(host, &probe, false).ok()?, PROBE_TIMEOUT)?
+                read_probe(
+                    remote_command(host, &probe, false).ok()?,
+                    PROBE_TIMEOUT,
+                    cutoff,
+                )?
             }
         };
         Some(Sample {
@@ -107,26 +109,26 @@ impl Fleet for Machines {
             Some(_) => match remote_command(host, &self.command, true) {
                 Ok(ssh) => ssh,
                 Err(error) => {
-                    return Outcome {
-                        code: 1,
-                        output: format!("{}: {error}\n", host.name),
-                    }
+                    return Outcome::from_exit(None, true, format!("{}: {error}\n", host.name));
                 }
             },
         };
+        let via_ssh = host.route.is_some();
         match command.output() {
-            Ok(out) => Outcome {
-                code: out.status.code().unwrap_or(1),
-                output: format!(
+            Ok(out) => Outcome::from_exit(
+                out.status.code(),
+                via_ssh,
+                format!(
                     "{}{}",
                     String::from_utf8_lossy(&out.stdout),
                     String::from_utf8_lossy(&out.stderr)
                 ),
-            },
-            Err(error) => Outcome {
-                code: 1,
-                output: format!("unable to start {}: {error}\n", self.command[0]),
-            },
+            ),
+            Err(error) => Outcome::from_exit(
+                None,
+                via_ssh,
+                format!("unable to start {}: {error}\n", self.command[0]),
+            ),
         }
     }
 }
