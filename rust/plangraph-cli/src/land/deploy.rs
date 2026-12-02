@@ -81,6 +81,13 @@ pub struct DeployPlan {
 }
 
 impl DeployPlan {
+    /// SHA-256 of the compact typed JSON, with target order preserved for the runner.
+    pub fn sha256(&self) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        let canonical = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        Ok(format!("{:x}", Sha256::digest(canonical)))
+    }
+
     /// `deploy: unit@host, ...` for the GO-REQ; `deploy: none` when no part ships a family.
     pub fn go_req(&self) -> String {
         if self.targets.is_empty() {

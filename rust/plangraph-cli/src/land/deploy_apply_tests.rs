@@ -5,6 +5,9 @@ use super::deploy_post_tests::{active, gate, host_of, oneshot_ok, target, Rows, 
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+#[path = "deploy_apply_state_tests.rs"]
+mod state_tests;
+
 #[test]
 fn the_dry_run_names_every_target_changes_nothing_and_refuses_another_plans_state() {
     let targets = [
@@ -324,10 +327,73 @@ fn real_deploy_apply_refuses_a_plan_without_protected_approval() {
         ("repo", dir.path().display().to_string()),
         ("landed-head", REV.to_owned()),
         ("mode", "apply".into()),
+        ("go-evidence", plan.display().to_string()),
+        ("approved-targets", "bin:app@fixture".into()),
+        ("plan-sha256", "0".repeat(64)),
     ]
     .map(|(key, value)| (key.to_owned(), value))
     .into();
     let err = run_cli(&flags).unwrap_err();
     assert!(err.contains("protected GO approval"), "{err}");
     assert!(!state.exists());
+}
+
+#[test]
+fn train_retry_reuses_the_saved_plan_without_deriving_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = dir.path().join(format!("{REV}.plan.json"));
+    let original =
+        br#"{"targets":[{"family":"bin:app","host":"fixture","parts":[1]}],"blockers":[]}"#;
+    std::fs::write(&plan, original).unwrap();
+    let lines = super::deploy_train::run_cli(&retry_flags(dir.path())).unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("would install bin:app@fixture")),
+        "{lines:?}"
+    );
+    assert!(lines.iter().any(|line| line
+        == "deploy plan sha256 68251e735140cabba035548f35297b816af57db36175e731c5635fbf32a3f45b"));
+    assert_eq!(std::fs::read(&plan).unwrap(), original);
+}
+
+#[test]
+fn dry_run_rejects_an_unreadable_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = dir.path().join("plan.json");
+    std::fs::write(&plan, r#"{"targets":[],"blockers":[]}"#).unwrap();
+    let flags = [
+        ("plan", plan.display().to_string()),
+        ("state", dir.path().display().to_string()),
+        ("landed-head", REV.to_owned()),
+    ]
+    .map(|(key, value)| (key.to_owned(), value))
+    .into();
+    let err = run_cli(&flags).unwrap_err();
+    assert!(err.contains(dir.path().to_str().unwrap()), "{err}");
+}
+
+#[test]
+fn train_retry_refuses_to_replace_a_missing_plan_beside_existing_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(format!("{REV}.state.json"));
+    std::fs::write(&state, "{}").unwrap();
+    let lines = super::deploy_train::run_cli(&retry_flags(dir.path())).unwrap();
+    assert!(
+        lines[0].contains("state exists but saved plan is missing"),
+        "{lines:?}"
+    );
+    assert!(!dir.path().join(format!("{REV}.plan.json")).exists());
+}
+
+fn retry_flags(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    [
+        ("base", "not-a-git-revision".to_owned()),
+        ("merge", REV.to_owned()),
+        ("train-head", REV.to_owned()),
+        ("repo", dir.display().to_string()),
+        ("state-dir", dir.display().to_string()),
+    ]
+    .map(|(key, value)| (key.to_owned(), value))
+    .into()
 }

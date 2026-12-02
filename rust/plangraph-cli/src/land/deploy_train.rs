@@ -3,15 +3,15 @@
 //! before the train's items close.
 //!
 //! It plans the landed range (`merge^1..merge` when the merge is a commit of its own, else `base..merge`),
-//! saves the plan beside its state under the state directory and runs `deploy-apply` on it, so a rerun
-//! derives the same plan and resumes from the same state. `PG_LAND_DEPLOY=apply` requires protected GO
+//! saves the plan beside its state under the state directory and runs `deploy-apply` on it. A rerun
+//! reads that saved plan and its state. `PG_LAND_DEPLOY=apply` requires protected GO
 //! evidence binding the plan, with
 //! `PG_LAND_DEPLOY_HOSTS` (the host registry), `PG_LAND_DEPLOY_ROLE_HOSTS` (`host=role+role,...`, else the
 //! registry's `PG_HOST_ROLES`) and `PG_LAND_DEPLOY_ROW_CMD` (the deploy row command); a failed first run
 //! fails the step. `PG_LAND_DEPLOY=off` skips it. Anything else is the dry run, which reports a failure
 //! but never fails the settlement.
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Where the plans and states of train deploys live.
 fn default_state_dir() -> PathBuf {
@@ -88,11 +88,35 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     }
     let apply = mode == "apply";
     let result = step_flags(flags, apply, &env).and_then(|(plan, run)| {
-        if let Some(dir) = PathBuf::from(&run["state"]).parent() {
+        let plan_path = Path::new(&run["plan"]);
+        let state_path = Path::new(&run["state"]);
+        if let Some(dir) = plan_path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        let mut lines = super::deploy_plan_cli::run_cli(&plan)?;
-        lines.extend(super::deploy_apply::run_cli(&run)?);
+        let _lock =
+            crate::atomic::lock(plan_path).map_err(|e| format!("{}: {e}", plan_path.display()))?;
+        let exists = |path: &Path| {
+            crate::atomic::regular(path)
+                .and_then(|()| path.try_exists())
+                .map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let mut lines = if exists(plan_path)? {
+            Vec::new()
+        } else {
+            if exists(state_path)? {
+                return Err(format!(
+                    "state exists but saved plan is missing: {}",
+                    plan_path.display()
+                ));
+            }
+            super::deploy_plan_cli::run_cli(&plan)?
+        };
+        let applied = super::deploy_apply::run_cli(&run)?;
+        for line in applied {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
         Ok(lines)
     });
     match result {

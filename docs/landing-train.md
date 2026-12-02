@@ -66,6 +66,12 @@ authorized. `CMD HOST FAMILY` is the host install dry run: exit 0 with no output
 the GO-REQ (only passing targets) and one `blocker` line per refused target; `--blockers-out` writes a
 `pg define` file with a blocker item for each.
 
+The planner prints `deploy plan sha256 DIGEST` for the compact JSON serialization of the typed plan.
+The digest covers the full plan, including target order, part attribution, item keys, blockers and skipped
+families. Use `--plan-out FILE` to retain the proposal. Settlement previews reuse the plan saved alongside
+the state for the landed revision. If a state exists without its saved plan, settlement reports the missing
+plan. The state and the plan digest are local records.
+
 The deploy CLI refuses apply until protected GO evidence binds the plan. The deploy runner reads every unit
 before the install (`{"is_active":"absent"}` for one not installed yet; a failed read stops that
 target first), installs it (printing the invocation it started), reads one run and writes the keeper `deploy`

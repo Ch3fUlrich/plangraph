@@ -165,6 +165,21 @@ pub fn plan_id(targets: &[RunTarget], revision: &str) -> String {
     format!("{:x}", Sha256::digest(lines.join("\n")))
 }
 
+/// Only a state with no recorded progress may be unbound.
+pub(super) fn check_state_plan(state: &PostState, pid: &str) -> Result<(), String> {
+    if state.plan.is_empty() {
+        if !state.done.is_empty() || !state.cleanup.is_empty() || state.failed.is_some() {
+            return Err("the state names no plan; fix or clear it".into());
+        }
+    } else if state.plan != pid {
+        return Err(format!(
+            "the state belongs to plan {}, this plan is {pid}; clear it for a new plan",
+            state.plan
+        ));
+    }
+    Ok(())
+}
+
 /// Cleanup after a failure once the host may have changed: switches off the timers held for their service
 /// and `own` when it triggers itself (a timer, socket, path), and saves any disable that failed.
 fn abort(
@@ -205,21 +220,13 @@ pub fn apply(
     checkpoint: &mut dyn FnMut(&PostState) -> Result<(), String>,
 ) -> Result<PostReport, String> {
     let mut report = PostReport::default();
-    // The state belongs to one plan: a checkpoint of another plan (or of an unknown one) decides nothing.
     if gate.revision.trim().is_empty() {
         return Err("the gate names no landed revision to bind the state to".into());
     }
     let pid = plan_id(targets, &gate.revision);
+    check_state_plan(state, &pid)?;
     if state.plan.is_empty() {
-        if !state.done.is_empty() || !state.cleanup.is_empty() || state.failed.is_some() {
-            return Err("the state names no plan; fix or clear it".into());
-        }
         state.plan = pid;
-    } else if state.plan != pid {
-        return Err(format!(
-            "the state belongs to plan {}, this plan is {pid}; clear it for a new plan",
-            state.plan
-        ));
     }
     // A unit an earlier attempt could not switch off is retried before anything else, and the step goes on
     // only when it is off. Every pending (host, unit) pair must be a target of the current plan before any
