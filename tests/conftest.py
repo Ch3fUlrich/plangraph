@@ -23,7 +23,8 @@ import pytest
 from pathlib import Path
 from _split_ci_environment import (git_config_guard, _test_environment, _clear_inherited_git_environment,
     pytest_sessionstart, pytest_terminal_summary, detached_git_environment, isolated_git_session, config_guard,
-    pytest_runtest_setup, pytest_runtest_call, pytest_runtest_teardown)
+    pytest_runtest_setup, pytest_runtest_call, pytest_runtest_teardown, pytest_runtest_protocol,
+    pytest_deadline_configure, pytest_configure_node, pytest_runtest_makereport)
 from _stray_git_guard import no_git_outside_tmp_path, settings_root_ceiling, SharedTempCheck  # noqa: F401
 
 # Initial nested conftests load before sessionstart and may invoke Git at import.
@@ -274,7 +275,7 @@ def pytest_configure(config):
     config.addinivalue_line('markers', 'writer_change_check: keep the D-3236 writer no-change check live')
     config.addinivalue_line('markers', 'real_base_fresh: use real admission against a local origin')
     config.addinivalue_line('markers', 'pinned_base: stub admission even inside a real_base_fresh module')
-    config.addinivalue_line('markers', 'timeout(seconds): per-phase test budget (default 300 s, PYTEST_TEST_TIMEOUT, 0 = off)')
+    config.addinivalue_line('markers', 'timeout(seconds, reason=None): per-phase budget; exemptions require a reason')
 
 @pytest.fixture
 def real_served_models():

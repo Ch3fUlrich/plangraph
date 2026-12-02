@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from _split_ci_environment import timeout_extended
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "merge_batch.py"
 STUB = Path(__file__).with_name("merge_batch_gh_stub.py")
@@ -26,7 +28,10 @@ def train_cli(tmp_path_factory, pytestconfig):
         base = tmp_path_factory.getbasetemp()
         # Local xdist workers have sibling basetemps within the controller's session.
         session = base.parent if hasattr(pytestconfig, "workerinput") else base
-        path = build_train_cli(session)
+        # One cold build or another worker's lease can exceed a test phase.
+        # Give this fixture step its own deadline and resume the normal budget after it.
+        with timeout_extended(660):
+            path = build_train_cli(session)
     binary = Path(path).resolve()
     if not shutil.which(str(binary)):
         pytest.fail("PLANGRAPH_TEST_CLI does not point to an executable file")

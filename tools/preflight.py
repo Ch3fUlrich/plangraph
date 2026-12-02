@@ -27,8 +27,8 @@ from plangraph.spawner.overflow import available_memory_mb
 
 CHECK_TIMEOUT = 60
 MIN_BUILD_JOBS = 4
-# A normal affected run takes around 50 s, with a larger bound for hundreds of test paths.
-TEST_TIMEOUT = 240
+# Leave room for pytest to report a 300 s phase timeout, its 60 s backstop, and cleanup.
+TEST_TIMEOUT = 420
 # Callers without file-only selection can scale the bound for larger test sets.
 TEST_PER_PATH_TIMEOUT = 2
 MAX_TEST_TIMEOUT = 1200
