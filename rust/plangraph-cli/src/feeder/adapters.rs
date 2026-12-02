@@ -1,4 +1,4 @@
-use super::runtime::{
+use super::deadline::{
     check_work, deadlines, release_until, request_limit, work_deadline, DEADLINE,
 };
 use super::*;
@@ -443,7 +443,7 @@ impl<T: Transport> Adapters<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::runtime::Deadlines;
+    use super::super::deadline::Deadlines;
     use super::*;
     use std::cell::RefCell;
     use std::time::Duration;

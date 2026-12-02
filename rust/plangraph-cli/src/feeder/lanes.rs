@@ -2,7 +2,7 @@
 //! and a feeder run never overlap: each counts toward its host's writers and holds its items.
 //! A session the spawner already lists as a run (the launcher registers one under the same
 //! `run_id`) is that run's business; only sessions the spawner does not list are added here.
-use super::runtime::{check_work, work_deadline, WorkExpired};
+use super::deadline::{check_work, work_deadline, WorkExpired};
 use super::{Env, Value};
 use pg_worker_core::host_command;
 use serde_json::json;

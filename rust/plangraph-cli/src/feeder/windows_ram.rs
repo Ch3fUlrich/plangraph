@@ -2,7 +2,7 @@
 //! so admission takes the lower of it and Windows' own free physical memory (read through WSL
 //! interop), less a Windows floor. A failed read falls back to the last value for one facts
 //! window, then refuses: a host that cannot see its Windows side admits nothing.
-use super::{runtime::work_deadline, Env};
+use super::{deadline::work_deadline, Env};
 use pg_worker_core::host_command;
 use std::fs;
 use std::path::Path;

@@ -1,6 +1,6 @@
 use super::adapters::{output, python, Env, Keeper, Transport};
+use super::deadline::{check_work, work_deadline};
 use super::lanes;
-use super::runtime::{check_work, work_deadline};
 use super::*;
 use pg_worker_core::work_disks;
 use std::collections::BTreeSet;

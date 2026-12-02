@@ -1,4 +1,5 @@
-use super::runtime::{check_work, Options};
+use super::deadline::check_work;
+use super::runtime::Options;
 use super::{windows_ram, writer_limit, Env, HostFacts, Policy};
 use pg_worker_core::host_probe;
 use std::io::Read;
