@@ -116,6 +116,7 @@ mod proc_fixture {
             ]);
             let options = Options {
                 dry: true,
+                readback: false,
                 live: true,
                 policy: at("policy.toml"),
                 facts: at("facts.json"),
@@ -156,6 +157,13 @@ mod proc_fixture {
             self.decision_with_runs(&[])
         }
         fn decision_with_runs(&self, running: &[Run]) -> Result<Value, String> {
+            self.decision_with_keeper(running, None)
+        }
+        fn decision_with_keeper(
+            &self,
+            running: &[Run],
+            keeper: Option<&dyn Transport>,
+        ) -> Result<Value, String> {
             let policy: Policy =
                 toml::from_str(&fs::read_to_string(&self.options.policy).unwrap()).unwrap();
             decide(
@@ -167,10 +175,185 @@ mod proc_fixture {
                 None,
                 &self.ready,
                 running,
+                keeper,
             )
         }
     }
     const SATURATED: &str = "1000000.0 1000000.0 1000000.0 1/2 3\n";
+
+    #[test]
+    fn readback_discovery_expires_instead_of_using_optional_fallbacks() {
+        use pg_worker_core::executable_test_support::write_private_executable;
+
+        for stage in ["roster", "windows", "mount", "quota"] {
+            let mut live = Live::new("dell", "[max_writers]\ndell = 5\n");
+            let home = live.dir.path();
+            let script = |name, body: &str| {
+                write_private_executable(
+                    home.join("bin").join(name),
+                    format!("#!/bin/sh\ncd \"{}\" || exit 1\n{body}", home.display()),
+                );
+            };
+            let slow = "printf started > probe-started; /bin/sleep 8";
+            let parsed = options(
+                home,
+                &["--once".into(), "--live-facts".into(), "--readback".into()],
+            )
+            .unwrap();
+            live.options.dry = parsed.dry;
+            live.options.readback = parsed.readback;
+            live.options.local_quota = super::super::super::adapters::quota_snapshots;
+            fs::write(home.join("token"), "fixture-token").unwrap();
+            live.env.insert(
+                "PG_TOKEN_FILE".into(),
+                home.join("token").display().to_string(),
+            );
+            live.env
+                .insert("PG_URL".into(), "http://fixture.invalid".into());
+            script(
+                "curl",
+                r#"for arg do
+  case "$arg" in 'http://fixture.invalid/v1/ready?fmt=json&all=1&agent=1&project=plangraph')
+    printf started > ready-started; printf '{"items":[]}\n200'; exit 0 ;;
+  esac
+done
+printf unexpected > forbidden; exit 1"#,
+            );
+            let quota = if stage == "quota" {
+                slow
+            } else {
+                "printf unexpected > forbidden; exit 1"
+            };
+            script(
+                "python3",
+                &format!(
+                    "case \"$1:$2:$3\" in
+-m:plangraph.spawner.cli:ps) printf '{{\"runs\":[]}}' ;;
+-c:*) {quota} ;;
+*) printf unexpected > forbidden; exit 1 ;;
+esac"
+                ),
+            );
+            match stage {
+                "roster" => {
+                    let sessions = super::super::super::lanes::sessions_dir(home, &live.env);
+                    fs::create_dir_all(&sessions).unwrap();
+                    fs::write(sessions.join("fixture.json"), r#"{"name":"writer","session_name":"fixture","session_id":"fixture","host":"dell"}"#).unwrap();
+                    script("claude", slow);
+                }
+                "windows" => {
+                    live.env.insert("WSL_INTEROP".into(), "fixture".into());
+                    script("powershell.exe", slow);
+                }
+                "mount" => {
+                    live.env.insert(
+                        pg_worker_core::work_disks::WORKTREE_MOUNTS.into(),
+                        home.canonicalize().unwrap().display().to_string(),
+                    );
+                    script("mountpoint", slow);
+                }
+                "quota" => {}
+                _ => unreachable!(),
+            }
+            let state = home.join("feeder-state");
+            let cache = state.join("windows-free-ram.json");
+            if stage == "windows" {
+                live.options.disk_usage = |path| {
+                    assert_eq!(path.file_name().unwrap(), "feeder-state");
+                    assert!(path.join("windows-free-ram.json").is_file());
+                    Ok(20_000_000_000)
+                };
+                fs::create_dir(&state).unwrap();
+                fs::write(
+                    &cache,
+                    json!({"at":TICK,"free_bytes":19000000000u64}).to_string(),
+                )
+                .unwrap();
+            }
+            let before = fs::read(&cache).ok();
+            let now = Instant::now();
+            let _guard = Deadlines {
+                work: now + Duration::from_millis(600),
+                launch: now,
+                hard: now,
+            }
+            .install();
+            assert_eq!(
+                decision(home, &live.env, &live.options, &state).unwrap_err(),
+                "tick_deadline",
+                "{stage}"
+            );
+            assert!(home.join("probe-started").exists(), "{stage}");
+            assert!(!home.join("forbidden").exists(), "{stage}");
+            assert_eq!(fs::read(&cache).ok(), before, "{stage}");
+            fs::remove_file(home.join("probe-started")).unwrap();
+            fs::remove_file(home.join("ready-started")).unwrap();
+            assert_eq!(
+                decision(home, &live.env, &live.options, &state).unwrap_err(),
+                "tick_deadline",
+                "{stage}"
+            );
+            assert!(
+                !home.join("ready-started").exists() && !home.join("probe-started").exists(),
+                "{stage}"
+            );
+        }
+    }
+
+    #[test]
+    fn readback_ignores_the_kill_switch_and_checks_the_principal() {
+        struct Principal(&'static str);
+        impl Transport for Principal {
+            fn call(&self, verb: &str, _body: Option<Value>) -> Result<Value, String> {
+                match verb {
+                    "attempts?fmt=json&since=1d" => Ok(json!([])),
+                    "whoami?fmt=json" => Ok(json!({"name":"fixture","role":self.0})),
+                    _ => panic!("unexpected Keeper verb: {verb}"),
+                }
+            }
+        }
+        let mut live = Live::new("dell", "[max_writers]\ndell = 5\n");
+        live.options.readback = true;
+        let config = live.dir.path().join(".config/plangraph");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("feeder.off"), "").unwrap();
+        let decide = |role| {
+            live.decision_with_keeper(&[], Some(&Principal(role)))
+                .unwrap()
+        };
+        let worker = decide("worker");
+        assert_eq!(worker["decision"], "would_spawn");
+        assert_eq!(worker["kill_switch_ignored"], true);
+        assert_eq!(
+            decide("router")["refusals"],
+            json!(["keeper_principal:fixture:router"])
+        );
+    }
+
+    #[test]
+    fn kill_switch_unknown_host_and_stale_quota_are_listed_together() {
+        let mut live = Live::new("fixture-unknown", "[max_writers]\ndell = 5\n");
+        let config = live.dir.path().join(".config/plangraph");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("feeder.off"), "").unwrap();
+        fs::write(
+            config.join("quota-facts.json"),
+            json!({"observed_at":TICK - 2000,"rows":[]}).to_string(),
+        )
+        .unwrap();
+        live.options.local_quota = |_, _| Ok(json!([]));
+        let row = live.decide();
+        assert_eq!(row["reason"], "kill_switch");
+        let reasons = row["refusals"].as_array().unwrap();
+        assert_eq!(reasons.len(), 3, "{row}");
+        assert_eq!(reasons[0], "kill_switch");
+        assert_eq!(reasons[1], "unknown_host:fixture-unknown");
+        assert!(reasons[2].as_str().unwrap().starts_with("quota_stale:"));
+        live.ready = json!({"items":[]});
+        let idle = live.decide();
+        assert_eq!(idle["decision"], "idle");
+        assert_eq!(idle["refusals"], row["refusals"]);
+    }
 
     #[test]
     fn center_quota_drives_live_admission_and_preserves_capacity_when_stale() {

@@ -49,7 +49,7 @@ fn claim_batch(
                 }
             }
             Err(e) => {
-                let failures = release_held(&claimed, launch);
+                let failures = release_held(&claimed, launch, dropped);
                 return Err(SpawnError::Start(with_failures(e.to_string(), &failures)));
             }
         }
@@ -62,7 +62,7 @@ fn claim_batch(
         match launch.rival(&item.key, &item.files, &own) {
             Ok(None) => held.push((item.clone(), *epoch)),
             Ok(Some(rival)) => {
-                let reason = match launch.release(&item.key, *epoch) {
+                let reason = match launch.release_pending(&item.key, *epoch, own.len() as u32) {
                     Ok(()) => format!("files_reserved_by:{rival}"),
                     Err(e) => format!("files_reserved_by:{rival}; release failed: {e}"),
                 };
@@ -74,7 +74,7 @@ fn claim_batch(
                 // unchecked rest. A yielded member was released already.
                 let mut pending = held.clone();
                 pending.extend(claimed[at..].iter().cloned());
-                let failures = release_held(&pending, launch);
+                let failures = release_held(&pending, launch, dropped);
                 return Err(SpawnError::Start(with_failures(
                     format!("reservation check failed: {e}"),
                     &failures,
@@ -86,21 +86,28 @@ fn claim_batch(
     // let the caller pick again, so lower-priority items never overtake the seed's slot.
     if held.first().is_none_or(|(t, _)| t.key != batch[0].key) {
         // A claim that cannot be released stays held until its lease ends: say so.
-        for (key, error) in release_held(&held, launch) {
-            dropped.push(json!({"item_key":key,"reason":format!("release failed: {error}")}));
-        }
+        release_held(&held, launch, dropped);
         return Ok(Vec::new());
     }
     Ok(held)
 }
 /// Release each claim by its own epoch; the failures, as (key, error), stay held until expiry.
-fn release_held(held: &[(Task, u64)], launch: &mut impl Launch) -> Vec<(String, String)> {
+fn release_held(
+    held: &[(Task, u64)],
+    launch: &mut impl Launch,
+    skipped: &mut Vec<Value>,
+) -> Vec<(String, String)> {
     held.iter()
-        .filter_map(|(item, epoch)| {
+        .enumerate()
+        .filter_map(|(at, (item, epoch))| {
             launch
-                .release(&item.key, *epoch)
+                .release_pending(&item.key, *epoch, (held.len() - at) as u32)
                 .err()
-                .map(|e| (item.key.clone(), e))
+                .map(|e| {
+                    skipped
+                        .push(json!({"item_key":item.key,"reason":format!("release failed: {e}")}));
+                    (item.key.clone(), e)
+                })
         })
         .collect()
 }
@@ -228,18 +235,19 @@ pub fn tick(
 ) -> Value {
     let (mut ready, mut skipped) = match prepare_ready(ready) {
         Ok(v) => v,
-        Err(e) => return json!({"decision":"refused","reason":e,"error":true}),
+        Err(e) => return json!({"decision":"refused","reason":e,"error":true,"refusals":[]}),
     };
     let mut sim_runs = runs.to_vec();
     let mut sim_facts = facts.clone();
     let mut rows = Vec::new();
     let stop = loop {
+        let reasons = refusals(&sim_facts, policy, None);
         let batch = pick_batch(&ready, &sim_runs, policy);
         let Some(seed) = batch.first() else {
-            break json!({"decision":"idle","reason":"no_eligible_item"});
+            break json!({"decision":"idle","reason":"no_eligible_item","refusals":reasons});
         };
-        if let Admission::Refuse(reason) = admit(&sim_facts, policy) {
-            break json!({"decision":"refused","item_key":seed.key,"reason":reason});
+        if let Some(reason) = reasons.first() {
+            break json!({"decision":"refused","item_key":seed.key,"reason":reason,"refusals":reasons});
         }
         let (items, mut row) = if dry {
             let status = status_path(&batch, 0, reviews);
@@ -248,6 +256,9 @@ pub fn tick(
                 "brief":batch_brief(&batch, rules, &status)});
             (batch, row)
         } else {
+            if !launch.time_left() {
+                break json!({"decision":"idle","reason":"tick_deadline"});
+            }
             let mut dropped = Vec::new();
             let claimed = claim_batch(&batch, launch, &mut dropped);
             ready["items"]
@@ -268,7 +279,7 @@ pub fn tick(
             let status = match launch.allocate_status(&status_path(&items, held[0].1, reviews)) {
                 Ok(status) => status,
                 Err(e) => {
-                    let failures = release_held(&held, launch);
+                    let failures = release_held(&held, launch, &mut skipped);
                     let reason = with_failures(format!("status file unavailable: {e}"), &failures);
                     break json!({"decision":"refused","item_key":items[0].key,"reason":reason,"error":true});
                 }
@@ -278,10 +289,15 @@ pub fn tick(
                 .iter()
                 .map(|(item, epoch)| (item.key.clone(), *epoch))
                 .collect();
-            match launch.start(&card, &batch_brief(&items, rules, &status), &claims) {
+            match launch.start_with_ownership(&card, &batch_brief(&items, rules, &status), &claims)
+            {
                 Ok(run) => (items, decided(run)),
-                Err(e) => {
-                    let failures = release_held(&held, launch);
+                Err((e, true)) => {
+                    let reason = format!("spawn outcome uncertain; claims retained: {e}");
+                    break json!({"decision":"refused","item_key":items[0].key,"reason":reason,"error":true});
+                }
+                Err((e, false)) => {
+                    let failures = release_held(&held, launch, &mut skipped);
                     let reason = if failures.is_empty() {
                         format!("spawn failed; claim released: {e}")
                     } else {
@@ -297,6 +313,7 @@ pub fn tick(
             }
         };
         let keys: Vec<String> = items.iter().map(|item| item.key.clone()).collect();
+        row["refusals"] = json!([]);
         row["item_key"] = json!(keys[0]);
         if keys.len() > 1 {
             row["item_keys"] = json!(keys);
@@ -317,6 +334,7 @@ pub fn tick(
             ..Run::default()
         });
     };
+    let reasons = stop.get("refusals").cloned().unwrap_or_else(|| json!([]));
     let mut result = if let Some(first) = rows.first() {
         let mut result = first.clone();
         result["slots"] = json!(rows.len());
@@ -329,6 +347,7 @@ pub fn tick(
     } else {
         stop
     };
+    result["refusals"] = reasons;
     result["skipped"] = json!(skipped);
     result
 }

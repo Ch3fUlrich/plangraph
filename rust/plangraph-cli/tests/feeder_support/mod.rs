@@ -42,6 +42,7 @@ pub struct Registry {
 pub struct Host {
     pub registry: Arc<Mutex<Registry>>,
     pub files: BTreeMap<String, Vec<String>>,
+    pub time_left_after: Option<usize>,
     pub fail_start: bool,
     pub fail_start_after: Option<usize>,
     pub fail_release: bool,
@@ -66,6 +67,7 @@ impl Host {
         Self {
             registry: registry.clone(),
             files,
+            time_left_after: None,
             fail_start: false,
             fail_start_after: None,
             fail_release: false,
@@ -77,6 +79,11 @@ impl Host {
     }
 }
 impl Launch for Host {
+    fn time_left(&self) -> bool {
+        self.time_left_after
+            .is_none_or(|n| self.registry.lock().unwrap().started.len() < n)
+    }
+
     fn claim(&mut self, key: &str) -> Result<u64, ClaimError> {
         let mut registry = self.registry.lock().unwrap();
         let result = if self.unavailable_at.as_deref() == Some(key) {

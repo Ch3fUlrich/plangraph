@@ -1,8 +1,24 @@
+use super::deadline::{
+    check_work, deadlines, release_until, request_limit, work_deadline, DEADLINE,
+};
 use super::*;
+use pg_worker_core::host_command::capture_until;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
+
+fn command_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::TimedOut {
+        DEADLINE.into()
+    } else {
+        e.to_string()
+    }
+}
+fn capture_output(cmd: &mut Command, end: Option<Instant>) -> Result<std::process::Output, String> {
+    capture_until(cmd, end.map(|end| (end, end)), &mut false, false, Ok).map_err(command_error)
+}
 pub type Env = BTreeMap<String, String>;
 pub(super) fn python(env: &Env, repo: &Path) -> Command {
     let mut cmd = Command::new("python3");
@@ -21,7 +37,8 @@ pub(super) fn python(env: &Env, repo: &Path) -> Command {
     cmd
 }
 pub(super) fn output(mut cmd: Command) -> Result<Value, String> {
-    let out = cmd.output().map_err(|_| "cannot execute adapter")?;
+    cmd.stdin(Stdio::null()).env("PYTHONDONTWRITEBYTECODE", "1");
+    let out = capture_output(&mut cmd, work_deadline())?;
     if !out.status.success() {
         return Err("adapter returned failure".into());
     }
@@ -42,10 +59,30 @@ fn snapshot_rows(env: &Env, repo: &Path, latest: &str) -> Result<Value, String> 
 }
 pub trait Transport {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String>;
+    fn call_before(
+        &self,
+        verb: &str,
+        body: Option<Value>,
+        _end: Option<Instant>,
+    ) -> Result<Value, String> {
+        self.call(verb, body)
+    }
 }
 pub(super) fn release_claim(keeper: &impl Transport, key: &str, epoch: u64) -> Result<(), String> {
+    release_before(keeper, key, epoch, work_deadline())
+}
+fn release_before(
+    keeper: &impl Transport,
+    key: &str,
+    epoch: u64,
+    end: Option<Instant>,
+) -> Result<(), String> {
     keeper
-        .call("release?fmt=json", Some(json!({"key":key,"epoch":epoch})))
+        .call_before(
+            "release?fmt=json",
+            Some(json!({"key":key,"epoch":epoch})),
+            end,
+        )
         .map(|_| ())
 }
 pub(super) struct Keeper<'a> {
@@ -96,15 +133,34 @@ fn http_response(raw: &[u8]) -> Result<Value, String> {
 }
 impl Transport for Keeper<'_> {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String> {
-        post(self.env, verb, body, 20)
+        self.call_before(verb, body, work_deadline())
+    }
+    fn call_before(
+        &self,
+        verb: &str,
+        body: Option<Value>,
+        end: Option<Instant>,
+    ) -> Result<Value, String> {
+        post(self.env, verb, body, 20, end)
     }
 }
 impl Transport for SlowKeeper<'_> {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String> {
-        post(self.env, verb, body, self.max_time_secs)
+        post(self.env, verb, body, self.max_time_secs, None)
     }
 }
-fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Result<Value, String> {
+fn post(
+    env: &Env,
+    verb: &str,
+    body: Option<Value>,
+    max_time_secs: u32,
+    end: Option<Instant>,
+) -> Result<Value, String> {
+    let now = Instant::now();
+    let max_time_secs = match end {
+        Some(end) => request_limit(end, now, max_time_secs).ok_or(DEADLINE)?,
+        None => max_time_secs,
+    };
     let url = env.get("PG_URL").ok_or("PG_URL missing")?;
     let path = env.get("PG_TOKEN_FILE").ok_or("PG_TOKEN_FILE missing")?;
     let token = fs::read_to_string(path).map_err(|_| "keeper token file unreadable")?;
@@ -117,8 +173,15 @@ fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Resul
         return Err("invalid keeper token".into());
     }
     let config = format!("header = \"Authorization: Bearer {token}\"\n");
+    let mut input = tempfile::tempfile().map_err(|_| "keeper request failed")?;
+    input
+        .write_all(config.as_bytes())
+        .and_then(|_| input.rewind())
+        .map_err(|_| "keeper request failed")?;
     let mut cmd = Command::new("curl");
+    cmd.envs(env);
     cmd.args([
+        "--disable",
         "--silent",
         "--max-time",
         &max_time_secs.to_string(),
@@ -130,9 +193,7 @@ fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Resul
         "\n%{http_code}",
     ])
     .arg(format!("{}/v1/{verb}", url.trim_end_matches('/')))
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    .stdin(input);
     if let Some(body) = body {
         cmd.args([
             "--header",
@@ -141,16 +202,7 @@ fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Resul
             &body.to_string(),
         ]);
     }
-    let mut child = cmd.spawn().map_err(|_| "cannot execute curl")?;
-    child
-        .stdin
-        .take()
-        .ok_or("curl stdin unavailable")?
-        .write_all(config.as_bytes())
-        .map_err(|_| "keeper request failed")?;
-    let out = child
-        .wait_with_output()
-        .map_err(|_| "keeper request failed")?;
+    let out = capture_output(&mut cmd, end)?;
     if !out.status.success() {
         return Err("keeper request refused or unreachable".into());
     }
@@ -196,23 +248,6 @@ fn pin_local(cmd: &mut Command, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Start the spawner and collect its output. `ran` turns true the moment the process exists:
-/// from then on a failure to read its output does not prove that no writer started.
-fn run_spawner(
-    cmd: &mut Command,
-    ran: &mut bool,
-    collect: impl FnOnce(std::process::Child) -> std::io::Result<std::process::Output>,
-) -> Result<std::process::Output, String> {
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "cannot execute spawner")?;
-    *ran = true;
-    collect(child).map_err(|_| "spawner output unreadable".into())
-}
-
 pub(super) struct Adapters<'a, T> {
     pub keeper: T,
     pub env: &'a Env,
@@ -221,6 +256,9 @@ pub(super) struct Adapters<'a, T> {
     pub host: String,
 }
 impl<T: Transport> Launch for Adapters<'_, T> {
+    fn time_left(&self) -> bool {
+        check_work().is_ok()
+    }
     fn claim(&mut self, key: &str) -> Result<u64, ClaimError> {
         let result = self
             .keeper
@@ -237,7 +275,11 @@ impl<T: Transport> Launch for Adapters<'_, T> {
         })
     }
     fn release(&mut self, key: &str, epoch: u64) -> Result<(), String> {
-        release_claim(&self.keeper, key, epoch)
+        self.release_pending(key, epoch, 1)
+    }
+    fn release_pending(&mut self, key: &str, epoch: u64, pending: u32) -> Result<(), String> {
+        let end = deadlines().map(|d| release_until(d.hard, Instant::now(), pending));
+        release_before(&self.keeper, key, epoch, end)
     }
     /// Create the status file with `create_new`, so no two launches (of any feeder host on this
     /// filesystem) ever hold the same file; a taken name gets a numeric suffix.
@@ -321,6 +363,15 @@ impl<T: Transport> Launch for Adapters<'_, T> {
         brief: &str,
         claims: &BTreeMap<String, u64>,
     ) -> Result<Value, String> {
+        self.start_with_ownership(card, brief, claims)
+            .map_err(|(error, _)| error)
+    }
+    fn start_with_ownership(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, (String, bool)> {
         // The reserved status file is given back only while no writer can have started: when
         // the spawner never ran. Once it ran, a lost or malformed receipt does not prove that
         // no writer started, and a freed name could be reserved again while that writer appends.
@@ -331,7 +382,7 @@ impl<T: Transport> Launch for Adapters<'_, T> {
                 let _ = fs::remove_file(path);
             }
         }
-        result
+        result.map_err(|error| (error, spawner_ran))
     }
 }
 impl<T: Transport> Adapters<'_, T> {
@@ -342,6 +393,7 @@ impl<T: Transport> Adapters<'_, T> {
         claims: &BTreeMap<String, u64>,
         spawner_ran: &mut bool,
     ) -> Result<Value, String> {
+        check_work()?;
         let dir = tempfile::Builder::new()
             .prefix("launch-")
             .tempdir_in(&self.state)
@@ -364,8 +416,11 @@ impl<T: Transport> Adapters<'_, T> {
         .arg("--prompt-file")
         .arg(prompt_path)
         .args(["--wait", "0"]);
-        let out = run_spawner(&mut cmd, spawner_ran, |child| child.wait_with_output())?;
-        let mut run = receipt(&out.stdout, out.status.code())?;
+        let window = deadlines().map(|d| (d.work, d.launch));
+        let mut run = capture_until(cmd.stdin(Stdio::null()), window, spawner_ran, true, |out| {
+            receipt(&out.stdout, out.status.code()).map_err(std::io::Error::other)
+        })
+        .map_err(command_error)?;
         if run["host"].as_str().is_none_or(str::is_empty) {
             run["host"] = json!(self.host);
         }
@@ -388,8 +443,49 @@ impl<T: Transport> Adapters<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::deadline::Deadlines;
     use super::*;
     use std::cell::RefCell;
+    use std::time::Duration;
+
+    #[test]
+    fn each_release_gets_a_share_of_the_remaining_hard_window() {
+        let start = Instant::now();
+        let hard = start + Duration::from_secs(30);
+        assert_eq!(
+            release_until(hard, start, 3),
+            start + Duration::from_secs(10)
+        );
+        assert_eq!(
+            release_until(hard, start, 1),
+            start + Duration::from_secs(20)
+        );
+        assert_eq!(release_until(hard, hard, 2), hard);
+    }
+
+    #[test]
+    fn request_limit_rounds_up_and_refuses_after_the_deadline() {
+        let now = Instant::now();
+        assert_eq!(
+            request_limit(now + Duration::from_millis(3200), now, 20),
+            Some(4)
+        );
+        assert_eq!(
+            request_limit(now + Duration::from_secs(60), now, 20),
+            Some(20)
+        );
+        let _guard = Deadlines {
+            work: now,
+            launch: now,
+            hard: now,
+        }
+        .install();
+        assert_eq!(
+            Keeper { env: &Env::new() }.call("ready", None).unwrap_err(),
+            "tick_deadline"
+        );
+    }
+
     #[test]
     fn status_files_are_reserved_exclusively() {
         let dir = tempfile::tempdir().unwrap();

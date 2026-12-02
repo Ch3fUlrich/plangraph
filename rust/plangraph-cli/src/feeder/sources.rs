@@ -1,4 +1,5 @@
 use super::adapters::{output, python, Env, Keeper, Transport};
+use super::deadline::{check_work, work_deadline};
 use super::lanes;
 use super::*;
 use pg_worker_core::work_disks;
@@ -142,14 +143,24 @@ fn merge_hand_lanes(data: &mut Value, home: &Path, env: &Env) -> Result<(), Stri
         .collect();
     let sessions = lanes::sessions_dir(home, env);
     lanes::mark_lane_cards(data, &lanes::lane_cards(&sessions));
+    let roster_failure = std::cell::Cell::new(None);
     let extra = lanes::live_lane_runs(&lanes::Evidence {
         sessions: &sessions,
         jobs: &lanes::jobs_dir(home, env),
         now: std::time::SystemTime::now(),
         listed: &listed,
-        roster: &|| lanes::claude_roster(env),
+        roster: &|| {
+            lanes::claude_roster(env).unwrap_or_else(|expired| {
+                roster_failure.set(Some(expired));
+                None
+            })
+        },
         pid_alive: &lanes::pid_alive,
     });
+    if let Some(expired) = roster_failure.into_inner() {
+        return Err(expired.into());
+    }
+    check_work()?;
     data["runs"]
         .as_array_mut()
         .expect("checked runs")
@@ -172,12 +183,14 @@ pub(super) fn runs(
     // Snapshot is the existing API with full persisted notes, including claimed
     // items. Show omits note; brief only includes its final line and truncates it.
     let raw = read_runs(&data)?;
+    check_work()?;
     let receipts = super::receipts::associations(
         state,
         data["runs"].as_array().expect("decoded runs"),
         dry,
         &Keeper { env },
     )?;
+    check_work()?;
     let need_snapshot = raw
         .iter()
         .any(|r| r.writer() && (r.item_key.starts_with("plangraph:") || r.item_key.is_empty()));
@@ -237,14 +250,20 @@ pub(super) fn facts(
     now: i64,
     read_quota: LocalQuota,
 ) -> Result<FactsOutcome, String> {
-    f.free_disk_bytes = disk_limit(
-        f.free_disk_bytes,
-        work_disks::worktree_disk_with(
-            env.get(work_disks::WORKTREE_MOUNTS).map(OsStr::new),
-            env.get("PLANGRAPH_DISK_MIN_FREE_PERCENT").map(OsStr::new),
-            work_disks::mounted_space,
-        ),
-    )?;
+    check_work()?;
+    let mounts = work_disks::worktree_disk_with(
+        env.get(work_disks::WORKTREE_MOUNTS).map(OsStr::new),
+        env.get("PLANGRAPH_DISK_MIN_FREE_PERCENT").map(OsStr::new),
+        |mount| {
+            work_disks::mounted_space_before(
+                mount,
+                work_deadline(),
+                env.get("PATH").map(OsStr::new),
+            )
+        },
+    );
+    check_work()?;
+    f.free_disk_bytes = disk_limit(f.free_disk_bytes, mounts)?;
     let center = env
         .get("PLANGRAPH_QUOTA_FACTS")
         .filter(|path| !path.is_empty())
@@ -252,8 +271,10 @@ pub(super) fn facts(
             || home.join(".config/plangraph/quota-facts.json"),
             PathBuf::from,
         );
+    let local_rows = read_quota(env, repo);
+    check_work()?;
     let rows = quota::rows_for_host(
-        read_quota(env, repo).ok(),
+        local_rows.ok(),
         f.quota_remaining_percent,
         &center,
         now,
