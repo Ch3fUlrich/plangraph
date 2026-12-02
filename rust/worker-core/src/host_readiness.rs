@@ -179,6 +179,7 @@ pub trait Runner {
 #[derive(Default, serde::Serialize)]
 pub struct Report {
     pub errors: Vec<String>,
+    pub cargo_build: Option<crate::cargo_build_target::Placement>,
     #[serde(flatten)]
     pub sandbox_status: SandboxStatus,
 }
@@ -226,6 +227,7 @@ pub fn check(config: &Config, scratch: &Path, runner: &mut impl Runner) -> Repor
     Report {
         errors,
         sandbox_status,
+        cargo_build: None,
     }
 }
 
@@ -389,5 +391,47 @@ impl Runner for Native {
             }
         }
         host_command::output(&mut cmd, Duration::from_secs(30)).map(|_| ())
+    }
+}
+
+pub(crate) struct BuildMountProbe;
+
+impl crate::cargo_build_target::MountProbe for BuildMountProbe {
+    #[cfg(target_os = "linux")]
+    fn mount_points(&self) -> io::Result<Vec<PathBuf>> {
+        crate::reap_journal::mount_points()
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn mount_points(&self) -> io::Result<Vec<PathBuf>> {
+        Err(io::Error::other(crate::cargo_build_target::UNAVAILABLE))
+    }
+    #[cfg(unix)]
+    fn identity(&self, path: &Path) -> io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(path)?;
+        Ok((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    fn identity(&self, _: &Path) -> io::Result<(u64, u64)> {
+        Err(io::Error::other(crate::cargo_build_target::UNAVAILABLE))
+    }
+    #[cfg(target_os = "linux")]
+    fn writable(&self, path: &Path, directory: bool) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let mode = libc::W_OK | if directory { libc::X_OK } else { 0 };
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: path is NUL-terminated, and stat is initialized by a successful statvfs.
+        unsafe {
+            libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) == 0
+                && libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) == 0
+                && stat.assume_init().f_flag & libc::ST_RDONLY == 0
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn writable(&self, _: &Path, _: bool) -> bool {
+        false
     }
 }

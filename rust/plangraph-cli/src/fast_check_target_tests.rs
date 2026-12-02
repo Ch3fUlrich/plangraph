@@ -9,7 +9,7 @@ fn wait_for_pool_slot_times_out_if_every_lease_stays_busy() {
     let timeout = Duration::from_millis(25);
     let start = Instant::now();
 
-    let error = acquire_slot_with_wait(&primary, 1, "waiting-run", timeout).unwrap_err();
+    let error = acquire_slot_with_wait(&primary, 1, "waiting-run", timeout, &None).unwrap_err();
 
     assert!(start.elapsed() >= timeout);
     assert!(error.contains("all 1 cargo pool slots are busy"), "{error}");
@@ -23,7 +23,8 @@ fn busy_pool_message_names_each_holder() {
     let primary = tmp.path().join("cargo-target");
     let _lease = cargo_pool::acquire_slot(&primary, 1, "holder-run", None).unwrap();
     let error =
-        acquire_slot_with_wait(&primary, 1, "waiting-run", Duration::from_millis(25)).unwrap_err();
+        acquire_slot_with_wait(&primary, 1, "waiting-run", Duration::from_millis(25), &None)
+            .unwrap_err();
     assert!(error.starts_with(POOL_BUSY), "{error}");
     assert!(error.contains("held by holder-run pid="), "{error}");
 }
@@ -68,6 +69,7 @@ fn resolve_cargo_target_waits_when_all_pool_slots_are_busy() {
                 &primary,
                 "waiting-run",
                 TEST_WAIT,
+                &None,
             ));
         });
         let early = rx.recv_timeout(Duration::from_millis(150));

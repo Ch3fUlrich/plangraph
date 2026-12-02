@@ -2,7 +2,7 @@
 use crate::fast_check_packages::{packages, Package};
 #[path = "fast_check_replay.rs"]
 mod replay;
-use pg_worker_core::cargo_cache;
+use pg_worker_core::cargo_build_target::PIN_ENV;
 use pg_worker_core::fast_check_stamp as stamp;
 use stamp::Check;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,9 @@ mod fleet;
 mod owned;
 #[path = "fast_check_target.rs"]
 mod target;
-use target::{jail_binary, resolve_cargo_target, run_step, slot_wait, POOL_BUSY};
+use target::{
+    jail_binary, resolve_cargo_target, resolve_placement, run_step, slot_wait, POOL_BUSY,
+};
 
 #[cfg(test)]
 #[path = "fast_checks_busy_tests.rs"]
@@ -503,7 +505,13 @@ fn execute(args: &[String]) -> Result<()> {
             }
         }
     }
-    let primary = cargo_cache::shared_cache_roots().map_err(|e| e.to_string())?;
+    let pin = resolve_placement()?;
+    let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    let mount =
+        pg_worker_core::cargo_cache::BuildMount::open(&pin).map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    let mount = None;
     let head = pg_worker_core::git::git(&root, &["rev-parse", "HEAD"])
         .map_err(|error| error.to_string())?;
     let wait_value = std::env::var_os("PG_FAST_CHECK_SLOT_WAIT_S");
@@ -514,9 +522,10 @@ fn execute(args: &[String]) -> Result<()> {
     )?;
     let target = resolve_cargo_target(
         &root,
-        &primary[0],
+        &pin.primary,
         &format!("fast-checks {}", &head[..12]),
         wait,
+        &mount,
     )?;
     // Every step, the Python ones too, finds cargo on a host whose PATH lacks rustup's bin.
     let cargo_path = pg_worker_core::cargo_bin::child_path();
@@ -536,6 +545,8 @@ fn execute(args: &[String]) -> Result<()> {
         }
         command
             .env("CARGO_TARGET_DIR", &target.path)
+            .env("CARGO_BUILD_BUILD_DIR", &target.path)
+            .env(PIN_ENV, &encoded)
             .env("CARGO_INCREMENTAL", "0")
             .env("PG_JAIL_BIN", jail_binary(&target.path));
         if step.label == "pg-worker/test" {
@@ -559,6 +570,7 @@ fn execute(args: &[String]) -> Result<()> {
         if step.label == "pg-worker/test" {
             command.args(["--", "--show-output"]);
         }
+        pin.revalidate().map_err(|error| error.to_string())?;
         let status = run_step(&mut command, &step.args[0], &target).map_err(|e| e.to_string())?;
         let seconds = tick.elapsed().as_secs_f64();
         #[rustfmt::skip]

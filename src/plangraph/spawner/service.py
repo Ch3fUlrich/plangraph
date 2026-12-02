@@ -57,6 +57,8 @@ def remote_native_running(record):
 
 def claim_first_dispatch(prompt_record):
     """Commit the handoff before process creation so the watchdog can fence it."""
+    from .host_ready_source import CARGO_BUILD, check_build_pin
+    check_build_pin(CARGO_BUILD.get())
     if prompt_record is None:
         return
     path, record, save = prompt_record
@@ -346,9 +348,14 @@ class SpawnService(SeatSpawnMixin):
             if not record.get('run_worktree') and not await admit_base(self, child, card): return
             worktree = await prepare_worktree(self, child, {'lane_branch': (record.get('run_worktree') or {}).get('branch')}, bool(record.get('run_worktree')), continuation=True, repo=child['selected_cwd'])
             if not await admit_base(self, child, card, launch=True): return
-            job = await self.runner.spawn(prompt=render_fixer_brief([{'text': g} for g in gaps]),
-                model_or_combo=chosen['model'], client=chosen['harness'], role=child['role'], cwd=worktree.get('cwd', child['cwd']), wake_variant='fixer',  # REMOVE-AT-R10
-                prompt_record=(self._path(child['run_id']).with_name('prompt.txt'), child, self._save))  # REMOVE-AT-R10
+            from .host_ready_source import CARGO_BUILD, build_target
+            token = CARGO_BUILD.set(await asyncio.to_thread(build_target, inherit=False))
+            try:
+                job = await self.runner.spawn(prompt=render_fixer_brief([{'text': g} for g in gaps]),
+                    model_or_combo=chosen['model'], client=chosen['harness'], role=child['role'], cwd=worktree.get('cwd', child['cwd']), wake_variant='fixer',  # REMOVE-AT-R10
+                    prompt_record=(self._path(child['run_id']).with_name('prompt.txt'), child, self._save))  # REMOVE-AT-R10
+            finally:
+                CARGO_BUILD.reset(token)
             child['job_id'] = job.job_id
             self._save(child)
             task = self.runner._tasks.get(job.job_id)

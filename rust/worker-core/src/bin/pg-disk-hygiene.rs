@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 use pg_worker_core::{
+    cargo_build_target::{self, BuildRoot, Sample},
     disk_hygiene::{
         self, Budget, Candidate, Guards, HygieneInventory, HygieneReport, ReclaimChecks, Thresholds,
     },
@@ -47,6 +48,7 @@ fn execute(
                 shm,
             ))
         },
+        cargo_build_target::inventory(),
     )
 }
 
@@ -63,6 +65,7 @@ fn execute_with(
     inventory: impl Fn(Instant) -> io::Result<HygieneInventory>,
     sample: impl Fn(&Path) -> io::Result<disk_runtime::DiskSpace>,
     caches: impl FnOnce() -> io::Result<(Vec<PathBuf>, Vec<PathBuf>, Option<PathBuf>)>,
+    build: (Vec<BuildRoot>, Vec<Sample>),
 ) -> io::Result<HygieneReport> {
     let (mut repo, mut pins) = (None, None);
     let mut roots = Vec::new();
@@ -115,6 +118,13 @@ fn execute_with(
     let pins = pins.ok_or_else(|| io::Error::other("--pins required"))?;
     let thresholds = thresholds.validate()?;
     let mut report = HygieneReport::new(started, !apply);
+    let (mounted, skipped) = build;
+    for row in &skipped {
+        let name = row.mount.display();
+        let reason = row.reason.as_deref().unwrap_or_default();
+        report.summary.skipped.push(format!("{name}: {reason}"));
+        report.keep_boundary(row.mount.clone(), "root_unavailable");
+    }
     for mount in mounts {
         let root = work_disks::worktree_root(&mount);
         if work_disks::mounted_space(&mount).is_ok() {
@@ -139,7 +149,15 @@ fn execute_with(
         *root = path;
         true
     });
-    let (mut scratch, shared, mut shm) = caches()?;
+    let (mut scratch, mut shared, mut shm) = caches()?;
+    let legacy_primary = shared.first().cloned();
+    let affected = mounted
+        .iter()
+        .map(|row| &row.mount)
+        .chain(skipped.iter().map(|row| &row.mount));
+    for mount in affected.filter(|path| path.is_absolute() && path.parent().is_some()) {
+        shared.retain(|path| !pg_worker_core::cargo_cache::under_roots(path, &[mount]));
+    }
     // A scratch root named on the command line replaces the host's /tmp and /dev/shm alike.
     if let Some(root) = tmp_root {
         scratch = vec![root];
@@ -169,12 +187,14 @@ fn execute_with(
     let tick = (budget.clock)();
     let initial = inventory(budget.start + budget.rank_for);
     let inventory_seconds = (budget.clock)().duration_since(tick).as_secs_f64();
-    let candidates = layout.discover(
+    let candidates = layout.discover_with_build_mounts(
         &mut report,
         budget,
         thresholds,
         &sample,
         initial.as_ref().ok(),
+        (&mounted, &skipped),
+        legacy_primary.as_deref(),
     )?;
     let initial = std::cell::RefCell::new(Some(initial));
     let inventory = |end| {
@@ -298,6 +318,7 @@ fn execute_with(
     }
     let diagnostic_start = (budget.clock)();
     if diagnostic_start < end {
+        shared.extend(mounted.into_iter().map(|row| row.primary));
         pg_worker_core::disk_watermark::record_configured(
             state,
             roots,
@@ -462,6 +483,7 @@ mod tests {
             |_| Ok(HygieneInventory::default()),
             disk_runtime::disk_space,
             || Ok((vec![], vec![], None)),
+            Default::default(),
         )
         .unwrap();
         assert!(report.summary.alarm);
@@ -489,6 +511,7 @@ mod tests {
             |_| Ok(HygieneInventory::default()),
             disk_runtime::disk_space,
             || Ok((vec![], vec![], None)),
+            Default::default(),
         )
         .unwrap();
         assert!(!stranded.exists(), "{report:?}");
@@ -595,6 +618,7 @@ mod tests {
                     })
                 },
                 || Ok((scratch, shared, None)),
+                Default::default(),
             )
             .unwrap();
             let evictions = result

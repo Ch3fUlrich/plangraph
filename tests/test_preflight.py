@@ -41,6 +41,9 @@ assert child.stdout == "fixture\\n"
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
+    from plangraph.spawner import host_ready_source as source
+    bridge = source.build_target_binary()
+    monkeypatch.setattr(source, "build_target_binary", lambda: bridge)
     monkeypatch.delenv("PREFLIGHT_TOOLS_DIR", raising=False)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test",
@@ -58,6 +61,28 @@ def test_ambient_tools_dir_ignored(tmp_path, monkeypatch, request):
     calls = fake_runner(monkeypatch)
     assert preflight.main(["--base", "HEAD", "--fast"], isolated) == 0
     assert Path(calls[0][0][1]) == Path(preflight.__file__).parent / "split/scrub_check.py"
+
+
+def test_lost_preflight_mount_refuses_before_private_allocation(repo, monkeypatch, capsys):
+    from plangraph.spawner import host_ready_source as source
+
+    mount = repo.parent / "offline-mount"
+    reason = f"disk_low: pinned work mount unavailable: {mount}"
+    monkeypatch.setenv(source.BUILD_PIN, "{}")
+    monkeypatch.setattr(source, "build_target_binary", lambda: "/fixture/pg-spawnd")
+    run = subprocess.run
+
+    def refuse(command, *args, **kwargs):
+        if command[:3] == ["/fixture/pg-spawnd", "host", "build-target"]:
+            assert command[-1] == "--pin"
+            return subprocess.CompletedProcess(command, 2, "", reason + "\n")
+        return run(command, *args, **kwargs)
+
+    monkeypatch.setattr(source.subprocess, "run", refuse)
+    monkeypatch.setattr(preflight, "private_rust_target", lambda *_: pytest.fail("allocated a private target"))
+    assert preflight.main(["--base", "HEAD", "--fast"], repo) == 1
+    assert reason in capsys.readouterr().out
+    assert not mount.exists()
 
 
 def fake_runner(monkeypatch, failure=None, output="policy rejected\n"):

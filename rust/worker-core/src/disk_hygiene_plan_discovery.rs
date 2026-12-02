@@ -82,6 +82,31 @@ impl Layout<'_> {
         sample: impl Fn(&Path) -> io::Result<crate::disk_runtime::DiskSpace>,
         initial: Option<&super::super::HygieneInventory>,
     ) -> io::Result<Vec<Candidate>> {
+        self.discover_with_build_mounts(
+            report,
+            budget,
+            thresholds,
+            sample,
+            initial,
+            (&[], &[]),
+            self.shared.first().map(PathBuf::as_path),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn discover_with_build_mounts(
+        &self,
+        report: &mut HygieneReport,
+        budget: &Budget<'_>,
+        thresholds: crate::disk_hygiene::Thresholds,
+        sample: impl Fn(&Path) -> io::Result<crate::disk_runtime::DiskSpace>,
+        initial: Option<&super::super::HygieneInventory>,
+        build_inventory: (
+            &[crate::cargo_build_target::BuildRoot],
+            &[crate::cargo_build_target::Sample],
+        ),
+        legacy_primary: Option<&Path>,
+    ) -> io::Result<Vec<Candidate>> {
         let clock = budget.clock;
         let tick = clock();
         let end = budget.start + budget.rank_for;
@@ -145,7 +170,21 @@ impl Layout<'_> {
                 }
             }
         }
-        let excluded = crate::cargo_pool::hygiene_exclusions(self.shared, self.home);
+        let (builds, skipped) = build_inventory;
+        let build_paths = builds.iter().map(|row| row.primary.clone());
+        let all_shared: Vec<_> = self.shared.iter().cloned().chain(build_paths).collect();
+        let mut excluded = crate::cargo_pool::hygiene_exclusions(&all_shared, self.home);
+        let unavailable = skipped.iter().map(|row| &row.mount).chain(
+            builds
+                .iter()
+                .filter(|row| !row.writable)
+                .map(|row| &row.mount),
+        );
+        excluded.extend(
+            unavailable
+                .filter(|path| path.is_absolute() && path.parent().is_some())
+                .cloned(),
+        );
         let cache = self
             .cache
             .map(Path::to_path_buf)
@@ -239,8 +278,18 @@ impl Layout<'_> {
                 sweep.extend((first..found.len()).filter(|&index| found[index].cap.is_none()));
             }
         }
-        let parent = self.shared.first().and_then(|root| root.parent());
-        if let Some(path) = parent.and_then(|root| root.canonicalize().ok()) {
+        let writable = builds.iter().filter(|row| row.writable);
+        let mounted = writable.map(|row| &row.primary);
+        let parent = self
+            .shared
+            .iter()
+            .find(|root| Some(root.as_path()) == legacy_primary)
+            .and_then(|root| root.parent());
+        let mounted_parents = mounted.clone().filter_map(|root| root.parent());
+        let parents = parent.into_iter().chain(mounted_parents);
+        let mut visited = std::collections::HashSet::new();
+        let paths = parents.filter_map(|root| root.canonicalize().ok());
+        for path in paths.filter(|path| visited.insert(path.clone())) {
             let marked = crate::private_targets::is_preflight_target;
             let keep = |path: &Path, reason| report.keep_boundary(path.to_path_buf(), reason);
             found.extend(affected_scratch::discover(
@@ -252,14 +301,30 @@ impl Layout<'_> {
                 keep,
             )?);
         }
-        self.pool_candidates(&mut found, &mut report.summary, now, &mut permit)?;
-        self.nested_targets(&review_targets, &mut found, &mut sweep, now, &mut permit)?;
+        self.pool_candidates(
+            &mut found,
+            &mut report.summary,
+            now,
+            &mut permit,
+            mounted.clone(),
+            legacy_primary,
+        )?;
+        self.nested_targets(
+            review_targets.iter().chain(mounted),
+            &mut found,
+            &mut sweep,
+            now,
+            &mut permit,
+        )?;
         self.shm_runs(&mut found, &mut sweep, now, &mut permit)?;
+        for row in builds.iter().filter(|row| !row.writable) {
+            report.keep_boundary(row.mount.clone(), "read_only");
+        }
         let shm = self.shm.and_then(|root| root.canonicalize().ok());
-        for path in self
-            .roots
+        for path in builds
             .iter()
-            .map(PathBuf::as_path)
+            .map(|row| row.mount.as_path())
+            .chain(self.roots.iter().map(PathBuf::as_path))
             .chain([self.repo])
             .chain(self.scratch.iter().map(PathBuf::as_path))
             .chain(self.shared.iter().map(PathBuf::as_path))
@@ -272,6 +337,8 @@ impl Layout<'_> {
             let Ok(id) = root.metadata().map(|meta| meta.dev()) else {
                 continue;
             };
+            let build = builds.iter().find(|row| row.mount == path);
+            let id = build.map_or(id, |row| row.device);
             if report.devices.contains_key(&id) {
                 continue;
             }
@@ -352,30 +419,51 @@ impl Layout<'_> {
         Ok(None)
     }
 
-    fn pool_candidates(
+    fn pool_candidates<'a>(
         &self,
         found: &mut Vec<Candidate>,
         summary: &mut super::super::Report,
         now: SystemTime,
         permit: &mut impl FnMut() -> bool,
+        mounted: impl Iterator<Item = &'a PathBuf>,
+        legacy_primary: Option<&Path>,
     ) -> io::Result<()> {
         use crate::{
             cargo_pool::{pool_slot_sets, DEFAULT_POOL_SLOTS},
             cargo_pool_trim::trusted_slot,
             shared_target::PoolCap,
         };
-        let fallback = self
-            .shared
-            .first()
+        let fallback = legacy_primary
             .and_then(|path| crate::cargo_cache::review_fallback_primary(path, self.home));
-        for (index, primary) in self.shared.iter().chain(fallback.iter()).enumerate() {
-            let (mut ordinary, review) = if index == 0 || index >= self.shared.len() {
+        let shared = self.shared.iter().map(|path| {
+            (
+                path,
+                if Some(path.as_path()) == legacy_primary {
+                    2
+                } else {
+                    0
+                },
+            )
+        });
+        let review = fallback.iter().map(|path| (path, 1));
+        let sources = shared.chain(review).chain(mounted.map(|path| (path, 2)));
+        let mut pools: Vec<(PathBuf, u8)> = Vec::new();
+        for (path, role) in sources {
+            let path = crate::workspace_launch::resolved(path).unwrap_or(path.to_path_buf());
+            if let Some((_, stored)) = pools.iter_mut().find(|(known, _)| known == &path) {
+                *stored = (*stored).max(role);
+            } else {
+                pools.push((path, role));
+            }
+        }
+        for (primary, role) in &pools {
+            let (mut ordinary, review) = if *role != 0 {
                 pool_slot_sets(primary, summary)
             } else {
                 (vec![primary.clone()], vec![])
             };
             let count = ordinary.len() as u64;
-            if index >= self.shared.len() {
+            if *role == 1 {
                 ordinary.clear();
             }
             for (slots, count) in [(ordinary, count), (review, DEFAULT_POOL_SLOTS as u64)] {
@@ -404,9 +492,9 @@ impl Layout<'_> {
     /// Cargo targets nested in a shared root (`<shared>/<name>`, an agent's own
     /// CARGO_TARGET_DIR): each is capped like a pool slot, and removed whole when idle. The
     /// indices of the whole-target candidates go to `sweep`.
-    fn nested_targets(
-        &self,
-        review_targets: &[PathBuf],
+    fn nested_targets<'a>(
+        &'a self,
+        other_targets: impl Iterator<Item = &'a PathBuf>,
         found: &mut Vec<Candidate>,
         sweep: &mut Vec<usize>,
         now: SystemTime,
@@ -415,7 +503,7 @@ impl Layout<'_> {
         for primary in self
             .shared
             .iter()
-            .chain(review_targets)
+            .chain(other_targets)
             .filter_map(|root| root.canonicalize().ok())
         {
             for path in nested_dirs(&primary) {

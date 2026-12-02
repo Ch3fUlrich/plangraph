@@ -85,6 +85,7 @@ fn round2_protections_published_after_ranking_are_seen_before_removal() {
                 })
             },
             || Ok((vec![], vec![target.parent().unwrap().to_path_buf()], None)),
+            Default::default(),
         )
         .unwrap();
         assert!(target.join("debug").is_dir(), "{report:?}");
