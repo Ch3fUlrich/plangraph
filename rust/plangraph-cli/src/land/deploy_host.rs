@@ -12,7 +12,7 @@ use super::deploy_derive::Crates;
 use super::deploy_run::{RunRead, ABSENT};
 use crate::deploy_manifest::{Manifest, UnitEntry};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The commands a host step runs, so tests see them without a host.
 pub trait Sys {
@@ -72,20 +72,6 @@ pub fn parse_show(text: &str) -> RunRead {
         oneshot: get("Type") == Some("oneshot"),
         invocation: get("InvocationID").map(str::to_owned),
     }
-}
-
-/// The first `ExecStart=` program of a unit file, with `%h` as the home directory; `None` when it has a
-/// placeholder or is not absolute.
-fn exec_program(unit_text: &str, home: &Path) -> Option<PathBuf> {
-    let line = unit_text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("ExecStart="))?;
-    let program = line
-        .trim_start_matches(['-', '@', ':', '+', '!'])
-        .split_whitespace()
-        .next()?;
-    let program = program.replace("%h", &home.to_string_lossy());
-    (program.starts_with('/') && !program.contains('@')).then(|| PathBuf::from(program))
 }
 
 impl Step<'_> {
@@ -148,38 +134,27 @@ impl Step<'_> {
     }
 
     pub fn check(&self, unit: &str) -> Result<Vec<String>, String> {
-        let mut missing = Vec::new();
-        if unit.starts_with("bin:") {
-            let path = std::env::var_os("PATH");
-            if crate::host_sync::resolve_on_path("host-sync", path.as_deref()).is_none() {
-                missing.push("MISSING binary host-sync".to_owned());
-            }
-            return Ok(missing);
-        }
         let manifest = self.manifest()?;
-        let entry = self.entry(&manifest, unit)?;
         let home = self.sys.home();
-        for file in &entry.files {
-            let path = self.repo.join(entry.source_dir()).join(file);
-            match std::fs::read_to_string(&path) {
-                Ok(text) => {
-                    if let Some(program) = exec_program(&text, &home).filter(|p| !p.exists()) {
-                        missing.push(format!("MISSING binary {}", program.display()));
-                    }
-                }
-                Err(_) => missing.push(format!("MISSING file {}/{file}", entry.source_dir())),
-            }
-        }
-        let config = home.join(".config/plangraph");
-        for env in &entry.env_files {
-            if !env
-                .split('|')
-                .any(|name| config.join(name.replace("%i", "")).exists())
+        if let Some(bin) = unit.strip_prefix("bin:") {
+            if !manifest
+                .binary
+                .iter()
+                .any(|entry| entry.bin == bin && entry.not_deployed.is_none())
             {
-                missing.push(format!("MISSING env {env}"));
+                return Err(format!(
+                    "{unit} is not a deployable binary in {}",
+                    crate::deploy_manifest::MANIFEST_PATH
+                ));
             }
+            return Ok(super::deploy_host_check::check_binary(
+                &self.repo, &home, bin,
+            ));
         }
-        Ok(missing)
+        let entry = self.entry(&manifest, unit)?;
+        Ok(super::deploy_host_check::check_unit(
+            &self.repo, &home, &entry,
+        ))
     }
 
     /// Installs `unit` and returns the invocation its restart started.

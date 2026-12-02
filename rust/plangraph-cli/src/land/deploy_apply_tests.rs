@@ -2,6 +2,7 @@ use super::deploy_apply::*;
 use super::deploy_host::{parse_show, Step, Sys};
 use super::deploy_post::*;
 use super::deploy_post_tests::{active, gate, host_of, oneshot_ok, target, Rows, REV};
+use pg_worker_core::executable_test_support::write_executable;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -197,7 +198,7 @@ fn the_host_dry_run_names_what_is_missing_and_is_silent_on_a_complete_host() {
     std::fs::create_dir_all(home.path().join(".config/plangraph")).unwrap();
     std::fs::write(home.path().join(".config/plangraph/x.env"), "").unwrap();
     std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
-    std::fs::write(home.path().join(".local/bin/pg-x"), "").unwrap();
+    write_executable(home.path().join(".local/bin/pg-x"), "");
     assert!(step.check("pg-x.timer").unwrap().is_empty());
     assert!(step.check("pg-other.service").is_err());
 }
