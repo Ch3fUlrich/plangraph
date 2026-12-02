@@ -203,6 +203,8 @@ pub struct Candidate {
     pub(crate) nested: std::sync::Arc<[PathBuf]>,
     pub(crate) variant: bool,
     pub(crate) cap: Option<PoolCap>,
+    /// Legacy review cache maintenance tries old variants before whole profiles.
+    pub(crate) review_order: Option<usize>,
 }
 
 #[cfg(target_os = "linux")]
@@ -226,6 +228,7 @@ impl Candidate {
             nested: Vec::new().into(),
             variant: false,
             cap: None,
+            review_order: None,
         })
     }
 

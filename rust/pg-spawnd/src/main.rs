@@ -64,6 +64,7 @@ mod reconcile_time;
 mod reconcile_watch;
 mod records;
 mod review_artifacts;
+mod review_cargo;
 mod review_citation;
 mod review_health;
 mod review_retry;

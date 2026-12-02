@@ -1,0 +1,1 @@
+- Native reviews reclaim the adapter-owned Cargo target at the end of each supervised attempt, after its processes have stopped and subject to the existing lease and mount guards. Disk hygiene applies the configured Cargo cap to the legacy shared review target under a scratch root, evicting the oldest eligible variants first during cap maintenance.

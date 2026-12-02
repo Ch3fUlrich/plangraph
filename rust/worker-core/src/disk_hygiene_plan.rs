@@ -261,7 +261,8 @@ pub fn reclaim_with_final_protection(
                 .filter(|(item, row)| {
                     item.cap.is_some()
                         && !item.variant
-                        && matches!(row.reason, Some("young" | "unsafe" | "unrecognized"))
+                        && (matches!(row.reason, Some("young" | "unsafe" | "unrecognized"))
+                            || (maintenance && item.review_order.is_some() && row.reason.is_none()))
                         && proof
                             .as_ref()
                             .is_none_or(|held| held.item.lease_root != item.lease_root)
@@ -280,6 +281,21 @@ pub fn reclaim_with_final_protection(
                 budget,
                 proof.as_ref().map(|held| held.item.lease_root.as_path()),
             );
+        } else {
+            // Keep the device-pressure order and the ordinary pool order. Only the legacy
+            // review target's cap pass prefers its oldest eligible variants.
+            let order = |item: &Candidate| {
+                let device = report.devices.get(&item.identity.0)?;
+                (device.start_free_bytes? >= device.cleanup_floor_bytes)
+                    .then_some(item.review_order)
+                    .flatten()
+            };
+            rows.sort_by(|(a, _), (b, _)| match (order(a), order(b)) {
+                (Some(a_order), Some(b_order)) => a.scope.cmp(&b.scope).then(a_order.cmp(&b_order)),
+                (Some(_), None) => std::cmp::Ordering::Greater,
+                (None, Some(_)) => std::cmp::Ordering::Less,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
         }
         scanned += now().duration_since(tick);
         if let Some(held) = &proof {
