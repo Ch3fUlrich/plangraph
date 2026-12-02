@@ -402,6 +402,18 @@ fn execute(args: &[String]) -> Result<()> {
         println!("{}", stamp::receipt_ref_for(target));
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("--push-lane") {
+        let [_, head, lane] = args else {
+            return Err("--push-lane requires a full head object ID and a lane ref".into());
+        };
+        if !stamp::is_lane_target(lane) {
+            return Err(format!("expected a full lane ref, got {lane}"));
+        }
+        let repo = Path::new(".");
+        return stamp::push_with_receipt(repo, head, lane, |args| {
+            pg_worker_core::git::git(repo, args).map_err(|err| err.to_string())
+        });
+    }
     if args.first().map(String::as_str) == Some("--check-notes") {
         // The pre-push hook asks this of every receipt ref a push would publish.
         let commit = args.get(1).ok_or("--check-notes requires a commit")?;
@@ -411,9 +423,13 @@ fn execute(args: &[String]) -> Result<()> {
         // The push gate asks this of a lane head: exit 0 only for a green receipt of exactly that head.
         let head = args.get(1).ok_or("--stamp-green requires a head sha")?;
         if args.get(2).map(String::as_str) == Some("--notes-commit") {
-            // A push's receipt ref: only a tree of well-formed receipts with a green one of `head`.
+            // Validate the literal receipt commit supplied by the pre-push gate.
             let commit = args.get(3).ok_or("--notes-commit requires a commit")?;
             return stamp::notes_commit_green(Path::new("."), commit, Some(head));
+        }
+        if args.get(2).map(String::as_str) == Some("--fetch-lane") {
+            let lane = args.get(3).ok_or("--fetch-lane requires a lane ref")?;
+            return stamp::fetch_lane_receipt(Path::new("."), head, lane);
         }
         return if stamp::green(Path::new("."), head) {
             Ok(())
