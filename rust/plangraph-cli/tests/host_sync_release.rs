@@ -52,6 +52,8 @@ fn readiness_followup_rust_release_installs_train_cli_and_spawner_together() {
     fs::write(&stamp, before).unwrap();
     let cargo = tools.join("cargo");
     fs::create_dir_all(&tools).unwrap();
+    // The test waits for this fake Cargo to exit. Its private release directory is build
+    // input for the real atomic installer, and the fixture never executes these copies.
     pg_worker_core::executable_test_support::write_executable(
         &cargo,
         r#"#!/bin/sh

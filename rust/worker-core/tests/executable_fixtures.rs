@@ -1,6 +1,9 @@
 //! Keep executable fixture writes on the shared atomic publication path.
 use std::path::Path;
 
+#[path = "executable_fixtures/copies.rs"]
+mod copies;
+
 #[test]
 fn executable_fixtures_use_the_shared_writer() {
     let rust = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -20,12 +23,25 @@ fn executable_fixtures_use_the_shared_writer() {
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
-                if name == "worker-core/tests/executable_fixtures.rs" {
+                if matches!(
+                    name.as_str(),
+                    "worker-core/tests/executable_fixtures.rs"
+                        | "worker-core/tests/executable_fixtures/copies.rs"
+                ) {
                     continue;
                 }
                 let source = std::fs::read_to_string(&path).unwrap();
-                for (number, line) in source.lines().enumerate() {
-                    if writes_executable_mode(line) && !mode_is_not_a_fixture_write(&name, line) {
+                let lines: Vec<&str> = source.lines().collect();
+                for (number, line) in lines.iter().enumerate() {
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    let literal =
+                        writes_executable_mode(line) && !mode_is_not_a_fixture_write(&name, line);
+                    let computed =
+                        sets_computed_mode(line) && !computed_mode_is_not_a_fixture(&name, line);
+                    let copied = copies::unapproved_copy(&name, &lines[number..]);
+                    if literal || computed || copied {
                         offenders.push(format!("{name}:{}", number + 1));
                     }
                 }
@@ -95,6 +111,25 @@ fn mode_is_not_a_fixture_write(path: &str, line: &str) -> bool {
         "worker-core/src/fleet_foundation_tick_state_tests.rs" => {
             line.contains(r#"set_permissions(".","#)
         }
+        // Disk-hygiene fixtures exercise private, exposed, or read-only directories.
+        "worker-core/src/bin/pg_disk_hygiene/scratch_tests.rs" => {
+            line.trim() == "fs::DirBuilder::new().mode(0o700).create(target).unwrap();"
+        }
+        "worker-core/src/bin/pg_disk_hygiene/tests.rs" => {
+            line.trim() == "let read_only = fs::Permissions::from_mode(0o555);"
+        }
+        "worker-core/src/disk_runtime_fallback_tests.rs" => [
+            "&idle",
+            "proc.join(\"200/fd\")",
+            "proc.join(\"300/fd\")",
+            "&exposed",
+            "&private",
+        ]
+        .iter()
+        .any(|dir| {
+            line.trim_start()
+                .starts_with(&format!("fs::set_permissions({dir},"))
+        }),
         "worker-core/src/idle_targets_tests.rs" => line.contains("set_permissions(&hidden,"),
         "worker-core/src/reap_journal.rs" => {
             line.contains(".permissions(fs::Permissions::from_mode(")
@@ -103,31 +138,111 @@ fn mode_is_not_a_fixture_write(path: &str, line: &str) -> bool {
     }
 }
 
-fn writes_executable_mode(line: &str) -> bool {
-    ["::from_mode", ".set_mode", ".chmod", ".mode"]
+/// What a mode setter is given: a literal that is the whole argument, or anything else.
+enum Argument {
+    Literal(u32),
+    Computed,
+}
+
+/// Every mode setter on the line with its argument. A literal counts only when it is the entire
+/// argument, so `0o600 | 0o100` and an argument that continues on the next line are computed.
+fn mode_arguments(line: &str) -> Vec<Argument> {
+    let mut found = Vec::new();
+    for setter in ["::from_mode", ".set_mode", ".chmod", ".mode"] {
+        for (offset, _) in line.match_indices(setter) {
+            let Some(argument) = line[offset + setter.len()..]
+                .trim_start()
+                .strip_prefix('(')
+                .map(str::trim_start)
+            else {
+                continue;
+            };
+            if argument.starts_with(')') {
+                continue; // an accessor such as `.mode()`
+            }
+            found.push(match literal_argument(argument) {
+                Some((mode, rest))
+                    if matches!(rest.trim_start().chars().next(), Some(')' | ',')) =>
+                {
+                    Argument::Literal(mode)
+                }
+                _ => Argument::Computed,
+            });
+        }
+    }
+    found
+}
+
+/// The numeric literal that starts `text` and what follows it (an integer suffix is skipped).
+fn literal_argument(text: &str) -> Option<(u32, &str)> {
+    let (radix, digits) = if let Some(digits) = text.strip_prefix("0o") {
+        (8, digits)
+    } else if let Some(digits) = text.strip_prefix("0x") {
+        (16, digits)
+    } else if let Some(digits) = text.strip_prefix("0b") {
+        (2, digits)
+    } else if text.starts_with(|c: char| c.is_ascii_digit()) {
+        (10, text)
+    } else {
+        return None;
+    };
+    let end = digits
+        .find(|ch: char| !ch.is_digit(radix) && ch != '_')
+        .unwrap_or(digits.len());
+    let mode = u32::from_str_radix(&digits[..end].replace('_', ""), radix).ok()?;
+    let rest = &digits[end..];
+    let rest = match rest.strip_prefix(['u', 'i']) {
+        Some(width) => width.trim_start_matches(|c: char| c.is_ascii_digit()),
+        None => rest,
+    };
+    Some((mode, rest))
+}
+
+/// A mode setter whose argument is not a plain literal: the guard cannot read its bits, so each such
+/// call needs a justified exemption below.
+fn sets_computed_mode(line: &str) -> bool {
+    mode_arguments(line)
         .iter()
-        .any(|setter| {
-            line.match_indices(setter).any(|(offset, _)| {
-                let rest = line[offset + setter.len()..].trim_start();
-                let Some(literal) = rest.strip_prefix('(').map(str::trim_start) else {
-                    return false;
-                };
-                let (radix, digits) = if let Some(digits) = literal.strip_prefix("0o") {
-                    (8, digits)
-                } else if let Some(digits) = literal.strip_prefix("0x") {
-                    (16, digits)
-                } else if let Some(digits) = literal.strip_prefix("0b") {
-                    (2, digits)
-                } else {
-                    (10, literal)
-                };
-                let end = digits
-                    .find(|ch: char| !ch.is_digit(radix) && ch != '_')
-                    .unwrap_or(digits.len());
-                u32::from_str_radix(&digits[..end].replace('_', ""), radix)
-                    .is_ok_and(|mode| mode & 0o111 != 0)
-            })
-        })
+        .any(|argument| matches!(argument, Argument::Computed))
+}
+
+fn computed_mode_is_not_a_fixture(path: &str, line: &str) -> bool {
+    match path {
+        // The shared writer publishes with the mode its caller names.
+        "worker-core/src/executable_test_support.rs" => {
+            line.trim() == "file.set_permissions(std::fs::Permissions::from_mode(mode))"
+        }
+        // Production writer of a remote step's declared file mode.
+        "worker-core/src/remote_steps.rs" => matches!(
+            line.trim(),
+            ".mode(spec.mode)" | "file.set_permissions(fs::Permissions::from_mode(spec.mode))"
+        ),
+        // Reclaim gives directory owners write and search access before walking the tree.
+        "worker-core/src/cargo_pool_trim.rs" => {
+            line.trim() == "fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700))?;"
+        }
+        // These tests walk non-executable subjects (a credential file, a socket directory) through modes
+        // to see them refused.
+        "og-memory/src/credentials.rs" => line.trim()
+            == "std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();",
+        "pg-spawnd/src/transport_unix.rs" => {
+            line.contains("set_permissions(&dir, std::fs::Permissions::from_mode(mode))")
+        }
+        "pg-spawnd/tests/serve_cli.rs" => {
+            line.contains("set_permissions(tmp.path(), std::fs::Permissions::from_mode(mode))")
+        }
+        // Python inside a Rust string: it takes a directory away from its owner and gives it back.
+        "pg-spawnd/tests/ci_merge_policy/python_inputs.rs" => {
+            line.contains("os.chmod(base / 'locked',")
+        }
+        _ => false,
+    }
+}
+
+fn writes_executable_mode(line: &str) -> bool {
+    mode_arguments(line)
+        .iter()
+        .any(|argument| matches!(argument, Argument::Literal(mode) if mode & 0o111 != 0))
 }
 
 #[test]
@@ -148,4 +263,47 @@ fn recognizes_mode_setters_with_any_execute_bit() {
     ] {
         assert!(!writes_executable_mode(other), "{other}");
     }
+}
+
+#[test]
+fn recognizes_computed_mode_setters() {
+    for setter in [
+        "std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();",
+        "file.set_permissions(Permissions::from_mode(MODE))",
+        "permissions.set_mode(current | extra)",
+        "OpenOptions::new().mode(spec.mode)",
+        "path.chmod(bits)",
+    ] {
+        assert!(sets_computed_mode(setter), "{setter}");
+    }
+    for other in [
+        "OpenOptions::new().mode(0o644)",
+        "metadata.permissions().mode() & 0o111",
+        "Permissions::from_mode(0o600)",
+        "let mode = configured_mode(role);",
+    ] {
+        assert!(!sets_computed_mode(other), "{other}");
+    }
+}
+
+#[test]
+fn a_literal_inside_an_expression_is_a_computed_mode() {
+    for setter in [
+        "OpenOptions::new().mode(0o600 | 0o100)",
+        "Permissions::from_mode(0o644 | 0o111)",
+        "permissions.set_mode(0o600 + 0o100)",
+        "OpenOptions::new().mode(",
+    ] {
+        assert!(sets_computed_mode(setter), "{setter}");
+        assert!(!writes_executable_mode(setter), "{setter}");
+    }
+    assert!(writes_executable_mode("Permissions::from_mode(0o755u32)"));
+    assert!(writes_executable_mode("Permissions::from_mode(0o755_u32)"));
+    assert!(!sets_computed_mode("Permissions::from_mode(0o755)"));
+}
+
+#[test]
+fn rejects_an_unapproved_computed_fixture_mode() {
+    let line = "file.set_permissions(Permissions::from_mode(executable_mode))";
+    assert!(sets_computed_mode(line) && !computed_mode_is_not_a_fixture("demo/tests/cli.rs", line));
 }
