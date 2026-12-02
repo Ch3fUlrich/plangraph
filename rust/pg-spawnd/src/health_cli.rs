@@ -1,6 +1,10 @@
 //! Health reports, optional baseline writes, and explicit placement sampling.
 use serde_json::Value;
 use std::{collections::BTreeMap, io::Write};
+
+#[path = "review_acceptance.rs"]
+mod review_acceptance;
+
 const HELP: &str = "health [--state PATH] --json | health report [--state PATH] --since RFC3339 --until RFC3339 [--baseline] [--json] | health sample-placement [--state PATH]";
 pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), String> {
     let report = args.first().is_some_and(|a| a == "report");
@@ -61,6 +65,9 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
     let mut result = crate::health_report::build_report(&records, &evidence, since, until)
         .map_err(|e| e.to_string())?;
     result["review_legs"] = crate::review_health::report(&state, &records, since, until);
+    if report {
+        result["review_acceptance"] = review_acceptance::report(&records, since, until);
+    }
     let samples = crate::placement_admission::read(&state, since, until)?;
     let (placement, alerts) =
         crate::health_report_placement::report(&records, &samples, since, until);
@@ -86,6 +93,9 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
             if let Some(line) = alert.as_str() {
                 writeln!(out, "{line}").map_err(|e| e.to_string())?;
             }
+        }
+        for alert in review_acceptance::alert_lines(&result["review_acceptance"]) {
+            writeln!(out, "{alert}").map_err(|e| e.to_string())?;
         }
     }
     Ok(())
