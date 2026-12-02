@@ -12,6 +12,7 @@ struct Fake {
     checked: Vec<String>,
     stamped: Vec<String>,
     waits: Vec<u32>,
+    saved_busy: Vec<Value>,
 }
 fn fake(checks: Vec<&'static str>) -> Fake {
     Fake {
@@ -22,6 +23,7 @@ fn fake(checks: Vec<&'static str>) -> Fake {
         checked: vec![],
         stamped: vec![],
         waits: vec![],
+        saved_busy: vec![],
     }
 }
 impl Driver for Fake {
@@ -70,7 +72,10 @@ impl Driver for Fake {
     fn infra_wait(&mut self, attempt: u32) {
         self.waits.push(attempt);
     }
-    fn save(&mut self, _: &Value) -> Result<(), String> {
+    fn save(&mut self, record: &Value) -> Result<(), String> {
+        if record["fast_checks"]["status"] == "busy" && record["ended"].is_null() {
+            self.saved_busy.push(record["fast_checks"].clone());
+        }
         Ok(())
     }
 }
@@ -134,4 +139,43 @@ fn infra_cause_names_only_infrastructure_refusals() {
         None
     );
     assert_eq!(infra_cause("check_file_size.py: too large"), None);
+}
+
+// The host's exit-code marker takes precedence over text in a holder label.
+const BUSY: &str = "fast_checks_busy: slot held by FAILED-fixture";
+
+#[test]
+fn busy_fast_checks_rerun_without_a_writer_turn() {
+    let mut driver = fake(vec![BUSY]);
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(record["exit_code"], 0, "{record}");
+    assert_eq!(driver.turns, 1);
+    assert_eq!(driver.checked, ["head-1", "head-1"]);
+    assert_eq!(record["review"]["verdict"], "ACCEPT");
+    assert_eq!(
+        driver.saved_busy,
+        [json!({"head":"head-1", "status":"busy", "output":BUSY})]
+    );
+}
+
+#[test]
+fn busy_fast_checks_end_the_run_after_three_tries_and_can_resume() {
+    let mut driver = Fake {
+        commit_turns: 1,
+        ..fake(vec![BUSY; 3])
+    };
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(record["exit_code"], 7, "{record}");
+    assert_eq!(record["reason"], BUSY);
+    assert_eq!(record["result"], "BLOCKED");
+    assert_eq!(record["fast_checks"]["status"], "busy");
+    assert!(record["review"].is_null(), "{record}");
+    assert_eq!(driver.turns, 1);
+    assert_eq!(driver.checked, ["head-1"; 3]);
+    assert_eq!(driver.saved_busy.len(), 3);
+
+    let resumed = run_resume(&mut driver, record, "session", "resume");
+    assert_eq!(resumed["exit_code"], 0, "{resumed}");
+    assert_eq!(driver.turns, 2);
+    assert_eq!(driver.stamped, ["head-1"]);
 }

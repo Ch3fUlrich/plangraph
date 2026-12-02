@@ -19,7 +19,11 @@ mod fleet;
 mod owned;
 #[path = "fast_check_target.rs"]
 mod target;
-use target::{jail_binary, resolve_cargo_target, run_step};
+use target::{jail_binary, resolve_cargo_target, run_step, slot_wait, POOL_BUSY};
+
+#[cfg(test)]
+#[path = "fast_checks_busy_tests.rs"]
+mod busy_tests;
 
 #[cfg(test)]
 #[rustfmt::skip]
@@ -36,7 +40,7 @@ mod tests {
         ];
         git_env(root, &args, &identity).unwrap()
     }
-    fn repo() -> (tempfile::TempDir, String) {
+    pub(super) fn repo() -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init"]).unwrap();
         let head = note(dir.path(), &git(dir.path(), &["write-tree"]).unwrap());
@@ -365,14 +369,29 @@ fn plan(root: &Path, base: &str, paths: &[String]) -> Result<(String, Vec<Step>)
 }
 
 pub fn run(args: &[String]) -> i32 {
-    match execute(args) {
-        Ok(()) => 0,
-        Err(error) => {
+    let result = execute(args);
+    let code = exit_code(&result);
+    if let Err(error) = result {
+        // Keep the busy summary last, after the timeout snapshot of the holders.
+        if let Some((summary, holders)) =
+            error.split_once('\n').filter(|_| code == stamp::BUSY_EXIT)
+        {
+            eprintln!("{holders}\nfast-checks: {summary}");
+        } else {
             eprintln!("fast-checks: {error}");
-            1
         }
     }
+    code
 }
+
+fn exit_code(result: &Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(error) if error.starts_with(POOL_BUSY) => stamp::BUSY_EXIT,
+        Err(_) => 1,
+    }
+}
+
 fn execute(args: &[String]) -> Result<()> {
     if args.first().map(String::as_str) == Some("--dispatch") {
         return fleet::run(&args[1..]);
@@ -469,7 +488,20 @@ fn execute(args: &[String]) -> Result<()> {
         }
     }
     let primary = cargo_cache::shared_cache_roots().map_err(|e| e.to_string())?;
-    let target = resolve_cargo_target(&root, &primary[0], "fast-checks")?;
+    let head = pg_worker_core::git::git(&root, &["rev-parse", "HEAD"])
+        .map_err(|error| error.to_string())?;
+    let wait_value = std::env::var_os("PG_FAST_CHECK_SLOT_WAIT_S");
+    let wait = slot_wait(
+        wait_value
+            .as_deref()
+            .map(|value| value.to_str().unwrap_or("")),
+    )?;
+    let target = resolve_cargo_target(
+        &root,
+        &primary[0],
+        &format!("fast-checks {}", &head[..12]),
+        wait,
+    )?;
     // Every step, the Python ones too, finds cargo on a host whose PATH lacks rustup's bin.
     let cargo_path = pg_worker_core::cargo_bin::child_path();
     let mut failures = Vec::new();

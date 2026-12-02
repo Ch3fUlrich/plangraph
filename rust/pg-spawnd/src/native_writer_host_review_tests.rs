@@ -546,3 +546,22 @@ fn reviews_rendered_from_saved_writer_records_quote_only_their_own_done_lines() 
         assert!(!brief.contains(other), "{brief}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn busy_exit_maps_to_fast_checks_busy_and_other_exits_to_failed() {
+    use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+
+    let error = |code| shared_check_error(&ExitStatus::from_raw(code << 8), "fixture stderr");
+    assert_eq!(
+        error(75).as_deref(),
+        Some("fast_checks_busy: fixture stderr")
+    );
+    let failed = error(1).unwrap();
+    assert!(
+        failed.starts_with("plangraph fast-checks failed ("),
+        "{failed}"
+    );
+    assert!(failed.ends_with("fixture stderr"), "{failed}");
+    assert_eq!(error(0), None);
+}

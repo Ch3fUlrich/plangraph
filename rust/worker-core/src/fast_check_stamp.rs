@@ -7,6 +7,9 @@ use crate::git::{git, git_env, git_stdin};
 use crate::worktree::fast_check_stamp;
 use std::path::{Path, PathBuf};
 
+/// Temporary Cargo pool contention prevented the fast checks from running.
+pub const BUSY_EXIT: i32 = 75;
+
 /// Prefix of every published receipt ref: the local one and the per-lane refs a push creates.
 const RECEIPT_REF_PREFIX: &str = "refs/notes/plangraph-fast-checks";
 

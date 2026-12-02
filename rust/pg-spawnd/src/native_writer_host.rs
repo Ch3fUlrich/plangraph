@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom},
     path::PathBuf,
-    process::Command,
+    process::{Command, ExitStatus},
 };
 
 /// Lead writer leg cx-gpt-6.2-sol-medium (operator D-6397).
@@ -104,6 +104,18 @@ fn output(command: &mut Command) -> Result<String, String> {
     }
     Ok(String::from_utf8_lossy(&result.stdout).trim().into())
 }
+fn shared_check_error(status: &ExitStatus, output: &str) -> Option<String> {
+    if status.code() == Some(pg_worker_core::fast_check_stamp::BUSY_EXIT) {
+        Some(format!("{}: {output}", native_writer::FAST_CHECKS_BUSY))
+    } else if status.success() {
+        None
+    } else {
+        Some(format!(
+            "plangraph fast-checks failed ({status}):\n{output}"
+        ))
+    }
+}
+
 impl Host {
     /// The shared exact-head fast checks: always `plangraph fast-checks --owned-worktree`.
     #[cfg(not(test))]
@@ -320,8 +332,8 @@ impl Host {
             shared.status, if stdout.ends_with('\n') { "" } else { "\n" });
         log.push_str(&block);
         pg_worker_core::run::record_io::atomic_write_private(&stamp.with_extension("log"), log.as_bytes())?;
-        if !shared.status.success() {
-            return Err(block.into());
+        if let Some(error) = shared_check_error(&shared.status, &block) {
+            return Err(error.into());
         }
         let receipt = pg_worker_core::worktree::fast_check_stamp(&self.cwd, head)?;
         let text = fs::read_to_string(receipt).map_err(|e| format!("no shared receipt: {e}"))?;
