@@ -60,6 +60,7 @@ HANDLERS = {
     "critical": cli_verbs.cmd_critical,
     "percent": cli_verbs.cmd_percent,
     "alerts": cli_verbs.cmd_alerts,
+    "review-missing": cli_verbs.cmd_review_missing,
     "progress": cli_progress.cmd_progress,
     "check": cli_check.cmd_check,
     "oversight-check": cli_oversight.cmd_oversight_check,
@@ -109,6 +110,10 @@ def _add_reads(sub):
 
     alerts = _p(sub, "alerts", help="leases, overdue reviews, findings")
     alerts.add_argument("--project")
+
+    review_missing = _p(sub, "review-missing", help="merged PR heads waiting for a counted review")
+    review_missing.add_argument("--project", required=True)
+    review_missing.add_argument("--since")
 
     _p(sub, "digest", help="per-project counts (router)")
     cli_progress.add_parser(sub, _p)

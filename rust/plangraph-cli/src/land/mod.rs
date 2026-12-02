@@ -52,6 +52,7 @@ mod registrar_tests;
 pub mod resolve;
 #[cfg(test)]
 mod resolve_tests;
+pub mod review_missing;
 pub mod split;
 #[cfg(test)]
 mod split_tests;

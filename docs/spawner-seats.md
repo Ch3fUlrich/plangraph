@@ -85,3 +85,27 @@ answer had no verdict. The Rust spawner records the parsed value as
 still uses the existing head, files-read, and witness checks.
 
 Back: [SPAWNER.md](SPAWNER.md).
+
+## Post-land review queue
+
+Run `pg --json review-missing --project PROJECT --since RFC3339` before
+selecting post-land review work. Keeper reads the published merge scan and
+checks stored passing seat receipts and cited spawner evidence by repository,
+exact PR head, and item key.
+The default window matches the alert window. The queue includes recorded lane
+keys that still require review, including claimed or done lanes. Cancelled
+lanes and those with `review_tier=none` are excluded.
+
+Each entry is one merged PR head and lists the keys it carried and which of
+those keys still lack a counted review. Review the head once with all its
+keys in scope. Under D-6932(b), gate, deploy, auth, and secret paths come first
+in that order. The landing diff is against the merge's first parent. A
+request with unavailable repository evidence gives partial results and names
+those repositories. Treat that result as incomplete before dispatching.
+
+`pg alerts --project PROJECT` and `pg digest` report the most recently
+observed queue count with its window, observation time, and completeness.
+The view reads published merge evidence and runs the local Plangraph reducer.
+A cold or moved index needs the next merge scan. A missing native binary is
+reported as unavailable. The Plan-order dispatcher selects seats and applies
+the existing review admission checks.

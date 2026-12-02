@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from door_util import Doors
 from keeper_util import World, defn, seed, to_in_review
 from plangraph.keeper import auth, context_sources
 from plangraph.keeper.evidence_decisions import DecisionsAdapter
@@ -300,3 +301,71 @@ def test_a_lane_merge_without_a_row_naming_its_merge_still_refuses(env, row):  #
     lane_merge(env, row)
     result = auto(env, require_seats=False)
     assert result["closed"] == [] and "merged_pr_missing" in result["listed"][0]["reason"]
+
+
+def test_review_missing_facts_use_exact_counted_witnesses_and_report_the_count(batch, monkeypatch):
+    land(batch, cited=())
+    store = batch.store
+    store.warm_merge_scan(store.merge_candidates())
+    since = "2026-01-01T00:00:00Z"
+    calls = []
+
+    def project(facts):
+        calls.append(facts)
+        return {"since": since, "count": 1, "heads": [], "unavailable": facts["unavailable"]}
+
+    monkeypatch.setattr("plangraph.keeper.store_worker_helpers.project_review_missing", project)
+    router = batch.p("router")
+    assert store.review_missing(router, "demo", since)["count"] == 1
+    assert {row["key"] for row in calls[-1]["landings"]} == {"demo:A", "demo:B", "demo:C"}
+    assert {row["head"] for row in calls[-1]["landings"]} == {batch.batch_head}
+    assert calls[-1]["counted"] == []
+    for run, head in [("run-stale", batch.parts["A"]), ("run-exact", batch.batch_head)]:
+        seat_record(batch.mirror, run, "demo:A", head)
+        store.record_run(batch.p("spawner"), "demo:A", {"run_id": run, "phase": "finished", "rc": 0})
+        store.review_missing(router, "demo", since)
+        assert calls[-1]["counted"] == ([] if run == "run-stale" else [
+            {"repo": "demo", "head": batch.batch_head, "key": "demo:A"}])
+    for run, head, passed in [("run-oldbound", batch.parts["B"], 1),
+                              ("run-refused", batch.batch_head, 0),
+                              ("run-bound", batch.batch_head, 1),
+                              ("run-repeat", batch.batch_head, 1)]:
+        with store._write():
+            store._record_seat(run, "admission", "demo:B", {"key": "demo:B", "head": head})
+            store._record_seat(run, "outcome", "demo:B", {"key": "demo:B", "reviews_passed": passed})
+        store.review_missing(router, "demo", since)
+        expect = {"demo:A", "demo:B"} if run in ("run-bound", "run-repeat") else {"demo:A"}
+        assert len(calls[-1]["counted"]) == len(expect)
+        assert {row["key"] for row in calls[-1]["counted"]} == expect
+    assert store.alerts(router, "demo")["review_missing"]["count"] == 1
+    assert store.digest(router)["review_missing"]["demo"]["count"] == 1
+    assert store.verify_integrity() == []
+    doors = Doors(batch, batch.tmp)
+    try:
+        code, stdout, stderr = doors.pg("router", "review-missing", "--project", "demo", "--since", since, json_out=True)
+        assert code == 0, stderr
+        assert json.loads(stdout)["count"] == 1
+        status, response = doors.http("reader", "GET", "/v1/review_missing?project=demo")
+        assert status == 403 and response["error"] == "forbidden"
+    finally:
+        doors.close()
+
+
+def test_review_missing_preserves_prs_when_an_octopus_landing_is_unverified(batch):
+    land(batch, cited=())
+    root = batch.repo.root
+    main = git(root, "rev-parse", "HEAD")
+    tree = git(root, "rev-parse", "HEAD^{tree}")
+    side_a = git(root, "commit-tree", tree, "-p", main, "-m", "octopus part\n\nPlan-Item: demo:A")
+    side_b = git(root, "commit-tree", tree, "-p", main, "-m", "other octopus part")
+    octopus = git(root, "commit-tree", tree, "-p", main, "-p", side_a, "-p", side_b,
+                  "-m", "octopus landing")
+    git(root, "update-ref", "refs/heads/main", octopus, main)
+
+    store = batch.store
+    store.warm_merge_scan(store.merge_candidates())
+    facts = store._review_missing_facts("demo", 0, store.now())
+    assert facts["unavailable"] == {"demo": "landing_proof_unavailable"}
+    assert {(row["pr"], row["head"], row["key"]) for row in facts["landings"]} == {
+        (100, batch.batch_head, f"demo:{key}") for key in "ABC"
+    }

@@ -8,6 +8,7 @@ import stat
 from contextlib import ExitStack
 from pathlib import Path
 
+from .errors import Refused
 from .evidence_runs import RUN_ID_RE, RunRecordAdapter
 from .evidence_types import Result
 
@@ -217,6 +218,25 @@ class SpawnerRecordAdapter:
         if not seats and not allow_empty:
             raise ValueError("no cited review witnesses")
         return seats
+
+    def counted_at_head(self, item, head, writers, *, allow_cli_reported=False):
+        """Use the witness predicate on each citation so an old head cannot hide a valid one."""
+        from ..review.family import model_family
+
+        try:
+            runs = json.loads(item.get("run_ids") or "[]")
+        except (TypeError, ValueError):
+            return False
+        for run in dict.fromkeys(r for r in runs if isinstance(r, str)) if isinstance(runs, list) else ():
+            try:
+                seats = self.review_seats(dict(item, run_ids=json.dumps([run])), head, "",
+                                          require_diff_head=True, allow_cli_reported=allow_cli_reported)
+                writer_families = writers()
+                if writer_families and any(model_family(seat["model"]) not in writer_families for seat in seats):
+                    return True
+            except (Refused, OSError, TypeError, ValueError):
+                continue
+        return False
 
     def _record_hosts(self, run_id):
         hosts = set()
