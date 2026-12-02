@@ -2,7 +2,10 @@
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
-use pg_worker_core::fast_check_stamp::{self as stamp, Check};
+use pg_worker_core::{
+    cargo_build_target::{BUILD_MOUNTS, PIN_ENV},
+    fast_check_stamp::{self as stamp, Check},
+};
 use std::{fs, path::Path, process::Command};
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -399,6 +402,16 @@ fn fast_checks_builds_spawnd_before_affected_tests() {
     assert!(plan.contains("--fleet-spawnd-prebuilt"), "{plan}");
 }
 
+fn fast_checks_with_fixture_target(target: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_plangraph"));
+    // The outer gate's placement would bypass the pool the fixture owns.
+    command
+        .env_remove(PIN_ENV)
+        .env_remove(BUILD_MOUNTS)
+        .env("PLANGRAPH_CARGO_TARGET_DIR", target);
+    command
+}
+
 #[test]
 fn owned_fast_checks_removes_checkout_and_keeps_exact_head_stamp() {
     let repo = tempfile::tempdir().unwrap();
@@ -425,11 +438,10 @@ fn owned_fast_checks_removes_checkout_and_keeps_exact_head_stamp() {
     // A host with a data drive configures the one setting; the home cache is never created.
     let home = tempfile::tempdir().unwrap();
     let run = |fail: &str| {
-        Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        fast_checks_with_fixture_target(&cache.path().join("cargo"))
             .current_dir(root)
             .args(["fast-checks", "--owned-worktree", "--base", &base])
             .env("HOME", home.path())
-            .env("PLANGRAPH_CARGO_TARGET_DIR", cache.path().join("cargo"))
             .env("ORIGINAL_CHECKOUT", root)
             .env("FIXTURE_FAIL", fail)
             .output()

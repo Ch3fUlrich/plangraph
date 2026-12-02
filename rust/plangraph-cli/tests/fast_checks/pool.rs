@@ -1,4 +1,4 @@
-use super::{fs, git, write_fixture_selector, Command};
+use super::{fast_checks_with_fixture_target, fs, git, write_fixture_selector};
 
 #[cfg(unix)]
 #[test]
@@ -48,14 +48,13 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
     )
     .unwrap();
     let run = |wait, args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        fast_checks_with_fixture_target(&primary)
             .current_dir(root)
             .args(["fast-checks", "--base", &base])
             .args(args)
             .env("PATH", &path)
             .env("HOME", fixture.path())
             .env("CARGO_HOME", fixture.path())
-            .env("PLANGRAPH_CARGO_TARGET_DIR", &primary)
             .env("PLANGRAPH_STATE_DIR", fixture.path().join("state"))
             .env("PG_FAST_CHECK_SLOT_WAIT_S", wait)
             .output()

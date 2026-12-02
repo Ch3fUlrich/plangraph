@@ -111,6 +111,7 @@ done
             .env_clear()
             .env("HOME", home)
             .env("PATH", &path)
+            .env("PLANGRAPH_CARGO_TARGET_DIR", &target)
             .env("CARGO_TARGET_DIR", &target)
             .env("FIXTURE_BINARY", env!("CARGO_BIN_EXE_plangraph"))
             .env("FIXTURE_METADATA", &metadata)
