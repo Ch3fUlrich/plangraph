@@ -18,6 +18,8 @@ additional caller module paths are preserved.
 creates feeder state, or appends an event. Normal ticks append one JSON line to
 `~/.local/state/plangraph/feeder/events.jsonl`, including refusals and adapter
 errors. Decisions are `idle`, `refused`, `would_spawn`, `pending` or `spawned`.
+Each row lists admission refusals in check order in `refusals`. A tick that
+starts a writer and then hits a capacity limit reports the final refusal list.
 Routine admission refusals exit 0 so the timer stays healthy; adapter/envelope/
 start errors before the first launch carry `error: true` and exit 2.
 A ready item needs a spec card with a nonempty write set. If any entry is blank or is not a string, the feeder reports the item as `no_spec` before claiming it.
@@ -26,7 +28,9 @@ Write sets use repository-relative paths. The feeder collapses redundant slash a
 Each batch consumes one slot and one run's RAM. The next batch avoids all files
 held by earlier batches in the tick. A dry run lists each batch, card and brief
 under `would_start`. A live tick lists accepted launches under `started`.
-Both lists report `slots` and the `stopped` reason. A later refusal preserves the
+Both lists report `slots` and the `stopped` reason. The feeder stops claiming
+and waiting for launches after 60 seconds and gives claim releases until second
+100. If the spawner may have started, the feeder keeps the claims. A later refusal preserves the
 successful decision and its earlier launches.
 There is no LLM in scheduling. Claims never update priority.
 
@@ -253,13 +257,22 @@ checkout. In that checkout, install the user units with
 `install -Dm644 deploy/systemd/pg-feeder.service ~/.config/systemd/user/pg-feeder.service`
 and
 `install -Dm644 deploy/systemd/pg-feeder.timer ~/.config/systemd/user/pg-feeder.timer`,
-then run `systemctl --user daemon-reload` and
-`systemctl --user enable --now pg-feeder.timer`.
+then run `systemctl --user daemon-reload`. After a healthy readback and rollout
+approval, run `systemctl --user enable --now pg-feeder.timer`.
+After installing the units and before enabling the timer or removing
+`feeder.off`, run `plangraph feed --once --live-facts --readback`. Readback
+ignores that switch, makes no claims, checks the Keeper principal for role
+`l1` or `worker`, and reports live Windows RAM probe failures even when cached
+RAM is usable. A healthy eligible tick prints `would_spawn`.
+
+The feeder reads one day of ended writer attempts from Keeper. By default it
+pauses a host after four non-successes among its last six attempts. The pause
+ends when enough unsuccessful attempts leave that window.
+
 Before the WSL workstation's feeder rollout is approved, keep the timer
 disabled or set `feeder.off`. The host must show positive evidence of one of two states:
 `systemctl --user is-enabled pg-feeder.timer` prints exactly `disabled` and
 `systemctl --user is-active pg-feeder.timer` prints exactly `inactive` (any other
 output, such as `enabled`, `enabled-runtime`, `active` or `activating`, does not count;
 `systemctl --user disable --now pg-feeder.timer` reaches the state), or
-`~/.config/plangraph/feeder.off` exists. Before enabling the timer, verify that
-the deployed binary reports the Windows RAM sample in a dry run.
+`~/.config/plangraph/feeder.off` exists.

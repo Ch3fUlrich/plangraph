@@ -1,6 +1,8 @@
 //! Timer-driven activity boundaries. Selection/admission/briefs are pure;
 //! spawn is an effectful activity behind `Launch` (including compensating release).
 mod adapters;
+mod attempts;
+pub use attempts::Fleet;
 mod capacity;
 mod lanes;
 pub(crate) mod pool;
@@ -13,7 +15,7 @@ mod sources;
 mod specs;
 mod windows_ram;
 mod workflow;
-pub(crate) use adapters::MERGE_INDEX_EXPIRED;
+pub(crate) use adapters::{request_limit, MERGE_INDEX_EXPIRED};
 pub use adapters::{Env, SlowKeeper, Transport};
 pub use quota::run_status as quota_status;
 pub use runtime::run;
@@ -47,6 +49,8 @@ pub struct Task {
 
 /// Most items one batch run holds: the run record keeps at most this many `item_keys`.
 pub const MAX_BATCH_ITEMS: usize = 50;
+pub const TICK_WORK_SECS: u64 = 60;
+pub const TICK_DEADLINE_SECS: u64 = 100;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
@@ -64,6 +68,8 @@ pub struct Policy {
     pub estimate_tokens: u64,
     /// Related ready items one writer batch may hold; 1 keeps one item per run.
     pub batch_max_items: usize,
+    pub barren_window_runs: usize,
+    pub barren_pause_runs: usize,
 }
 impl Default for Policy {
     fn default() -> Self {
@@ -81,6 +87,8 @@ impl Default for Policy {
             facts_max_age_seconds: 300,
             estimate_tokens: 100_000,
             batch_max_items: 6,
+            barren_window_runs: 6,
+            barren_pause_runs: 4,
         }
     }
 }
@@ -149,6 +157,8 @@ pub struct HostFacts {
     pub kill_switch: bool,
     #[serde(default)]
     pub now: i64,
+    #[serde(skip)]
+    pub fleet: Fleet,
 }
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "admission", content = "reason", rename_all = "snake_case")]
@@ -158,10 +168,17 @@ pub enum Admission {
 }
 
 pub fn admit(f: &HostFacts, p: &Policy) -> Admission {
+    refusals(f, p, None).into_iter().next().map_or(Admission::Admit, Admission::Refuse)
+}
+
+/// Admission failures in check order, including quota freshness when the source found it stale.
+pub fn refusals(f: &HostFacts, p: &Policy, quota_stale: Option<&str>) -> Vec<String> {
+    let mut reasons = Vec::new();
     let limit = writer_limit(&f.host, p);
-    let reason = if f.kill_switch {
-        Some("kill_switch".to_string())
-    } else if !p.quota_floor_percent.is_finite()
+    if f.kill_switch {
+        reasons.push("kill_switch".into());
+    }
+    if !p.quota_floor_percent.is_finite()
         || !(0.0..100.0).contains(&p.quota_floor_percent)
         || !(0.0..=100.0).contains(&p.cpu_pressure_max_percent)
         || p.facts_max_age_seconds < 0
@@ -171,36 +188,45 @@ pub fn admit(f: &HostFacts, p: &Policy) -> Admission {
         || p.disk_floor_bytes == 0
         || p.estimate_tokens == 0
         || !(1..=MAX_BATCH_ITEMS).contains(&p.batch_max_items)
+        || !(1..=50).contains(&p.barren_window_runs)
+        || !(1..=p.barren_window_runs).contains(&p.barren_pause_runs)
     {
-        Some("invalid_policy".to_string())
-    } else if f.observed_at > f.now || f.now.saturating_sub(f.observed_at) > p.facts_max_age_seconds
-    {
-        Some("stale_facts".to_string())
-    } else if limit.is_none() {
-        Some(format!("unknown_host:{}", f.host))
-    } else if let Some(pressure) = f
-        .cpu_pressure_avg300
-        .filter(|pressure| *pressure > p.cpu_pressure_max_percent)
-    {
-        Some(format!(
-            "cpu_pressure avg300={pressure} > {}",
-            p.cpu_pressure_max_percent
-        ))
-    } else if f.running_writers >= limit.unwrap_or(0) {
-        Some("max_writers".to_string())
-    } else if f.free_ram_bytes < p.ram_per_run_bytes {
-        Some("ram".to_string())
-    } else if f.free_disk_bytes < p.disk_floor_bytes {
-        Some("disk".to_string())
-    } else if !f
-        .quota_remaining_percent
-        .is_some_and(|q| q.is_finite() && q > p.quota_floor_percent && q <= 100.0)
-    {
-        Some("provider_quota".to_string())
-    } else {
-        None
-    };
-    reason.map_or(Admission::Admit, Admission::Refuse)
+        reasons.push("invalid_policy".into());
+    }
+    if f.observed_at > f.now || f.now.saturating_sub(f.observed_at) > p.facts_max_age_seconds {
+        reasons.push("stale_facts".into());
+    }
+    if limit.is_none() {
+        reasons.push(format!("unknown_host:{}", f.host));
+    }
+    if let Some(pressure) = f.cpu_pressure_avg300.filter(|n| *n > p.cpu_pressure_max_percent) {
+        reasons.push(format!("cpu_pressure avg300={pressure} > {}", p.cpu_pressure_max_percent));
+    }
+    if f.fleet.known {
+        if f.fleet.error.is_some() {
+            reasons.push("attempts_unavailable".into());
+        } else {
+            let barren = f.fleet.host_recent.iter().filter(|class| *class != "ok").count();
+            if barren > 0 && barren >= p.barren_pause_runs {
+                reasons.push(format!("barren_rate:{barren}/{}", f.fleet.host_recent.len()));
+            }
+        }
+    }
+    if limit.is_some_and(|n| f.running_writers >= n) {
+        reasons.push("max_writers".into());
+    }
+    if f.free_ram_bytes < p.ram_per_run_bytes {
+        reasons.push("ram".into());
+    }
+    if f.free_disk_bytes < p.disk_floor_bytes {
+        reasons.push("disk".into());
+    }
+    if let Some(reason) = quota_stale {
+        reasons.push(reason.into());
+    } else if !f.quota_remaining_percent.is_some_and(|q| q.is_finite() && q > p.quota_floor_percent && q <= 100.0) {
+        reasons.push("provider_quota".into());
+    }
+    reasons
 }
 
 /// The writer cap the policy lists for `host`: its full name first (private policies name
@@ -263,6 +289,9 @@ pub fn same_host(a: &str, b: &str, p: &Policy) -> bool {
 
 /// HTTP claim result carries its epoch through compensation; no priority writes.
 pub trait Launch {
+    fn time_left(&self) -> bool {
+        true
+    }
     fn claim(&mut self, key: &str) -> Result<u64, ClaimError>;
     fn start(
         &mut self,
@@ -270,6 +299,15 @@ pub trait Launch {
         brief: &str,
         claims: &BTreeMap<String, u64>,
     ) -> Result<Value, String>;
+    /// A failed start reports whether the spawner could already own the claims.
+    fn start_with_ownership(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, (String, bool)> {
+        self.start(card, brief, claims).map_err(|error| (error, false))
+    }
     /// Reserve the status file of one launch exclusively and return its path. `wanted` is the
     /// preferred path; the result is unique among every launch that shares the review
     /// directory. The default has no shared directory to arbitrate and keeps `wanted`.
@@ -295,9 +333,10 @@ pub fn spawn(card: &Value, brief: &str, claim: &mut impl Launch) -> Result<Value
         .ok_or_else(|| SpawnError::Start("card missing item_key".into()))?;
     let epoch = claim.claim(key).map_err(SpawnError::Claim)?;
     let claims = BTreeMap::from([(key.to_owned(), epoch)]);
-    match claim.start(card, brief, &claims) {
+    match claim.start_with_ownership(card, brief, &claims) {
         Ok(run) => Ok(run),
-        Err(e) => match claim.release(key, epoch) {
+        Err((e, true)) => Err(SpawnError::Start(format!("spawn outcome uncertain; claims retained: {e}"))),
+        Err((e, false)) => match claim.release(key, epoch) {
             Ok(()) => Err(SpawnError::Start(format!(
                 "spawn failed; claim released: {e}"
             ))),

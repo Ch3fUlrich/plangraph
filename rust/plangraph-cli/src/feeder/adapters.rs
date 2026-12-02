@@ -1,8 +1,89 @@
 use super::*;
+use std::cell::Cell;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const DEADLINE: &str = "tick_deadline";
+#[derive(Clone, Copy)]
+pub(super) struct Deadlines {
+    pub work: Instant,
+    pub hard: Instant,
+}
+thread_local! { static DEADLINES: Cell<Option<Deadlines>> = const { Cell::new(None) }; }
+pub(super) struct DeadlineGuard(Option<Deadlines>);
+impl Drop for DeadlineGuard {
+    fn drop(&mut self) {
+        DEADLINES.set(self.0);
+    }
+}
+impl Deadlines {
+    pub fn install(self) -> DeadlineGuard {
+        DeadlineGuard(DEADLINES.replace(Some(self)))
+    }
+}
+fn deadline(release: bool) -> Option<Instant> {
+    DEADLINES.get().map(|d| if release { d.hard } else { d.work })
+}
+pub(crate) fn request_limit(deadline: Instant, now: Instant, cap_secs: u32) -> Option<u32> {
+    let remaining = deadline.saturating_duration_since(now);
+    let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+    (seconds > 0).then(|| seconds.min(u64::from(cap_secs)) as u32)
+}
+
+/// File-backed capture lets curl and adapters fill stdout without blocking on a pipe.
+/// A successful launch may leave a detached supervisor running, so only aborted groups are killed.
+fn output_until(
+    cmd: &mut Command,
+    deadline: Option<Instant>,
+    ran: &mut bool,
+) -> Result<Output, String> {
+    let io_error = |_: std::io::Error| "subprocess output unavailable".to_string();
+    let mut stdout = tempfile::tempfile().map_err(io_error)?;
+    cmd.stdout(stdout.try_clone().map_err(io_error)?)
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        if deadline.is_some() {
+            cmd.process_group(0);
+        }
+    }
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(DEADLINE.into());
+    }
+    let mut child = cmd.spawn().map_err(|_| "cannot execute subprocess")?;
+    *ran = true;
+    let status = if let Some(end) = deadline {
+        loop {
+            let remaining = end.saturating_duration_since(Instant::now());
+            let error = match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if !remaining.is_zero() => {
+                    std::thread::sleep(remaining.min(Duration::from_millis(25)));
+                    continue;
+                }
+                Ok(None) => DEADLINE.to_owned(),
+                Err(e) => io_error(e),
+            };
+            #[cfg(unix)]
+            // SAFETY: the child was placed in its own group and has not been reaped.
+            unsafe {
+                libc::killpg(child.id() as i32, libc::SIGKILL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    } else {
+        child.wait().map_err(io_error)?
+    };
+    let mut bytes = Vec::new();
+    stdout.rewind().and_then(|_| stdout.read_to_end(&mut bytes)).map_err(io_error)?;
+    Ok(Output { status, stdout: bytes, stderr: Vec::new() })
+}
 pub type Env = BTreeMap<String, String>;
 pub(super) fn python(env: &Env, repo: &Path) -> Command {
     let mut cmd = Command::new("python3");
@@ -21,7 +102,8 @@ pub(super) fn python(env: &Env, repo: &Path) -> Command {
     cmd
 }
 pub(super) fn output(mut cmd: Command) -> Result<Value, String> {
-    let out = cmd.output().map_err(|_| "cannot execute adapter")?;
+    cmd.stdin(Stdio::null()).env("PYTHONDONTWRITEBYTECODE", "1");
+    let out = output_until(&mut cmd, deadline(false), &mut false)?;
     if !out.status.success() {
         return Err("adapter returned failure".into());
     }
@@ -96,15 +178,22 @@ fn http_response(raw: &[u8]) -> Result<Value, String> {
 }
 impl Transport for Keeper<'_> {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String> {
-        post(self.env, verb, body, 20)
+        post(self.env, verb, body, 20, deadline(verb.split('?').next() == Some("release")))
     }
 }
 impl Transport for SlowKeeper<'_> {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String> {
-        post(self.env, verb, body, self.max_time_secs)
+        post(self.env, verb, body, self.max_time_secs, None)
     }
 }
-fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Result<Value, String> {
+fn post(
+    env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32, end: Option<Instant>,
+) -> Result<Value, String> {
+    let now = Instant::now();
+    let max_time_secs = match end {
+        Some(end) => request_limit(end, now, max_time_secs).ok_or(DEADLINE)?,
+        None => max_time_secs,
+    };
     let url = env.get("PG_URL").ok_or("PG_URL missing")?;
     let path = env.get("PG_TOKEN_FILE").ok_or("PG_TOKEN_FILE missing")?;
     let token = fs::read_to_string(path).map_err(|_| "keeper token file unreadable")?;
@@ -117,8 +206,13 @@ fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Resul
         return Err("invalid keeper token".into());
     }
     let config = format!("header = \"Authorization: Bearer {token}\"\n");
+    let mut input = tempfile::tempfile().map_err(|_| "keeper request failed")?;
+    input.write_all(config.as_bytes()).and_then(|_| input.rewind())
+        .map_err(|_| "keeper request failed")?;
     let mut cmd = Command::new("curl");
+    cmd.envs(env);
     cmd.args([
+        "--disable",
         "--silent",
         "--max-time",
         &max_time_secs.to_string(),
@@ -130,9 +224,7 @@ fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Resul
         "\n%{http_code}",
     ])
     .arg(format!("{}/v1/{verb}", url.trim_end_matches('/')))
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    .stdin(input);
     if let Some(body) = body {
         cmd.args([
             "--header",
@@ -141,16 +233,7 @@ fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Resul
             &body.to_string(),
         ]);
     }
-    let mut child = cmd.spawn().map_err(|_| "cannot execute curl")?;
-    child
-        .stdin
-        .take()
-        .ok_or("curl stdin unavailable")?
-        .write_all(config.as_bytes())
-        .map_err(|_| "keeper request failed")?;
-    let out = child
-        .wait_with_output()
-        .map_err(|_| "keeper request failed")?;
+    let out = output_until(&mut cmd, end, &mut false)?;
     if !out.status.success() {
         return Err("keeper request refused or unreachable".into());
     }
@@ -196,23 +279,6 @@ fn pin_local(cmd: &mut Command, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Start the spawner and collect its output. `ran` turns true the moment the process exists:
-/// from then on a failure to read its output does not prove that no writer started.
-fn run_spawner(
-    cmd: &mut Command,
-    ran: &mut bool,
-    collect: impl FnOnce(std::process::Child) -> std::io::Result<std::process::Output>,
-) -> Result<std::process::Output, String> {
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "cannot execute spawner")?;
-    *ran = true;
-    collect(child).map_err(|_| "spawner output unreadable".into())
-}
-
 pub(super) struct Adapters<'a, T> {
     pub keeper: T,
     pub env: &'a Env,
@@ -221,6 +287,9 @@ pub(super) struct Adapters<'a, T> {
     pub host: String,
 }
 impl<T: Transport> Launch for Adapters<'_, T> {
+    fn time_left(&self) -> bool {
+        deadline(false).is_none_or(|end| Instant::now() < end)
+    }
     fn claim(&mut self, key: &str) -> Result<u64, ClaimError> {
         let result = self
             .keeper
@@ -321,6 +390,11 @@ impl<T: Transport> Launch for Adapters<'_, T> {
         brief: &str,
         claims: &BTreeMap<String, u64>,
     ) -> Result<Value, String> {
+        self.start_with_ownership(card, brief, claims).map_err(|(error, _)| error)
+    }
+    fn start_with_ownership(
+        &mut self, card: &Value, brief: &str, claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, (String, bool)> {
         // The reserved status file is given back only while no writer can have started: when
         // the spawner never ran. Once it ran, a lost or malformed receipt does not prove that
         // no writer started, and a freed name could be reserved again while that writer appends.
@@ -331,7 +405,7 @@ impl<T: Transport> Launch for Adapters<'_, T> {
                 let _ = fs::remove_file(path);
             }
         }
-        result
+        result.map_err(|error| (error, spawner_ran))
     }
 }
 impl<T: Transport> Adapters<'_, T> {
@@ -364,7 +438,8 @@ impl<T: Transport> Adapters<'_, T> {
         .arg("--prompt-file")
         .arg(prompt_path)
         .args(["--wait", "0"]);
-        let out = run_spawner(&mut cmd, spawner_ran, |child| child.wait_with_output())?;
+        // Leave the full compensation window for failures known to precede spawn.
+        let out = output_until(cmd.stdin(Stdio::null()), deadline(false), spawner_ran)?;
         let mut run = receipt(&out.stdout, out.status.code())?;
         if run["host"].as_str().is_none_or(str::is_empty) {
             run["host"] = json!(self.host);
@@ -390,6 +465,35 @@ impl<T: Transport> Adapters<'_, T> {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn request_limit_rounds_up_and_refuses_after_the_deadline() {
+        let now = Instant::now();
+        assert_eq!(request_limit(now + Duration::from_millis(3200), now, 20), Some(4));
+        assert_eq!(request_limit(now + Duration::from_secs(60), now, 20), Some(20));
+        let _guard = Deadlines { work: now, hard: now }.install();
+        assert_eq!(Keeper { env: &Env::new() }.call("ready", None).unwrap_err(), "tick_deadline");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_until_kills_a_child_at_its_deadline() {
+        let fixture = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.current_dir(fixture.path()).args(["-c", "(sleep 1; touch leaked) & wait"]);
+        assert_eq!(
+            output_until(&mut cmd, Some(now + Duration::from_millis(200)), &mut false).unwrap_err(),
+            "tick_deadline"
+        );
+        assert!(now.elapsed() < Duration::from_secs(2));
+        let mut large = Command::new("sh");
+        large.args(["-c", "head -c 262144 /dev/zero"]);
+        let output = output_until(&mut large, Some(Instant::now() + Duration::from_secs(2)), &mut false).unwrap();
+        assert_eq!(output.stdout.len(), 262144);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!fixture.path().join("leaked").exists());
+    }
     #[test]
     fn status_files_are_reserved_exclusively() {
         let dir = tempfile::tempdir().unwrap();

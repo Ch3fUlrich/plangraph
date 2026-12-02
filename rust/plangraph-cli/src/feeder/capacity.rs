@@ -53,7 +53,7 @@ pub(super) fn sample(
     policy: &Policy,
     state: &Path,
     now: i64,
-) -> Result<(HostFacts, Measured), String> {
+) -> Result<(HostFacts, Measured, Option<String>), String> {
     let proc_root = &options.proc;
     let cpus = (options.cpu_count)().map_err(|e| format!("capacity probe: {e}"))?;
     let ts_ms = u64::try_from(now)
@@ -74,14 +74,16 @@ pub(super) fn sample(
     let observed_at = now;
     let wsl_free_ram_bytes = metrics.mem_available_mb.saturating_mul(1024 * 1024);
     let version = std::fs::read_to_string(proc_root.join("version")).unwrap_or_default();
+    let mut windows_error = None;
     let windows = if windows_ram::is_wsl(&version, env.get("WSL_INTEROP").map(String::as_str)) {
-        Some(windows_ram::read_with_cache(
-            || windows_ram::read_powershell(env),
+        let cached = windows_ram::read_with_cache(
+            || windows_ram::read_powershell(env).inspect_err(|why| windows_error = Some(why.clone())),
             state,
             observed_at,
             policy.facts_max_age_seconds,
             options.dry,
-        )?)
+        );
+        if options.readback { cached.ok() } else { Some(cached?) }
     } else {
         None
     };
@@ -106,6 +108,7 @@ pub(super) fn sample(
         running_writers: 0,
         kill_switch: false,
         now: 0,
+        fleet: Default::default(),
     };
     let cpu = Cpu {
         cpus: metrics.cpus,
@@ -119,6 +122,7 @@ pub(super) fn sample(
             wsl_free_ram_bytes,
             windows,
         },
+        windows_error,
     ))
 }
 

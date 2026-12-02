@@ -5,7 +5,7 @@
 //! The job prints one line per closed item and one line per key the keeper refused or
 //! flagged, with the reason, so routing sees every merged key that stayed open.
 //! A timer runs it every ten minutes, and the batch land step calls [`run_once`].
-use crate::feeder::{Env, SlowKeeper, Transport, MERGE_INDEX_EXPIRED};
+use crate::feeder::{request_limit, Env, SlowKeeper, Transport, MERGE_INDEX_EXPIRED};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -304,19 +304,12 @@ impl DeadlineKeeper<'_> {
         now: Instant,
         request: impl FnOnce(SlowKeeper<'_>) -> Result<Value, String>,
     ) -> Result<Value, String> {
-        let remaining = self.deadline.saturating_duration_since(now);
-        if remaining.is_zero() {
-            return Err(MERGE_INDEX_EXPIRED.into());
-        }
-        // curl takes whole seconds here. Round up within the unit's shutdown margin.
-        let remaining_secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
-        let request_limit = u64::from(self.keeper.max_time_secs);
-        let result = request(SlowKeeper {
-            env: self.keeper.env,
-            max_time_secs: request_limit.min(remaining_secs) as u32,
-        });
+        let max_time_secs = request_limit(self.deadline, now, self.keeper.max_time_secs)
+            .ok_or(MERGE_INDEX_EXPIRED)?;
+        let result = request(SlowKeeper { env: self.keeper.env, max_time_secs });
         match result {
-            Err(_) if remaining_secs <= request_limit && Instant::now() >= self.deadline => {
+            Err(_) if self.deadline - now <= Duration::from_secs(u64::from(max_time_secs))
+                && Instant::now() >= self.deadline => {
                 Err(MERGE_INDEX_EXPIRED.into())
             }
             result => result,
