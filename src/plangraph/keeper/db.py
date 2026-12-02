@@ -20,12 +20,11 @@ from pathlib import Path
 from ..projector.ddl import SQLITE as PROJECTOR_SQLITE
 from .errors import KeeperLocked
 from .schema_guards import RECEIPTS_DDL
-from .schema import ATTEMPTS_GUARDS, ATTEMPTS_TABLE, ATTEMPT_SPAWN_INDEXES, CRITERIA_AMENDMENTS_DDL
 from .placement_rules_schema import SQLITE as PLACEMENT_RULES_DDL
-from .schema import (ALERTS_DDL, ALIASES_DDL, CLAIM_DEFINITION_INDEX_DDL, DESIGN3_DDL, EVENT_AUDIENCE_DDL, GRANTS_DDL, INCIDENTS_DDL, JEV_DDL,
-                     LANDING_CLAIMS_DDL, LANDING_JOBS_DDL, LANDING_STAGES_DDL, LANDING_TRAINS_DDL,
-                     LOCKS_DDL, METRICS_DDL, OUTBOX_DDL, OVERSIGHT_DDL, RUN_TOKENS_DDL,
-                     SCHEMA, TRIGGERS)
+from .schema import (ALERTS_DDL, ALIASES_DDL, ATTEMPTS_GUARDS, ATTEMPTS_TABLE, ATTEMPT_SPAWN_INDEXES,
+                     CLAIM_DEFINITION_INDEX_DDL, CRITERIA_AMENDMENTS_DDL, DESIGN3_DDL, EVENT_AUDIENCE_DDL,
+                     GRANTS_DDL, INCIDENTS_DDL, JEV_DDL, LANDING_CLAIMS_DDL, LANDING_JOBS_DDL, LANDING_STAGES_DDL,
+                     LANDING_TRAINS_DDL, LOCKS_DDL, METRICS_DDL, OUTBOX_DDL, OVERSIGHT_DDL, RUN_TOKENS_DDL, SCHEMA, TRIGGERS)
 
 __all__ = ["open_db", "lock_keeper", "KeeperLock", "select_backend"]
 
@@ -216,6 +215,24 @@ def _migrate_spawn_attempts(conn):
         raise
 
 
+def _upgrade_landing_stages(conn):
+    conn.executescript(LANDING_STAGES_DDL)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ddl = conn.execute("SELECT sql FROM sqlite_master WHERE name='landing_stages'").fetchone()[0]
+        if "CONSTRAINT landing_stages_kind_check" not in ddl:
+            table, index = _split_statements(LANDING_STAGES_DDL)
+            conn.execute(table.replace("landing_stages (", "landing_stages_v28 (", 1))
+            conn.execute("INSERT INTO landing_stages_v28 SELECT * FROM landing_stages")
+            conn.execute("DROP TABLE landing_stages")
+            conn.execute("ALTER TABLE landing_stages_v28 RENAME TO landing_stages")
+            conn.execute(index)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
 def _upgrade(conn):
     """Install missing schema objects and import historical receipts idempotently."""
     for table, column, ddl in _ADDED_COLUMNS:
@@ -237,7 +254,7 @@ def _upgrade(conn):
     conn.executescript(PLACEMENT_RULES_DDL)
     conn.executescript(GRANTS_DDL)
     conn.executescript(EVENT_AUDIENCE_DDL)
-    conn.executescript(LANDING_STAGES_DDL)
+    _upgrade_landing_stages(conn)
     conn.executescript(LANDING_TRAINS_DDL)
     conn.executescript(LANDING_JOBS_DDL)
     conn.executescript(LANDING_CLAIMS_DDL)

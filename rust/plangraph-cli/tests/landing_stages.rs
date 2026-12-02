@@ -47,27 +47,71 @@ fn keeper_stage_rows_survive_retry_and_upgrade_in_timeline_order() {
         100,
         105
     ]));
+    for (i, stage) in [
+        "claim",
+        "worktree",
+        "write",
+        "fix",
+        "ci_class",
+        "train_join",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rows.push(json!([
+            "example/repo",
+            "train-1",
+            stage,
+            1,
+            head,
+            110 + i,
+            115 + i
+        ]));
+    }
     let fixture = r#"
 import json, sqlite3, sys
 from importlib.resources import files
 from plangraph.keeper.db import open_db
 from plangraph.keeper.copy_to_pg import _open_source
+from plangraph.keeper.auth import Principal, add_principal
+from plangraph.keeper.errors import Refused
+from plangraph.keeper.schema_pg import MIGRATIONS
+from plangraph.keeper.store import Store
 
 path, encoded = sys.argv[1:]
 rows = json.loads(encoded)
 open_db(path, create=True, backend="sqlite").close()
-with sqlite3.connect(path) as before:
-    before.execute("DROP TABLE landing_stages")
-conn = open_db(path, backend="sqlite")
 sql = files("plangraph.keeper")
 insert = sql.joinpath("landing_stage_insert.sql").read_text(encoding="utf-8")
-for row in reversed(rows):
-    conn.execute(insert, row)
+legacy, new = rows[:10], rows[10:]
+with sqlite3.connect(path) as before:
+    before.execute("DROP TABLE landing_stages")
+    before.executescript(MIGRATIONS[17].sql.replace(' COLLATE "C"', ""))
+    before.executemany(insert, reversed(legacy))
+conn = open_db(path, backend="sqlite")
+store = Store(conn)
+principal = Principal("fixture", "router")
+add_principal(conn, principal.name, principal.role, [])
+fields = ("repo", "batch_key", "stage", "attempt", "head", "started_at_ms", "ended_at_ms")
+for row in reversed(new):
+    body = dict(zip(fields, row), action="stage")
+    assert store.land(principal, body) == {"stage": row[2], "attempt": row[3]}
+try:
+    store.land(principal, dict(body, stage="unexpected"))
+except Refused as exc:
+    assert exc.code == "validation"
+else:
+    raise AssertionError("unknown stages must still be rejected")
 duplicate = rows[0][:4] + ["b" * 40, 500, 600]
 conn.execute(insert, duplicate)
 conn.execute(insert, ["example/repo", "train-2", *rows[0][2:]])
 conn.execute(insert, ["other/repo", "train-1", *rows[0][2:]])
 conn.close()
+with open_db(path, backend="sqlite") as reopened:
+    assert reopened.execute(
+        "SELECT count(*) FROM landing_stages WHERE repo=? AND batch_key=?",
+        ("example/repo", "train-1"),
+    ).fetchone()[0] == len(rows)
 source, tables = _open_source(path)
 assert "landing_stages" in tables
 query = sql.joinpath("landing_stage_list.sql").read_text(encoding="utf-8")
