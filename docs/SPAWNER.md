@@ -106,7 +106,10 @@ IDs (default `plangraph`). A host takes remote work only with `remote_placement:
 conservative defaults of floor 3000 MB and role 2048 MB when the registry is
 unavailable. The independent OOM guard (D-5057/D-5075) still applies.
 
-Native Codex writers and reviews with a `diff_ref` and no explicit cwd compare ready hosts.
+Native Codex writers and reviews with a `diff_ref` compare ready hosts. A review can move
+when its explicit cwd names the diff source. An enabled registry worker then checks
+freshness and launches from a disposable checkout at the reviewed head with no Git remotes.
+Native reviews that need a private freshness proof stay on the owning writer's host.
 Each candidate must meet its memory floor and role reservation. The most free RAM above
 the floor wins, with `placement_fallback` hosts considered after the ready workers.
 Spawn records carry `placement` with `host`, `reason`, and `free_mb`. Route planning accepts
