@@ -98,6 +98,8 @@ elif args[:2] == ['landing', 'verify-hosts']:
 elif args[:1] == ['lane-cleanup']:
     with open(os.environ['JOURNAL_LANE_LOG'], 'a') as log:
         print(json.dumps(args), file=log)
+elif args[:2] == ['land-train', 'fold-docs']:
+    print('folded 0 fragment(s)')
 elif args[:2] == ['land-train', 'deploy-train'] or args == ['merge-close']:
     with open(os.environ['JOURNAL_ORDER_LOG'], 'a') as log:
         print(' '.join(args[:2]), os.environ.get('PG_LAND_DEPLOY', 'dry-run'), file=log)

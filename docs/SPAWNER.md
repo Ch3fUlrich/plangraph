@@ -6,34 +6,17 @@
 
 ### QUOTA-PAUSE-GATE
 
-The usage owner creates `quota-pause` in the spawner state directory at usage >=95% and unlinks it at reset.
-Presence alone (including a dangling symlink) pauses admission: no second meter, expiry or automatic clearing. Flag read errors also pause admission.
-An empty/unset state falls back to `PLANGRAPH_SPAWN_STATE`, then `$XDG_STATE_HOME/plangraph`; an empty/unset XDG root uses `~/.local/state/plangraph`.
-Session `launch` and `relaunch` refuse with `quota pause` before invoking the
-action or stopping an existing session, without a model filter. Dry runs do not
-bypass the quota check or write audit records.
+The usage owner creates `quota-pause` in the spawner state directory at usage >=95% and unlinks it at reset. Presence alone (including a dangling symlink) pauses admission: no second meter, expiry or automatic clearing. Flag read errors also pause
+admission. An empty/unset state falls back to `PLANGRAPH_SPAWN_STATE`, then `$XDG_STATE_HOME/plangraph`; an empty/unset XDG root uses `~/.local/state/plangraph`. Session `launch` and `relaunch` refuse with `quota pause` before invoking the action or
+stopping an existing session, without a model filter. Dry runs do not bypass the quota check or write audit records.
 
-For an operator pause, place a regular UTF-8 file named `fleet-launch.pause` in the spawner state
-directory. Session launch, launch preview and relaunch refuse with the trimmed file contents as the
-reason; an empty file reports `operator pause`. Remove the file to resume accepting session launches.
-Leg-aware checks in launch-spec, pre-launch probing and seat prompt assembly
-pause legs whose `id` or `model` starts with `claude-`, accepting object or mapping
-metadata. Known other providers are unaffected; missing provider metadata is
-unknown-provider and cannot bypass a pause.
-`basic-analysis` is the sole exempt role. After stripping one trailing `-<digits>`
-counter, a role or session name must equal `basic-analysis` or end in `-basic-analysis`.
-Thus `<host>-L1-` + `basic-analysis-0412` is exempt; `basic-analysis-helper-0001`,
-`not-basic-analysisx-0001` and empty names are not.
-Seat mixins accept `state` or `_state`. Probes check runner roots (`state`,
-`_state`, `state_root`) or environment defaults before resolving the probe store,
-then check its `state_root` or database parent if no runner root was configured.
-Launch-spec retains its required `state` and `role` request fields; quota refusals
-use reason code `quota_pause`. Omitted required fields remain invalid requests,
-not environment-defaulted builds.
-The deployed ctx-watchdog skips its external router call with one alert line for
-either a flag or symlink, or a missing, invalid, unreadable or unsearchable state
-directory. Its home fallback is systemd `%h`, independent of the manager's `HOME`;
-redeploy the service template to apply the guard.
+For an operator pause, place a regular UTF-8 file named `fleet-launch.pause` in the spawner state directory. Session launch, launch preview and relaunch refuse with the trimmed file contents as the reason; an empty file reports `operator pause`.
+Remove the file to resume accepting session launches. Leg-aware checks in launch-spec, pre-launch probing and seat prompt assembly pause legs whose `id` or `model` starts with `claude-`, accepting object or mapping metadata. Known other providers are
+unaffected; missing provider metadata is unknown-provider and cannot bypass a pause. `basic-analysis` is the sole exempt role. After stripping one trailing `-<digits>` counter, a role or session name must equal `basic-analysis` or end in
+`-basic-analysis`. Thus `<host>-L1-` + `basic-analysis-0412` is exempt; `basic-analysis-helper-0001`, `not-basic-analysisx-0001` and empty names are not. Seat mixins accept `state` or `_state`. Probes check runner roots (`state`, `_state`,
+`state_root`) or environment defaults before resolving the probe store, then check its `state_root` or database parent if no runner root was configured. Launch-spec retains its required `state` and `role` request fields; quota refusals use reason
+code `quota_pause`. Omitted required fields remain invalid requests, not environment-defaulted builds. The deployed ctx-watchdog skips its external router call with one alert line for either a flag or symlink, or a missing, invalid, unreadable or
+unsearchable state directory. Its home fallback is systemd `%h`, independent of the manager's `HOME`; redeploy the service template to apply the guard.
 
 Source mode leaves only computed credential-name assignments readable (calls, subscripts, bracketed values without a string literal; literals are masked), for spawner-generated review git diffs and tracked context-file content; private-key blocks are masked in both modes, a slice or hunk inside a key block (judged on the whole file) is withheld, and token-shaped rules remain. Internal exact spans, never framing markers, keep caller text/card fields under the full scrubber at the final prompt boundary; command/stdin and prompt records use that same result. Source mode never applies to env, logs, stdout/stderr tails, run records or caller text, and has no flag, env, card, CLI or MCP switch.
 Python and Rust order: complete/truncated PEM, Bearer, then plain-mode pre-pass P (Python first masks wider names as below):

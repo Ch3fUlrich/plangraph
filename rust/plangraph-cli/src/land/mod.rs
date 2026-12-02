@@ -31,6 +31,8 @@ pub mod deploy_run;
 #[cfg(test)]
 mod deploy_tests;
 pub mod deploy_train;
+mod docs_fold;
+mod docs_fold_git;
 pub mod git;
 pub mod go_verify;
 #[cfg(test)]

@@ -14,6 +14,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
   plangraph land-train deploy-host --op check|install|read|disable --unit UNIT --repo CHECKOUT --rev SHA\n\
   plangraph land-train deploy-train --base SHA --merge SHA --train-head SHA [--repo DIR] [--state-dir DIR] (PG_LAND_DEPLOY=apply|off)\n\
+  plangraph land-train fold-docs --repo-dir DIR [--check 1 | --measure BASE..HEAD | --train PR --base SHA --merge SHA]\n\
   plangraph land-train go-verify --evidence FILE\n\
   plangraph land-train cut-check --repo DIR --base REV --head REV\n\
 parts FILE: JSON array of {pr, head, parent: {pr, head} | null, receipt: {run_id, head}} in selection order (the registrar's READY entries)\n\
@@ -205,6 +206,9 @@ pub(super) fn run_inner(
     }
     if cmd == "deploy-train" {
         return super::deploy_train::run_cli(&flags);
+    }
+    if cmd == "fold-docs" {
+        return super::docs_fold::run(&flags);
     }
     if cmd == "go-verify" {
         return super::go_verify::run_cli(&flags);
