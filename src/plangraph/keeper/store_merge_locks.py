@@ -7,6 +7,7 @@ from importlib.resources import files
 from plangraph.settings import LANDING_MODES
 
 from .errors import Refused
+from .schema import LANDING_STAGE_NAMES
 from .store_cards import _text
 
 _LOCK_ROLES = ("router", "system", "l1", "worker", "spawner", "phase-worker")
@@ -14,7 +15,7 @@ _OWNER_MAX = 512
 _ACQUIRE_KEYS = frozenset(("owner", "ttl_s"))
 _RELEASE_KEYS = frozenset(("token", "owner"))
 _LAND_STEPS = ("evidence", "close_parts", "host_sync", "cleanup")
-_STAGE_NAMES = frozenset(("writing", "review", "fast_checks", "push", "ci", "delta_review", "go", "merge", "host_sync"))
+_STAGE_NAMES = frozenset(LANDING_STAGE_NAMES)
 _STAGE_SQL = files(__package__).joinpath("landing_stage_insert.sql").read_text(encoding="utf-8")
 _LIST_STAGE_SQL = files(__package__).joinpath("landing_stage_list.sql").read_text(encoding="utf-8")
 

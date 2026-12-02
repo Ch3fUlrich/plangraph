@@ -347,15 +347,33 @@ fn resume_refuses_the_steps_of_another_batch() {
 
 #[test]
 fn journal_rows_cover_the_keeper_stages_with_a_unique_attempt() {
+    struct Journal {
+        log: StepLog,
+        rows: Vec<serde_json::Value>,
+    }
+    impl StageSink for Journal {
+        fn record(&mut self, steps: &BatchSteps) -> Result<(), String> {
+            self.log.record_and_deliver(steps, |row| {
+                self.rows.push(row.clone());
+                Ok(())
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal {
+        log: StepLog {
+            path: dir.path().join("steps.json"),
+            journal_repo: Some("demo/repo".into()),
+            item_keys: vec!["demo:ITEM".into()],
+            base: BASE.into(),
+        },
+        rows: Vec::new(),
+    };
     let mut actions = Script::new(&[Verdict::RequestChanges, Verdict::Accept]);
     let mut runner = Runner::new(inputs(), Limits::default());
-    runner.run(&mut actions, &mut Rows::default(), &mut tick());
-    let rows = &runner.steps().rows;
-    let journal: Vec<_> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(at, row)| journal_row("demo/repo", "demo:ITEM", BASE, at + 1, row))
-        .collect();
+    let outcome = runner.run(&mut actions, &mut journal, &mut tick());
+    assert!(matches!(outcome, Outcome::Joined { .. }));
+    let journal = journal.rows;
     let stages: Vec<_> = journal
         .iter()
         .map(|row| row["stage"].as_str().unwrap())
@@ -363,33 +381,28 @@ fn journal_rows_cover_the_keeper_stages_with_a_unique_attempt() {
     assert_eq!(
         stages,
         [
-            "writing",
+            "claim",
+            "worktree",
+            "write",
             "fast_checks",
             "review",
-            "writing",
+            "fix",
             "fast_checks",
             "review",
             "push",
-            "ci"
+            "ci_class",
+            "train_join"
         ]
     );
-    let mut keys: Vec<_> = journal
+    assert_eq!(journal[0]["head"], BASE);
+    assert_eq!(journal[1]["head"], BASE);
+    assert_eq!(journal[10]["head"], FIXED);
+    let attempts: Vec<_> = journal
         .iter()
-        .map(|row| {
-            (
-                row["stage"].as_str().unwrap(),
-                row["attempt"].as_u64().unwrap(),
-            )
-        })
+        .map(|row| row["attempt"].as_u64().unwrap())
         .collect();
-    keys.sort();
-    keys.dedup();
-    assert_eq!(
-        keys.len(),
-        journal.len(),
-        "stage and attempt are the keeper key"
-    );
-    assert_eq!(journal[3]["head"], FIXED);
+    assert_eq!(attempts, (1..=11).collect::<Vec<_>>());
+    assert_eq!(journal[5]["head"], FIXED);
 }
 
 #[test]
@@ -604,6 +617,6 @@ fn journal_rows_are_written_per_item_key() {
     let mut runner = Runner::new(inputs(), Limits::default());
     runner.run(&mut Script::new(&[]), &mut Rows::default(), &mut tick());
     let row = &runner.steps().rows[2];
-    let journal = journal_row("demo/repo", "demo:ITEM", BASE, 3, row).unwrap();
+    let journal = journal_row("demo/repo", "demo:ITEM", BASE, 3, row);
     assert_eq!(journal["batch_key"], "demo:ITEM");
 }

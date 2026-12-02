@@ -73,6 +73,11 @@ start and end times in UTC Unix milliseconds. Producers use
 record wins. A new execution of that stage uses a new attempt number. The read
 query in `landing_stage_list.sql` returns the batch's stages in start-time order.
 
+Migration 28 widens the landing stage check to accept the nine batch step kinds.
+SQLite applies the same upgrade on open. Existing stage names, retry keys, heads
+and timestamps are preserved. Run the normal Postgres migration before updating
+a producer that journals the new names.
+
 Migration 19 installs the keeper landing journal. A configured lander writes the
 train's frozen manifest, landing mode and receipt inputs before a PR merge or tested fast-forward.
 `merge_batch.py settle` discovers unfinished trains and verifies the landed commit
