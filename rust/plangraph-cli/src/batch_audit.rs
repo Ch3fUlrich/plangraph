@@ -170,6 +170,19 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
+/// Batch audit row for a job whose caller saved the manifest beside its waits.
+pub(crate) fn digest_row(job: &Path) -> Option<String> {
+    let manifest = job.join("batch-audit.json");
+    match manifest.try_exists() {
+        Ok(false) => None,
+        Ok(true) => Some(match report(&manifest) {
+            Ok((rows, _)) => format!("batch audit alerts: {rows}"),
+            Err(error) => format!("batch audit error: {error}"),
+        }),
+        Err(_) => Some("batch audit error: could not read manifest".into()),
+    }
+}
+
 fn report(file: &Path) -> Result<(String, bool), String> {
     let root = file.parent().unwrap_or_else(|| Path::new("."));
     let data = fs::read(file).map_err(|_| "could not read manifest")?;

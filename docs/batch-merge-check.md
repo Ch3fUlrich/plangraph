@@ -106,5 +106,7 @@ session, head, status age, reason, and the relevant output path. Exit 0 means
 the audit found no alerts. Exit 1 means it emitted an alert. Exit 2 means the
 input could not be audited.
 
-The caller supplies the manifest. The audit reads local artifacts and prints
-rows for wait and handoff consumers.
+The caller supplies the manifest. Save it as `batch-audit.json` in the
+plan-order job directory to include its alerts in `plangraph resume-digest JOB`
+alongside the saved waits. If the manifest cannot be read, the digest reports
+the audit error and still prints the wait results.

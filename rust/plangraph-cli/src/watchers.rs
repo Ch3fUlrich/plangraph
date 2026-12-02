@@ -174,15 +174,14 @@ pub fn run(dir: &Path) -> io::Result<i32> {
 }
 
 pub fn digest(job: &Path) -> io::Result<Vec<String>> {
+    let mut rows = crate::wait::digest_rows(job);
+    rows.extend(crate::batch_audit::digest_row(job));
     let root = job.join("watchers");
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(crate::wait::digest_rows(job))
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(rows),
         Err(error) => return Err(error),
     };
-    let mut rows = Vec::new();
     for entry in entries {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
@@ -215,7 +214,6 @@ pub fn digest(job: &Path) -> io::Result<Vec<String>> {
         .unwrap_or_else(|error| format!("record error: {error}"));
         rows.push(format!("{name}: {state} ({})", dir.display()));
     }
-    rows.extend(crate::wait::digest_rows(job));
     rows.sort();
     Ok(rows)
 }

@@ -119,7 +119,7 @@ fn batch_audit_reports_missing_failed_and_unhandled_exact_head_reviews() {
             None
         ),
     ]);
-    let manifest_path = root.join("audit.json");
+    let manifest_path = root.join("batch-audit.json");
     fs::write(&manifest_path, manifest.to_string()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_plangraph"))
         .args(["batch", "audit", "--manifest"])
@@ -151,4 +151,39 @@ fn batch_audit_reports_missing_failed_and_unhandled_exact_head_reviews() {
     assert_eq!(rows[0]["host"], "fixture-host");
     assert_eq!(rows[0]["head"], HEAD);
     assert_eq!(rows[1]["last_seat_output"], "empty.out");
+
+    let digest = || {
+        Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .arg("resume-digest")
+            .arg(root)
+            .output()
+            .unwrap()
+    };
+    let handoff = digest();
+    assert!(handoff.status.success());
+    let handoff = String::from_utf8(handoff.stdout).unwrap();
+    let audit_line = handoff
+        .lines()
+        .find_map(|line| line.strip_prefix("batch audit alerts: "))
+        .unwrap();
+    let handoff_rows: Vec<Value> = serde_json::from_str(audit_line).unwrap();
+    assert_eq!(handoff_rows.len(), rows.len());
+    for (handoff_row, row) in handoff_rows.iter().zip(&rows) {
+        assert_eq!(handoff_row["head"], row["head"]);
+        assert_eq!(handoff_row["writer_session"], row["writer_session"]);
+        assert_eq!(handoff_row["reason"], row["reason"]);
+    }
+
+    fs::create_dir(root.join("waits")).unwrap();
+    fs::write(
+        root.join("waits/review.json"),
+        r#"{"outcome":"green","detail":"fixture complete"}"#,
+    )
+    .unwrap();
+    fs::write(manifest_path, "malformed audit manifest").unwrap();
+    let handoff = digest();
+    assert!(handoff.status.success());
+    let handoff = String::from_utf8(handoff.stdout).unwrap();
+    assert!(handoff.contains("batch audit error: invalid manifest"));
+    assert!(handoff.contains("wait review: green fixture complete"));
 }
