@@ -257,10 +257,15 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     let state_path = need("state")?;
     let mut state: PostState = match std::fs::read(&state_path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{state_path}: {e}"))?,
-        Err(_) => PostState::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PostState::default(),
+        Err(e) => return Err(format!("{state_path}: {e}")),
     };
     match flags.get("mode").map_or("dry-run", String::as_str) {
-        "dry-run" => return dry_run(&targets, &rev, &state),
+        "dry-run" => {
+            let mut lines = vec![format!("deploy plan sha256 {}", plan.sha256()?)];
+            lines.extend(dry_run(&targets, &rev, &state)?);
+            return Ok(lines);
+        }
         "apply" => require_protected_deploy_approval(&rev)?,
         m => return Err(format!("deploy-apply: unknown --mode {m} (dry-run, apply)")),
     }

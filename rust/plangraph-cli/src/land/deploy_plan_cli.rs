@@ -87,9 +87,12 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     }
     if let Some(out) = flags.get("plan-out") {
         let text = serde_json::to_vec_pretty(&plan).map_err(|e| e.to_string())?;
-        std::fs::write(out, text).map_err(|e| format!("{out}: {e}"))?;
+        crate::atomic::write(Path::new(out), &text).map_err(|e| format!("{out}: {e}"))?;
     }
-    let mut lines = vec![plan.go_req()];
+    let mut lines = vec![
+        plan.go_req(),
+        format!("deploy plan sha256 {}", plan.sha256()?),
+    ];
     if flags.get("probe-cmd").is_none() && flags.get("probe").is_none() {
         lines.push("probe: none (the targets were not dry-run on their hosts)".into());
     }

@@ -1,0 +1,1 @@
+- Retain a train’s saved deploy plan across settlement retries and report its canonical SHA-256. Surface unreadable deploy state and missing plans beside existing state. Apply still requires an authenticated GO binding for the target list, plan digest and site command identity.
