@@ -2,7 +2,7 @@
 //! so admission takes the lower of it and Windows' own free physical memory (read through WSL
 //! interop), less a Windows floor. A failed read falls back to the last value for one facts
 //! window, then refuses: a host that cannot see its Windows side admits nothing.
-use super::Env;
+use super::{runtime::work_deadline, Env};
 use pg_worker_core::host_command;
 use std::fs;
 use std::path::Path;
@@ -51,7 +51,7 @@ pub(super) fn read_powershell(env: &Env) -> Result<u64, String> {
         "-Command",
         "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory",
     ]);
-    let out = host_command::output(&mut command, READ_TIMEOUT)
+    let out = host_command::output_before(&mut command, READ_TIMEOUT, work_deadline())
         .map_err(|e| format!("powershell.exe: {e}"))?;
     parse_free_kb(&String::from_utf8_lossy(&out))
 }

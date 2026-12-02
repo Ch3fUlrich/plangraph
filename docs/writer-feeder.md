@@ -29,8 +29,10 @@ Each batch consumes one slot and one run's RAM. The next batch avoids all files
 held by earlier batches in the tick. A dry run lists each batch, card and brief
 under `would_start`. A live tick lists accepted launches under `started`.
 Both lists report `slots` and the `stopped` reason. The feeder stops claiming
-and waiting for launches after 60 seconds and gives claim releases until second
-100. If the spawner may have started, the feeder keeps the claims. A later refusal preserves the
+and starting launches after 60 seconds from service entry. A launch already
+started can return a receipt through second 80. Compensation shares the time
+through second 100 among held claims. If the spawner may have started, the feeder
+keeps the claims. A later refusal preserves the
 successful decision and its earlier launches.
 There is no LLM in scheduling. Claims never update priority.
 

@@ -62,7 +62,7 @@ fn claim_batch(
         match launch.rival(&item.key, &item.files, &own) {
             Ok(None) => held.push((item.clone(), *epoch)),
             Ok(Some(rival)) => {
-                let reason = match launch.release(&item.key, *epoch) {
+                let reason = match launch.release_pending(&item.key, *epoch, own.len() as u32) {
                     Ok(()) => format!("files_reserved_by:{rival}"),
                     Err(e) => format!("files_reserved_by:{rival}; release failed: {e}"),
                 };
@@ -98,11 +98,16 @@ fn release_held(
     skipped: &mut Vec<Value>,
 ) -> Vec<(String, String)> {
     held.iter()
-        .filter_map(|(item, epoch)| {
-            launch.release(&item.key, *epoch).err().map(|e| {
-                skipped.push(json!({"item_key":item.key,"reason":format!("release failed: {e}")}));
-                (item.key.clone(), e)
-            })
+        .enumerate()
+        .filter_map(|(at, (item, epoch))| {
+            launch
+                .release_pending(&item.key, *epoch, (held.len() - at) as u32)
+                .err()
+                .map(|e| {
+                    skipped
+                        .push(json!({"item_key":item.key,"reason":format!("release failed: {e}")}));
+                    (item.key.clone(), e)
+                })
         })
         .collect()
 }

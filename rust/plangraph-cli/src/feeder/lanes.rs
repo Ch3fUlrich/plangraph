@@ -2,6 +2,7 @@
 //! and a feeder run never overlap: each counts toward its host's writers and holds its items.
 //! A session the spawner already lists as a run (the launcher registers one under the same
 //! `run_id`) is that run's business; only sessions the spawner does not list are added here.
+use super::runtime::{check_work, work_deadline, WorkExpired};
 use super::{Env, Value};
 use pg_worker_core::host_command;
 use serde_json::json;
@@ -34,20 +35,23 @@ pub(super) fn jobs_dir(home: &Path, env: &Env) -> PathBuf {
 }
 
 /// What `claude agents --json --all` lists, or `None` when the roster cannot be read.
-pub(super) fn claude_roster(env: &Env) -> Option<Vec<Value>> {
+pub(super) fn claude_roster(env: &Env) -> Result<Option<Vec<Value>>, WorkExpired> {
+    check_work()?;
     let mut command = Command::new("claude");
     for key in ["PATH", "CLAUDE_CONFIG_DIR"] {
         if let Some(value) = env.get(key) {
             command.env(key, value);
         }
     }
-    roster_of(command.args(["agents", "--json", "--all"]))
+    let rows = roster_of(command.args(["agents", "--json", "--all"]));
+    check_work()?;
+    Ok(rows)
 }
 
 /// The roster `cmd` prints, read through the bounded host-command capture (output goes to a
 /// file, so a roster larger than a pipe buffer cannot stall the child).
 fn roster_of(cmd: &mut Command) -> Option<Vec<Value>> {
-    let out = host_command::output(cmd, ROSTER_TIMEOUT).ok()?;
+    let out = host_command::output_before(cmd, ROSTER_TIMEOUT, work_deadline()).ok()?;
     serde_json::from_slice(&out).ok()
 }
 

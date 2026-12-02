@@ -99,19 +99,41 @@ pub fn build_inventory_with(
     (roots, skipped)
 }
 
-#[cfg(unix)]
 pub fn mounted_space(mount: &Path) -> io::Result<DiskSpace> {
+    mounted_space_before(mount, None, None)
+}
+
+#[cfg(unix)]
+pub fn mounted_space_before(
+    mount: &Path,
+    deadline: Option<std::time::Instant>,
+    command_path: Option<&OsStr>,
+) -> io::Result<DiskSpace> {
     use std::os::unix::fs::MetadataExt;
-    use std::{process::Command, time::Duration};
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "work mount deadline",
+        ));
+    }
     if !mount.is_absolute()
         || mount.parent().is_none()
         || mount.canonicalize()?.as_os_str() != mount.as_os_str()
     {
         return Err(io::Error::other("expected a canonical absolute mount path"));
     }
-    crate::host_command::output(
-        Command::new("mountpoint").args(["-q", "--"]).arg(mount),
+    let mut command = Command::new("mountpoint");
+    if let Some(path) = command_path {
+        command.env("PATH", path);
+    }
+    crate::host_command::output_before(
+        command.args(["-q", "--"]).arg(mount),
         Duration::from_secs(5),
+        deadline,
     )
     .map_err(|_| io::Error::other("work mount unavailable"))?;
     let root = worktree_root(mount);
@@ -128,7 +150,11 @@ pub fn mounted_space(mount: &Path) -> io::Result<DiskSpace> {
 }
 
 #[cfg(not(unix))]
-pub fn mounted_space(_: &Path) -> io::Result<DiskSpace> {
+pub fn mounted_space_before(
+    _: &Path,
+    _: Option<std::time::Instant>,
+    _: Option<&OsStr>,
+) -> io::Result<DiskSpace> {
     Err(io::Error::other("configured work mounts require Unix"))
 }
 

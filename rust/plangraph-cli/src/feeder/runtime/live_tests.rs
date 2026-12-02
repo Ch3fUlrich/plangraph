@@ -182,6 +182,120 @@ mod proc_fixture {
     const SATURATED: &str = "1000000.0 1000000.0 1000000.0 1/2 3\n";
 
     #[test]
+    fn readback_discovery_expires_instead_of_using_optional_fallbacks() {
+        use pg_worker_core::executable_test_support::write_private_executable;
+
+        for stage in ["roster", "windows", "mount", "quota"] {
+            let mut live = Live::new("dell", "[max_writers]\ndell = 5\n");
+            let home = live.dir.path();
+            let script = |name, body: &str| {
+                write_private_executable(
+                    home.join("bin").join(name),
+                    format!("#!/bin/sh\ncd \"{}\" || exit 1\n{body}", home.display()),
+                );
+            };
+            let slow = "printf started > probe-started; /bin/sleep 8";
+            let parsed = options(
+                home,
+                &["--once".into(), "--live-facts".into(), "--readback".into()],
+            )
+            .unwrap();
+            live.options.dry = parsed.dry;
+            live.options.readback = parsed.readback;
+            live.options.local_quota = super::super::super::adapters::quota_snapshots;
+            fs::write(home.join("token"), "fixture-token").unwrap();
+            live.env.insert(
+                "PG_TOKEN_FILE".into(),
+                home.join("token").display().to_string(),
+            );
+            live.env
+                .insert("PG_URL".into(), "http://fixture.invalid".into());
+            script(
+                "curl",
+                r#"for arg do
+  case "$arg" in 'http://fixture.invalid/v1/ready?fmt=json&all=1&agent=1&project=plangraph')
+    printf started > ready-started; printf '{"items":[]}\n200'; exit 0 ;;
+  esac
+done
+printf unexpected > forbidden; exit 1"#,
+            );
+            let quota = if stage == "quota" {
+                slow
+            } else {
+                "printf unexpected > forbidden; exit 1"
+            };
+            script(
+                "python3",
+                &format!(
+                    "case \"$1:$2:$3\" in
+-m:plangraph.spawner.cli:ps) printf '{{\"runs\":[]}}' ;;
+-c:*) {quota} ;;
+*) printf unexpected > forbidden; exit 1 ;;
+esac"
+                ),
+            );
+            match stage {
+                "roster" => {
+                    let sessions = super::super::super::lanes::sessions_dir(home, &live.env);
+                    fs::create_dir_all(&sessions).unwrap();
+                    fs::write(sessions.join("fixture.json"), r#"{"name":"writer","session_name":"fixture","session_id":"fixture","host":"dell"}"#).unwrap();
+                    script("claude", slow);
+                }
+                "windows" => {
+                    live.env.insert("WSL_INTEROP".into(), "fixture".into());
+                    script("powershell.exe", slow);
+                }
+                "mount" => {
+                    live.env.insert(
+                        pg_worker_core::work_disks::WORKTREE_MOUNTS.into(),
+                        home.canonicalize().unwrap().display().to_string(),
+                    );
+                    script("mountpoint", slow);
+                }
+                "quota" => {}
+                _ => unreachable!(),
+            }
+            let state = home.join("feeder-state");
+            let cache = state.join("windows-free-ram.json");
+            if stage == "windows" {
+                fs::create_dir(&state).unwrap();
+                fs::write(
+                    &cache,
+                    json!({"at":TICK,"free_bytes":19000000000u64}).to_string(),
+                )
+                .unwrap();
+            }
+            let before = fs::read(&cache).ok();
+            let now = Instant::now();
+            let _guard = Deadlines {
+                work: now + Duration::from_millis(600),
+                launch: now,
+                hard: now,
+            }
+            .install();
+            assert_eq!(
+                decision(home, &live.env, &live.options, &state).unwrap_err(),
+                "tick_deadline",
+                "{stage}"
+            );
+            assert!(home.join("probe-started").exists(), "{stage}");
+            assert!(!home.join("forbidden").exists(), "{stage}");
+            assert_eq!(fs::read(&cache).ok(), before, "{stage}");
+            fs::remove_file(home.join("probe-started")).unwrap();
+            fs::remove_file(home.join("ready-started")).unwrap();
+            assert_eq!(
+                decision(home, &live.env, &live.options, &state).unwrap_err(),
+                "tick_deadline",
+                "{stage}"
+            );
+            assert!(
+                !home.join("ready-started").exists() && !home.join("probe-started").exists(),
+                "{stage}"
+            );
+        }
+    }
+
+    #[test]
     fn readback_ignores_the_kill_switch_and_checks_the_principal() {
         struct Principal(&'static str);
         impl Transport for Principal {
@@ -485,41 +599,74 @@ fn release_record_requires_one_request_for_the_seed_epoch() {
 fn deadline_compensates_before_launch_and_retains_after_spawn() {
     use pg_worker_core::executable_test_support::write_private_executable;
 
-    for late_claim in [true, false] {
+    for scenario in [
+        "claim",
+        "launch",
+        "between",
+        "next_claim",
+        "fair",
+        "malformed",
+    ] {
+        let late_claim = scenario == "claim";
+        let fair = scenario == "fair";
         let d = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             write_private_executable(d.path().join(name), format!("#!/bin/sh\n{body}"));
         };
-        let claim_delay = if late_claim { "/bin/sleep 8" } else { ":" };
+        let claim_delay = if late_claim || scenario == "next_claim" {
+            "/bin/sleep 8"
+        } else {
+            ":"
+        };
+        let spawn = if scenario == "between" || scenario == "next_claim" {
+            if scenario == "between" {
+                r#"printf started > "$FIXTURE/spawned"; /bin/sleep 1.2; printf '{"status":"running","run_id":"fixture-run"}'"#
+            } else {
+                r#"printf started > "$FIXTURE/spawned"; printf '{"status":"running","run_id":"fixture-run"}'"#
+            }
+        } else if scenario == "malformed" {
+            r#"printf started > "$FIXTURE/spawned"; printf 'truncated receipt'"#
+        } else {
+            r#"printf started > "$FIXTURE/spawned"; /bin/sleep 8"#
+        };
         script(
             "curl",
             &format!(
                 r#"
-case "$*" in
-  *release*)
-    previous= data=
-    for arg do
-      if [ "$previous" = --data ]; then data=$arg; fi
-      previous=$arg
-    done
-    [ -n "$data" ] || exit 1
+previous= data= verb=
+for arg do
+  if [ "$previous" = --data ]; then data=$arg; fi
+  case "$arg" in http://fixture.invalid/v1/*) verb=${{arg##*/}} ;; esac
+  previous=$arg
+done
+case "$verb:$data" in
+  "release?fmt=json:$SEED_RELEASE"|"release?fmt=json:$NEXT_RELEASE")
     printf '%s\n' "$data" >> "$FIXTURE/released" || exit 1
+    if [ "$data" = "$SEED_RELEASE" ] && [ "$SCENARIO" = fair ]; then /bin/sleep 8; fi
     printf '{{}}\n200' ;;
-  *snapshot*) printf '{{"items":[]}}\n200' ;;
-  *AAA-2*) {claim_delay}; printf '{{"epoch":2}}\n200' ;;
-  *AAA-1*) printf '{{"epoch":1}}\n200' ;;
+  'snapshot?fmt=json:') printf '{{"items":[]}}\n200' ;;
+  'claim?fmt=json:{{"key":"plangraph:AAA-1"}}') printf '{{"epoch":1}}\n200' ;;
+  'claim?fmt=json:{{"key":"plangraph:AAA-2"}}'|'claim?fmt=json:{{"key":"plangraph:BBB-2"}}')
+    {claim_delay}; printf '{{"epoch":2}}\n200' ;;
+  'claim?fmt=json:{{"key":"plangraph:AAA-3"}}') /bin/sleep 8 ;;
   *) exit 1 ;;
 esac
 "#
             ),
         );
-        script(
-            "python3",
-            r#"printf started > "$FIXTURE/spawned"; /bin/sleep 8"#,
-        );
+        script("python3", spawn);
         fs::write(d.path().join("token"), "fixture-token").unwrap();
         let env = Env::from([
             ("PATH".into(), d.path().display().to_string()),
+            ("SCENARIO".into(), scenario.into()),
+            (
+                "SEED_RELEASE".into(),
+                json!({"key":"plangraph:AAA-1","epoch":1}).to_string(),
+            ),
+            (
+                "NEXT_RELEASE".into(),
+                json!({"key":"plangraph:AAA-2","epoch":2}).to_string(),
+            ),
             ("FIXTURE".into(), d.path().display().to_string()),
             ("PG_URL".into(), "http://fixture.invalid".into()),
             (
@@ -539,13 +686,24 @@ esac
             "quota_remaining_percent":80, "observed_at":1000, "now":1000
         }))
         .unwrap();
-        let ready = json!({"items":[
+        let mut ready = json!({"items":[
             {"key":"plangraph:AAA-1","state":"open","priority":2,"files":["src/a.rs"]},
             {"key":"plangraph:AAA-2","state":"open","priority":1,"files":["src/b.rs"]}
         ]});
+        let mut policy = Policy::default();
+        if scenario == "next_claim" {
+            policy.batch_max_items = 1;
+            ready["items"][1]["key"] = json!("plangraph:BBB-2");
+        }
+        if fair {
+            ready["items"].as_array_mut().unwrap().push(json!({
+                "key":"plangraph:AAA-3","state":"open","files":["src/c.rs"]
+            }));
+        }
         let now = Instant::now();
         let _guard = Deadlines {
             work: now + Duration::from_secs(1),
+            launch: now + Duration::from_secs(2),
             hard: now + Duration::from_secs(4),
         }
         .install();
@@ -553,26 +711,78 @@ esac
             &ready,
             &[],
             &f,
-            &Policy::default(),
+            &policy,
             "rules",
             &d.path().to_string_lossy(),
             &d.path().to_string_lossy(),
             false,
             &mut launch,
         );
+        if scenario == "between" || scenario == "next_claim" {
+            assert_eq!(row["decision"], "spawned", "{row}");
+            assert_eq!(row["started"][0]["run"]["run_id"], "fixture-run", "{row}");
+            assert!(!d.path().join("released").exists());
+            if scenario == "next_claim" {
+                assert!(
+                    row["stopped"].as_str().unwrap().contains("tick_deadline"),
+                    "{row}"
+                );
+            }
+            continue;
+        }
         assert_eq!(row["decision"], "refused", "{row}");
         assert_eq!(row["error"], true, "{row}");
-        assert!(
-            row["reason"].as_str().unwrap().contains("tick_deadline"),
-            "{row}"
-        );
-        assert_eq!(d.path().join("spawned").exists(), !late_claim);
-        if late_claim {
+        let failure = if scenario == "malformed" {
+            "without a JSON run receipt"
+        } else {
+            "tick_deadline"
+        };
+        assert!(row["reason"].as_str().unwrap().contains(failure), "{row}");
+        assert_eq!(d.path().join("spawned").exists(), !late_claim && !fair);
+        if fair {
+            let records = fs::read_to_string(d.path().join("released")).unwrap();
+            let records: Vec<Value> = records
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(
+                records,
+                [
+                    json!({"key":"plangraph:AAA-1","epoch":1}),
+                    json!({"key":"plangraph:AAA-2","epoch":2})
+                ]
+            );
+            assert!(row["skipped"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["item_key"] == "plangraph:AAA-1"
+                    && entry["reason"] == "release failed: tick_deadline"));
+        } else if late_claim {
             let releases = fs::read_to_string(d.path().join("released")).unwrap();
             assert!(recorded_seed_release(&releases), "{releases:?}");
         } else {
             assert!(!d.path().join("released").exists());
             assert!(row["reason"].as_str().unwrap().contains("claims retained"));
         }
+        let before = fs::read(d.path().join("released")).ok();
+        let now = Instant::now();
+        let _expired = Deadlines {
+            work: now,
+            launch: now,
+            hard: now,
+        }
+        .install();
+        assert_eq!(
+            launch.release("plangraph:AAA-1", 1).unwrap_err(),
+            "tick_deadline"
+        );
+        assert_eq!(fs::read(d.path().join("released")).ok(), before);
+        assert_eq!(
+            launch
+                .start_with_ownership(&json!({}), "rules", &BTreeMap::new())
+                .unwrap_err(),
+            ("tick_deadline".into(), false)
+        );
     }
 }

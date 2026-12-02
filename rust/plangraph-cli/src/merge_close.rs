@@ -312,7 +312,8 @@ impl DeadlineKeeper<'_> {
         });
         match result {
             Err(_)
-                if self.deadline - now <= Duration::from_secs(u64::from(max_time_secs))
+                if self.deadline.saturating_duration_since(now)
+                    <= Duration::from_secs(u64::from(max_time_secs))
                     && Instant::now() >= self.deadline =>
             {
                 Err(MERGE_INDEX_EXPIRED.into())

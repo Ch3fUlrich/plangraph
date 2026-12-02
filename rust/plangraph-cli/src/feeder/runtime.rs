@@ -1,11 +1,62 @@
 //! Thin I/O adapter. No selection logic belongs here; these calls can become activities.
-use super::adapters::{Adapters, Deadlines, Env, Keeper, Transport};
+use super::adapters::{Adapters, Env, Keeper, Transport};
 use super::*;
 use super::{capacity, sources};
+use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+pub(super) const DEADLINE: &str = "tick_deadline";
+#[derive(Clone, Copy)]
+pub(super) struct Deadlines {
+    pub work: Instant,
+    pub launch: Instant,
+    pub hard: Instant,
+}
+thread_local! { static DEADLINES: Cell<Option<Deadlines>> = const { Cell::new(None) }; }
+pub(super) struct DeadlineGuard(Option<Deadlines>);
+impl Drop for DeadlineGuard {
+    fn drop(&mut self) {
+        DEADLINES.set(self.0);
+    }
+}
+impl Deadlines {
+    pub fn install(self) -> DeadlineGuard {
+        DeadlineGuard(DEADLINES.replace(Some(self)))
+    }
+}
+pub(super) fn deadlines() -> Option<Deadlines> {
+    DEADLINES.get()
+}
+pub(super) fn work_deadline() -> Option<Instant> {
+    deadlines().map(|d| d.work)
+}
+#[derive(Debug)]
+pub(super) struct WorkExpired;
+impl From<WorkExpired> for String {
+    fn from(_: WorkExpired) -> Self {
+        DEADLINE.into()
+    }
+}
+pub(super) fn check_work() -> Result<(), WorkExpired> {
+    if work_deadline().is_some_and(|end| Instant::now() >= end) {
+        Err(WorkExpired)
+    } else {
+        Ok(())
+    }
+}
+pub(super) fn release_until(hard: Instant, now: Instant, pending: u32) -> Instant {
+    now + (hard.saturating_duration_since(now) / pending.max(1)).min(Duration::from_secs(20))
+}
+pub(crate) fn request_limit(deadline: Instant, now: Instant, cap_secs: u32) -> Option<u32> {
+    let remaining = deadline.saturating_duration_since(now);
+    let seconds = remaining
+        .as_secs()
+        .saturating_add(u64::from(remaining.subsec_nanos() > 0));
+    (seconds > 0).then(|| seconds.min(u64::from(cap_secs)) as u32)
+}
 
 #[derive(Debug)]
 pub(super) struct Options {
@@ -188,6 +239,7 @@ fn decide(
     }
     if let Some(keeper) = keeper {
         facts.fleet = attempts::read(keeper, &facts.host, &policy, now);
+        check_work()?;
     }
     let measurement = if let Some(measured) = measured {
         let free_ram_bytes = facts.free_ram_bytes;
@@ -202,11 +254,9 @@ fn decide(
     } else {
         None
     };
-    let mut reasons = refusals(&facts, &policy, stale_quota.as_deref());
+    let windows_error = windows_error.as_deref().filter(|_| o.readback);
+    let mut reasons = refusals_with_ram(&facts, &policy, stale_quota.as_deref(), windows_error);
     if o.readback {
-        if let Some(why) = windows_error {
-            reasons.push(format!("windows_ram_live_probe: {why}"));
-        }
         if let Some(keeper) = keeper {
             match keeper.call("whoami?fmt=json", None) {
                 Ok(principal) => {
@@ -220,6 +270,7 @@ fn decide(
             }
         }
     }
+    check_work()?;
     let decorate = |mut row: Value| {
         if kill_switch_ignored {
             row["kill_switch_ignored"] = json!(true);
@@ -297,6 +348,7 @@ pub fn run(home: &Path, env: &Env, args: &[String]) -> i32 {
     let start = Instant::now();
     let _deadline = Deadlines {
         work: start + Duration::from_secs(TICK_WORK_SECS),
+        launch: start + Duration::from_secs(TICK_LAUNCH_SECS),
         hard: start + Duration::from_secs(TICK_DEADLINE_SECS),
     }
     .install();
@@ -321,10 +373,17 @@ pub fn run(home: &Path, env: &Env, args: &[String]) -> i32 {
             let code = exit_code(&row);
             (row, code)
         }
-        Err(e) => (
-            json!({"decision":"refused","reason":e,"error":true,"refusals":[]}),
-            2,
-        ),
+        Err(e) => {
+            let reasons = if check_work().is_err() {
+                &[DEADLINE][..]
+            } else {
+                &[]
+            };
+            (
+                json!({"decision":"refused","reason":e,"error":true,"refusals":reasons}),
+                2,
+            )
+        }
     };
     row["at"] = json!(chrono::Utc::now().to_rfc3339());
     row["dry_run"] = json!(o.dry);

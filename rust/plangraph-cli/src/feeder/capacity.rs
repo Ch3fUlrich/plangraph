@@ -1,4 +1,4 @@
-use super::runtime::Options;
+use super::runtime::{check_work, Options};
 use super::{windows_ram, writer_limit, Env, HostFacts, Policy};
 use pg_worker_core::host_probe;
 use std::io::Read;
@@ -76,11 +76,12 @@ pub(super) fn sample(
     let version = std::fs::read_to_string(proc_root.join("version")).unwrap_or_default();
     let mut windows_error = None;
     let windows = if windows_ram::is_wsl(&version, env.get("WSL_INTEROP").map(String::as_str)) {
+        check_work()?;
+        let live =
+            windows_ram::read_powershell(env).inspect_err(|why| windows_error = Some(why.clone()));
+        check_work()?;
         let cached = windows_ram::read_with_cache(
-            || {
-                windows_ram::read_powershell(env)
-                    .inspect_err(|why| windows_error = Some(why.clone()))
-            },
+            || live,
             state,
             observed_at,
             policy.facts_max_age_seconds,
@@ -104,7 +105,11 @@ pub(super) fn sample(
     let facts = HostFacts {
         host: host.to_owned(),
         free_ram_bytes: windows_ram::effective_free(
-            wsl_free_ram_bytes,
+            if windows_error.is_some() && windows.is_none() {
+                0
+            } else {
+                wsl_free_ram_bytes
+            },
             windows,
             policy.windows_ram_floor_bytes,
         ),

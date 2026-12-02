@@ -15,9 +15,10 @@ mod sources;
 mod specs;
 mod windows_ram;
 mod workflow;
-pub(crate) use adapters::{request_limit, MERGE_INDEX_EXPIRED};
+pub(crate) use adapters::MERGE_INDEX_EXPIRED;
 pub use adapters::{Env, SlowKeeper, Transport};
 pub use quota::run_status as quota_status;
+pub(crate) use runtime::request_limit;
 pub use runtime::run;
 pub use selection::{decode_task, pick, pick_batch, prepare_ready, validate_ready};
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,7 @@ pub struct Task {
 /// Most items one batch run holds: the run record keeps at most this many `item_keys`.
 pub const MAX_BATCH_ITEMS: usize = 50;
 pub const TICK_WORK_SECS: u64 = 60;
+pub const TICK_LAUNCH_SECS: u64 = 80;
 pub const TICK_DEADLINE_SECS: u64 = 100;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -176,6 +178,15 @@ pub fn admit(f: &HostFacts, p: &Policy) -> Admission {
 
 /// Admission failures in check order, including quota freshness when the source found it stale.
 pub fn refusals(f: &HostFacts, p: &Policy, quota_stale: Option<&str>) -> Vec<String> {
+    refusals_with_ram(f, p, quota_stale, None)
+}
+
+fn refusals_with_ram(
+    f: &HostFacts,
+    p: &Policy,
+    quota_stale: Option<&str>,
+    windows_error: Option<&str>,
+) -> Vec<String> {
     let mut reasons = Vec::new();
     let limit = writer_limit(&f.host, p);
     if f.kill_switch {
@@ -232,7 +243,9 @@ pub fn refusals(f: &HostFacts, p: &Policy, quota_stale: Option<&str>) -> Vec<Str
     if limit.is_some_and(|n| f.running_writers >= n) {
         reasons.push("max_writers".into());
     }
-    if f.free_ram_bytes < p.ram_per_run_bytes {
+    if let Some(why) = windows_error {
+        reasons.push(format!("windows_ram_live_probe: {why}"));
+    } else if f.free_ram_bytes < p.ram_per_run_bytes {
         reasons.push("ram".into());
     }
     if f.free_disk_bytes < p.disk_floor_bytes {
@@ -336,6 +349,10 @@ pub trait Launch {
         Ok(wanted.into())
     }
     fn release(&mut self, key: &str, epoch: u64) -> Result<(), String>;
+    /// Share the compensation window with the other outstanding original claims.
+    fn release_pending(&mut self, key: &str, epoch: u64, _pending: u32) -> Result<(), String> {
+        self.release(key, epoch)
+    }
     /// After `key` is claimed: the key of another claimed item (outside `batch`) whose files
     /// overlap `files`. The claimant yields to any such claim, so two hosts claiming at once
     /// never both keep overlapping files. The default has no shared registry to ask.

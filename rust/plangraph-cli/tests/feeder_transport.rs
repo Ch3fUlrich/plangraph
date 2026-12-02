@@ -240,6 +240,9 @@ esac
             .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
         assert!(output.status.success(), "{row}");
         assert_eq!(row["dry_run"], true);
+        if expected.is_empty() {
+            assert_eq!(row["capacity"]["free_ram_bytes"], 0, "{row}");
+        }
         assert_eq!(row["kill_switch_ignored"], true);
         assert_eq!(
             row["capacity"]["windows_ram_source"].as_str().unwrap_or(""),

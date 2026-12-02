@@ -80,58 +80,149 @@ pub fn isolate_git(command: &mut Command) {
     command.env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
 }
 pub fn output(command: &mut Command, timeout: Duration) -> io::Result<Vec<u8>> {
+    output_before(command, timeout, None)
+}
+
+/// A host probe with its usual operation cap and an optional absolute work cutoff.
+pub fn output_before(
+    command: &mut Command,
+    timeout: Duration,
+    work: Option<Instant>,
+) -> io::Result<Vec<u8>> {
     let stdout = tempfile::tempfile()?;
+    isolate_git(command);
     command.stdout(stdout.try_clone()?).stderr(Stdio::null());
-    let status = run_bounded(command, timeout)?;
-    if !status.success() {
-        return Err(io::Error::other("command failed"));
-    }
-    read_bounded(stdout)
+    let window = work.map(|end| {
+        let end = end.min(Instant::now() + timeout);
+        (end, end)
+    });
+    run_bounded(
+        command,
+        Some(timeout),
+        window,
+        &mut false,
+        false,
+        |status| {
+            if status.success() {
+                read_bounded(stdout)
+            } else {
+                Err(io::Error::other("command failed"))
+            }
+        },
+    )
 }
 
 /// Run one command within the supplied deadline and preserve its exit status.
 pub fn capture(command: &mut Command, timeout: Duration) -> io::Result<Output> {
     let stdout = tempfile::tempfile()?;
     let stderr = tempfile::tempfile()?;
+    isolate_git(command);
     command
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?);
-    let status = run_bounded(command, timeout)?;
-    Ok(Output {
-        status,
-        stdout: read_bounded(stdout)?,
-        stderr: read_bounded(stderr)?,
+    run_bounded(command, Some(timeout), None, &mut false, false, |status| {
+        Ok(Output {
+            status,
+            stdout: read_bounded(stdout)?,
+            stderr: read_bounded(stderr)?,
+        })
     })
 }
 
-fn run_bounded(command: &mut Command, timeout: Duration) -> io::Result<std::process::ExitStatus> {
-    isolate_git(command);
+/// Keep caller stdin. The window gives the latest spawn and completion instants.
+pub fn capture_until<T>(
+    command: &mut Command,
+    window: Option<(Instant, Instant)>,
+    started: &mut bool,
+    preserve_group: bool,
+    decode: impl FnOnce(Output) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut stdout = tempfile::tempfile()?;
+    command.stdout(stdout.try_clone()?).stderr(Stdio::null());
+    run_bounded(command, None, window, started, preserve_group, |status| {
+        let bytes = if preserve_group {
+            read_bounded(stdout)?
+        } else {
+            // Ready/snapshot have no fixed payload contract. Read only the completed file extent.
+            stdout.rewind()?;
+            let extent = stdout.metadata()?.len();
+            let mut bytes = Vec::new();
+            stdout.take(extent).read_to_end(&mut bytes)?;
+            bytes
+        };
+        decode(Output {
+            status,
+            stdout: bytes,
+            stderr: Vec::new(),
+        })
+    })
+}
+
+fn run_bounded<T>(
+    command: &mut Command,
+    timeout: Option<Duration>,
+    window: Option<(Instant, Instant)>,
+    started: &mut bool,
+    preserve_group: bool,
+    finish: impl FnOnce(std::process::ExitStatus) -> io::Result<T>,
+) -> io::Result<T> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = crate::stall::spawn_retrying(command)?;
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
+    let expired = || io::Error::new(io::ErrorKind::TimedOut, "command timed out");
+    let mut child = crate::stall::spawn_retrying_with(
+        || {
+            if window.is_some_and(|(spawn, _)| Instant::now() >= spawn) {
+                return Err(expired());
+            }
+            command.spawn()
+        },
+        |pause| {
+            std::thread::sleep(window.map_or(pause, |(spawn, _)| {
+                pause.min(spawn.saturating_duration_since(Instant::now()))
+            }))
+        },
+    )?;
+    *started = true;
+    let end = window
+        .map(|(_, end)| end)
+        .or_else(|| timeout.map(|cap| Instant::now() + cap));
+    let status = if let Some(end) = end {
+        loop {
+            if window.is_some() && Instant::now() >= end {
+                break Err(expired());
+            }
+            match child.try_wait() {
+                Ok(None) if Instant::now() < end => std::thread::sleep(
+                    Duration::from_millis(25).min(end.saturating_duration_since(Instant::now())),
+                ),
+                Ok(None) => break Err(expired()),
+                Ok(Some(status)) => break Ok(status),
+                Err(error) => break Err(error),
+            }
         }
-        if start.elapsed() >= timeout {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(25));
+    } else {
+        child.wait()
     };
-    #[cfg(unix)]
-    // SAFETY: this process owns the child's isolated process group.
-    unsafe {
-        libc::killpg(child.id() as i32, libc::SIGKILL);
-    }
-    if status.is_none() {
+    let kill_group = |child: &mut std::process::Child| {
+        #[cfg(unix)]
+        // SAFETY: this process placed its child in an isolated process group.
+        unsafe {
+            libc::killpg(child.id() as i32, libc::SIGKILL);
+        }
         let _ = child.kill();
+        let _ = child.wait();
+    };
+    if !preserve_group || status.is_err() {
+        kill_group(&mut child);
     }
-    let _ = child.wait();
-    status.ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "command timed out"))
+    let result = finish(status?);
+    if preserve_group && result.is_err() {
+        kill_group(&mut child);
+    }
+    result
 }
 
 fn read_bounded(mut file: File) -> io::Result<Vec<u8>> {
@@ -203,6 +294,71 @@ mod tests {
         let output = result.expect("retry a temporarily busy executable");
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(output.stderr, b"sandbox diagnostic\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_until_kills_a_child_at_its_deadline() {
+        let fixture = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.current_dir(fixture.path())
+            .args(["-c", "(sleep 1; touch leaked) & wait"]);
+        let end = now + Duration::from_millis(200);
+        let mut started = false;
+        let error = capture_until(&mut cmd, Some((end, end)), &mut started, false, Ok).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started);
+        assert!(now.elapsed() < Duration::from_secs(2));
+        let mut large = Command::new("sh");
+        large.args(["-c", "head -c 262144 /dev/zero"]);
+        let end = Instant::now() + Duration::from_secs(2);
+        let output = capture_until(&mut large, Some((end, end)), &mut false, false, Ok).unwrap();
+        assert_eq!(output.stdout.len(), 262144);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!fixture.path().join("leaked").exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn absolute_capture_preserves_input_and_reports_whether_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input");
+        std::fs::write(&path, vec![b'x'; 262_144]).unwrap();
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "cat; exit 5"])
+            .stdin(File::open(path).unwrap());
+        let now = Instant::now();
+        let mut started = false;
+        let out = capture_until(
+            &mut command,
+            Some((now + Duration::from_secs(1), now + Duration::from_secs(2))),
+            &mut started,
+            false,
+            Ok,
+        )
+        .unwrap();
+        assert!(started);
+        assert_eq!(out.status.code(), Some(5));
+        assert_eq!(out.stdout, vec![b'x'; 262_144]);
+
+        let mut started = false;
+        let mut missing = Command::new(dir.path().join("absent"));
+        assert!(capture_until(&mut missing, None, &mut started, false, Ok).is_err());
+        assert!(!started);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_spawner_output_keeps_start_attribution() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "head -c 1048577 /dev/zero"]);
+        let end = Instant::now() + Duration::from_secs(2);
+        let mut started = false;
+        let error =
+            capture_until(&mut command, Some((end, end)), &mut started, true, Ok).unwrap_err();
+        assert_eq!(error.to_string(), "command output too large");
+        assert!(started);
     }
 
     #[test]
