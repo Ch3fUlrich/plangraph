@@ -13,8 +13,9 @@ use super::deploy_post::{
     apply, check_state_plan, plan_id, Gate, Installer, PostState, RowSink, RunRead, RunTarget,
 };
 use super::deploy_probe::{parse_findings, Finding, Probe};
+use super::deploy_timer_block::{blocked_by_timer, landed_oneshots, refused_timers, target_name};
 use pg_worker_core::hosts::HostRegistry;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -184,11 +185,22 @@ impl RowSink for CommandRows {
     }
 }
 
-/// What an apply would do, without touching a host or the state. Refuses incompatible state.
+/// Preview targets for callers without a saved plan or landed unit files.
 pub fn dry_run(
     targets: &[RunTarget],
     revision: &str,
     state: &PostState,
+) -> Result<Vec<String>, String> {
+    dry_run_with_timer_blocks(targets, revision, state, &BTreeSet::new(), &BTreeSet::new())
+}
+
+/// What an apply would do, without touching a host or the state. Refuses incompatible state.
+fn dry_run_with_timer_blocks(
+    targets: &[RunTarget],
+    revision: &str,
+    state: &PostState,
+    refused: &BTreeSet<(String, String)>,
+    oneshots: &BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
     let pid = plan_id(targets, revision);
     check_state_plan(state, &pid)?;
@@ -211,7 +223,13 @@ pub fn dry_run(
             .map(|(h, u)| format!("pending cleanup {u}@{h}")),
     );
     for t in targets {
-        let id = format!("{}@{}", t.family, t.host);
+        let id = target_name(t);
+        if !state.done.contains(&id) {
+            if let Some(why) = blocked_by_timer(t, oneshots.contains(&t.family), refused) {
+                lines.push(format!("blocked {id}: {why}"));
+                continue;
+            }
+        }
         let items: Vec<&str> = t.items.iter().map(String::as_str).collect();
         lines.push(match state.done.contains(&id) {
             true => format!("already done {id}"),
@@ -251,6 +269,11 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
         serde_json::from_slice(&read(&need("plan")?)?).map_err(|e| e.to_string())?;
     let targets = plan.run_targets();
     let rev = need("landed-head")?;
+    let repo = flags
+        .get("repo")
+        .map_or(Path::new("."), |dir| Path::new(dir));
+    let refused = refused_timers(&plan);
+    let oneshots = || landed_oneshots(repo, &rev, &targets, &refused);
     let state_path = need("state")?;
     let state_file = Path::new(&state_path);
     crate::atomic::regular(state_file).map_err(|e| format!("{state_path}: {e}"))?;
@@ -262,14 +285,19 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     match flags.get("mode").map_or("dry-run", String::as_str) {
         "dry-run" => {
             let mut lines = vec![format!("deploy plan sha256 {}", plan.sha256()?)];
-            lines.extend(dry_run(&targets, &rev, &state)?);
+            lines.extend(dry_run_with_timer_blocks(
+                &targets,
+                &rev,
+                &state,
+                &refused,
+                &oneshots(),
+            )?);
             return Ok(lines);
         }
         "apply" => require_protected_deploy_approval(&rev)?,
         m => return Err(format!("deploy-apply: unknown --mode {m} (dry-run, apply)")),
     }
-    let repo = flags.get("repo").cloned().unwrap_or_else(|| ".".into());
-    let committed = super::git::out(Path::new(&repo), &["show", "-s", "--format=%ct", &rev])?;
+    let committed = super::git::out(repo, &["show", "-s", "--format=%ct", &rev])?;
     let fresh_after = committed
         .parse::<i64>()
         .map_err(|e| format!("commit time of {rev}: {e}"))?
@@ -278,6 +306,8 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
         revision: rev.clone(),
         fresh_after,
         clock: now_micros,
+        landed_oneshots: oneshots(),
+        refused_timers: refused,
     };
     let registry = HostRegistry::load(Path::new(&need("hosts")?))
         .map_err(|e| format!("host registry: {e}"))?;
@@ -301,8 +331,9 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     };
     let report = apply(&targets, &gate, &hosts, &rows, &mut state, &mut save)?;
     let lines = report.lines();
-    match report.failed {
-        Some(_) => Err(lines.join("\n")),
-        None => Ok(lines),
+    if report.failed.is_some() || !report.blocked.is_empty() {
+        Err(lines.join("\n"))
+    } else {
+        Ok(lines)
     }
 }

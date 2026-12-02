@@ -30,6 +30,9 @@ mod deploy_probe;
 pub mod deploy_run;
 #[cfg(test)]
 mod deploy_tests;
+mod deploy_timer_block;
+#[cfg(test)]
+mod deploy_timer_block_tests;
 pub mod deploy_train;
 mod docs_fold;
 mod docs_fold_git;
