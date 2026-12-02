@@ -423,24 +423,72 @@ fn a_service_checkpoint_failure_cleans_up_the_held_timer_and_preserves_the_prima
 
 #[test]
 fn a_service_checkpoint_failure_does_not_disable_an_unowned_or_host_mismatched_timer() {
+    let timer_calls = [
+        "read a.timer@beta",
+        "install a.timer@beta",
+        "read a.timer@beta",
+    ];
     for timer_host in [None, Some("alpha"), Some("beta")] {
         let host = svc("a.service", plain("inv-1"));
         let mut targets = vec![target("a.service", "alpha", &["demo:A"])];
         let mut state = PostState::default();
         if let Some(timer_host) = timer_host {
             targets.push(target("a.timer", timer_host, &["demo:A"]));
-            state.done.insert(format!("a.timer@{timer_host}"));
-            state.plan = plan_id(&targets, REV);
+            if timer_host == "alpha" {
+                state.done.insert("a.timer@alpha".into());
+                state.plan = plan_id(&targets, REV);
+            }
         }
         let rows = Rows::default();
-        let err = apply(&targets, &gate(), &host, &rows, &mut state, &mut |_| {
-            Err("service checkpoint unavailable".into())
+        let mut saved = None;
+        let err = apply(&targets, &gate(), &host, &rows, &mut state, &mut |s| {
+            if s.done.contains("a.service@alpha") {
+                return Err("service checkpoint unavailable".into());
+            }
+            assert_eq!(host.calls.borrow().as_slice(), timer_calls);
+            let rows = rows.0.borrow();
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(
+                (
+                    row.key.as_str(),
+                    row.host.as_str(),
+                    row.unit.as_str(),
+                    row.is_active.as_str()
+                ),
+                ("demo:A", "beta", "a.timer", "active")
+            );
+            assert!(saved.replace(s.clone()).is_none());
+            Ok(())
         })
         .unwrap_err();
         assert_eq!(err, "service checkpoint unavailable");
-        assert_eq!(rows.0.borrow().len(), 1);
-        assert_eq!(rows.0.borrow()[0].unit, "a.service");
-        assert!(disables(&host).is_empty(), "{timer_host:?}");
+        let mut expected_calls = Vec::new();
+        let mut expected_rows = 1;
+        if timer_host == Some("beta") {
+            let saved = saved.expect("the beta timer checkpoint succeeded");
+            assert_eq!(saved.plan, plan_id(&targets, REV));
+            assert_eq!(saved.done, BTreeSet::from(["a.timer@beta".to_owned()]));
+            assert!(saved.cleanup.is_empty());
+            assert!(state.done.contains("a.timer@beta"));
+            expected_calls.extend(timer_calls);
+            expected_rows += 1;
+        } else {
+            assert!(saved.is_none());
+        }
+        expected_calls.extend([
+            "read a.service@alpha",
+            "install a.service@alpha",
+            "read a.service@alpha",
+        ]);
+        assert_eq!(*host.calls.borrow(), expected_calls, "{timer_host:?}");
+        let rows = rows.0.borrow();
+        assert_eq!(rows.len(), expected_rows);
+        let row = rows.last().unwrap();
+        assert_eq!(
+            (row.host.as_str(), row.unit.as_str()),
+            ("alpha", "a.service")
+        );
         assert!(state.cleanup.is_empty(), "{timer_host:?}");
     }
 }
