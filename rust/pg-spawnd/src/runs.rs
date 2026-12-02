@@ -617,26 +617,7 @@ pub(crate) fn finish_with_allowlist(
             record.set("evidence_unclassified_attempts", json!(skipped));
         }
         if value["role"] == "review" {
-            let text = crate::review_artifacts::review_text(&state, &value)
-                .unwrap_or_else(|_| "Full rendered review unavailable.\nVERDICT: HALT\n".into());
-            if !dry && status != Status::Cancelled {
-                let answer = crate::review_health::answer(&state, &value);
-                record.set(
-                    "review_result",
-                    json!(crate::review_health::classify(&value, &answer)),
-                );
-            }
-            let result = crate::review_artifacts::write_review_artifacts_with_allowlist(
-                &state, &value, &text, allow_shas,
-            );
-            if result.is_ok() {
-                record.set("seat_dir", json!(record.path().with_file_name("seat")));
-            } else {
-                record.set(
-                    "review_artifact_error",
-                    json!("review artifacts unavailable"),
-                );
-            }
+            crate::review_artifacts::publish(&state, record, status, allow_shas);
         }
         let role = value["role"].as_str().unwrap_or("");
         if let Ok(store) =

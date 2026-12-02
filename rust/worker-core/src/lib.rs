@@ -102,6 +102,7 @@ pub mod fast_check_stamp;
 mod redact_wrapped;
 pub mod reset;
 pub mod review_completion;
+pub mod review_run;
 pub mod review_split;
 pub mod review_text;
 pub mod run;
