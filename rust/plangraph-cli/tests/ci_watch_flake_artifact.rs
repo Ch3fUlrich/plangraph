@@ -72,7 +72,7 @@ esac
             (
                 "artifacts.json",
                 json!({"artifacts":[{
-                    "id":500,"name":format!("flake-sqlite-1-{artifact_attempt}"),
+                    "id":500,"name":format!("flake-sqlite-0-{artifact_attempt}"),
                     "expired":false,"created_at":"2026-02-01T10:05:00Z","size_in_bytes":1024,
                     "workflow_run":{"id":run,"head_sha":SHA}
                 }]}),

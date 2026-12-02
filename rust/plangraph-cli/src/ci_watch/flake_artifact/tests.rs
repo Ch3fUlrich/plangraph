@@ -36,7 +36,7 @@ impl Actions {
         Self::new(
             run_id,
             attempt,
-            &format!("flake-sqlite-1-{artifact_attempt}"),
+            &format!("flake-sqlite-0-{artifact_attempt}"),
             "Python tests, SQLite keeper (shard 1 of 3)",
             job_log,
             archive,
@@ -319,37 +319,5 @@ fn pending_delivery_survives_run_advancement_and_a_lost_keeper_response() {
     assert_eq!(green.downloads, 0);
 }
 
-#[test]
-fn windows_artifact_can_carry_two_suites_without_masking_another_red_test() {
-    let dir = tempfile::tempdir().unwrap();
-    let first = "test sample::retry ... FAILED\n";
-    let second = "test sample::retry ... ok\n";
-    let windows = zip_bundles(&[
-        (
-            "flake-windows-spawnd/",
-            report(77, 1, "windows-spawnd", "sample::retry", "fail-pass"),
-            first,
-            second,
-        ),
-        (
-            "flake-windows-worker-core/",
-            report(77, 1, "windows-worker-core", "sample::retry", "fail-pass"),
-            first,
-            second,
-        ),
-    ]);
-    let mut actions = Actions::new(
-        77,
-        1,
-        "flake-windows-1",
-        "Rust spawner and worker core tests on Windows",
-        format!("{first}test sample::persistent ... FAILED\n"),
-        windows,
-    );
-    let mut keeper = Keeper::default();
-    let (_, tasks) = watch(dir.path(), &mut actions, &mut keeper, true);
-    assert_eq!(keeper.items.len(), 2);
-    assert_ne!(keeper.items[0]["id"], keeper.items[1]["id"]);
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].test, "sample::persistent");
-}
+#[path = "layout_tests.rs"]
+mod layout_tests;

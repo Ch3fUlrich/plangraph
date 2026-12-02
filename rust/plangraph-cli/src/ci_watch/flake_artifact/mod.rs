@@ -48,12 +48,13 @@ fn suites(name: &str, attempt: u64) -> Vec<Suite<'static>> {
         return Vec::new();
     };
     let single = match tag {
-        "sqlite-1" | "sqlite-2" | "sqlite-3" | "sqlite-4" => "sqlite",
-        "postgres-1" | "postgres-2" | "postgres-3" => "postgres",
+        "sqlite-0" | "sqlite-1" | "sqlite-2" | "sqlite-3" => "sqlite",
+        "postgres-0" | "postgres-1" | "postgres-2" => "postgres",
         "cargo" => "cargo",
         "native-writer" => "native-writer",
         "worker" => "worker",
         "windows" => {
+            // Both upload inputs contribute to the archive root even when one suite is absent.
             return vec![
                 Suite {
                     name: "windows-spawnd",
@@ -63,7 +64,7 @@ fn suites(name: &str, attempt: u64) -> Vec<Suite<'static>> {
                     name: "windows-worker-core",
                     dir: "flake-windows-worker-core/",
                 },
-            ]
+            ];
         }
         _ => return Vec::new(),
     };
@@ -77,7 +78,15 @@ impl Suite<'_> {
     fn job_matches(self, artifact_name: &str, job_name: &str) -> bool {
         match self.name {
             "sqlite" | "postgres" => {
-                let shard = artifact_name.split('-').nth(2);
+                // The artifact uses matrix.shard. The job label displays its one-based ordinal.
+                let Some(shard) = artifact_name
+                    .split('-')
+                    .nth(2)
+                    .and_then(|index| index.parse::<u8>().ok())
+                    .and_then(|index| index.checked_add(1))
+                else {
+                    return false;
+                };
                 let prefix = if self.name == "sqlite" {
                     "Python tests, SQLite keeper (shard "
                 } else {
@@ -87,7 +96,12 @@ impl Suite<'_> {
                     .strip_prefix(prefix)
                     .and_then(|rest| rest.split_once(" of "))
                     .is_some_and(|(index, total)| {
-                        Some(index) == shard && matches!(total, "3)" | "4)")
+                        index == shard.to_string()
+                            && match total {
+                                "3)" => shard <= 3,
+                                "4)" => self.name == "sqlite",
+                                _ => false,
+                            }
                     })
             }
             "cargo" | "native-writer" => job_name == "Rust workspace on Linux: fmt, clippy, tests",
