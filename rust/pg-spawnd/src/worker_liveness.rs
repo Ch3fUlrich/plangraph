@@ -23,7 +23,7 @@ fn now() -> Result<u64, String> {
         .map_err(|_| "system clock predates epoch".into())
 }
 
-fn registry() -> Result<HostRegistry, String> {
+pub(crate) fn registry() -> Result<HostRegistry, String> {
     let config = env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
