@@ -264,6 +264,7 @@
   function renderSettings(load) {
     var box = $("sb-panel-settings");
     if (!box) return;
+    if (load && !wm && !wmBusy && !wmErr) requestWorkMode();
     clear(box);
     var s = UI.get("settings");
     box.appendChild(el("h3", "sb-h", "Settings"));
@@ -284,7 +285,6 @@
       var refresh = box.appendChild(el("button", null, "Refresh"));
       refresh.addEventListener("click", function () { requestWorkMode(); renderSettings(); });
     }
-    if (load && !wm && !wmBusy && !wmErr) requestWorkMode();
     box.appendChild(block("Text size (root px)", seg([["S", "S"], ["M", "M"], ["L", "L"]],
       s.textSize, function (v) { pick("textSize", v); }, "Text size")));
     box.appendChild(block("Theme", seg([["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]],

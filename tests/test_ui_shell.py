@@ -254,7 +254,7 @@ function main() {
     check(select().disabled && calls.length === 0);
     settingsTab.dispatch("click");
     check(!settingsPanel.hidden && PlanUI.Pages.current() === 'settings');
-    check(calls.length === 1, 'official Settings click should load work mode once, got ' + calls.length);
+    check(calls.length === 1 && settingsPanel.textContent.includes('Loading…'), 'Settings should show loading during its first read');
     settingsTab.dispatch("click");
     check(select().disabled && calls.length === 1);
     check(calls[0].params.name === 'plangraph_work_mode');
