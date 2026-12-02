@@ -219,7 +219,7 @@ def _upgrade_landing_stages(conn):
     conn.executescript(LANDING_STAGES_DDL)
     conn.execute("BEGIN IMMEDIATE")
     try:
-        ddl = conn.execute("SELECT sql FROM sqlite_master WHERE name='landing_stages'").fetchone()[0]
+        ddl = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='landing_stages'").fetchone()[0]
         if "CONSTRAINT landing_stages_kind_check" not in ddl:
             table, index = _split_statements(LANDING_STAGES_DDL)
             conn.execute(table.replace("landing_stages (", "landing_stages_v28 (", 1))

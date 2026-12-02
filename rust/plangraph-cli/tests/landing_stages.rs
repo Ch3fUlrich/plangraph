@@ -96,12 +96,20 @@ fields = ("repo", "batch_key", "stage", "attempt", "head", "started_at_ms", "end
 for row in reversed(new):
     body = dict(zip(fields, row), action="stage")
     assert store.land(principal, body) == {"stage": row[2], "attempt": row[3]}
-try:
-    store.land(principal, dict(body, stage="unexpected"))
-except Refused as exc:
-    assert exc.code == "validation"
-else:
-    raise AssertionError("unknown stages must still be rejected")
+def require_validation(action, message):
+    try:
+        store.land(principal, action)
+    except Refused as exc:
+        assert exc.code == "validation" and message in str(exc)
+    else:
+        raise AssertionError(message)
+
+require_validation(dict(body, stage="unexpected"), "unknown landing stage")
+ci = dict(action="ci_timings", repo="example/repo", batch_key="ci-fixture",
+          run_id=42, run_attempt=1, run_conclusion="success", jobs=[],
+          stage=dict(stage="ci", attempt=1, head=rows[0][4], started_at_ms=200, ended_at_ms=300))
+assert store.land(principal, ci) == {"stage": "ci", "attempt": 1}
+require_validation(dict(ci, stage=dict(ci["stage"], stage="ci_class")), "CI timing needs a CI stage")
 duplicate = rows[0][:4] + ["b" * 40, 500, 600]
 conn.execute(insert, duplicate)
 conn.execute(insert, ["example/repo", "train-2", *rows[0][2:]])
