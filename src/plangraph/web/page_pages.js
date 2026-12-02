@@ -3,8 +3,8 @@
  * Pages: graph | table | qa (Decisions & Q&A) | needs (Needs You) |
  * activity (Activity) | progress (Progress) | settings.
  * graph/table stay in the store (`ui.view`); qa/needs/settings are plain pages
- * remembered in the hash as `pg=`. The sidebar holds only the project filter
- * tree, so nothing here touches it except its width.
+ * remembered in the hash as `pg=`. Opening Settings loads its Work mode
+ * through the shared Settings renderer.
  */
 (function (global) {
   "use strict";
@@ -45,6 +45,7 @@
     if (name === "agents" && PlanUI.AgentsPage) PlanUI.AgentsPage.render();
     if (name === "hosts" && PlanUI.HostsPage) PlanUI.HostsPage.render();
     if (name === "knowledge" && PlanUI.KnowledgePage) PlanUI.KnowledgePage.render();
+    if (name === "settings" && PlanUI.Sidebar) PlanUI.Sidebar.settings(true);
     if (PlanUI.Pages.onChange) PlanUI.Pages.onChange(name);
   }
 

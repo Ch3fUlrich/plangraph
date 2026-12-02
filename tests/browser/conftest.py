@@ -59,8 +59,8 @@ def vendor_assets():
 
 
 @pytest.fixture(scope="session")
-def site(tmp_path_factory):
-    """Render the fixture snapshot (cdn=True) and serve it from 127.0.0.1."""
+def site_root(tmp_path_factory):
+    """Render the fixture snapshot once using the public renderer."""
     snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
     document = render(snapshot, ROOT / "vendor", cdn=True)
     web_root = tmp_path_factory.mktemp("pg-site")
@@ -68,15 +68,75 @@ def site(tmp_path_factory):
     # page_kg.js fetches this sibling on boot; a disabled export is the designed
     # "nothing to show" state (a 404 would be a console *error*).
     (web_root / "kg-export.json").write_text('{"enabled": false}', encoding="utf-8")
+    return web_root
 
+
+@pytest.fixture
+def work_mode():
+    """Fixture settings persist across reloads within a test."""
+    return {"value": "batch"}
+
+
+def _work_mode_reply(request, settings):
+    if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
+            or request.get("method") != "tools/call"):
+        raise ValueError("expected a JSON-RPC tool call")
+    params = request.get("params")
+    if not isinstance(params, dict) or params.get("name") != "plangraph_work_mode":
+        raise ValueError("unexpected tool")
+    args = params.get("arguments")
+    if not isinstance(args, dict) or args.keys() - {"work_mode"}:
+        raise ValueError("unexpected work mode arguments")
+    if "work_mode" in args:
+        if args["work_mode"] not in ("auto", "batch", "piecewise"):
+            raise ValueError("invalid work mode")
+        settings["value"] = args["work_mode"]
+    mode = settings["value"]
+    resolved, reason = ("piecewise", "auto: no writer legs served") if mode == "auto" else (mode, f"manual {mode}")
+    row = dict(work_mode=mode, effective_work_mode=mode, resolved_work_mode=resolved, work_mode_reason=reason)
+    return {
+        "jsonrpc": "2.0",
+        "id": request.get("id"),
+        "result": {"content": [{"type": "text", "text": json.dumps(row)}]},
+    }
+
+
+@pytest.fixture
+def site(site_root, work_mode):
+    """Serve the rendered page and its local work-mode mock on loopback."""
     class _Quiet(SimpleHTTPRequestHandler):
         def log_message(self, *args):  # keep pytest output clean
             pass
 
+        def do_POST(self):
+            if self.path != "/mcp":
+                self.send_error(404)
+                return
+            host = f"127.0.0.1:{self.server.server_port}"
+            if (self.headers.get("Host") != host or self.headers.get("Origin") != f"http://{host}"
+                    or self.headers.get("Content-Type") != "application/json"
+                    or "Transfer-Encoding" in self.headers):
+                self.send_error(403)
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("invalid JSON request length")
+                reply = _work_mode_reply(json.loads(self.rfile.read(size)), work_mode)
+            except ValueError as error:
+                self.send_error(400, str(error))
+                return
+            body = json.dumps(reply).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
     httpd = ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(_Quiet, directory=str(web_root))
+        ("127.0.0.1", 0), functools.partial(_Quiet, directory=str(site_root))
     )
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{httpd.server_address[1]}/"
