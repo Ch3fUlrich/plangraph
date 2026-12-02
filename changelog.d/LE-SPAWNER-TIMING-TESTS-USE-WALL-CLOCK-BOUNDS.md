@@ -1,0 +1,1 @@
+- Drive the spawner admission timeout test with the CLI's event-loop clock after the original run is saved. Both dispatch variants now exercise real cancellation and verify the terminal record and supervisor refusal independently of Git and routing latency.
