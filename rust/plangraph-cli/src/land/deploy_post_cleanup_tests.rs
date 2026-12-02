@@ -336,6 +336,116 @@ fn a_row_write_failure_takes_the_held_timers_down_and_saves_a_failed_disable() {
 }
 
 #[test]
+fn a_service_checkpoint_failure_cleans_up_the_held_timer_and_preserves_the_primary_error() {
+    let targets = [
+        target("prior.service", "alpha", &["demo:P"]),
+        target("a.service", "alpha", &["demo:A"]),
+        target("a.timer", "alpha", &["demo:A"]),
+    ];
+    for (disable_fails, retry_save_fails) in [(false, false), (true, false), (true, true)] {
+        let host = svc("a.service", oneshot_ok());
+        if disable_fails {
+            host.disable_fails.borrow_mut().insert("a.timer".into());
+        }
+        let rows = Rows::default();
+        let before = PostState {
+            done: ["prior.service@alpha".into()].into(),
+            plan: plan_id(&targets, REV),
+            ..PostState::default()
+        };
+        let mut durable = before.clone();
+        let mut state = before.clone();
+        let mut writes = 0;
+        let err = apply(&targets, &gate(), &host, &rows, &mut state, &mut |s| {
+            writes += 1;
+            let rows = rows.0.borrow();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].unit, "a.service");
+            assert_eq!(rows[0].result.as_deref(), Some("success"));
+            assert!(s.done.contains("a.service@alpha"));
+            assert!(!s.done.contains("a.timer@alpha"));
+            if writes == 1 {
+                let calls = host.calls.borrow();
+                let timer = calls
+                    .iter()
+                    .position(|c| c == "install a.timer@alpha")
+                    .unwrap();
+                let service = calls
+                    .iter()
+                    .position(|c| c == "install a.service@alpha")
+                    .unwrap();
+                assert!(timer < service);
+                assert!(disables(&host).is_empty());
+                return Err("service checkpoint unavailable".into());
+            }
+            assert_eq!(disables(&host), ["disable a.timer@alpha"]);
+            if retry_save_fails {
+                return Err("cleanup checkpoint unavailable".into());
+            }
+            durable = s.clone();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.starts_with("service checkpoint unavailable"), "{err}");
+        assert_eq!(disables(&host), ["disable a.timer@alpha"]);
+        assert_eq!(writes, if disable_fails { 2 } else { 1 });
+        assert_eq!(rows.0.borrow().len(), 1);
+        assert_eq!(state.plan, before.plan);
+        assert!(state.done.contains("prior.service@alpha"));
+        assert!(state.failed.is_none(), "first run succeeded");
+        if disable_fails {
+            assert_eq!(
+                state.cleanup,
+                BTreeSet::from([("alpha".to_owned(), "a.timer".to_owned())])
+            );
+        } else {
+            assert!(state.cleanup.is_empty());
+        }
+        if disable_fails && !retry_save_fails {
+            assert_eq!(durable, state);
+            let call_count = host.calls.borrow().len();
+            let err = run(&targets, &host, &rows, &mut durable).unwrap_err();
+            assert!(err.contains("could not switch off a.timer@alpha"), "{err}");
+            assert_eq!(
+                &host.calls.borrow()[call_count..],
+                ["disable a.timer@alpha"]
+            );
+            assert_eq!(rows.0.borrow().len(), 1);
+        } else {
+            assert_eq!(durable, before);
+        }
+        assert_eq!(
+            err.contains("cleanup checkpoint unavailable"),
+            retry_save_fails
+        );
+    }
+}
+
+#[test]
+fn a_service_checkpoint_failure_does_not_disable_an_unowned_or_host_mismatched_timer() {
+    for timer_host in [None, Some("alpha"), Some("beta")] {
+        let host = svc("a.service", plain("inv-1"));
+        let mut targets = vec![target("a.service", "alpha", &["demo:A"])];
+        let mut state = PostState::default();
+        if let Some(timer_host) = timer_host {
+            targets.push(target("a.timer", timer_host, &["demo:A"]));
+            state.done.insert(format!("a.timer@{timer_host}"));
+            state.plan = plan_id(&targets, REV);
+        }
+        let rows = Rows::default();
+        let err = apply(&targets, &gate(), &host, &rows, &mut state, &mut |_| {
+            Err("service checkpoint unavailable".into())
+        })
+        .unwrap_err();
+        assert_eq!(err, "service checkpoint unavailable");
+        assert_eq!(rows.0.borrow().len(), 1);
+        assert_eq!(rows.0.borrow()[0].unit, "a.service");
+        assert!(disables(&host).is_empty(), "{timer_host:?}");
+        assert!(state.cleanup.is_empty(), "{timer_host:?}");
+    }
+}
+
+#[test]
 fn a_failed_first_run_saves_its_failure_and_pending_cleanup_in_one_checkpoint() {
     let host = svc("a.service", with_result(oneshot_ok(), "exit-code"));
     host.disable_fails.borrow_mut().insert("a.timer".into());
