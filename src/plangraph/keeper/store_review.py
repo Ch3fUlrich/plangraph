@@ -9,11 +9,9 @@ defaults) fixes at definition time.
   non-blank family differs from the writer's (``_reviewer_family_ok`` fails
   closed on a blank family, for either side) records ``review_verdict`` and
   writes ``review_passed`` (``done``, locked) immediately.
-* ``high`` — D-219 unchanged: a passing ``verdict(ok=True)`` records a
-  ``review_verdict`` event and leaves the item in review; only the second
-  passing verdict from a *different principal* of a *different family*
-  re-verifies the evidence with the existing logic and emits ``review_passed``
-  (``done``).  A third verdict is refused (``conflict``).
+* ``high`` — D-219 requires two independent passing verdicts by default.
+  Rule 3.66(f10) allows one witnessed smart verdict on a bound head.
+  Auth and secrets cards retain their two distinct non-Anthropic seats.
 
 A ``verdict(ok=False)`` from either seat returns the item to ``claimed`` exactly
 as before and, because the next ``submit`` advances the submission ``round``,
@@ -218,6 +216,9 @@ class ReviewMixin:
         # refusal never depends on a peer showing up first.
         floor = self._landing_floor(item)   # git and forge reads stay outside the write lock
         considered = self._reverify_all(item, now, floor)
+        records = self._adapter("spawner_records")
+        smart_leg = records.smart_verdict_leg(item, binding, _known_family(principal.family)) \
+            if binding and item.get("review_tier") == "high" and records is not None else None
         with self._write():
             fresh = self._get_or_refuse(key)
             self._seat_delivery(principal, key, ok, reason, binding, fresh)
@@ -250,11 +251,6 @@ class ReviewMixin:
                               "reviewer already passed this round")
             tier = fresh.get("review_tier") or "standard"
             if tier == "standard":
-                # D-228: ``_reviewer_family_ok`` above already proved this
-                # reviewer is a distinct principal of a distinct, non-blank
-                # family from the writer's, so one verdict closes the review.
-                # Seat coverage is the closing gate: the sole standard seat
-                # must cover every writer family of the item's commits.
                 self._check_coverage(principal, fresh, prior, need=1,
                                      sensitive=False, now=now)
                 self._append(principal, key, "review_verdict",
@@ -274,7 +270,8 @@ class ReviewMixin:
                                   "second reviewer shares a family")
             waived = tier == "high" and self._waiver_active(fresh)
             non_anthropic = self._card_requires_non_anthropic_seats(fresh)
-            need = 1 if waived and not non_anthropic else 2
+            smart = bool(smart_leg) and not non_anthropic
+            need = 1 if (waived or smart) and not non_anthropic else 2
             passed = len(prior) + 1
             if passed >= need:
                 # Only the verdict that would close a high item is checked;
@@ -286,9 +283,11 @@ class ReviewMixin:
                         raise Refused("coverage",
                                       "insufficient_non_anthropic_seat_families: need 2")
                 self._check_coverage(principal, fresh, prior, need=need,
-                                     sensitive=True, now=now)
-            self._append(principal, key, "review_verdict",
-                         self._verdict_payload(principal, fresh), now)
+                                     sensitive=not smart, now=now)
+            payload = self._verdict_payload(principal, fresh)
+            if smart_leg:
+                payload["leg"] = smart_leg
+            self._append(principal, key, "review_verdict", payload, now)
             if passed >= need:
                 reply = self._pass(principal, key, reason, fresh, now, reviews_passed=passed)
             else:

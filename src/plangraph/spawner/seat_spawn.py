@@ -17,7 +17,8 @@ from pathlib import Path
 from plangraph.routing_errors import SpawnRefused
 
 from .run_refusal import keep_lane, placement_refusal, retain_target_refusal
-from .seat_artifact import reserve_seat_families, seat_reasons, sync_seat, sync_seat_group
+from .seat_artifact import (finish_smart_group, launch_seat_slots, publish_seat_group, refresh_seat_group,
+                            seat_reasons, sync_seat, weak_pair_after_smart)
 
 def live_runner(runner):
     """Default-equivalent runners use fresh code; injected transports stay local."""
@@ -141,6 +142,7 @@ raise SystemExit(code)
                 await asyncio.wait_for(asyncio.shield(task), wait)
             except asyncio.TimeoutError:
                 pass
+        refresh_seat_group(service, result)
         for record in spawn_runs(result):
             if 'run_id' in record: record.update(service.result(record['run_id']))
         return result
@@ -751,46 +753,36 @@ class SeatSpawnMixin:
             refused = SpawnRefused(plan.error)
             refused.reason, refused.skipped = plan.error, [dict(row) for row in plan.skipped]
             raise refused
-        from plangraph.planner.seats import seat_family, with_head_writers
+        from plangraph.planner.seats import with_head_writers
         writers = with_head_writers(card, role, writer_families)
         if review_of:
             source = self.result(review_of)
             writers.extend(source.get('given_writer_families') or [source.get('writer_family')])
-        spares, owners = reserve_seat_families(plan, writers)
         group = 'seats-' + uuid.uuid4().hex
-        coverage = {c['leg']: c for c in plan.seat_coverage}
-        # Each seat record carries only its own coverage entry plus the group id.
-        own = [dict(coverage.get(seat.id, {'leg': seat.id}), seat_group=group,
-                    family=seat.family, keeper_family=seat_family(seat.family),
-                    eligible_families=[f for f, owner in owners.items() if owner == i])
-               for i, seat in enumerate(plan.review_seats)]
-        runs = await asyncio.gather(*(
-            self._spawn(card=card, prompt=prompt, role=role, writer_families=writer_families,
-                        review_of=review_of, _plan=replace(
-                             plan, legs=(seat, *spares[i]), review_seats=(seat,), seat_coverage=(own[i],)),
-                        **options)
-            for i, seat in enumerate(plan.review_seats)), return_exceptions=True)
-        # A seat that raised still gets a record (with its group and coverage); the
-        # others keep running and are awaited by callers.
-        runs = [self.save_refusal(r, role, card=card, seat_leg=seat.id, plan={'seat_coverage': [own[i]]})
-                if isinstance(r, Exception) else r
-                for i, (seat, r) in enumerate(zip(plan.review_seats, runs))]
-        records = [r for r in runs if not isinstance(r, BaseException)]
-        sync_seat_group(records, self._save)
-        resolved = [r['plan']['seat_coverage'][0] for r in records]
-        families = [c.get('family') for c in resolved]
-        reasons = self._seat_reasons(families, [c['reason'] for c in resolved if c.get('reason')])
-        envelope = {'seat_group': group, 'seats': records, 'seat_coverage': resolved, 'reasons': list(reasons)}
-        self._save_seat_group(envelope)   # before any re-raise: launched seats keep their group
-        for r in runs:
-            if isinstance(r, BaseException):
-                raise r
+        options = dict(options, card=card, prompt=prompt, role=role,
+                       writer_families=writer_families, review_of=review_of)
+        runs = await launch_seat_slots(self, plan, writers, group, options)
+        first = runs[0]
+        smart = "smart_review_seat" in plan.reasons and not options.get('no_fallthrough') and isinstance(first, dict)
+        task = self.tasks.get(first['run_id']) if smart and first.get('status') == 'running' else None
+        pending = smart and (task is not None or (options.get('wait_seconds') is not None
+                                                  and weak_pair_after_smart(plan, first) is not None))
+        envelope = publish_seat_group(self, group, runs, pending_replacement=pending)
+        if smart:
+            if pending:
+                self.tasks[first['run_id']] = asyncio.create_task(
+                    finish_smart_group(self, plan, writers, envelope, options, task))
+            else:
+                await finish_smart_group(self, plan, writers, envelope, options)
         return envelope
 
     def _save_seat_group(self, envelope):
         """Persist the seat set next to the run records (``<state>/seat-groups/<id>.json``)."""
         from .private_io import atomic_write_private
+        payload = {'seat_group': envelope['seat_group'], 'runs': [r.get('run_id') for r in envelope['seats']],
+                   'seat_coverage': envelope['seat_coverage']}
+        for key in ('reasons', 'replaced_run', 'pending_replacement'):
+            if key in envelope:
+                payload[key] = envelope[key]
         atomic_write_private(self.state / 'seat-groups' / (envelope['seat_group'] + '.json'),
-                             json.dumps({'seat_group': envelope['seat_group'],
-                                         'runs': [r.get('run_id') for r in envelope['seats']],
-                                         'seat_coverage': envelope['seat_coverage']}, sort_keys=True))
+                             json.dumps(payload, sort_keys=True))

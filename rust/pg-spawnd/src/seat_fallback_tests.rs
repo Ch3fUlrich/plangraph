@@ -116,6 +116,40 @@ fn a_timeout_or_other_refusal_is_told_apart() {
 }
 
 #[test]
+fn ordinary_unpinned_route_uses_the_pair_without_waiting_for_a_busy_smart_seat() {
+    use crate::seat_admission::{admit_review_route, reserve_now, ReviewRoute};
+    let state = tempfile::tempdir().unwrap();
+    let args = Args::new();
+    let mut plan = route(&[HYDROGEN, LEGS[0], LEGS[1]]);
+    plan["reasons"] = json!(["smart_review_seat"]);
+    assert!(matches!(
+        admit_review_route(state.path(), &args, plan.clone()),
+        Ok(ReviewRoute::Single(_, Some(_)))
+    ));
+    let _held = reserve_now(state.path(), &plan["first_leg"], &plan["seat_admission"])
+        .ok()
+        .flatten()
+        .unwrap();
+    assert!(matches!(
+        admit_review_route(state.path(), &args, plan),
+        Ok(ReviewRoute::WeakPair)
+    ));
+    let mut limited = route(&[LEGS[0], LEGS[1]]);
+    limited["reasons"] = json!(["smart_review_weak_pair"]);
+    assert!(matches!(
+        admit_review_route(state.path(), &args, limited.clone()),
+        Ok(ReviewRoute::WeakPair)
+    ));
+    for (field, value) in [("no_fallthrough", json!(true)), ("leg", json!("explicit"))] {
+        let pinned: Args = [(field.into(), value)].into_iter().collect();
+        assert!(matches!(
+            admit_review_route(state.path(), &pinned, limited.clone()),
+            Ok(ReviewRoute::Single(_, _))
+        ));
+    }
+}
+
+#[test]
 fn the_fallback_request_drops_the_selector_and_any_reservation_claim() {
     let args: Args = serde_json::from_value(
         json!({"leg": "agy-cli", "seat_reservation": "forged", "role": "review"}),

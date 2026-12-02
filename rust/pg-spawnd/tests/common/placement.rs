@@ -7,16 +7,26 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(command: &str, stdin: Value, extra: &[&str]) -> Self {
-        Self::configured(command, stdin, extra, false)
+        Self::configured(command, stdin, extra, false, "launch")
+    }
+    #[allow(dead_code)]
+    pub fn with_launch_scratch(command: &str, stdin: Value, extra: &[&str]) -> Self {
+        Self::configured(command, stdin, extra, false, "launch-adapter")
     }
     #[allow(dead_code)]
     pub fn missing_launch() -> Self {
-        Self::configured("", Value::Null, &[], true)
+        Self::configured("", Value::Null, &[], true, "launch")
     }
-    fn configured(command: &str, stdin: Value, extra: &[&str], missing: bool) -> Self {
+    fn configured(
+        command: &str,
+        stdin: Value,
+        extra: &[&str],
+        missing: bool,
+        launcher: &str,
+    ) -> Self {
         let state = TempDir::new();
         let route = state.path().join("route");
-        let launch = state.path().join("launch");
+        let launch = state.path().join(launcher);
         let plan =
             json!({"legs":[],"first_leg":{"id":"leg","harness":"h","model":"m","family":"f"}});
         let secret = ["private", "-", "credential"].concat();

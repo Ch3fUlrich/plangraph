@@ -136,6 +136,7 @@ fn retry_cargo_target_lives_until_the_supervisor_proves_the_group_empty() {
             (new_job_id(), launch, None),
             None,
             None,
+            None,
         )
         .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
         // The public supervisor starter initializes a record. Carry forward the

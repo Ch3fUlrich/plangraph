@@ -225,3 +225,108 @@ fn review_diff_only_accept_consumes_an_attempt() {
     );
     assert_eq!(result["chosen_leg"], next);
 }
+
+#[test]
+fn ordinary_smart_review_without_a_verdict_starts_the_weak_pair_after_its_alternate() {
+    let mut f = Fixture::with_launch_scratch("exit 1", json!("review"), &[]);
+    let leg = |id, model, family| json!({"id":id,"harness":"claude","model":model,"family":family});
+    let first = leg("agy-gemini-4-hydrogen-high", "fixture-first", "google");
+    let alternate = leg("agy-gemini-4-argon-medium", "fixture-alternate", "google");
+    let deepseek = leg(
+        "opencode-go-deepseek-v4-flash",
+        "fixture-deepseek",
+        "deepseek",
+    );
+    let glm = leg("opencode-go-glm-5.3-flash", "fixture-glm", "glm");
+    let plan = json!({
+        "first_leg":first, "legs":[first,alternate,deepseek,glm], "review_seats":[first],
+        "smart_review_candidates":[first["id"],alternate["id"]], "reasons":["smart_review_seat"]
+    });
+    std::fs::write(
+        f.state.path().join("route"),
+        format!(
+            "#!/bin/sh\nprintf '%s' {}\n",
+            shell_quote(&plan.to_string())
+        ),
+    )
+    .unwrap();
+    let launch = |text, exit_code| {
+        let frame = json!({"type":"result","is_error":false,"result":text});
+        json!({"argv":["/bin/sh","-c",format!("printf '%s\\n' {}; exit {exit_code}", shell_quote(&frame.to_string()))],
+               "cwd":f.state.path(),"env":{"CLAUDE_CODE_TMPDIR":"__scratch__","CARGO_TARGET_DIR":"__scratch__/cargo-target"},"prompt":"review","stdin":"review"})
+    };
+    let nonzero = launch("Findings without a verdict", 1);
+    let no_verdict = launch("Findings without a verdict", 0);
+    let good = launch("FILES READ: src/lib.rs\nVERDICT: REQUEST_CHANGES", 0);
+    std::fs::write(
+        f.state.path().join("launch-adapter"),
+        format!(
+            r#"#!/bin/sh
+request=$(cat)
+run=$(printf '%s' "$request" | sed -nE 's/.*"run_id"[[:space:]]*:[[:space:]]*"(run-[a-zA-Z0-9]+)".*/\1/p')
+test -n "$run" || exit 2
+case "$request" in
+  *fixture-first*) slot=first; spec={};;
+  *fixture-alternate*) slot=alternate; spec={};;
+  *) slot=weak; spec={};;
+esac
+scratch={}/launch/"$run"/plangraph-claude-review-"$slot"
+mkdir -p "$scratch/cargo-target"
+printf 'scratch retained' > "$scratch/keep"
+printf 'target reclaimed' > "$scratch/cargo-target/fixture"
+printf '%s' "$spec" | sed "s|__scratch__|$scratch|g"
+"#,
+            shell_quote(&nonzero.to_string()), shell_quote(&no_verdict.to_string()), shell_quote(&good.to_string()),
+            shell_quote(f.state.path().to_str().unwrap()),
+        ),
+    ).unwrap();
+    let result = payload(f.call("spawn", json!({
+        "prompt":"review","card":{"x":1},"role":"review","writer_families":["claude"],"wait_seconds":10
+    })));
+    assert_eq!(result["status"], "failed", "{result}");
+    assert_eq!(result["attempts"].as_array().unwrap().len(), 2, "{result}");
+    assert_eq!(result["attempts"][1]["leg"]["id"], alternate["id"]);
+    for slot in ["first", "alternate"] {
+        let scratch = f
+            .state
+            .path()
+            .join("launch")
+            .join(result["run_id"].as_str().unwrap())
+            .join(format!("plangraph-claude-review-{slot}"));
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("keep")).unwrap(),
+            "scratch retained"
+        );
+        assert!(
+            !scratch.join("cargo-target").exists(),
+            "retained target for {slot}"
+        );
+    }
+    let group = &result["seat_fallback"];
+    assert!(group["seat_group"].as_str().is_some(), "{result}");
+    let spawned: Vec<_> = group["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["run_id"].clone())
+        .collect();
+    assert_eq!(spawned.len(), 2, "{group}");
+    let mut actual = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    for run_id in spawned {
+        let child = loop {
+            let child = payload(f.call("status", json!({"run_id":run_id})));
+            if pg_worker_core::run::record::Status::parse(child["status"].as_str().unwrap())
+                .unwrap()
+                .is_terminal()
+            {
+                break child;
+            }
+            assert!(std::time::Instant::now() < deadline, "{child}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(child["status"], "completed", "{child}");
+        actual.push(child["plan"]["first_leg"]["id"].clone());
+    }
+    assert_eq!(actual, [deepseek["id"].clone(), glm["id"].clone()]);
+}

@@ -14,6 +14,7 @@ from .runner import spawn_service as SpawnService, redact_output
 from plangraph.planner.routing import BenchmarkError, SpawnRefused
 from plangraph.routing_support import background_process_options
 from .base_fresh import admitted_spawn, run_exit_code, run_settled, spawn_runs, spawn_exit_code
+from .seat_artifact import refresh_seat_group
 from .seat_spawn import live_runner
 
 def _wait_runs(service, result, wait):
@@ -27,8 +28,12 @@ def _wait_runs(service, result, wait):
         return run.get('status') == 'running'
 
     deadline = time.monotonic() + max(0, wait)
-    runs = spawn_runs(result)
-    while any(pending(run) for run in runs) and time.monotonic() < deadline:
+    while True:
+        refresh_seat_group(service, result)
+        runs = spawn_runs(result)
+        if time.monotonic() >= deadline or (not result.get('pending_replacement')
+                                             and not any(pending(run) for run in runs)):
+            break
         interval = 2 if any(run.get('overflow_remote') for run in runs) else .02
         time.sleep(min(interval, max(0, deadline - time.monotonic())))
         for run in runs:

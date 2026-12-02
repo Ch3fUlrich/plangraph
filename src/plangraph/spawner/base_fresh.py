@@ -292,6 +292,15 @@ async def settle_runs(service, record, wait):
 
     SpawnService.wait owns terminal waiting and the remote refresh of forwarded runs."""
     deadline = time.monotonic() + max(0, wait)
+    if record.get('pending_replacement'):
+        from .seat_artifact import refresh_seat_group
+
+        while record.get('pending_replacement'):
+            refresh_seat_group(service, record)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not record.get('pending_replacement'):
+                break
+            await asyncio.sleep(min(.02, remaining))
     for run in spawn_runs(record):
         if run_settled(run):
             continue

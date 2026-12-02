@@ -65,7 +65,9 @@ def test_seats_and_impossible_fence():
     assert {l.id for l in p.legs if l.family == "claude"} == {
         "agy-sonnet-5.5", "agy-claude-opus", "agy-opus-5.5", "agy-opus", "claude-haiku-5.5"}
     assert all(l.claude_family for l in p.legs if l.family == "claude")
-    assert plan_spawn(CARD, role="review", writer_families=("qwen",)).first_leg.id == "opencode-go-deepseek-v4-flash"
+    qwen = plan_spawn(CARD, role="review", writer_families=("qwen",))
+    assert qwen.first_leg.id == "claude-sonnet-5-5-high"
+    assert [seat.id for seat in qwen.review_seats] == [qwen.first_leg.id]
     # With all other automatic families fenced, only Claude remains.
     p = plan_spawn(CARD, role="review",
                    writer_families=("qwen", "deepseek", "glm", "gpt", "gemini", "mimo", "muse"),
