@@ -229,6 +229,26 @@ def test_a_merge_in_another_scanned_repository_closes_the_item_and_the_repos_are
     assert state(env, "demo:C")["state"] == "done"
 
 
+@pytest.mark.parametrize("frozen", [False, True])
+def test_one_malformed_key_does_not_fail_the_scan_of_any_repository(env, frozen):
+    set_states(env)
+    data = two_repos(env)
+    env.repo.land("valid-c", "Plan-Item: demo:C", 401)
+    data.land("valid-b", "Plan-Item: demo:B", 402)
+    env.repo.land("pending-demo", "unmerged fixture", 403, merge=False)
+    data.land("pending-data", "unmerged fixture", 404, merge=False)
+    malformed = "demo:[REDACTED]"
+    env.conn.execute("UPDATE items SET key=?, id=? WHERE key='demo:N'", (malformed, "[REDACTED]"))
+    if frozen:
+        env.store.warm_merge_scan(env.store.merge_candidates())
+        assert env.store.__dict__["_merge_scan_errors"] == {}
+    result = auto(env, frozen=frozen, require_seats=False)
+    assert sorted(row["key"] for row in result["closed"]) == ["demo:B", "demo:C"]
+    assert result["listed"] == [
+        {"key": malformed, "state": "in_review", "reason": "evidence_unverified: malformed_key"}
+    ]
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 def test_the_router_verb_also_finds_the_merge_in_another_scanned_repository(env, explicit):
     set_states(env)

@@ -1,0 +1,1 @@
+- Keeper refuses malformed or redacted item IDs and reports malformed legacy keys without interrupting merge scans of other items. Unexpected scan failures report their exception type, file, and line.

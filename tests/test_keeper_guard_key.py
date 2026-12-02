@@ -98,6 +98,37 @@ def test_folded_unknown_field_refusal_names_the_item_key(w):
     assert SECRET not in exc.value.msg
 
 
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("id", "[REDACTED]", "id was replaced by a redaction marker"),
+    ("id", "A B", "id must match"),
+    ("id", "A/B", "id must match"),
+    ("id", "A:B", "id must match"),
+    ("id", 7, "id must be a string"),
+    ("project", ["demo"], "project must be a string"),
+    ("key", "demo:[REDACTED]", "key must match"),
+])
+def test_define_refuses_a_redacted_or_malformed_id(w, field, value, message):
+    bad = defn("BAD", kind="goal")
+    bad[field] = value
+    before = len(w.store._all_items())
+    with pytest.raises(Refused, match=message) as exc:
+        w.store.create_items(w.p("router"), [bad])
+    assert exc.value.code == "validation"
+    assert str(value) not in exc.value.msg
+    assert len(w.store._all_items()) == before
+
+
+def test_legacy_malformed_key_is_reported_but_not_eligible_for_claim(w):
+    key = "demo:[REDACTED]"
+    w.conn.execute("UPDATE items SET key=?, id=? WHERE key='demo:A'", (key, "[REDACTED]"))
+    ready = w.store.ready_data(w.p("reader"), project="demo")
+    assert key not in [row["key"] for row in ready["items"]]
+    row, = [row for row in ready["needs_reconcile"] if row["key"] == key]
+    assert row["reason"] == "malformed_key"
+    with pytest.raises(Refused, match="bad_state: malformed_key"):
+        w.store.claim(w.p("l1main"), key, force_stale="fixture")
+
+
 def test_edit_refusal_names_the_edited_key(w):
     before = w.store._item("demo:A")["note"]
     with pytest.raises(Refused) as exc:

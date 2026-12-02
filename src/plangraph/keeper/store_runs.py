@@ -10,7 +10,7 @@ import json
 import re
 
 from . import context_sources, timing
-from .errors import Refused
+from .errors import Refused, failure_site
 from .evidence_decisions import close_commit_scope, go_part_entries, go_part_tokens
 from .evidence_git import plan_items
 from .evidence_pr import indexed_revision, landed_go_part
@@ -335,7 +335,7 @@ class RunsMixin:
                 self.__dict__["_merge_scan_errors"][project] = exc.msg
             except Exception as exc:  # fixed error detail, without paths or credentials
                 self.__dict__["_warmed"].pop(project, None)
-                self.__dict__["_merge_scan_errors"][project] = f"merge_scan_failed: {type(exc).__name__}"
+                self.__dict__["_merge_scan_errors"][project] = f"merge_scan_failed: {failure_site(exc)}"
 
     def _warm(self, project):
         index = self.__dict__.get("_warmed", {}).get(project)

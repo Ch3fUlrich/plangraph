@@ -7,6 +7,7 @@ within its size budget as new doors (``close_on_decision``,
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import threading
@@ -478,6 +479,11 @@ class MergeRefresh:
                         outcome = "ready"
         finally:
             counters.emit(generation, outcome, published)
+            if outcome == "ready":
+                for project, reason in published["_merge_scan_errors"].items():
+                    if reason.startswith("merge_scan_failed: "):
+                        logging.getLogger("plangraph.keeper").warning(
+                            "merge_scan_failed project=%s %s", project, reason.removeprefix("merge_scan_failed: "))
 
 
 def _close_merged_auto(store, principal, body, need):
