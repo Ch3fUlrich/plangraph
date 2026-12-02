@@ -216,8 +216,9 @@ fn shell(script: &str) -> Command {
 #[cfg(unix)]
 #[test]
 fn a_hanging_remote_probe_times_out_as_no_probe() {
-    let started = std::time::Instant::now();
-    let probe = read_probe(shell("sleep 30"), std::time::Duration::from_millis(300));
+    let started = Instant::now();
+    let wait = Duration::from_millis(300);
+    let probe = read_probe(shell("sleep 30"), wait, started + wait);
     assert!(probe.is_none());
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
@@ -225,12 +226,22 @@ fn a_hanging_remote_probe_times_out_as_no_probe() {
 #[cfg(unix)]
 #[test]
 fn a_prompt_remote_probe_is_read_and_a_failing_or_garbled_one_is_not() {
-    let wait = std::time::Duration::from_secs(10);
+    let wait = Duration::from_secs(10);
     let json = r#"{"host_id":"worker-a","os":"linux","mem_total_mb":2,"mem_available_mb":1,"swap_total_mb":0,"swap_free_mb":0,"cpus":4,"load1":0.5,"load5":null,"load15":null,"ts_ms":1}"#;
-    let probe = read_probe(shell(&format!("echo '{json}'")), wait).unwrap();
+    let probe = read_probe(
+        shell(&format!("echo '{json}'")),
+        wait,
+        Instant::now() + wait,
+    )
+    .unwrap();
     assert_eq!((probe.cpus, probe.mem_available_mb), (4, 1));
-    assert!(read_probe(shell(&format!("echo '{json}'; exit 3")), wait).is_none());
-    assert!(read_probe(shell("echo nope"), wait).is_none());
+    assert!(read_probe(
+        shell(&format!("echo '{json}'; exit 3")),
+        wait,
+        Instant::now() + wait
+    )
+    .is_none());
+    assert!(read_probe(shell("echo nope"), wait, Instant::now() + wait).is_none());
 }
 
 #[test]
