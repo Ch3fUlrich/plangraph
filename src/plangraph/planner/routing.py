@@ -23,7 +23,8 @@ from .legs import CARD_NEEDS, LEG_ROLES, TOOL_MODES, research_route_pool, unmet_
 from .provider_stop import next_leg_after_provider_stop
 from .readiness import WINDOW_TOKENS, USABLE_FRACTION
 from .review_order import review_key, catalog_tiers
-from .seats import _check_diff_ref, family_spellings, claude_writer_fence, pick_seats, writer_parts, seat_family  # noqa: F401
+from .seats import (_check_diff_ref, family_spellings, claude_writer_fence, pick_native_review_seats,
+                    pick_seats, writer_parts, seat_family, smart_review_legs, uses_smart_review)  # noqa: F401
 
 __all__ = ["RouteError", "Route", "effective_estimate", "pick_window_class",
            "route_card", "next_after_failure", "WINDOW_TOKENS", "USABLE_FRACTION",
@@ -376,10 +377,10 @@ class SpawnPlan:
     writer_groups: tuple = ()
     seat_coverage: tuple[dict, ...] = ()
     placement: dict = field(default_factory=lambda: dict(host=None, reason='placement_not_evaluated', free_mb=None))
-
     agy_quota_states: dict = field(default_factory=dict)
     effort: dict = field(default_factory=dict)
     static_v0: str | None = None
+    smart_review_candidates: tuple[str, ...] = ()
 
     @property
     def first_leg(self) -> Leg | None:
@@ -387,7 +388,7 @@ class SpawnPlan:
 
     def to_dict(self):
         result = asdict(self)
-        for field in ('writer_groups', 'seat_coverage'):
+        for field in ('writer_groups', 'seat_coverage', 'smart_review_candidates'):
             if not getattr(self, field): result.pop(field)
         result["first_leg"] = asdict(self.first_leg) if self.first_leg else None
         return result
@@ -531,6 +532,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     writer_set = writer_parts(writer_families) if role == "review" else {w for w in writer_families if w}
     from .route_policy import train_delta_document
     delta_document = train_delta_document(card, role)
+    smart_first = native_review and uses_smart_review(card, writer_set, protected=sensitive_review or delta_document)
     if role == "review" and not writer_set and not delta_document:
         raise SpawnRefused("review needs a writer family (writer_families or review_of)")
     # D-2511: exclude every writer family from all review seats.
@@ -628,7 +630,8 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
         if (not reason and (native_implement or native_review) and leg.claude_family
                 and not (native_implement and leg.id in SONNET_WRITERS and codex_limited)
                 and not (native_implement and leg.id not in SONNET_WRITERS and claude_quota_fallback)
-                and not (native_review and leg.id == review_sonnet and (sensitive_review or required_seats_out))):
+                and not (native_review and ((leg.id == review_sonnet and (sensitive_review or required_seats_out))
+                                            or (smart_first and leg.id == REVIEW_SONNET)))):
             if native_review:
                 reason = "review_route_excluded"
             else:
@@ -759,17 +762,14 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
         seat_order = {leg.id: i for i, leg in enumerate(route.legs)}
         seats, coverage, open_parts = pick_seats(
             sorted(ordered, key=lambda leg: seat_order.get(leg.id, len(seat_order))), writer_set, high=high)
+    seat_policy = None
     if native_review:
-        seats, coverage, open_parts = pick_seats(ordered, writer_set, high=high)
-        # D-6652: both required OpenCode seats stay in the seat set; a credential diff's Sonnet seat is an extra.
-        missing = [leg for leg in ordered if leg.id in REVIEW_REQUIRED and leg not in seats
-                   and seat_family(leg.family) not in {seat_family(s.family) for s in seats}]
-        if missing:
-            seats = [*seats, *missing]
-            coverage = (*coverage, *({"leg": leg.id, "covers": [w for w in sorted({seat_family(w) for w in writer_set if w})
-                                                                if w != seat_family(leg.family)]} for leg in missing))
+        ordered, seats, coverage, open_parts, seat_policy = pick_native_review_seats(
+            ordered, writer_set, high=high, smart_first=smart_first)
+        if seat_policy:
+            reasons.append(seat_policy)
     error = None
-    if role == "review" and len(seats) < 2:   # rule 3.66 (f): two seats on every head
+    if role == "review" and len(seats) < (1 if seat_policy == "smart_review_seat" else 2):
         error = "two distinct review families unavailable"
     elif open_parts:
         error = "seat coverage unmet for writer parts: " + ", ".join(open_parts)
@@ -779,11 +779,11 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     candidate_details.sort(key=lambda c: order.get(c['leg'], len(order)))
     from plangraph.routing_support.fixer import split_findings
     from plangraph.settings import admit_fixer_threshold
-    # No store-derived item: global R2 applies; card project/phase may only tighten (R3).
     threshold = admit_fixer_threshold(card=card)
     groups = split_findings(card.get('findings', ()), limit=threshold) if role == 'implement' else ()
     return SpawnPlan(tuple(ordered), tuple(skipped), source, tuple(seats), tuple(reasons), error, gaps,
-                     tuple(candidate_details), groups, coverage, placement, quota_states, effort, route.first_leg.id)
+                     tuple(candidate_details), groups, coverage, placement, quota_states, effort, route.first_leg.id,
+                     tuple(leg.id for leg in ordered if leg.id in smart_review_legs()) if seat_policy == "smart_review_seat" else ())
 
 
 def hand_picked(model, card=None, override_reason=None, *, log_path=None, caller=None):
