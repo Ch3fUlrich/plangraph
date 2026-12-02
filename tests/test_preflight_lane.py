@@ -62,6 +62,37 @@ slow-timeout = {{ period = "2s", on-timeout = "pass" }}
     assert any(cmd[:3] == ["cargo", "nextest", "run"] for cmd, _, _ in calls) is accepted
 
 
+@pytest.mark.parametrize("mode", ["--fast", "--lane"])
+@pytest.mark.parametrize(("contents", "reason"), [
+    (None, "cannot remove the shared nextest deadline config"),
+    ("[profile.default\n", "invalid nextest config:"),
+])
+def test_preflight_refuses_a_removed_or_malformed_nextest_config(repo, monkeypatch, capsys, mode, contents, reason):
+    config = nextest_config(repo)
+    # Give the Rust selector a package without enabling the separate pg-policy build.
+    package = repo / "rust/example"
+    (package / "src").mkdir(parents=True)
+    (package / "src/lib.rs").touch()
+    (package / "Cargo.toml").write_text('[package]\nname = "example"\nversion = "0.1.0"\n')
+    git = ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "valid nextest config"], check=True)
+    if contents is None:
+        config.unlink()
+    else:
+        config.write_text(contents)
+    subprocess.run([*git, "commit", "-qam", "break nextest config"], check=True)
+
+    calls = fake_runner(monkeypatch)
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, **options: (
+        sys.executable if name == "cargo" else which(name, **options)))
+
+    assert preflight.main(["--base", "HEAD~1", mode], repo) == 1
+    assert f"rust: FAIL: {reason}" in capsys.readouterr().out
+    assert not any(command[0] == "cargo" for command, _, _ in calls)
+
+
 def test_standard_rust_plan_retains_selected_workspace_doctests(repo, monkeypatch):
     config = nextest_config(repo)
     rust = repo / "rust"
