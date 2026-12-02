@@ -444,7 +444,7 @@ fn owned_fast_checks_removes_checkout_and_keeps_exact_head_stamp() {
         assert!(String::from_utf8_lossy(&output.stderr)
             .lines()
             .any(|line| line == "fixture-owned-stderr"));
-        // Every outcome leaves a receipt for the head; only a passing run leaves a green one.
+        // Completed checks leave a receipt for the head, green only when they pass.
         let receipt =
             fs::read_to_string(root.join(".git/plangraph-state/fast-checks").join(&commit))
                 .unwrap();
@@ -478,6 +478,10 @@ fn owned_fast_checks_removes_checkout_and_keeps_exact_head_stamp() {
         .exists());
     assert!(!cache.path().join("cargo.lease.json").exists());
 }
+
+#[cfg(unix)]
+#[path = "fast_checks/pool.rs"]
+mod pool;
 
 #[test]
 fn stamp_green_accepts_only_a_green_receipt_of_that_head() {

@@ -1,0 +1,121 @@
+use super::{fs, git, Command};
+
+#[cfg(unix)]
+#[test]
+fn a_busy_pool_exits_75_and_prints_the_holders() {
+    use pg_worker_core::{cargo_pool, executable_test_support::write_script};
+
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let fixture = tempfile::tempdir().unwrap();
+    let primary = fixture.path().join("target");
+    git(root, &["init", "-q"]);
+    for (dir, name) in [
+        ("worker", "pg-worker"),
+        ("spikes/temporal-spike", "temporal-spike"),
+    ] {
+        let dir = root.join("rust").join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = '{name}'\n"),
+        )
+        .unwrap();
+    }
+    fs::write(root.join("rust/Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("README.md"), "fixture\n").unwrap();
+    git(root, &["add", "README.md"]);
+    git(root, &["commit", "-qm", "head"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+
+    write_script(
+        fixture.path(),
+        "python3",
+        "#!/bin/sh\ncase \"$1\" in tools/ci_select.py) echo rust-worker=true;; esac\n",
+    );
+    write_script(
+        fixture.path(),
+        "cargo",
+        "#!/bin/sh\necho fixture-cargo-ran >&2\nexit 75\n",
+    );
+    let path = std::env::join_paths(
+        std::iter::once(fixture.path().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |wait, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .current_dir(root)
+            .args(["fast-checks", "--base", &base])
+            .args(args)
+            .env("PATH", &path)
+            .env("HOME", fixture.path())
+            .env("CARGO_HOME", fixture.path())
+            .env("PLANGRAPH_CARGO_TARGET_DIR", &primary)
+            .env("PLANGRAPH_STATE_DIR", fixture.path().join("state"))
+            .env("PG_FAST_CHECK_SLOT_WAIT_S", wait)
+            .output()
+            .unwrap()
+    };
+    let count = cargo_pool::configured_slot_count(&primary);
+    let held: Vec<_> = (0..count)
+        .map(|i| cargo_pool::acquire_slot(&primary, count, &format!("busy-{i}"), None).unwrap())
+        .collect();
+    let start = std::time::Instant::now();
+    let busy = run("1", &["--owned-worktree"]);
+    assert_eq!(busy.status.code(), Some(75), "{busy:?}");
+    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+    let stderr = String::from_utf8(busy.stderr).unwrap();
+    assert!(stderr.contains("waiting up to 1s for a slot"), "{stderr}");
+    for i in 0..count {
+        assert_eq!(
+            stderr
+                .matches(&format!("slot {i} held by busy-{i} pid="))
+                .count(),
+            2,
+            "{stderr}"
+        );
+    }
+    assert!(!stderr.contains("fixture-cargo-ran"), "{stderr}");
+    assert!(stderr
+        .lines()
+        .last()
+        .unwrap()
+        .starts_with("fast-checks: cargo pool busy: nothing checked"));
+    let stamp = pg_worker_core::worktree::fast_check_stamp(root, &head).unwrap();
+    let reference = pg_worker_core::fast_check_stamp::local_receipt_ref(&head);
+    assert!(!stamp.exists());
+    assert!(git(root, &["for-each-ref", &reference]).is_empty());
+    let direct = run("0", &[]);
+    assert_eq!(direct.status.code(), Some(75), "{direct:?}");
+    assert!(String::from_utf8_lossy(&direct.stdout).contains("fast-checks slot wait seconds:"));
+    assert!(String::from_utf8_lossy(&direct.stderr)
+        .lines()
+        .last()
+        .unwrap()
+        .starts_with("fast-checks: cargo pool busy"));
+    let invalid = run("99999", &[]);
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(String::from_utf8_lossy(&invalid.stderr)
+        .contains("PG_FAST_CHECK_SLOT_WAIT_S must be whole seconds from 0 to 7200"));
+    assert!(run("99999", &["--plan", "--files", "README.md"])
+        .status
+        .success());
+
+    drop(held);
+    let failed = run("0", &["--owned-worktree"]);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("fixture-cargo-ran"));
+    let red = fs::read_to_string(&stamp).unwrap();
+    assert!(
+        red.contains("result red\n") && red.contains("rc=75 wall="),
+        "{red}"
+    );
+    assert_eq!(
+        git(root, &["show", &format!("{reference}:{head}")]),
+        red.trim()
+    );
+}

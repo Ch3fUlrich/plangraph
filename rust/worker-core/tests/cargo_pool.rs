@@ -15,6 +15,32 @@ use std::{
 };
 
 #[test]
+fn busy_pool_lists_each_slot_holder() {
+    use pg_worker_core::cargo_pool::{lease_file_path, slot_holders};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("cargo-target");
+    let _first = acquire_slot(&primary, 2, "primary-holder", None).unwrap();
+    let second = acquire_slot(&primary, 2, "secondary-holder", None).unwrap();
+    let holders = slot_holders(&primary, 2).unwrap();
+    assert_eq!(holders.len(), 2);
+    for (i, name) in ["primary-holder", "secondary-holder"]
+        .into_iter()
+        .enumerate()
+    {
+        let (slot, record) = &holders[i];
+        let record = record.as_ref().unwrap();
+        assert_eq!(*slot, i);
+        assert_eq!(record.run_id, name);
+        assert_eq!(record.pid, std::process::id());
+    }
+    fs::write(lease_file_path(&second.path).unwrap(), "broken").unwrap();
+    let holders = slot_holders(&primary, 2).unwrap();
+    assert!(holders[0].1.is_some());
+    assert!(matches!(holders[1], (1, None)));
+}
+
+#[test]
 fn slot_count_scales_with_free_disk_and_defaults_to_three() {
     let gib = 1024 * 1024 * 1024;
     assert_eq!(slot_count(100 * gib, 0, 3), 3);

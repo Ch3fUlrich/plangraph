@@ -322,6 +322,24 @@ pub fn lease_file_path(slot: &Path) -> io::Result<PathBuf> {
     Ok(slot.with_file_name(format!("{name}.lease.json")))
 }
 
+fn read_slot_record(path: &Path) -> Option<SlotLeaseRecord> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// Read each pool slot's lease record in slot order, with missing or unreadable records as None.
+pub fn slot_holders(
+    primary: &Path,
+    count: usize,
+) -> io::Result<Vec<(usize, Option<SlotLeaseRecord>)>> {
+    pool_slots(primary, count)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, slot)| Ok((i, read_slot_record(&lease_file_path(&slot)?))))
+        .collect()
+}
+
 #[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
@@ -382,9 +400,7 @@ pub fn reap_stale_leases(slots: &[PathBuf], state: Option<&Path>) -> io::Result<
         let Some(_flock) = try_exclusive_lease(slot)? else {
             continue;
         };
-        let parsed = fs::read(&lease_path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<SlotLeaseRecord>(&b).ok());
+        let parsed = read_slot_record(&lease_path);
         if stale_reason(parsed.as_ref(), state) {
             match fs::remove_file(&lease_path) {
                 Ok(()) => reaped += 1,

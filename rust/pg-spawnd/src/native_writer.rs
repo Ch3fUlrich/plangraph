@@ -75,6 +75,8 @@ const NO_COMMIT_RESUMES: usize = 2;
 /// Fast-check reruns on the same head after infrastructure refusals before the run ends
 /// BLOCKED `gate_unavailable` (resumable; never `no_commit`).
 const INFRA_RERUNS: u32 = 4;
+pub(crate) const FAST_CHECKS_BUSY: &str = "fast_checks_busy";
+const FAST_CHECK_BUSY_TRIES: u32 = 3;
 /// Refusals of the build infrastructure, not of the change: a cargo pool slot or the cargo
 /// lease stayed busy, or the disk is below its floor.
 const INFRA_MARKERS: &[&str] = &[
@@ -107,23 +109,35 @@ fn fast_checks_through_infra(
     head: &str,
 ) -> Result<Result<(), String>, (i32, String)> {
     let mut attempt = 0;
+    let mut busy_runs = 0;
     loop {
-        let checked = driver.fast_checks(head);
-        let cause = match &checked {
-            Err(error) if error == STOPPED => return Err((10, STOPPED.into())),
-            Err(failure) => infra_cause(failure),
-            Ok(()) => None,
+        let Err(failure) = driver.fast_checks(head) else {
+            return Ok(Ok(()));
         };
-        let (Some(cause), Err(failure)) = (cause, &checked) else {
-            return Ok(checked);
-        };
-        if attempt >= INFRA_RERUNS {
-            record["fast_checks"] =
-                json!({"head":head, "status":"unavailable", "cause":cause, "output":failure});
-            return Err((
-                4,
-                format!("gate_unavailable: {cause} on {head} after {attempt} reruns: {failure}"),
-            ));
+        if failure == STOPPED {
+            return Err((10, STOPPED.into()));
+        }
+        if failure.starts_with(FAST_CHECKS_BUSY) {
+            busy_runs += 1;
+            record["fast_checks"] = json!({"head":head, "status":"busy", "output":failure});
+            driver.save(record).map_err(|e| (6, e))?;
+            if busy_runs == FAST_CHECK_BUSY_TRIES {
+                return Err((7, failure));
+            }
+        } else {
+            let Some(cause) = infra_cause(&failure) else {
+                return Ok(Err(failure));
+            };
+            if attempt >= INFRA_RERUNS {
+                record["fast_checks"] =
+                    json!({"head":head, "status":"unavailable", "cause":cause, "output":failure});
+                return Err((
+                    4,
+                    format!(
+                        "gate_unavailable: {cause} on {head} after {attempt} reruns: {failure}"
+                    ),
+                ));
+            }
         }
         attempt += 1;
         record["fast_check_infra_reruns"] =
@@ -203,7 +217,12 @@ fn finish(
             "untested"
         });
     }
-    if matches!(exit, 4 | 9) {
+    if matches!(exit, 4 | 9)
+        || (exit == 7
+            && reason
+                .as_deref()
+                .is_some_and(|why| why.starts_with(FAST_CHECKS_BUSY)))
+    {
         record["result"] = json!("BLOCKED");
     }
     if exit == quota::EXIT {
@@ -497,12 +516,14 @@ fn writer_attempt(
         // Older resume receipts can lack the admitted SHA.
         None => driver.head().map_err(|e| (6, e))?,
     };
-    // A head whose checks could not run (gate_unavailable) is checked again on resume.
-    let mut checked_head = record["fast_checks"]["head"]
-        .as_str()
-        .filter(|_| record["fast_checks"]["status"] != "unavailable")
-        .or_else(|| record["review"]["head"].as_str())
-        .map(str::to_owned);
+    // A head whose gate could not run still needs to be checked on resume.
+    let mut checked_head = match record["fast_checks"]["status"].as_str() {
+        Some("busy" | "unavailable") => None,
+        _ => record["fast_checks"]["head"]
+            .as_str()
+            .or_else(|| record["review"]["head"].as_str())
+            .map(str::to_owned),
+    };
     let session = if let Some(session) = saved_session {
         resume(driver, record, session, prompt)?;
         record.as_object_mut().unwrap().remove("landing_resume");

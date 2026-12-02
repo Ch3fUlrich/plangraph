@@ -1,4 +1,4 @@
-use super::{output, Result};
+use super::{output, Result, POOL_BUSY};
 use pg_worker_core::{fast_check_stamp as receipt, git::git, worktree};
 use std::process::ExitStatus;
 use std::{fs, path::Path, process::Command};
@@ -72,6 +72,11 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
 
 pub(super) fn settle(root: &Path, head: &str, results: &Path, status: ExitStatus) -> Result<()> {
     let (mut checks, budget) = read_checks(results)?;
+    if status.code() == Some(receipt::BUSY_EXIT) && checks.is_empty() {
+        return Err(format!(
+            "{POOL_BUSY}: nothing checked; no receipt for {head}"
+        ));
+    }
     if !status.success() && checks.iter().all(|check| check.rc == 0) {
         // A child that died before it listed a failure still leaves a red receipt.
         checks.push(receipt::Check {
@@ -80,7 +85,7 @@ pub(super) fn settle(root: &Path, head: &str, results: &Path, status: ExitStatus
             seconds: 0.0,
         });
     }
-    // The receipt is written for every outcome: a red one makes the push and review refuse this head.
+    // Publish the outcome of completed or failed checks so push and review can read it.
     receipt::publish_with_budget(root, head, &checks, budget)?;
     if !status.success() {
         return Err(format!("owned worktree checks failed ({status})"));
