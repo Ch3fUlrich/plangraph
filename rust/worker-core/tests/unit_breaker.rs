@@ -15,12 +15,19 @@ fn run(root: &Path, args: &[&str]) -> std::process::Output {
         .output()
         .unwrap()
 }
-fn state(root: &Path, age: i64) -> std::path::PathBuf {
+const EXPIRED_TRIP: &str = "2000-01-01T00:00:00Z";
+
+fn state(root: &Path, updated: &str) -> std::path::PathBuf {
     let dir = root.join("autoos/breaker");
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("ctx-watchdog.timer.json");
-    fs::write(&path, json!({"tripped":true,"alerted":true,"count":5,"sig":"io",
-        "updated":(chrono::Utc::now()-chrono::Duration::seconds(age)).format("%Y-%m-%dT%H:%M:%SZ").to_string()}).to_string()).unwrap();
+    fs::write(
+        &path,
+        json!({"tripped":true,"alerted":true,"count":5,"sig":"io",
+        "updated":updated})
+        .to_string(),
+    )
+    .unwrap();
     path
 }
 const OK: &[&str] = &["--unit", "ctx-watchdog.timer", "--", "/bin/true"];
@@ -36,7 +43,7 @@ const FAIL: &[&str] = &[
 #[test]
 fn legacy_trip_half_opens_after_fifteen_minutes_and_success_resets() {
     let d = tempfile::tempdir().unwrap();
-    let p = state(d.path(), 901);
+    let p = state(d.path(), EXPIRED_TRIP);
     fs::write(p.with_extension("tripped"), "legacy marker").unwrap();
     assert!(run(d.path(), OK).status.success());
     let value: Value = serde_json::from_slice(&fs::read(p).unwrap()).unwrap();
@@ -52,7 +59,7 @@ fn legacy_trip_half_opens_after_fifteen_minutes_and_success_resets() {
 #[test]
 fn fresh_trip_blocks_child_then_failed_half_open_renews_cooldown() {
     let d = tempfile::tempdir().unwrap();
-    let p = state(d.path(), 0);
+    let p = state(d.path(), &chrono::Utc::now().to_rfc3339());
     let marker = d.path().join("child-ran");
     let args = [
         "--unit",
@@ -63,7 +70,7 @@ fn fresh_trip_blocks_child_then_failed_half_open_renews_cooldown() {
     ];
     assert!(!run(d.path(), &args).status.success());
     assert!(!marker.exists());
-    state(d.path(), 901);
+    state(d.path(), EXPIRED_TRIP);
     // Legacy I/O trip, new "other" failure, default threshold five: a failed
     // half-open run must re-trip even though the new class has count one.
     assert_eq!(
@@ -113,7 +120,7 @@ fn trip_publishes_needs_you_and_routing_alert_without_disabling_timer() {
 #[test]
 fn malformed_state_and_invalid_units_fail_closed() {
     let d = tempfile::tempdir().unwrap();
-    let p = state(d.path(), 901);
+    let p = state(d.path(), EXPIRED_TRIP);
     fs::write(p, "broken json").unwrap();
     assert!(!run(d.path(), OK).status.success());
     assert!(!run(d.path(), &["status"]).status.success());
@@ -123,7 +130,7 @@ fn malformed_state_and_invalid_units_fail_closed() {
 #[test]
 fn legacy_alert_failure_remains_pending_until_routing_line_is_written() {
     let d = tempfile::tempdir().unwrap();
-    let p = state(d.path(), 0);
+    let p = state(d.path(), &chrono::Utc::now().to_rfc3339());
     fs::create_dir(d.path().join("routing-alerts")).unwrap();
     assert_eq!(run(d.path(), OK).status.code(), Some(2));
     let value: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
@@ -138,12 +145,28 @@ fn legacy_alert_failure_remains_pending_until_routing_line_is_written() {
 #[test]
 fn unit_lock_prevents_a_second_half_open_child() {
     let d = tempfile::tempdir().unwrap();
-    state(d.path(), 901);
+    state(d.path(), EXPIRED_TRIP);
     let lock = fs::File::create(d.path().join("autoos/breaker/ctx-watchdog.timer.lock")).unwrap();
     lock.lock().unwrap();
-    assert_eq!(run(d.path(), OK).status.code(), Some(2));
+    let marker = d.path().join("child-ran");
+    let args = [
+        "--unit",
+        "ctx-watchdog.timer",
+        "--",
+        "/usr/bin/touch",
+        marker.to_str().unwrap(),
+    ];
+    let blocked = run(d.path(), &args);
+    assert!(!marker.exists(), "the held lock allowed the child to run");
+    assert_eq!(blocked.status.code(), Some(2), "{blocked:?}");
+    assert!(
+        String::from_utf8_lossy(&blocked.stderr).contains("breaker busy:"),
+        "{blocked:?}"
+    );
     drop(lock);
-    assert!(run(d.path(), OK).status.success());
+    let admitted = run(d.path(), &args);
+    assert!(admitted.status.success(), "{admitted:?}");
+    assert!(marker.is_file(), "the unlocked half-open child did not run");
 }
 
 #[test]
@@ -171,7 +194,7 @@ fn launch_errors_are_counted_and_threshold_and_success_are_respected() {
 #[test]
 fn stop_exit_codes_leave_state_unchanged() {
     let d = tempfile::tempdir().unwrap();
-    let p = state(d.path(), 901);
+    let p = state(d.path(), EXPIRED_TRIP);
     let original = fs::read(&p).unwrap();
     for code in ["130", "143"] {
         let result = run(
