@@ -1,0 +1,1 @@
+- Document how to select the next runnable acceptance criterion and measure completed items per hour when build slots or external observations delay a batch.

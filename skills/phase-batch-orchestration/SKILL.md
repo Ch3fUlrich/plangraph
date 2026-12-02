@@ -52,6 +52,8 @@ checkpoint, `plangraph:PHASE-BATCH-SIZE-EXPERIMENT` (ledger and current defaults
    host with the lowest load and most free memory). Run packages in parallel
    when they share no file.
 
+When capacity is busy or a batch is waiting for evidence, [choose the next runnable criterion](references/dispatch.md#choose-the-next-runnable-criterion).
+
 ## Writer brief (fixed rules)
 
 Every writer brief starts with `skills/batch-writer/SKILL.md` verbatim (byte-identical
@@ -135,16 +137,7 @@ interpret a transport failure as a completed writer or replay a writer launch.
 Other exit codes retain their existing failure handling. Do not increase the
 deadline to conceal a failed connection.
 
-If SSH cannot carry a brief, hand the brief file to the named host session by
-message over Remote Control: include its contents (or an already accessible
-attachment), destination path, base SHA, branch, gates and return contract.
-A path on the orchestrator alone is insufficient. The host session writes the
-file locally, acknowledges the branch/session identity and starts it once.
-Read the result from the pushed branch on GitHub: fetch that exact branch and
-verify the returned SHA and artifacts locally. Do not wait for SSH to recover
-to read a result already pushed. The orchestrator owns this handoff; writers
-retain their brief's push restrictions. If no authorized session can push,
-report that blocker instead of claiming a branch result exists.
+If SSH cannot carry a brief, follow [remote handoff](references/dispatch.md#deliver-a-brief-when-ssh-is-unavailable).
 
 Host-local Tailscale monitoring and its deployment/peer-block test are described
 in [host-link.md](../../docs/host-link.md).

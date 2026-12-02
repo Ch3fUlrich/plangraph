@@ -10,5 +10,11 @@
     "prompt": "A checkpoint review found several problems. Plan the fix and handoff.",
     "must": ["One fix brief with every finding", "One re-review of the delta", "Writer rounds end by the one stop rule"],
     "must_not": ["restart an unlimited review loop", "merge without a GO"]
+  },
+  {
+    "id": "phase-batch-bottleneck-selection",
+    "prompt": "The only build slot is busy, one reviewed item needs a week of production observations, and another has one locally runnable criterion left. Which work runs next and how do you tell whether throughput improved?",
+    "must": ["next runnable criterion", "criteria met per elapsed hour", "queue, build, review and correction"],
+    "must_not": ["count the observation as complete", "raise the build limit"]
   }
 ]
