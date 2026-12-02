@@ -93,7 +93,7 @@ def _libc_pidfd(name):
     return checked
 
 
-def kill_identities(members):
+def kill_identities(members, *, signum=None):
     """Signal Linux PID/start-time pairs without a PID reuse window."""
     import signal
 
@@ -105,7 +105,7 @@ def kill_identities(members):
             fd = open_pid(pid, 0)
             try:
                 if alive(pid, start):
-                    send_signal(fd, signal.SIGKILL, None, 0)
+                    send_signal(fd, signal.SIGKILL if signum is None else signum, None, 0)
             finally:
                 os.close(fd)
         except ProcessLookupError:

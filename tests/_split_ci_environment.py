@@ -1,15 +1,18 @@
 import faulthandler
+import hashlib
 import json
 import math
 import os
 import signal
+import selectors
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import pytest
 
 def python_test_env(env=None):
@@ -122,8 +125,6 @@ def config_guard():
     return git_config_guard
 
 
-
-import hashlib
 
 def shard_items(items, shard):
     try:
@@ -245,9 +246,8 @@ def pytest_terminal_summary(terminalreporter, exitstatus):
 
 # Per-test timeout: a hang fails by test name instead of eating the CI job timeout.
 DEFAULT_TEST_TIMEOUT = 300.0
-# The faulthandler backstop fires this much later than the timeout: it catches a hang that never
-# returns to the interpreter, dumps every thread's stack and exits the process (xdist then
-# reports the crashed worker with the running test's id).
+# Faulthandler dumps every thread even when the interpreter cannot deliver SIGALRM.
+# On Linux the watchdog terminates the worker after test-owned children are stopped.
 TIMEOUT_BACKSTOP_GRACE = 60.0
 _ARMED = {}
 #: Directory where timeouts are recorded outside the report text (tools/affected_tests.py sets
@@ -255,6 +255,181 @@ _ARMED = {}
 #: and `backstop-<pid>` receives the faulthandler dump, so a non-empty dump names its test.
 TIMEOUT_DIR_ENV = 'PYTEST_TIMEOUT_DIR'
 _BACKSTOP = {}
+# The host fixture scrubs credential variable names. This ID labels child ownership.
+_CHILD_ID_ENV = 'PLANGRAPH_TEST_DEADLINE_ID'
+_WATCHDOG = None
+_HARD_REPORTS = None
+_EXTERNAL_RECORDS = False
+_HARD_DUMP_GRACE = 0.2
+_GETPID = os.getpid
+
+
+class _TestTimeout(pytest.fail.Exception):
+    pass
+
+
+def _hard_report(nodeid, directory):
+    key = hashlib.sha256(nodeid.encode()).hexdigest()
+    return Path(directory, f'hung-{key}')
+
+
+@pytest.hookimpl(specname='pytest_configure')
+def pytest_deadline_configure(config):
+    global _HARD_REPORTS, _EXTERNAL_RECORDS
+    if not sys.platform.startswith('linux'):
+        return
+    if hasattr(config, 'workerinput'):
+        _HARD_REPORTS, _EXTERNAL_RECORDS = config.workerinput['test_deadline_records']
+    elif directory := os.environ.get(TIMEOUT_DIR_ENV):
+        _HARD_REPORTS, _EXTERNAL_RECORDS = directory, True
+    else:
+        directory = tempfile.TemporaryDirectory(prefix='pytest-deadlines-')
+        config.add_cleanup(directory.cleanup)
+        _HARD_REPORTS, _EXTERNAL_RECORDS = directory.name, False
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    node.workerinput['test_deadline_records'] = (_HARD_REPORTS, _EXTERNAL_RECORDS)
+
+
+def _start_watchdog(config):
+    global _WATCHDOG
+    capture = config.pluginmanager.getplugin('capturemanager')
+    with capture.global_and_fixture_disabled() if capture else nullcontext():
+        process = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), '--deadline-watchdog', str(_GETPID())],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, bufsize=0)
+    _WATCHDOG = process.stdin
+
+    def stop():
+        global _WATCHDOG
+        _WATCHDOG = None
+        process.stdin.close()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+    config.add_cleanup(stop)
+
+
+def _owned_children(proc_kill, worker, started, token, excluded):
+    table = proc_kill._scan()
+    needle = f'{_CHILD_ID_ENV}={token}'.encode()
+    roots = set()
+    for pid, entry in table.items():
+        if pid in excluded or entry[0] == 'Z':
+            continue
+        if entry[1] == worker and entry[4] > started:
+            roots.add(pid)
+        elif entry[4] >= started:
+            try:
+                # A reparented process must have inherited this item's unique token.
+                if needle in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0'):
+                    roots.add(pid)
+            except OSError:
+                pass
+    return {pid: table[pid][4] for pid in proc_kill.descendants(table, roots)
+            if pid not in excluded and table[pid][0] != 'Z'}
+
+
+def _clean_children(worker, started, token, watchdog):
+    from plangraph.spawner import proc_kill
+
+    stopped = {}
+    deadline = time.monotonic() + 0.5
+    try:
+        while True:
+            members = _owned_children(proc_kill, worker, started, token, {worker, watchdog})
+            new = dict(members.items() - stopped.items())
+            stopped.update(new)
+            proc_kill.kill_identities(new, signum=signal.SIGSTOP)
+            if not new and all(
+                (entry := proc_kill._stat(pid)) is None or entry[4] != born or entry[0] in 'TtZX'
+                for pid, born in stopped.items()
+            ):
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+    finally:
+        proc_kill.kill_identities(stopped)
+    deadline = time.monotonic() + 0.5
+    while alive := {pid for pid, born in stopped.items() if proc_kill.alive(pid, born)}:
+        if time.monotonic() >= deadline:
+            raise proc_kill.KillIncomplete(alive)
+        time.sleep(0.01)
+
+
+def _deadline_watchdog(worker):
+    # The watchdog survives a worker blocked in native code or with SIGALRM masked.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+    from plangraph.spawner import proc_kill
+
+    identity = proc_kill._stat(worker)
+    if identity is None or worker != os.getppid():
+        return
+    event = None
+    pending = b''
+    with selectors.DefaultSelector() as selector:
+        selector.register(sys.stdin, selectors.EVENT_READ)
+        while True:
+            wait = None if event is None else max(0, event[0] - time.monotonic())
+            if not selector.select(wait):
+                break
+            chunk = os.read(sys.stdin.fileno(), 65536)
+            if not chunk:
+                return
+            lines = (pending + chunk).split(b'\n')
+            pending = lines.pop()
+            if lines:
+                event = json.loads(lines[-1])
+    _, nodeid, phase, started, token, directory, external, dump = event
+    if not proc_kill.alive(worker, identity[4]):
+        return
+    message = f'HUNG {nodeid} ({phase})'
+    try:
+        proc_kill.kill_identities({worker: identity[4]}, signum=signal.SIGSTOP)
+        try:
+            _clean_children(worker, started, token, os.getpid())
+        except (OSError, proc_kill.KillIncomplete) as exc:
+            message += f'\nTEST-TIMEOUT cleanup: {exc}'
+        _hard_report(nodeid, directory).write_text(message, encoding='utf-8')
+        print(message, file=sys.stderr, flush=True)
+        if not external:
+            print(Path(dump).read_text(encoding='utf-8', errors='replace'), file=sys.stderr, flush=True)
+    finally:
+        proc_kill.kill_identities({worker: identity[4]})
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item):
+    if not sys.platform.startswith('linux') or phase_timeout_seconds(item) == 0:
+        return (yield)
+    if _WATCHDOG is None:
+        _start_watchdog(item.config)
+    token = uuid.uuid4().hex
+    previous = os.environ.get(_CHILD_ID_ENV)
+    os.environ[_CHILD_ID_ENV] = token
+    item._deadline_child = (int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf('SC_CLK_TCK')), token)
+    try:
+        return (yield)
+    finally:
+        if previous is None:
+            os.environ.pop(_CHILD_ID_ENV, None)
+        else:
+            os.environ[_CHILD_ID_ENV] = previous
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if call.excinfo is not None and call.excinfo.errisinstance(_TestTimeout):
+        report.outcome = 'failed'
+        report.__dict__.pop('wasxfail', None)
+    return report
 
 
 def _timeout_record(kind):
@@ -265,6 +440,8 @@ def _timeout_record(kind):
 def _backstop_stream():
     """Where the faulthandler dump goes: this process's backstop file, else stderr."""
     path = _timeout_record('backstop')
+    if path is None and _HARD_REPORTS is not None:
+        path = Path(_HARD_REPORTS, f'backstop-{os.getpid()}')
     if path is None:
         return sys.stderr
     if _BACKSTOP.get('path') != path:
@@ -276,13 +453,19 @@ def phase_timeout_seconds(item, environ=os.environ):
     """Budget of each setup, call and teardown phase: `@pytest.mark.timeout(seconds)`, else
     `PYTEST_TEST_TIMEOUT`, else 300 s; 0 turns the timeout off."""
     marker = item.get_closest_marker('timeout')
-    raw = marker.args[0] if marker and marker.args else environ.get('PYTEST_TEST_TIMEOUT', DEFAULT_TEST_TIMEOUT)
+    if marker is not None and len(marker.args) != 1:
+        raise pytest.UsageError(f'{item.nodeid}: timeout marker requires one budget in seconds')
+    raw = marker.args[0] if marker else environ.get('PYTEST_TEST_TIMEOUT', DEFAULT_TEST_TIMEOUT)
     try:
         seconds = float(raw)
     except (TypeError, ValueError):
         seconds = math.nan
     if not 0 <= seconds < math.inf:
         raise pytest.UsageError(f'test timeout of {item.nodeid}: {raw!r} is not a number of seconds')
+    if marker and (seconds == 0 or seconds > DEFAULT_TEST_TIMEOUT):
+        reason = marker.kwargs.get('reason')
+        if not isinstance(reason, str) or not reason.strip():
+            raise pytest.UsageError(f'{item.nodeid}: timeout exemption requires a nonempty reason')
     return seconds
 
 
@@ -298,18 +481,42 @@ def _on_timeout(signum, frame):
     if record := _timeout_record('timeouts'):
         with open(record, 'a', encoding='utf-8') as stream:
             stream.write(_ARMED['nodeid'] + '\n')
-    pytest.fail(f"TEST-TIMEOUT {_ARMED['nodeid']} ({_ARMED['when']}) exceeded {_ARMED['seconds']:g}s")
+    nodeid, phase, seconds = (_ARMED[k] for k in ('nodeid', 'when', 'seconds'))
+    message = f'HUNG {_ci_nodeid(nodeid)} ({phase})\nTEST-TIMEOUT {nodeid} ({phase}) exceeded {seconds:g}s'
+    if child := _ARMED.get('child'):
+        # Stop the backstop once SIGALRM has reached pytest, including during cleanup.
+        _cancel_backstop()
+        from plangraph.spawner.proc_kill import KillIncomplete
+        try:
+            _clean_children(_GETPID(), *child, None)
+        except (OSError, KillIncomplete) as exc:
+            message += f'\nTEST-TIMEOUT cleanup: {exc}'
+    raise _TestTimeout(message)
 
 
 def _arm(seconds):
     _ARMED['deadline'] = time.monotonic() + seconds
-    if _signal_timer():
-        signal.signal(signal.SIGALRM, _on_timeout)
-        signal.setitimer(signal.ITIMER_REAL, seconds)
     if armed := _timeout_record('armed'):
         armed.write_text(_ARMED['nodeid'], encoding='utf-8')
     grace = float(os.environ.get('PYTEST_TIMEOUT_BACKSTOP_GRACE', TIMEOUT_BACKSTOP_GRACE))
-    faulthandler.dump_traceback_later(seconds + grace, exit=True, file=_backstop_stream())
+    stream = _backstop_stream()
+    child = _ARMED.get('child')
+    if child:
+        stream.seek(0)
+        stream.truncate()
+        event = (_ARMED['deadline'] + grace + _HARD_DUMP_GRACE, _ci_nodeid(_ARMED['nodeid']), _ARMED['when'],
+                 *child, _HARD_REPORTS, _EXTERNAL_RECORDS, stream.name)
+        _WATCHDOG.write(json.dumps(event).encode() + b'\n')
+    faulthandler.dump_traceback_later(seconds + grace, exit=not child, file=stream)
+    if _signal_timer():
+        signal.signal(signal.SIGALRM, _on_timeout)
+        signal.setitimer(signal.ITIMER_REAL, max(0.001, _ARMED['deadline'] - time.monotonic()))
+
+
+def _cancel_backstop():
+    faulthandler.cancel_dump_traceback_later()
+    if _WATCHDOG is not None:
+        _WATCHDOG.write(b'null\n')
 
 
 @contextmanager
@@ -321,13 +528,14 @@ def phase_timeout(item, when):
         return
     uses_signal = _signal_timer()
     previous = signal.getsignal(signal.SIGALRM) if uses_signal else None
-    _ARMED.update(nodeid=item.nodeid, when=when, seconds=seconds)
-    _arm(seconds)
+    _ARMED.update(nodeid=item.nodeid, when=when, seconds=seconds,
+                  child=getattr(item, '_deadline_child', None))
     try:
+        _arm(seconds)
         yield
     finally:
         _ARMED.clear()
-        faulthandler.cancel_dump_traceback_later()
+        _cancel_backstop()
         if armed := _timeout_record('armed'):
             armed.write_text('', encoding='utf-8')
         if uses_signal:
@@ -356,6 +564,9 @@ def timeout_extended(seconds):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_setup(item):
+    if _HARD_REPORTS and _hard_report(_ci_nodeid(item.nodeid), _HARD_REPORTS).exists():
+        # loadgroup can requeue the whole unit after a crash, including the failed item.
+        pytest.skip('already reported HUNG after its worker exited')
     with phase_timeout(item, 'setup'):
         return (yield)
 
@@ -370,3 +581,7 @@ def pytest_runtest_call(item):
 def pytest_runtest_teardown(item):
     with phase_timeout(item, 'teardown'):
         return (yield)
+
+
+if __name__ == '__main__' and sys.argv[1:2] == ['--deadline-watchdog']:
+    _deadline_watchdog(int(sys.argv[2]))

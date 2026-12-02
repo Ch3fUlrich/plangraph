@@ -19,7 +19,7 @@ def plan_script(tmp_path, count, body=''):
 
 
 @pytest.mark.parametrize('count,expected', [
-    (0, 240), (100, 240), (120, 240), (223, 446), (570, 1140), (5000, preflight.MAX_TEST_TIMEOUT)])
+    (0, 420), (100, 420), (120, 420), (223, 446), (570, 1140), (5000, preflight.MAX_TEST_TIMEOUT)])
 def test_bound_scales_with_selected_paths_and_is_capped(tmp_path, count, expected):
     script = plan_script(tmp_path, count)
     command = [sys.executable, str(script), '--run']
@@ -90,3 +90,11 @@ def test_memavailable_line_without_value_raises_valueerror(tmp_path, monkeypatch
     with pytest.raises(ValueError):
         overflow.available_memory_mb()
     assert preflight.affected_workers({}, cores=12, memory_mb=overflow.available_memory_mb) == 6
+
+
+def test_preflight_leaves_time_for_pytest_to_report_its_backstop(tmp_path):
+    from _split_ci_environment import DEFAULT_TEST_TIMEOUT, TIMEOUT_BACKSTOP_GRACE
+
+    script = plan_script(tmp_path, 1)
+    command = [sys.executable, str(script), '--run', '--files-only']
+    assert preflight.check_timeout(command, tmp_path, {}) > DEFAULT_TEST_TIMEOUT + TIMEOUT_BACKSTOP_GRACE
