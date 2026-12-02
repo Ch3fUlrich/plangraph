@@ -3,9 +3,12 @@
 //! A reader asks `green`; a missing, red, malformed or other-head stamp is not green. Receipts
 //! written before this format (`green` or the bare sha) stay green.
 
-use crate::git::{git, git_env, git_stdin};
+use crate::git::{git, git_bytes, git_env, git_stdin};
 use crate::worktree::fast_check_stamp;
 use std::path::{Path, PathBuf};
+
+mod lane;
+pub use lane::{fetch_lane_receipt, is_lane_target, push_with_receipt};
 
 /// Temporary Cargo pool contention prevented the fast checks from running.
 pub const BUSY_EXIT: i32 = 75;
@@ -147,39 +150,6 @@ pub fn local_receipt_ref(head: &str) -> String {
     format!("refs/plangraph/receipts/{head}")
 }
 
-/// Whether `target` is a lane ref: the only refs whose pushes carry a designated receipt.
-pub fn is_lane_target(target: &str) -> bool {
-    target
-        .strip_prefix("refs/heads/lane/")
-        .is_some_and(|name| !name.is_empty())
-}
-
-/// The one push of a head: for a lane ref, the head and its receipt, atomically, so a lane update
-/// never lands without the receipt (the pre-push hook refuses a lane head whose designated
-/// receipt is not in the same push). Any other branch has no designated receipt and is pushed
-/// alone: the hook would refuse a receipt ref that no lane head names.
-pub fn push_argv(head: &str, target: &str) -> Vec<String> {
-    let target = if target.starts_with("refs/") {
-        target.to_owned()
-    } else {
-        format!("refs/heads/{target}")
-    };
-    let mut argv = vec!["push".to_owned()];
-    if is_lane_target(&target) {
-        argv.push("--atomic".into());
-    }
-    argv.extend(["origin".to_owned(), format!("{head}:{target}")]);
-    if is_lane_target(&target) {
-        // Forced: the per-lane receipt ref has one writer and holds one parentless commit.
-        argv.push(format!(
-            "+{}:{}",
-            local_receipt_ref(head),
-            receipt_ref_for(&target)
-        ));
-    }
-    argv
-}
-
 /// Write the receipt of `head` once, for every producer: the shared state file (atomically) and
 /// a parentless commit whose tree holds only that receipt (what a push publishes, so nothing but
 /// this receipt is ever reachable from the pushed ref). Returns the state file.
@@ -299,10 +269,10 @@ pub(crate) fn receipt_commit_with(
 }
 
 /// The commit object `publish` writes: one tree, a fixed author and committer, one fixed line.
-fn canonical_commit(object: &str) -> bool {
+fn canonical_tree(object: &str) -> Option<&str> {
     const PERSON: &str = "plangraph <plangraph@localhost> ";
     let mut lines = object.split('\n');
-    let tree = lines.next().and_then(|l| l.strip_prefix("tree "));
+    let tree = lines.next()?.strip_prefix("tree ")?;
     let stamped = |line: Option<&str>, role: &str| {
         line.and_then(|l| l.strip_prefix(role))
             .and_then(|l| l.strip_prefix(PERSON))
@@ -315,36 +285,80 @@ fn canonical_commit(object: &str) -> bool {
                     && zone[1..].bytes().all(|b| b.is_ascii_digit())
             })
     };
-    tree.is_some_and(|t| matches!(t.len(), 40 | 64) && t.bytes().all(|b| b.is_ascii_hexdigit()))
+    (full_oid(tree)
         && stamped(lines.next(), "author ")
         && stamped(lines.next(), "committer ")
         && lines.next() == Some("")
         && lines.next() == Some(RECEIPT_MESSAGE)
-        && lines.all(str::is_empty)
+        && lines.next() == Some("")
+        && lines.next().is_none())
+    .then_some(tree)
+}
+
+fn full_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn object_id(repo: &Path, revision: &str) -> Result<String, String> {
+    let oid = git(
+        repo,
+        &[
+            "--no-replace-objects",
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            revision,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    if !full_oid(&oid) {
+        return Err(format!("{revision} did not resolve to a full object ID"));
+    }
+    Ok(oid)
+}
+
+fn require_object_type(repo: &Path, oid: &str, expected: &str) -> Result<(), String> {
+    let actual =
+        git(repo, &["--no-replace-objects", "cat-file", "-t", oid]).map_err(|e| e.to_string())?;
+    if actual != expected {
+        return Err(format!("{oid} is a {actual}, expected {expected}"));
+    }
+    Ok(())
 }
 
 /// What a push may publish as a receipt ref: one parentless canonical commit whose root tree is
 /// exactly one well-formed receipt named by its head; with `head`, a green receipt of that head.
 pub fn notes_commit_green(repo: &Path, commit: &str, head: Option<&str>) -> Result<(), String> {
-    crate::git::check_rev(commit).map_err(|e| e.to_string())?;
-    // Parentless: pushing the ref sends this one commit, so what is validated is all that is published.
-    let line = git(repo, &["rev-list", "--parents", "--max-count=1", commit])
-        .map_err(|e| e.to_string())?;
-    if line.split_whitespace().count() != 1 {
+    receipt_blob(repo, &object_id(repo, commit)?, head).map(|_| ())
+}
+
+/// Validate the exact objects that will travel, then return the blob for comparison with the stamp.
+fn receipt_blob(repo: &Path, commit: &str, head: Option<&str>) -> Result<Vec<u8>, String> {
+    require_object_type(repo, commit, "commit")?;
+    let object = git_bytes(
+        repo,
+        &["--no-replace-objects", "cat-file", "commit", commit],
+    )
+    .map_err(|e| e.to_string())?;
+    let object = std::str::from_utf8(&object).map_err(|e| e.to_string())?;
+    if object
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .any(|line| line.starts_with("parent "))
+    {
         return Err(format!(
             "{commit} has parents: a receipt ref holds one parentless commit"
         ));
     }
-    // The whole commit object is published: its headers and message are exactly what `publish`
-    // writes, so no free text (and nothing for the scrub to miss) rides in the metadata.
-    let object = git(repo, &["cat-file", "commit", commit]).map_err(|e| e.to_string())?;
-    if !canonical_commit(&object) {
-        return Err(format!("{commit} is not a canonical receipt commit"));
-    }
-    // The root tree itself (not `-r`, which hides empty subtrees): exactly one entry, a regular
-    // blob named by the head it is a receipt for, the layout the reader of a fetched ref uses.
-    let listing =
-        git(repo, &["ls-tree", "-z", "--full-tree", commit]).map_err(|e| e.to_string())?;
+    let tree = canonical_tree(object)
+        .ok_or_else(|| format!("{commit} is not a canonical receipt commit"))?;
+    require_object_type(repo, tree, "tree")?;
+    // List the root itself so even an empty additional subtree would be rejected.
+    let listing = git(
+        repo,
+        &["--no-replace-objects", "ls-tree", "-z", "--full-tree", tree],
+    )
+    .map_err(|e| e.to_string())?;
     let entries: Vec<&str> = listing.split('\0').filter(|e| !e.is_empty()).collect();
     let [entry] = entries.as_slice() else {
         return Err(format!(
@@ -355,63 +369,48 @@ pub fn notes_commit_green(repo: &Path, commit: &str, head: Option<&str>) -> Resu
     let (meta, name) = entry.split_once('\t').ok_or("malformed tree entry")?;
     let mut fields = meta.split_whitespace();
     let (mode, kind, sha) = (fields.next(), fields.next(), fields.next());
-    if mode != Some("100644")
-        || kind != Some("blob")
-        || !matches!(name.len(), 40 | 64)
-        || !name.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if mode != Some("100644") || kind != Some("blob") || !full_oid(name) {
         return Err(format!("not a receipt note: {name}"));
     }
-    let text = crate::git::git_bytes(
-        repo,
-        &["cat-file", "blob", sha.ok_or("malformed tree entry")?],
-    )
-    .map_err(|e| e.to_string())?;
-    let raw = String::from_utf8_lossy(&text);
+    let blob = sha.ok_or("malformed tree entry")?;
+    require_object_type(repo, blob, "blob")?;
+    let bytes = git_bytes(repo, &["--no-replace-objects", "cat-file", "blob", blob])
+        .map_err(|e| e.to_string())?;
+    let raw = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
     let text = raw.trim();
-    if read_budget(&raw).is_err() || !well_formed(text, name) {
+    if read_budget(raw).is_err() || !well_formed(text, name) {
         return Err(format!("malformed receipt for {name}"));
     }
     match head {
         Some(head) if head != name => Err(format!("no receipt of {head} in {commit}")),
         Some(head) if !text_is_green(text, head) => Err(format!("receipt of {head} is not green")),
-        _ => Ok(()),
+        _ => Ok(bytes),
     }
 }
 
-/// Whether the shared receipt of `head` exists and is green; a clone that fetched a receipt
-/// ref with the pushed head has no stamp file and is judged by the notes it carries.
+/// Check the local shared receipt of an exact head. Remote lanes use `fetch_lane_receipt`.
 pub fn green(repo: &Path, head: &str) -> bool {
-    let file = fast_check_stamp(repo, head)
-        .ok()
-        .and_then(|path| std::fs::read_to_string(path).ok());
-    if let Some(text) = file {
-        return text_is_green(&text, head);
+    let Ok(stamp) = fast_check_stamp(repo, head) else {
+        return false;
+    };
+    match std::fs::read_to_string(stamp) {
+        Ok(text) => text_is_green(&text, head),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            notes_commit_green(repo, &local_receipt_ref(head), Some(head)).is_ok()
+        }
+        Err(_) => false,
     }
-    // The local receipt commit of this head, or a fetched per-lane receipt ref (flat tree: path = head).
-    let refs = git(
-        repo,
-        &["for-each-ref", "--format=%(refname)", "refs/notes/"],
-    )
-    .unwrap_or_default();
-    std::iter::once(local_receipt_ref(head))
-        .chain(
-            refs.lines()
-                .filter(|r| is_receipt_ref(r))
-                .map(str::to_owned),
-        )
-        .any(|r| {
-            git(repo, &["show", &format!("{r}:{head}")])
-                .is_ok_and(|text| text_is_green(&text, head))
-        })
 }
+
+#[cfg(test)]
+mod fast_check_receipt_git;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::repo;
 
-    fn check(label: &str, rc: i32) -> Check {
+    pub(super) fn check(label: &str, rc: i32) -> Check {
         Check {
             label: label.into(),
             rc,
@@ -502,7 +501,7 @@ mod tests {
         assert!(green(dir.path(), &head));
     }
 
-    fn tip(dir: &Path, head: &str) -> String {
+    pub(super) fn tip(dir: &Path, head: &str) -> String {
         git(dir, &["rev-parse", &local_receipt_ref(head)]).unwrap()
     }
 
@@ -520,12 +519,11 @@ mod tests {
             "refs/heads/main",
             "refs/heads/lane/",
         ] {
-            let argv = push_argv(&head, target);
-            assert_eq!(
-                argv,
-                ["push", "origin", &format!("{head}:{target}")],
-                "{target}"
-            );
+            push_with_receipt(Path::new("."), &head, target, |args| {
+                assert_eq!(args, ["push", "origin", &format!("{head}:{target}")]);
+                Ok(String::new())
+            })
+            .unwrap();
         }
         assert!(is_lane_target("refs/heads/lane/x"));
         assert!(!is_lane_target("refs/heads/lane/"));
@@ -568,30 +566,14 @@ mod tests {
         let commit = canonical_commit_of(dir.path(), &outer, "fast-checks receipt");
         let err = notes_commit_green(dir.path(), &commit, Some(&head)).unwrap_err();
         assert!(err.contains("not a receipt note"), "{err}");
-        // The accepted (flat) layout is what the reader of a fetched ref finds.
+        // The accepted (flat) layout is the one emitted by the shared publisher.
         publish(dir.path(), &head, &[check("fmt", 0)]).unwrap();
         let flat = tip(dir.path(), &head);
         assert_eq!(notes_commit_green(dir.path(), &flat, Some(&head)), Ok(()));
-        git(
-            dir.path(),
-            &["update-ref", &receipt_ref_for("lane/x"), &flat],
-        )
-        .unwrap();
-        git(dir.path(), &["update-ref", "-d", &local_receipt_ref(&head)]).unwrap();
-        std::fs::remove_file(fast_check_stamp(dir.path(), &head).unwrap()).unwrap();
-        assert!(green(dir.path(), &head));
     }
 
     #[test]
-    fn the_lane_push_is_atomic_and_carries_one_receipt_ref_per_lane() {
-        let head = "a".repeat(40);
-        let argv = push_argv(&head, "lane/pr10");
-        assert_eq!(argv[..3], ["push", "--atomic", "origin"]);
-        assert_eq!(argv[3], format!("{head}:refs/heads/lane/pr10"));
-        assert_eq!(
-            argv[4],
-            format!("+refs/plangraph/receipts/{head}:refs/notes/plangraph-fast-checks-lane%2fpr10")
-        );
+    fn only_designated_receipt_ref_names_are_recognized() {
         assert!(is_receipt_ref("refs/notes/plangraph-fast-checks-lane%2fx"));
         assert!(!is_receipt_ref("refs/notes/plangraph-fast-checks"));
         assert!(!is_receipt_ref("refs/notes/plangraph-fast-checks-"));
@@ -742,36 +724,5 @@ mod tests {
         assert!(notes_commit_green(dir.path(), &bad, Some(&head))
             .unwrap_err()
             .contains("malformed"));
-    }
-
-    #[test]
-    fn a_fetched_lane_receipt_ref_is_read_like_the_local_one() {
-        let (dir, head) = repo();
-        publish(dir.path(), &head, &[check("fmt", 0)]).unwrap();
-        let lane = receipt_ref_for("lane/x");
-        git(dir.path(), &["update-ref", &lane, &tip(dir.path(), &head)]).unwrap();
-        git(dir.path(), &["update-ref", "-d", &local_receipt_ref(&head)]).unwrap();
-        std::fs::remove_file(fast_check_stamp(dir.path(), &head).unwrap()).unwrap();
-        assert!(green(dir.path(), &head));
-    }
-
-    #[test]
-    fn concurrent_producers_write_distinct_receipts_without_a_shared_ref() {
-        let (dir, first) = repo();
-        crate::testutil::write(dir.path(), "second.txt", "2\n");
-        let second = crate::testutil::commit_all(dir.path(), "second");
-        let root = dir.path().to_path_buf();
-        let workers: Vec<_> = [first.clone(), second.clone()]
-            .into_iter()
-            .map(|head| {
-                let root = root.clone();
-                std::thread::spawn(move || publish(&root, &head, &[check("fmt", 0)]).unwrap())
-            })
-            .collect();
-        for worker in workers {
-            worker.join().unwrap();
-        }
-        assert!(green(dir.path(), &first) && green(dir.path(), &second));
-        assert_ne!(tip(dir.path(), &first), tip(dir.path(), &second));
     }
 }

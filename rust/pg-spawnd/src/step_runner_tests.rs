@@ -446,6 +446,7 @@ impl CommandRunner for Fake {
             "git rev-parse HEAD" => Ok(format!("{}\n", self.head)),
             "git rev-parse refs/heads/lane/x" => Ok(format!("{}\n", self.branch_at)),
             "git status --porcelain" if self.dirty => Ok(" M src/lib.rs\n".into()),
+            "git remote get-url" => Ok("fixture-origin\n".into()),
             "gh pr view" if !self.pr_exists => {
                 self.pr_exists = true;
                 Err("no pull request".into())
@@ -487,13 +488,15 @@ fn stamp_of(steps: &ShellSteps<Fake>, head: &str) -> std::path::PathBuf {
 #[test]
 fn shell_steps_create_the_worktree_check_the_exact_head_and_push_a_draft_pr() {
     let dir = tempfile::tempdir().unwrap();
-    let mut steps = shell(
-        dir.path(),
-        Fake {
-            head: HEAD.into(),
-            ..Fake::default()
-        },
-    );
+    let mut steps = shell(dir.path(), Fake::default());
+    let root = &steps.config.worktree_dir;
+    let commit = pg_worker_core::git_test_support::command(root)
+        .args(["commit", "--allow-empty", "-qm", "fixture"])
+        .output()
+        .unwrap();
+    assert!(commit.status.success(), "{commit:?}");
+    let head = pg_worker_core::git::git(root, &["rev-parse", "HEAD"]).unwrap();
+    steps.runner.head = head.clone();
     let created = steps.worktree(BASE).unwrap();
     assert_eq!(created.worktree, dir.path().join("wt").to_string_lossy());
     assert!(steps
@@ -501,27 +504,30 @@ fn shell_steps_create_the_worktree_check_the_exact_head_and_push_a_draft_pr() {
         .log
         .iter()
         .any(|line| line.starts_with("git worktree add -b lane/x ")));
-    let checked = steps.fast_checks(HEAD).unwrap();
+    let checked = steps.fast_checks(&head).unwrap();
     assert_eq!(
         Path::new(&checked.stamp),
-        stamp_of(&steps, HEAD),
+        stamp_of(&steps, &head),
         "the stamp is the review gate's receipt"
     );
     assert!(Path::new(&checked.stamp).is_file());
-    let pushed = steps.push(HEAD, &checked.stamp).unwrap();
+    let pushed = steps.push(&head, &checked.stamp).unwrap();
     assert_eq!(pushed.pr, 42);
     let log = steps.runner.log.join("\n");
+    let designated = pg_worker_core::fast_check_stamp::receipt_ref_for("lane/x");
+    let receipt_ref = pg_worker_core::fast_check_stamp::local_receipt_ref(&head);
+    let oid =
+        pg_worker_core::git::git(&steps.config.worktree_dir, &["rev-parse", &receipt_ref]).unwrap();
     assert!(log.contains(&format!(
-        "git push --atomic origin {HEAD}:refs/heads/lane/x +refs/plangraph/receipts/{HEAD}:refs/notes/plangraph-fast-checks-lane%2fx"
+        "git --no-replace-objects push --atomic --no-follow-tags --force-with-lease={designated}: origin {head}:refs/heads/lane/x {oid}:{designated}"
     )));
     let receipt = std::fs::read_to_string(&checked.stamp).unwrap();
     assert!(
-        receipt.starts_with(&format!("head {HEAD}\nresult green\n"))
+        receipt.starts_with(&format!("head {head}\nresult green\n"))
             && receipt.contains("check 1-check-a rc=0 wall=")
             && receipt.contains("check 2-check-b rc=0 wall="),
         "{receipt}"
     );
-    assert!(!log.contains("--force"));
     assert!(
         log.contains("gh pr create --draft --head lane/x"),
         "view failed first, so the PR is created"

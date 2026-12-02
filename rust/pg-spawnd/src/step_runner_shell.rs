@@ -158,14 +158,16 @@ impl<R: CommandRunner> ShellSteps<R> {
         }
         let dir = self.config.worktree_dir.clone();
         let branch = self.config.branch.clone();
-        // No force flag: the remote refuses anything but a fast-forward.
-        // The head and its receipt go in one atomic push, the form the lane hook requires.
-        let mut push = vec!["git".to_owned()];
-        push.extend(pg_worker_core::fast_check_stamp::push_argv(
+        pg_worker_core::fast_check_stamp::push_with_receipt(
+            &dir,
             head,
             &format!("refs/heads/{branch}"),
-        ));
-        self.runner.run(&dir, &push)?;
+            |args| {
+                let mut command = argv(&["git"]);
+                command.extend(argv(args));
+                self.runner.run(&dir, &command)
+            },
+        )?;
         let view = argv(&[
             "gh", "pr", "view", &branch, "--json", "number", "-q", ".number",
         ]);

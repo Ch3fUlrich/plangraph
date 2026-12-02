@@ -405,6 +405,66 @@ pub(super) fn assert_shared_receipt_and_push(host: &mut Host, dir: &Path, head: 
     host.push_ref = None;
 }
 
+#[test]
+fn native_lane_push_requires_the_shared_green_receipt() {
+    use pg_worker_core::fast_check_stamp::{self, Check};
+
+    let dir = tempfile::tempdir().unwrap();
+    let remote = dir.path().join("receipt-fixture.git");
+    let mut host = Host::prepared_fixture(dir.path());
+    let head = host.head().unwrap();
+    host.git(&["init", "-q", "--bare", remote.to_str().unwrap()])
+        .unwrap();
+    host.git(&["remote", "set-url", "origin", remote.to_str().unwrap()])
+        .unwrap();
+    let lane = "refs/heads/lane/receipt-fixture";
+    host.push_ref = Some(lane.into());
+    let remote_refs = || pg_worker_core::git::git(&remote, &["for-each-ref"]).unwrap();
+
+    assert!(host.push(&head).is_err(), "missing shared receipt");
+    assert!(remote_refs().is_empty());
+
+    let stamp = fast_check_stamp::publish(
+        &host.cwd,
+        &head,
+        &[Check {
+            label: "fmt".into(),
+            rc: 0,
+            seconds: 1.0,
+        }],
+    )
+    .unwrap();
+    let green = fs::read(&stamp).unwrap();
+    fs::write(
+        &stamp,
+        format!("head {head}\nresult red\ncheck fmt rc=1 wall=1.000\n"),
+    )
+    .unwrap();
+    assert!(
+        host.push(&head).is_err(),
+        "red stamp with stale green object"
+    );
+    assert!(remote_refs().is_empty());
+
+    fs::write(
+        &stamp,
+        format!("head {head}\nresult green\ncheck fmt rc=0 wall=2.000\n"),
+    )
+    .unwrap();
+    let err = host.push(&head).unwrap_err();
+    assert!(err.contains("differs from the shared receipt"), "{err}");
+    assert!(remote_refs().is_empty());
+
+    fs::write(stamp, green).unwrap();
+    assert_eq!(host.push(&head).unwrap().as_deref(), Some(lane));
+    let receipt = pg_worker_core::git::git(
+        &remote,
+        &["rev-parse", &fast_check_stamp::receipt_ref_for(lane)],
+    )
+    .unwrap();
+    fast_check_stamp::notes_commit_green(&remote, &receipt, Some(&head)).unwrap();
+}
+
 /// A fresh feeder launch renders its brief before the worktree exists: the gate paths come from
 /// the host repository, not from the display `WORKTREE` sentence or the missing worktree.
 #[test]
