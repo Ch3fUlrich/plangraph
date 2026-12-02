@@ -359,7 +359,14 @@ pub fn apply(
                         .push(format!("{id} has no item key: no deploy row written"));
                 }
                 state.done.insert(id.clone());
-                checkpoint(state)?;
+                if let Err(e) = checkpoint(state) {
+                    // The service row was emitted, but releasing a held timer still requires a saved service.
+                    if let Err(save) = abort(installer, state, &mut report, &held, None, checkpoint)
+                    {
+                        return Err(format!("{e}; could not save pending timer cleanup: {save}"));
+                    }
+                    return Err(e);
+                }
                 report.deployed.push(id.clone());
                 if let Err(e) = release(&mut held, &id, rows, state, &mut report, checkpoint) {
                     abort(installer, state, &mut report, &held, None, checkpoint)?;

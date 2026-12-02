@@ -10,6 +10,8 @@ use std::process::{Command, Output};
 const BIN: &str = env!("CARGO_BIN_EXE_plangraph");
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools");
+const FILE_SIZE_CHECKER: &str = include_str!("../../../tools/check_file_size.py");
+const SPAWNER_FOLD_CAP: usize = 668;
 
 fn checked(output: Output) -> String {
     assert!(
@@ -68,8 +70,9 @@ fn verified_train_writeback_prepares_one_commit_for_two_parts() {
     fs::create_dir(&repo).unwrap();
     let repo = repo.as_path();
     git(repo, &["init", "-qb", "main"]);
-    let reference = fs::read_to_string(Path::new(ROOT).join("docs/SPAWNER.md")).unwrap();
-    write(repo, "docs/SPAWNER.md", &reference);
+    // Leave room for both fragments regardless of how the live reference grows.
+    let reference = "# Spawner\n\nThe spawner runs work for plan items.\n";
+    write(repo, "docs/SPAWNER.md", reference);
     write(
         repo,
         "docs/spawner/lowercase.md",
@@ -77,8 +80,7 @@ fn verified_train_writeback_prepares_one_commit_for_two_parts() {
     );
     write(repo, "docs/spawner/OLD.md", "Earlier train fragment.\n");
     write(repo, ".filesize-allow", "# fixture allowlist\nsample.txt\n");
-    let checker = fs::read_to_string(Path::new(SCRIPTS).join("check_file_size.py")).unwrap();
-    write(repo, "tools/check_file_size.py", &checker);
+    write(repo, "tools/check_file_size.py", FILE_SIZE_CHECKER);
     commit(repo, "base");
     let base = git(repo, &["rev-parse", "HEAD"]);
     let first = "First fragment. ".repeat(24);
@@ -138,10 +140,10 @@ fn verified_train_writeback_prepares_one_commit_for_two_parts() {
         "Second fragment. ".repeat(7).trim_end(),
     );
     let folded_suffix = folded
-        .strip_prefix(&reference)
+        .strip_prefix(reference)
         .expect("shared prose changed");
-    assert_eq!(folded_suffix, expected.strip_prefix(&reference).unwrap());
-    assert!(folded.lines().count() <= 668);
+    assert_eq!(folded_suffix, expected.strip_prefix(reference).unwrap());
+    assert!(folded.lines().count() <= SPAWNER_FOLD_CAP);
     assert_eq!(
         git(repo, &["diff", "--name-status", &merge, branch]),
         "M\tdocs/SPAWNER.md\nD\tdocs/spawner/ALPHA.md\nD\tdocs/spawner/ZETA.md"
@@ -247,24 +249,37 @@ fn size_cap_keeps_overflow_and_retry_only_removes_the_exact_block() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path();
     git(repo, &["init", "-qb", "main"]);
-    write(
-        repo,
-        "tools/check_file_size.py",
-        "LIMIT = 800\nDOC_CAPS = {\"docs/SPAWNER.md\": 11}\nDOC_HEADROOM = 2\n",
+    write(repo, "tools/check_file_size.py", FILE_SIZE_CHECKER);
+    let padding = "Fixture reference line.\n".repeat(655);
+    let existing = format!(
+        "# Spawner\u{2028}Introduction\n{padding}\n\
+         <!-- fragment:ALPHA -->\nAlready folded.\n<!-- /fragment:ALPHA -->\n\n\
+         <!-- fragment:BETA -->\nEarlier text.\n<!-- /fragment:BETA -->\n"
     );
-    let existing = "# Spawner\u{2028}Introduction\n\n<!-- fragment:ALPHA -->\nAlready folded.\n<!-- /fragment:ALPHA -->\n";
-    write(repo, "docs/SPAWNER.md", existing);
+    // ZETA adds a blank line and a three-line block. The Unicode separator tips it over the cap.
+    assert_eq!(existing.lines().count() + 4, SPAWNER_FOLD_CAP);
+    write(repo, "docs/SPAWNER.md", &existing);
     write(repo, "docs/spawner/ALPHA.md", "Already folded.\n");
+    write(repo, "docs/spawner/BETA.md", "Different text.\n");
     write(repo, "docs/spawner/ZETA.md", "Needs another block.\n");
     commit(repo, "interrupted fold");
-    let status = fold(repo, &["--check", "1"]);
-    assert!(status.contains("would fold 1 fragment(s)"), "{status}");
-    assert!(status.contains("would exceed its 9-line cap"), "{status}");
+    let kept = format!(
+        "kept docs/spawner/BETA.md: docs/SPAWNER.md has a different block for BETA\n\
+         kept docs/spawner/ZETA.md: docs/SPAWNER.md would exceed its {SPAWNER_FOLD_CAP}-line cap\n"
+    );
+    assert_eq!(
+        fold(repo, &["--check", "1"]),
+        format!("would fold 1 fragment(s)\n{kept}")
+    );
     assert_eq!(git(repo, &["status", "--porcelain"]), "");
 
-    fold(repo, &[]);
+    assert_eq!(fold(repo, &[]), format!("folded 1 fragment(s)\n{kept}"));
     assert!(!repo.join("docs/spawner/ALPHA.md").exists());
     assert!(repo.join("docs/spawner/ZETA.md").is_file());
+    assert_eq!(
+        git(repo, &["status", "--porcelain"]),
+        " D docs/spawner/ALPHA.md"
+    );
     assert_eq!(
         fs::read_to_string(repo.join("docs/SPAWNER.md")).unwrap(),
         existing
