@@ -160,7 +160,9 @@ mod proc_fixture {
             self.decision_with_keeper(running, None)
         }
         fn decision_with_keeper(
-            &self, running: &[Run], keeper: Option<&dyn Transport>,
+            &self,
+            running: &[Run],
+            keeper: Option<&dyn Transport>,
         ) -> Result<Value, String> {
             let policy: Policy =
                 toml::from_str(&fs::read_to_string(&self.options.policy).unwrap()).unwrap();
@@ -196,11 +198,17 @@ mod proc_fixture {
         let config = live.dir.path().join(".config/plangraph");
         fs::create_dir_all(&config).unwrap();
         fs::write(config.join("feeder.off"), "").unwrap();
-        let decide = |role| live.decision_with_keeper(&[], Some(&Principal(role))).unwrap();
+        let decide = |role| {
+            live.decision_with_keeper(&[], Some(&Principal(role)))
+                .unwrap()
+        };
         let worker = decide("worker");
         assert_eq!(worker["decision"], "would_spawn");
         assert_eq!(worker["kill_switch_ignored"], true);
-        assert_eq!(decide("router")["refusals"], json!(["keeper_principal:fixture:router"]));
+        assert_eq!(
+            decide("router")["refusals"],
+            json!(["keeper_principal:fixture:router"])
+        );
     }
 
     #[test]
@@ -209,7 +217,11 @@ mod proc_fixture {
         let config = live.dir.path().join(".config/plangraph");
         fs::create_dir_all(&config).unwrap();
         fs::write(config.join("feeder.off"), "").unwrap();
-        fs::write(config.join("quota-facts.json"), json!({"observed_at":TICK - 2000,"rows":[]}).to_string()).unwrap();
+        fs::write(
+            config.join("quota-facts.json"),
+            json!({"observed_at":TICK - 2000,"rows":[]}).to_string(),
+        )
+        .unwrap();
         live.options.local_quota = |_, _| Ok(json!([]));
         let row = live.decide();
         assert_eq!(row["reason"], "kill_switch");
@@ -451,6 +463,24 @@ mod proc_fixture {
 }
 
 #[cfg(unix)]
+fn recorded_seed_release(log: &str) -> bool {
+    serde_json::from_str::<Value>(log)
+        .is_ok_and(|request| request == json!({"key":"plangraph:AAA-1","epoch":1}))
+}
+
+#[cfg(unix)]
+#[test]
+fn release_record_requires_one_request_for_the_seed_epoch() {
+    let valid = "{\"key\":\"plangraph:AAA-1\",\"epoch\":1}\n";
+    assert!(recorded_seed_release(valid));
+    assert!(!recorded_seed_release(&format!("{valid}{valid}")));
+    assert!(!recorded_seed_release(&valid.replace("AAA-1", "AAA-2")));
+    assert!(!recorded_seed_release(
+        &valid.replace(r#""epoch":1"#, r#""epoch":2"#)
+    ));
+}
+
+#[cfg(unix)]
 #[test]
 fn deadline_compensates_before_launch_and_retains_after_spawn() {
     use pg_worker_core::executable_test_support::write_private_executable;
@@ -461,49 +491,85 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
             write_private_executable(d.path().join(name), format!("#!/bin/sh\n{body}"));
         };
         let claim_delay = if late_claim { "/bin/sleep 8" } else { ":" };
-        script("curl", &format!(r#"
+        script(
+            "curl",
+            &format!(
+                r#"
 case "$*" in
-  *release*) printf '%s\n' "$*" >> "$FIXTURE/released"; printf '{{}}\n200' ;;
+  *release*)
+    previous= data=
+    for arg do
+      if [ "$previous" = --data ]; then data=$arg; fi
+      previous=$arg
+    done
+    [ -n "$data" ] || exit 1
+    printf '%s\n' "$data" >> "$FIXTURE/released" || exit 1
+    printf '{{}}\n200' ;;
   *snapshot*) printf '{{"items":[]}}\n200' ;;
   *AAA-2*) {claim_delay}; printf '{{"epoch":2}}\n200' ;;
   *AAA-1*) printf '{{"epoch":1}}\n200' ;;
   *) exit 1 ;;
 esac
-"#));
-        script("python3", r#"printf started > "$FIXTURE/spawned"; /bin/sleep 8"#);
+"#
+            ),
+        );
+        script(
+            "python3",
+            r#"printf started > "$FIXTURE/spawned"; /bin/sleep 8"#,
+        );
         fs::write(d.path().join("token"), "fixture-token").unwrap();
         let env = Env::from([
             ("PATH".into(), d.path().display().to_string()),
             ("FIXTURE".into(), d.path().display().to_string()),
             ("PG_URL".into(), "http://fixture.invalid".into()),
-            ("PG_TOKEN_FILE".into(), d.path().join("token").display().to_string()),
+            (
+                "PG_TOKEN_FILE".into(),
+                d.path().join("token").display().to_string(),
+            ),
         ]);
         let mut launch = Adapters {
-            keeper: Keeper { env: &env }, env: &env, repo: d.path().into(),
-            state: d.path().into(), host: "dell".into(),
+            keeper: Keeper { env: &env },
+            env: &env,
+            repo: d.path().into(),
+            state: d.path().into(),
+            host: "dell".into(),
         };
         let f: HostFacts = serde_json::from_value(json!({
             "host":"dell", "free_ram_bytes": 8000000000u64, "free_disk_bytes":20000000000u64,
             "quota_remaining_percent":80, "observed_at":1000, "now":1000
-        })).unwrap();
+        }))
+        .unwrap();
         let ready = json!({"items":[
             {"key":"plangraph:AAA-1","state":"open","priority":2,"files":["src/a.rs"]},
             {"key":"plangraph:AAA-2","state":"open","priority":1,"files":["src/b.rs"]}
         ]});
         let now = Instant::now();
         let _guard = Deadlines {
-            work: now + Duration::from_secs(1), hard: now + Duration::from_secs(4)
-        }.install();
-        let row = tick(&ready, &[], &f, &Policy::default(), "rules",
-            &d.path().to_string_lossy(), &d.path().to_string_lossy(), false, &mut launch);
+            work: now + Duration::from_secs(1),
+            hard: now + Duration::from_secs(4),
+        }
+        .install();
+        let row = tick(
+            &ready,
+            &[],
+            &f,
+            &Policy::default(),
+            "rules",
+            &d.path().to_string_lossy(),
+            &d.path().to_string_lossy(),
+            false,
+            &mut launch,
+        );
         assert_eq!(row["decision"], "refused", "{row}");
         assert_eq!(row["error"], true, "{row}");
-        assert!(row["reason"].as_str().unwrap().contains("tick_deadline"), "{row}");
+        assert!(
+            row["reason"].as_str().unwrap().contains("tick_deadline"),
+            "{row}"
+        );
         assert_eq!(d.path().join("spawned").exists(), !late_claim);
         if late_claim {
             let releases = fs::read_to_string(d.path().join("released")).unwrap();
-            assert_eq!(releases.lines().count(), 1);
-            assert!(releases.contains(r#""epoch":1"#) && releases.contains("plangraph:AAA-1"));
+            assert!(recorded_seed_release(&releases), "{releases:?}");
         } else {
             assert!(!d.path().join("released").exists());
             assert!(row["reason"].as_str().unwrap().contains("claims retained"));
