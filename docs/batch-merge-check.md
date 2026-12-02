@@ -76,3 +76,37 @@ Record the GO before `land --name NAME --batch-pr NUMBER --approval PATH`.
 The Rust check supplements the existing review, main-green, CI and GO gates;
 it does not replace them. Wiring it into both external entrypoints is required
 before claiming rule 3.39 is enforced in production.
+
+## Review audit for finished writers
+
+Run `plangraph batch audit --manifest FILE` on the artifacts collected by
+plan-order. The manifest is a JSON array with one entry per writer across the
+observed hosts. Paths are absolute or relative to the manifest. Preserve file
+modification times so the audit can order the status, lane log, seat output,
+and fix-round receipt.
+
+```json
+[
+  {"host":"worker","writer_session":"writer-7","status":"writer-7.status",
+   "last_lane_log":"writer-7.lane.out","completed_seats":[
+     {"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","output":"seat-1.out"}
+   ],"last_fix_round":"writer-7.fix"}
+]
+```
+
+Include the last lane log (`WRITER_HEAD SHA`) and fix-round receipt when they
+exist. Supply terminal seat outputs with each seat's full assigned head. A
+successful seat's output includes its `HEAD:` and `VERDICT:` lines. For a seat
+that finished without output, supply its empty output file.
+
+The tool reports a missing counted seat after 30 minutes. It reports invalid
+terminal outputs and unhandled findings as soon as it sees them. A newer
+fix-round receipt clears those findings. The JSON array includes host, writer
+session, head, status age, reason, and the relevant output path. Exit 0 means
+the audit found no alerts. Exit 1 means it emitted an alert. Exit 2 means the
+input could not be audited.
+
+The caller supplies the manifest. Save it as `batch-audit.json` in the
+plan-order job directory to include its alerts in `plangraph resume-digest JOB`
+alongside the saved waits. If the manifest cannot be read, the digest reports
+the audit error and still prints the wait results.
