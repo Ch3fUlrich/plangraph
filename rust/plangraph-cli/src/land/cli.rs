@@ -15,6 +15,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train deploy-host --op check|install|read|disable --unit UNIT --repo CHECKOUT --rev SHA\n\
   plangraph land-train deploy-train --base SHA --merge SHA --train-head SHA [--repo DIR] [--state-dir DIR] (PG_LAND_DEPLOY=apply|off)\n\
   plangraph land-train go-verify --evidence FILE\n\
+  plangraph land-train merge-body --repo DIR --manifest FILE --seat-records DIR [--review-runs FILE] [--check BODYFILE]\n\
   plangraph land-train cut-check --repo DIR --base REV --head REV\n\
 parts FILE: JSON array of {pr, head, parent: {pr, head} | null, receipt: {run_id, head}} in selection order (the registrar's READY entries)\n\
 resolution log FILE: {\"writers\": {build: writer}, \"log\": [[append, result], ...]}; adopted results come from its replay";
@@ -208,6 +209,19 @@ pub(super) fn run_inner(
     }
     if cmd == "go-verify" {
         return super::go_verify::run_cli(&flags);
+    }
+    if cmd == "merge-body" {
+        return super::merge_body::run_cli(
+            Path::new(&need("repo")?),
+            &read(&need("manifest")?)?,
+            Path::new(&need("seat-records")?),
+            flags
+                .get("review-runs")
+                .map(|path| read(path))
+                .transpose()?,
+            flags.get("check").map(Path::new),
+            python,
+        );
     }
     if cmd == "cut-check" {
         return super::cut_gate::run_cli(&flags, python);
