@@ -255,7 +255,8 @@ _ARMED = {}
 #: and `backstop-<pid>` receives the faulthandler dump, so a non-empty dump names its test.
 TIMEOUT_DIR_ENV = 'PYTEST_TIMEOUT_DIR'
 _BACKSTOP = {}
-_CHILD_TOKEN = 'PLANGRAPH_TEST_DEADLINE_TOKEN'
+# The host fixture scrubs credential variable names. This ID labels child ownership.
+_CHILD_ID_ENV = 'PLANGRAPH_TEST_DEADLINE_ID'
 _WATCHDOG = None
 _HARD_REPORTS = None
 _EXTERNAL_RECORDS = False
@@ -316,7 +317,7 @@ def _start_watchdog(config):
 
 def _owned_children(proc_kill, worker, started, token, excluded):
     table = proc_kill._scan()
-    needle = f'{_CHILD_TOKEN}={token}'.encode()
+    needle = f'{_CHILD_ID_ENV}={token}'.encode()
     roots = set()
     for pid, entry in table.items():
         if pid in excluded or entry[0] == 'Z':
@@ -410,16 +411,16 @@ def pytest_runtest_protocol(item):
     if _WATCHDOG is None:
         _start_watchdog(item.config)
     token = uuid.uuid4().hex
-    previous = os.environ.get(_CHILD_TOKEN)
-    os.environ[_CHILD_TOKEN] = token
+    previous = os.environ.get(_CHILD_ID_ENV)
+    os.environ[_CHILD_ID_ENV] = token
     item._deadline_child = (int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf('SC_CLK_TCK')), token)
     try:
         return (yield)
     finally:
         if previous is None:
-            os.environ.pop(_CHILD_TOKEN, None)
+            os.environ.pop(_CHILD_ID_ENV, None)
         else:
-            os.environ[_CHILD_TOKEN] = previous
+            os.environ[_CHILD_ID_ENV] = previous
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)

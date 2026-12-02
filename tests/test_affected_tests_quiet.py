@@ -577,6 +577,7 @@ def note_worker():
         workers.write(str(os.getpid()) + chr(10))
 
 def stuck_fixture():
+    assert "FIXTURE_CREDENTIAL" not in os.environ
     note_worker()
     launcher = (
         "import subprocess, sys;"
@@ -613,10 +614,16 @@ def test_pytest_entry_reports_and_cleans_an_owned_fixture_hang(fx, entry, hard):
     import time
     from plangraph.spawner.proc_kill import alive
 
+    # Register the production fixture as autouse in the disposable pytest run.
+    suite_conftest = Path(__file__).with_name('conftest.py').resolve()
+    (fx.tree / 'conftest.py').write_text(
+        CONFTEST + '\nfrom runpy import run_path\n'
+        f'hermetic_spawner_host = run_path({str(suite_conftest)!r})["hermetic_spawner_host"]\n')
     fx.write(OWNED_HANG)
     fx.commit()
     fx.env.update(PYTEST_TEST_TIMEOUT='0.8', PYTEST_TIMEOUT_BACKSTOP_GRACE='0.5',
-                  PYTEST_XDIST_AUTO_NUM_WORKERS='2')
+                  PYTEST_XDIST_AUTO_NUM_WORKERS='2', FIXTURE_CREDENTIAL='disposable',
+                  TMPDIR=str(fx.tree.parent))
     if hard:
         fx.env['FIXTURE_HARD_HANG'] = '1'
     start = time.monotonic()
