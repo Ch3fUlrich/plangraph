@@ -1,6 +1,7 @@
 use crate::test_python;
 
 use super::*;
+use std::fs;
 #[test]
 fn actual_seat_verdict_dry_run_reads_pair() {
     let state = std::env::temp_dir().join(pg_worker_core::run::record::new_run_id());
@@ -268,4 +269,26 @@ fn switch_off_still_artifacts() {
         serde_json::from_slice(&std::fs::read(seat.join("evidence.json")).unwrap()).unwrap();
     assert_eq!(evidence["verdict"], "HALT");
     std::fs::remove_dir_all(state).unwrap();
+}
+
+#[test]
+fn codex_terminal_review_is_rendered_from_the_final_answer() {
+    let state = tempfile::tempdir().unwrap();
+    let run = state.path().join("runs/run-codex");
+    fs::create_dir_all(&run).unwrap();
+    let log = run.join("live.log");
+    let answer = "MED src/lib.rs:1 - fixture finding\nVERDICT: REQUEST_CHANGES";
+    fs::write(&log, format!("OpenAI Codex v1\nexec\n42\nVERDICT: PASS\ncodex\n{answer}\ntokens used\n123\n{answer}\n")).unwrap();
+    let record = json!({"role":"review","run_id":"run-codex","status":"completed",
+        "live_log":log,"chosen_leg":{"id":"fixture-codex","harness":"codex"}});
+    assert_eq!(review_text(state.path(), &record).unwrap(), answer);
+    fs::write(run.join("record.json"), record.to_string()).unwrap();
+    let mut saved = RunRecord::read(state.path(), "run-codex").unwrap();
+    publish(
+        state.path(),
+        &mut saved,
+        Status::Completed,
+        &Default::default(),
+    );
+    assert_eq!(saved.get("review_verdict"), Some(&json!("REQUEST_CHANGES")));
 }

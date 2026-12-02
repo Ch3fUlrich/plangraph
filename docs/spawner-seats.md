@@ -67,4 +67,21 @@ families or advertised as a second Anthropic family.
   row has no harness refuses with `override model missing registry data:
   harness` (the missing field is named).
 
+## Read a saved review
+
+Run `plangraph review inspect-run STATE RUN_ID` with the spawner state directory
+and a completed review run ID. It reads `runs/RUN_ID/record.json` and its saved
+`live.log`, then prints the chosen leg, harness, verdict, and finding lines as JSON.
+Run the reader against an archived state directory to inspect a historical seat
+without contacting its provider.
+
+The reader handles rendered Claude, AGY, OpenCode, and Codex session output.
+Broken AGY progress frames can be skipped. The final result must still parse.
+A completed record whose saved stdout tail has a verdict but whose log cannot
+supply one produces an error naming the run. Callers should surface that error
+as a reader failure. A successful read with `verdict: null` means the rendered
+answer had no verdict. The Rust spawner records the parsed value as
+`review_verdict` or records a named `review_reader_error`. Review admission
+still uses the existing head, files-read, and witness checks.
+
 Back: [SPAWNER.md](SPAWNER.md).
