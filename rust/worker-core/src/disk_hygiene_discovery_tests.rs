@@ -27,7 +27,7 @@ fn round2_nested_cap_profile_keeps_the_shared_mount_boundary_and_nested_lease() 
     let mut found = vec![];
     let mut sweep = vec![];
     layout
-        .nested_targets(&[], &mut found, &mut sweep, now, &mut || true)
+        .nested_targets(std::iter::empty(), &mut found, &mut sweep, now, &mut || true)
         .unwrap();
     let whole = found.iter().find(|item| item.path == nested).unwrap();
     let debug = found.iter().find(|item| item.path == profile).unwrap();
