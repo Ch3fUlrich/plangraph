@@ -68,7 +68,7 @@ def test_remote_outer_receipt(monkeypatch, stdout, expected):
         return SimpleNamespace(returncode=0, stdout=output)
     monkeypatch.setattr(o.subprocess, 'run', run)
     host = dict(ssh='invented-alias', repo='/invented', spawner_src='/invented/src', env_file='/invented/env')
-    assert o.remote_spawn('invented', host, {}, 'prompt', []) == expected
+    assert o.remote_spawn('invented', host, {}, 'prompt', [], automatic=True) == expected
 
 
 @pytest.mark.parametrize('error,expected', [
@@ -88,7 +88,7 @@ def test_remote_refusal_keeps_the_lane_reason_and_holder_of_the_target(monkeypat
     monkeypatch.setattr(o.subprocess, 'run', run)
     host = dict(ssh='invented-alias', repo='/invented', spawner_src='/invented/src', env_file='/invented/env')
     with pytest.raises(o.RemoteRefusal) as refused:
-        o.remote_spawn('invented', host, {}, 'prompt', [])
+        o.remote_spawn('invented', host, {}, 'prompt', [], automatic=True)
     assert str(refused.value) == expected
 
 
@@ -138,14 +138,14 @@ def test_retry_and_queue_reasons(inputs, monkeypatch, capsys):
     path.write_text(json.dumps({'public_repos': [str(root)], 'hosts': {'ash': {}, 'birch': {}}}))
     monkeypatch.setattr(o, 'ready_records', lambda config, role: {'ash': healthy(), 'birch': healthy()})
     calls = []
-    def remote(name, *rest):
+    def remote(name, *rest, automatic):
         calls.append(name)
         return None if name == 'ash' else {'status': 'running'}
     monkeypatch.setattr(o, 'remote_spawn', remote)
     assert o.main(args) == 0
     assert calls == ['ash', 'birch']
     assert json.loads(capsys.readouterr().out)['host'] == 'birch'
-    monkeypatch.setattr(o, 'remote_spawn', lambda *a: None)
+    monkeypatch.setattr(o, 'remote_spawn', lambda *a, **kw: None)
     assert o.main(args) == 2
     output = capsys.readouterr().out
     assert 'ash: remote spawn failed' in output and 'birch: remote spawn failed' in output
@@ -298,7 +298,7 @@ def test_remote_rewrite_and_quoting(monkeypatch):
     monkeypatch.setattr(o.subprocess, 'run', run)
     host = dict(ssh='invented-alias', repo='/invented checkout', spawner_src='/invented source', env_file='/invented env')
     card = {'diff_ref': dict(repo='/local-invented', base='abc', head='def')}
-    assert o.remote_spawn('ash', host, card, 'secret prompt', ['--leg', 'a; nope'])['status'] == 'running'
+    assert o.remote_spawn('ash', host, card, 'secret prompt', ['--leg', 'a; nope'], automatic=True)['status'] == 'running'
     assert cards[0]['diff_ref']['repo'] == host['repo']
     assert card['diff_ref']['repo'] == '/local-invented'
     command = calls[-2][-1]
@@ -394,7 +394,7 @@ def test_remote_prompt_bytes(tmp_path, monkeypatch, prompt):
     host = dict(ssh='invented-alias', repo=str(repo), spawner_src=str(source))
     options = ['--role', 'review', '--leg', 'agy-gemini-4-hydrogen-medium', '--exclude-family', 'gpt',
                '--override-reason', 'hermetic prompt transport regression', '--dry-run', '--json']
-    record = o.remote_spawn('invented', host, {'estimate_tokens': 1000}, prompt, options)
+    record = o.remote_spawn('invented', host, {'estimate_tokens': 1000}, prompt, options, automatic=True)
     assert received == [record]
     assert record['status'] == 'dry_run'
     assert record['prompt_sha256'] == hashlib.sha256(sent.encode('utf-8')).hexdigest()
@@ -444,7 +444,7 @@ def test_wsl_host_gets_step_plans_on_stdin_and_never_a_shell(monkeypatch):
     host = dict(ssh='invented-alias', repo='/invented checkout', spawner_src='/invented source',
                 env_file='/invented env', wsl_distro='Ubuntu', state_dir='/invented state')
     card = {'diff_ref': dict(repo='/local-invented', base='abc', head='def')}
-    assert o.remote_spawn('ash', host, card, 'secret prompt', ['--leg', 'a; nope'])['status'] == 'running'
+    assert o.remote_spawn('ash', host, card, 'secret prompt', ['--leg', 'a; nope'], automatic=True)['status'] == 'running'
     assert all(argv[-1] == 'wsl.exe --distribution Ubuntu --exec pg-spawnd steps' and argv[0] == 'ssh'
                for argv, _, _ in calls)
     assert not any('sh' in argv and '-c' in argv for argv, _, _ in calls)

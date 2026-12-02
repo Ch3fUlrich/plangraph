@@ -162,7 +162,7 @@ def test_queue_closes_when_wait_leaves_local_admission(room, monkeypatch, tmp_pa
 
     monkeypatch.setattr(overflow, 'ready_records', load)
     monkeypatch.setattr(overflow, 'remote_spawn',
-                        lambda *a: {'run_id': 'run-remote', 'status': 'running'})
+                        lambda *a, **kw: {'run_id': 'run-remote', 'status': 'running'})
 
     queued = []
 

@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory() as directory:
             'spawner_src': str(Path.cwd() / 'src')}
     card = {'review_workspace': True, 'diff_ref': {'repo': str(source), 'base': base, 'head': head}}
     with patch('subprocess.run', side_effect=transport):
-        receipt = remote_spawn('worker', host, card, 'fixture', ['--role', 'review'])
+        receipt = remote_spawn('worker', host, card, 'fixture', ['--role', 'review'], automatic=True)
     assert receipt == {'run_id':'run-fixture', 'status':'completed', 'head_sha':head, 'host':'worker'}, receipt
     assert git(target, 'merge-base', base, head) == base
     assert git(target, 'show', head + ':change.txt') == 'reviewed exactly'

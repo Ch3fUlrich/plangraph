@@ -175,7 +175,7 @@ pub(super) fn launch(mut args: Vec<String>, paths: &Paths, out: &mut dyn Write) 
     if peer_resume {
         args.prompt = "/dev/stdin".into();
     }
-    let policy_path = paths.ops.join("fleet-launch-policy.json");
+    let policy_path = paths.ops.join(crate::host_policy::FILENAME);
     let policy = policy::load(&policy_path);
     if let Some(pattern) = refused_role(policy.as_ref(), &args.role) {
         eprintln!("fleet-launch: role {} is refused by policy ({pattern}); no launch: dispatch the work as spawner runs from the L1", args.role);
@@ -192,8 +192,7 @@ pub(super) fn launch(mut args: Vec<String>, paths: &Paths, out: &mut dyn Write) 
     if !numbered && !request.prepare(paths, policy.as_ref()) {
         return Ok(2);
     }
-    let host_policy = std::env::var_os("FLEET_HOST_POLICY").map_or(policy_path, PathBuf::from);
-    let host_policy = policy::load(&host_policy);
+    let host_policy = crate::host_policy::load(&policy_path);
     let placement = Placement::new(&request, host_policy.as_ref());
     let host = match placement.choose(&request, forwarded) {
         Ok(host) => host,

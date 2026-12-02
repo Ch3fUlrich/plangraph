@@ -82,6 +82,19 @@ def state_env(host):
     return {STATE_ENV: host['state_dir']} if host.get('state_dir') else {}
 
 
+def named_spawn_refusal(name):
+    """Ask the local Rust admission code for the policy decision before SSH."""
+    try:
+        checked = subprocess.run(['pg-spawnd', 'host', 'check-spawn-host', name],
+                                 capture_output=True, text=True, timeout=10, check=True)
+        refusal = json.loads(checked.stdout)
+        if refusal is None or isinstance(refusal, str):
+            return refusal
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return 'could not check named spawn host policy'
+
+
 def source_check(host):
     if 'win_src' in host:
         src = host['win_src']

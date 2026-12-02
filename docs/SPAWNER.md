@@ -134,6 +134,13 @@ health thresholds. In-worker native reviews with a disposable checkout can run l
 without host registration if worker placement is allowed and the host meets disk and RAM limits.
 See [placement rules](placement-rules.md).
 
+A spawn request that names a host needs a matching `host_exceptions` row when
+the fleet launch policy lists hosts. Routing records the host, a numeric
+`D-<n>` decision, and an `until` date in `YYYY-MM-DD` format. The exception
+applies through that date in UTC. Spawn admission and explicit overflow use
+the same policy as fleet sessions, including the `FLEET_HOST_POLICY` override.
+Hosts selected by overflow placement continue through ordinary transport.
+
 SSH overflow uses `overflow.remote_spawn` with per-call nonce begin/end sentinel
 lines around the remote spawn JSON. Only the single bracketed JSON receipt is
 accepted; shell-init banners, env-file echoes and JSON after the end are ignored.
