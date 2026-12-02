@@ -66,7 +66,7 @@ fn qualified_key(key: &str) -> bool {
             !segment.is_empty()
                 && segment
                     .chars()
-                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
         })
     })
 }
@@ -81,6 +81,12 @@ pub(super) fn run_cli(
 ) -> Result<Vec<String>, String> {
     if manifest.parts.is_empty() || !lower_sha(&manifest.base) || !lower_sha(&manifest.train_sha) {
         return Err("merge body: expected a train with parts and full base and train heads".into());
+    }
+    if !git::is_ancestor(repo, &manifest.base, &manifest.train_sha)? {
+        return Err(format!(
+            "merge body: base {} is not an ancestor of train head {}",
+            manifest.base, manifest.train_sha
+        ));
     }
     let mut runs = runs.unwrap_or_default();
     let mut keys = BTreeSet::new();

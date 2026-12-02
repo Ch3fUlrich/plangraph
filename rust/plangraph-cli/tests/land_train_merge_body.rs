@@ -33,6 +33,11 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+fn run_id(pr: u64, key: &str) -> String {
+    let suffix: String = key.chars().filter(char::is_ascii_alphanumeric).collect();
+    format!("run-p{pr}{suffix}")
+}
+
 struct Fixture {
     dir: tempfile::TempDir,
     repo: PathBuf,
@@ -42,6 +47,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_keys(&[&["A", "B"], &["B", "C"]])
+    }
+
+    fn with_keys(keys_by_part: &[&[&str]]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         fs::create_dir(&repo).unwrap();
@@ -60,19 +69,20 @@ impl Fixture {
         git(&repo, &["switch", "-q", "-c", "parts"]);
         let mut parts: Vec<PartIn> = Vec::new();
         let mut runs = json!({});
-        for (pr, keys) in [(1, ["A", "B"]), (2, ["B", "C"])] {
+        for (index, keys) in keys_by_part.iter().copied().enumerate() {
+            let pr = index as u64 + 1;
             let file = format!("part-{pr}");
             fs::write(repo.join(&file), "content\n").unwrap();
             git(&repo, &["add", &file]);
-            let message = format!(
-                "part {pr}\n\nPlan-Item: demo:{}\n\nPlan-Item: demo:{}",
-                keys[0], keys[1]
-            );
+            let mut message = format!("part {pr}");
+            for key in keys {
+                message.push_str(&format!("\n\nPlan-Item: demo:{key}"));
+            }
             git(&repo, &["commit", "-q", "-m", &message]);
             let head = git(&repo, &["rev-parse", "HEAD"]);
             for key in keys {
+                let run = run_id(pr, key);
                 let key = format!("demo:{key}");
-                let run = format!("run-p{pr}{}", &key[5..]);
                 write_seat(dir.path(), &run, &key, &head);
                 let part = runs
                     .as_object_mut()
@@ -85,7 +95,7 @@ impl Fixture {
                 pr,
                 receipt: PartReceipt {
                     head: head.clone(),
-                    run_id: format!("run-p{pr}{}", keys[0]),
+                    run_id: run_id(pr, keys[0]),
                 },
                 head,
                 parent: (pr == 2).then(|| Parent {
@@ -116,18 +126,14 @@ impl Fixture {
     }
 
     fn command(&self, check: Option<&Path>) -> Output {
-        let root = self.dir.path();
-        let manifest = root.join("manifest.json");
-        let runs = root.join("review-runs.json");
-        let encoded = serde_json::to_vec(&self.manifest).unwrap();
-        fs::write(&manifest, &encoded).unwrap();
-        fs::write(&runs, serde_json::to_vec(&self.runs).unwrap()).unwrap();
-        let output = self.command_inner(check, &manifest, &runs);
-        assert_eq!(fs::read(manifest).unwrap(), encoded);
-        output
+        self.run(check, Some(&self.runs))
     }
 
-    fn command_inner(&self, check: Option<&Path>, manifest: &Path, runs: &Path) -> Output {
+    fn run(&self, check: Option<&Path>, review_runs: Option<&Value>) -> Output {
+        let root = self.dir.path();
+        let manifest = root.join("manifest.json");
+        let encoded = serde_json::to_vec(&self.manifest).unwrap();
+        fs::write(&manifest, &encoded).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_plangraph"));
         let python = test_python::command();
         command
@@ -140,15 +146,20 @@ impl Fixture {
             .args(["land-train", "merge-body", "--repo"])
             .arg(&self.repo)
             .arg("--manifest")
-            .arg(manifest)
-            .arg("--review-runs")
-            .arg(runs)
+            .arg(&manifest)
             .arg("--seat-records")
             .arg(self.dir.path().join("records"));
+        if let Some(review_runs) = review_runs {
+            let path = root.join("review-runs.json");
+            fs::write(&path, serde_json::to_vec(review_runs).unwrap()).unwrap();
+            command.arg("--review-runs").arg(path);
+        }
         if let Some(body) = check {
             command.arg("--check").arg(body);
         }
-        command.output().unwrap()
+        let output = command.output().unwrap();
+        assert_eq!(fs::read(manifest).unwrap(), encoded);
+        output
     }
 }
 
@@ -200,6 +211,20 @@ fn merge_body_citations_are_counted_for_each_item_and_part_by_the_keeper() {
     let checked = fixture.command(Some(&body_path));
     assert!(checked.status.success(), "{}", stderr(&checked));
 
+    assert_keeper_citations(
+        &fixture,
+        &body,
+        &json!({
+            "demo:A": {(&first.head): ["run-p1A"]},
+            "demo:B": {(&first.head): ["run-p1B"], (&second.head): ["run-p2B"]},
+            "demo:C": {(&second.head): ["run-p2C"]},
+        }),
+    );
+}
+
+fn assert_keeper_citations(fixture: &Fixture, body: &str, expected: &Value) {
+    let body_path = fixture.dir.path().join("body-under-test");
+    fs::write(&body_path, body).unwrap();
     // An unreferenced commit object gives the keeper real ancestry without landing anything.
     let train_head = &fixture.manifest.train_sha;
     let tree = git(
@@ -220,16 +245,17 @@ fn merge_body_citations_are_counted_for_each_item_and_part_by_the_keeper() {
         ],
     );
     let parser = r#"
-import sys
+import json, sys
 from pathlib import Path
 from plangraph.keeper.evidence_git import GitAdapter, plan_items
 from plangraph.keeper.evidence_spawner import SpawnerRecordAdapter
 from plangraph.keeper.store_merge_locks import require_train_review
 from plangraph.keeper.store_runs import RunsMixin, _REVIEW_RUN
 
-repo, records, path, merge, first, second = sys.argv[1:]
+repo, records, path, merge, expected = sys.argv[1:]
+expected = json.loads(expected)
 body = Path(path).read_text()
-assert plan_items('Fixture train\n\n' + body) == ['demo:A', 'demo:B', 'demo:C']
+assert plan_items('Fixture train\n\n' + body) == sorted(expected)
 assert all(_REVIEW_RUN.fullmatch(line) for line in body.splitlines() if line.startswith('Review-Run:'))
 
 class Reader(RunsMixin):
@@ -240,13 +266,9 @@ class Reader(RunsMixin):
     def _merge_project(self, item):
         return 'demo'
 
-for key, expected in {
-    'demo:A': {first: ['run-p1A']},
-    'demo:B': {first: ['run-p1B'], second: ['run-p2B']},
-    'demo:C': {second: ['run-p2C']},
-}.items():
-    assert Reader()._merged_cited_parts({'key': key, '_close_head': merge}, [merge]) == {merge: expected}
-    for head, ids in expected.items():
+for key, parts in expected.items():
+    assert Reader()._merged_cited_parts({'key': key, '_close_head': merge}, [merge]) == {merge: parts}
+    for head, ids in parts.items():
         require_train_review(SpawnerRecordAdapter(records), key, head, ids[0])
 "#;
     let parsed = test_python::command()
@@ -254,10 +276,70 @@ for key, expected in {
         .arg(&fixture.repo)
         .arg(fixture.dir.path().join("records"))
         .arg(body_path)
-        .args([&merge, &first.head, &second.head])
+        .args([&merge, &expected.to_string()])
         .output()
         .unwrap();
     assert!(parsed.status.success(), "{}", stderr(&parsed));
+}
+
+#[test]
+fn merge_body_without_mapping_uses_the_single_key_ready_receipt() {
+    let mut fixture = Fixture::with_keys(&[&["single-Key_1.2"]]);
+    let output = fixture.run(None, None);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let body = String::from_utf8(output.stdout).unwrap();
+    let part = &fixture.manifest.parts[0];
+    assert_eq!(
+        body,
+        format!(
+            "Plan-Item: demo:single-Key_1.2\nReview-Run: demo:single-Key_1.2 {} {}\n",
+            part.receipt.run_id, part.head,
+        )
+    );
+    assert_keeper_citations(
+        &fixture,
+        &body,
+        &json!({"demo:single-Key_1.2": {(&part.head): [&part.receipt.run_id]}}),
+    );
+    let body_path = fixture.dir.path().join("body-under-test");
+    let checked = fixture.run(Some(&body_path), None);
+    assert!(checked.status.success(), "{}", stderr(&checked));
+
+    fixture.manifest.parts[0].receipt.head = fixture.manifest.base.clone();
+    assert_refused(
+        fixture.run(None, None),
+        "has no seat run for demo:single-Key_1.2",
+    );
+    assert_refused(
+        fixture.run(Some(&body_path), None),
+        "has no seat run for demo:single-Key_1.2",
+    );
+    assert_refused(Fixture::new().run(None, None), "has no seat run for demo:A");
+}
+
+#[test]
+fn merge_body_refuses_non_ascii_keeper_keys() {
+    let fixture = Fixture::with_keys(&[&["Café"]]);
+    assert_refused(fixture.command(None), "needs a qualified Plan-Item");
+}
+
+#[test]
+fn merge_body_refuses_a_base_outside_train_ancestry() {
+    let mut fixture = Fixture::new();
+    let base = &fixture.manifest.base;
+    let tree = git(&fixture.repo, &["rev-parse", &format!("{base}^{{tree}}")]);
+    fixture.manifest.base = git(
+        &fixture.repo,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            base,
+            "-m",
+            "Unrelated base advance",
+        ],
+    );
+    assert_refused(fixture.command(None), "is not an ancestor of train head");
 }
 
 #[test]
