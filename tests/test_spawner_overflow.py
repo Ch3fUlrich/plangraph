@@ -139,6 +139,7 @@ def test_retry_and_queue_reasons(inputs, monkeypatch, capsys):
     monkeypatch.setattr(o, 'ready_records', lambda config, role: {'ash': healthy(), 'birch': healthy()})
     calls = []
     def remote(name, *rest, automatic):
+        assert automatic is True
         calls.append(name)
         return None if name == 'ash' else {'status': 'running'}
     monkeypatch.setattr(o, 'remote_spawn', remote)

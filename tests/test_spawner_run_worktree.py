@@ -300,6 +300,7 @@ def test_cli_overflow_forwards_worktree_flag(repository, tmp_path, monkeypatch, 
     monkeypatch.setattr(SpawnService, '_route', lambda *a, **k: SpawnPlan((chosen,), (), 'test', (), ()))
     received = []
     def remote(name, host, card, prompt, flags, *, automatic):
+        assert automatic is True
         received.append(flags)
         return dict(run_id='run-remote', status='running', exit_code=0)
     monkeypatch.setattr(overflow, 'remote_spawn', remote)

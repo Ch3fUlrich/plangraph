@@ -3,30 +3,77 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use std::{
-    env, fs,
+    env, fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 pub(crate) const FILENAME: &str = "fleet-launch-policy.json";
 
-/// Resolve fleet operations from the same location used by session launch.
-pub fn ops_dir() -> PathBuf {
-    env::var_os("PLANGRAPH_FLEET_OPS")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("ROUTER_HOME").map(|router| PathBuf::from(router).join("ops")))
-        .unwrap_or_else(|| {
-            env::current_exe()
-                .ok()
-                .and_then(|exe| Some(exe.parent()?.parent()?.join("ops")))
-                .filter(|ops| ops.is_dir())
-                .unwrap_or_else(|| "ops".into())
-        })
+fn configured_path(key: &str) -> Result<Option<PathBuf>, String> {
+    match env::var_os(key) {
+        Some(path) if path.is_empty() => Err(format!("host policy configuration: {key} is empty")),
+        Some(path) => Ok(Some(path.into())),
+        None => Ok(None),
+    }
 }
 
-pub(crate) fn load(default: &Path) -> Option<Value> {
-    let path = env::var_os("FLEET_HOST_POLICY").map(PathBuf::from);
-    serde_json::from_slice(&fs::read(path.as_deref().unwrap_or(default)).ok()?).ok()
+fn fleet_ops() -> Result<Option<PathBuf>, String> {
+    if let Some(ops) = configured_path("PLANGRAPH_FLEET_OPS")? {
+        return Ok(Some(ops));
+    }
+    if let Some(router) = configured_path("ROUTER_HOME")? {
+        return Ok(Some(router.join("ops")));
+    }
+    Ok(env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("ops")))
+        .filter(|ops| ops.is_dir()))
+}
+
+/// Session launch also supports invocation from the router's working directory.
+pub fn session_ops_dir() -> Result<PathBuf, String> {
+    Ok(fleet_ops()?.unwrap_or_else(|| "ops".into()))
+}
+
+pub(crate) fn load(default: Option<&Path>) -> Result<Option<Value>, String> {
+    let explicit = configured_path("FLEET_HOST_POLICY")?;
+    let path = match (&explicit, default) {
+        (Some(path), _) => path.clone(),
+        (None, Some(path)) => path.to_owned(),
+        (None, None) => fleet_ops()?
+            .ok_or("host policy unavailable: cannot locate fleet ops; set FLEET_HOST_POLICY or PLANGRAPH_FLEET_OPS")?
+            .join(FILENAME),
+    };
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error)
+            if explicit.is_none()
+                && error.kind() == io::ErrorKind::NotFound
+                && matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == io::ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(format!("host policy could not be read: {error}")),
+    };
+    let policy: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("host policy contains invalid JSON: {error}"))?;
+    if !policy.is_object()
+        || policy.get("hosts").is_some_and(|hosts| {
+            hosts.as_array().is_none_or(|rows| {
+                rows.iter().any(|row| {
+                    row["name"]
+                        .as_str()
+                        .is_none_or(|name| name.trim().is_empty())
+                })
+            })
+        })
+    {
+        return Err(
+            "host policy must be an object with a list of named hosts when hosts is set".into(),
+        );
+    }
+    Ok(Some(policy))
 }
 
 pub(crate) fn hosts(policy: Option<&Value>) -> impl Iterator<Item = &Value> {
@@ -39,7 +86,10 @@ pub(crate) fn hosts(policy: Option<&Value>) -> impl Iterator<Item = &Value> {
 
 /// Check a caller-supplied spawn host against routing's dated exceptions.
 pub fn named_spawn_refusal(host: &str) -> Option<String> {
-    let policy = load(&ops_dir().join(FILENAME))?;
+    let policy = match load(None) {
+        Ok(policy) => policy?,
+        Err(error) => return Some(error),
+    };
     hosts(Some(&policy)).next()?;
     let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
     let excepted = policy["host_exceptions"].as_array().is_some_and(|rows| {

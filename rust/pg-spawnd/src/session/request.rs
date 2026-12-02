@@ -192,7 +192,13 @@ pub(super) fn launch(mut args: Vec<String>, paths: &Paths, out: &mut dyn Write) 
     if !numbered && !request.prepare(paths, policy.as_ref()) {
         return Ok(2);
     }
-    let host_policy = crate::host_policy::load(&policy_path);
+    let host_policy = match crate::host_policy::load(Some(&policy_path)) {
+        Ok(policy) => policy,
+        Err(error) => {
+            eprintln!("fleet-launch: {error}");
+            return Ok(2);
+        }
+    };
     let placement = Placement::new(&request, host_policy.as_ref());
     let host = match placement.choose(&request, forwarded) {
         Ok(host) => host,

@@ -1,10 +1,17 @@
 use serde_json::{json, Value};
 
-pub fn host_policy_cases() -> [(Value, bool); 8] {
+pub fn host_policy_cases() -> [(Value, bool); 9] {
     let policy =
         |exceptions| json!({"hosts":[{"name":"fixture-host"}], "host_exceptions":exceptions});
     let row = |host, decision, until| json!({"host":host,"decision":decision,"until":until});
+    let today = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .date_naive()
+        .to_string();
     [
+        (
+            policy(json!([row("fixture-host", "D-1", today.as_str())])),
+            true,
+        ),
         (json!({"hosts":[]}), true),
         (policy(json!([])), false),
         (

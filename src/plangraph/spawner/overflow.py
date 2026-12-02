@@ -20,7 +20,7 @@ from plangraph.fleet_sync.genconfig import REMOTE_PLACEMENT_CLOSED, config_dir, 
 from plangraph.routing_errors import ParameterRefused
 
 from .private_io import atomic_write_private
-from .run_refusal import remote_refusal_fields
+from .run_refusal import named_spawn_refusal, remote_refusal_fields
 
 
 def __getattr__(name):
@@ -412,7 +412,7 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
     options = list(options)
     if 'cwd' in card or any(v == '--cwd' or v.startswith('--cwd=') for v in options):
         raise RemoteRefusal('explicit cwd cannot overflow to another checkout')
-    from .remote_ps import invocation, named_spawn_refusal
+    from .remote_ps import invocation
     if not automatic and (refusal := named_spawn_refusal(name)) is not None:
         raise RemoteRefusal(refusal)
     alias = host['ssh']

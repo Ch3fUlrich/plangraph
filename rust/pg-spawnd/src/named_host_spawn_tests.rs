@@ -41,6 +41,9 @@ fn named_host_policy_at_spawn_admission() {
             "named_host_spawn_tests::named_host_policy_at_spawn_admission",
             "--nocapture",
         ])
+        .env_clear()
+        .env("HOME", state)
+        .env("PATH", "/usr/bin:/bin")
         .env(CHILD, state)
         .env("FLEET_HOST_POLICY", state.join("host-policy.json"))
         .env("PG_SPAWND_ADAPTER", route)
@@ -93,5 +96,22 @@ fn check_admission(state: &Path) {
         r#"{"hosts":[{"name":"fixture-host"}]}"#,
     )
     .unwrap();
+    assert!(call(json!({"prompt":"fixture","card":{"x":1},"dry_run":true})).is_ok());
+    for host in [json!(false), json!(42), json!([]), json!("  ")] {
+        let error = call(json!({"prompt":"fixture","card":{"x":1},"host":host,"dry_run":true}))
+            .unwrap_err();
+        assert!(error.message.contains("nonempty string"), "{error:?}");
+    }
+    let error = call(
+        json!({"prompt":"fixture","card":{"run_kind":"native-codex","repo":state},
+                            "host":"fixture-host"}),
+    )
+    .unwrap_err();
+    assert!(error.message.contains("placement is on"), "{error:?}");
+    std::fs::write(state.join("host-policy.json"), "{").unwrap();
+    let error =
+        call(json!({"prompt":"fixture","card":{"x":1},"host":"fixture-host","dry_run":true}))
+            .unwrap_err();
+    assert!(error.message.contains("host policy"), "{error:?}");
     assert!(call(json!({"prompt":"fixture","card":{"x":1},"dry_run":true})).is_ok());
 }

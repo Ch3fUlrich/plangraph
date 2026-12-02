@@ -1,7 +1,29 @@
 """Preserve dispatch and placement refusals across process or host boundaries."""
 import asyncio
+import json
 import re
+import subprocess
 import time
+
+
+def named_spawn_refusal(name):
+    """Ask the local Rust helper for the policy decision on a caller-supplied host."""
+    from plangraph.fleet_snapshot import _projection_binary
+
+    if not isinstance(name, str) or not name.strip():
+        return 'host must be a nonempty string'
+    try:
+        checked = subprocess.run([_projection_binary(), 'host', 'check-spawn-host', name],
+                                 capture_output=True, text=True, timeout=10)
+        if checked.returncode == 0:
+            refusal = json.loads(checked.stdout)
+            if refusal is None or isinstance(refusal, str) and refusal:
+                return refusal
+        elif checked.returncode == 2 and checked.stderr.startswith('Usage: pg-spawnd '):
+            return 'could not check named spawn host policy; upgrade pg-spawnd to support host check-spawn-host'
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return 'could not check named spawn host policy'
 
 REFUSAL_WINDOW_S = 30.0      # a refused dispatch speaks at once; later output is task text
 REFUSAL_MAX_LINES = 40       # banner / '\r' spinner frames may precede the refusal line (F1)

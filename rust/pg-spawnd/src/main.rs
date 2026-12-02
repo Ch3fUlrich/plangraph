@@ -103,7 +103,13 @@ use pg_worker_core::host_probe::probe;
 fn main() {
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("session")) {
-        let ops = pg_spawnd::host_policy::ops_dir();
+        let ops = match pg_spawnd::host_policy::session_ops_dir() {
+            Ok(ops) => ops,
+            Err(error) => {
+                eprintln!("fleet-launch: {error}");
+                std::process::exit(2);
+            }
+        };
         std::process::exit(pg_spawnd::session::run(
             std::env::args().skip(2).collect(),
             &ops,

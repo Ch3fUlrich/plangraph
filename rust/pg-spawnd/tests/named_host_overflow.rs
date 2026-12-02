@@ -11,12 +11,16 @@ mod test_python;
 #[test]
 fn named_host_policy_at_overflow_transport() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let work = tempfile::tempdir().unwrap();
     let output = test_python::command()
-        .current_dir(&root)
+        .env_clear()
+        .current_dir(work.path())
+        .env("HOME", work.path())
         .env("PYTHONPATH", root.join("src"))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PATH", std::env::join_paths(
             std::iter::once(std::path::PathBuf::from(binary::spawnd()).parent().unwrap().to_owned())
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))
+                .chain(std::env::split_paths("/usr/bin:/bin"))
         ).unwrap())
         .args(["-c", r#"
 from pathlib import Path
@@ -71,3 +75,172 @@ with tempfile.TemporaryDirectory() as directory:
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+fn run_entry_fixture(case: &str) {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src");
+    let work = tempfile::tempdir().unwrap();
+    let output = test_python::command()
+        .env_clear()
+        .current_dir(work.path())
+        .env("HOME", work.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env("PYTHONPATH", source)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .args(["-c", ENTRY_FIXTURE, binary::spawnd(), case])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn explicit_overflow_resolves_installed_binary() {
+    run_entry_fixture("explicit");
+}
+
+#[test]
+fn older_helper_refuses_explicit_overflow_and_keeps_automatic_transport() {
+    run_entry_fixture("older");
+}
+
+#[test]
+fn python_mcp_checks_named_host_policy_at_rpc_boundary() {
+    run_entry_fixture("mcp");
+}
+
+#[test]
+fn automatic_overflow_entry_points_retry_with_placement_on() {
+    run_entry_fixture("automatic");
+}
+
+const ENTRY_FIXTURE: &str = r##"
+import asyncio, io, json, os, shlex, subprocess, sys
+from contextlib import ExitStack, redirect_stdout
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+from plangraph.spawner import host_ready, overflow, seat_spawn
+from plangraph.spawner.mcp import MCPSpawnerServer
+from plangraph.spawner.service import SpawnService
+
+root = Path.cwd()
+binary, case = sys.argv[1:]
+installed = root / '.local/bin/pg-spawnd'
+installed.parent.mkdir(parents=True)
+installed.symlink_to(binary)
+policy = root / 'host-policy.json'
+os.environ['FLEET_HOST_POLICY'] = str(policy)
+names = ('fixture-first', 'fixture-second')
+active = {'hosts': [{'name': name} for name in names]}
+policy.write_text(json.dumps(active))
+hosts = {name: dict(ssh=name, repo='/fixture/repo', spawner_src='/fixture/src') for name in names}
+calls = []
+real_run = subprocess.run
+def transport(argv, **kwargs):
+    if argv[0] == 'scp':
+        return subprocess.CompletedProcess(argv, 0, '')
+    if argv[0] != 'ssh':
+        if Path(argv[0]).name == 'pg-spawnd':
+            assert case != 'automatic', argv
+        return real_run(argv, **kwargs)
+    name, command = argv[-2:]
+    if command == 'mktemp -d':
+        calls.append(name)
+        return subprocess.CompletedProcess(argv, int(name == names[0]), '/fixture/staging')
+    markers = [word for word in shlex.split(command) if word.startswith('PLANGRAPH_RECEIPT_')]
+    if markers:
+        assert 'PLANGRAPH_PLACED_HOST=fixture-second' in command
+        assert '--leg fixture-leg' in command
+        receipt = json.dumps(dict(run_id='run-fixture', status='running'))
+        return subprocess.CompletedProcess(argv, 0, '\n'.join([markers[0], receipt, markers[1]]))
+    return subprocess.CompletedProcess(argv, 0, '')
+
+def explicit():
+    return overflow.remote_spawn(names[1], hosts[names[1]], {}, 'fixture', ['--leg', 'fixture-leg'])
+
+def denied(message):
+    try:
+        explicit()
+    except overflow.RemoteRefusal as exc:
+        assert message in str(exc), str(exc)
+    else:
+        raise AssertionError('the transport accepted a denied target')
+    assert not calls, calls
+
+async def mcp():
+    server = MCPSpawnerServer(state=root / 'mcp-state')
+    send = AsyncMock(return_value={'status':'dry_run'})
+    async def request(**fields):
+        args = dict(card={'estimate_tokens':1000}, prompt='fixture', dry_run=True, **fields)
+        return await server.handle_rpc_request(dict(jsonrpc='2.0', id=1, method='tools/call',
+            params=dict(name='plangraph_agent_spawn', arguments=args)))
+    with patch.object(server.service, 'spawn', send):
+        for host, message in [(names[1], 'placement is on'), (False, 'nonempty string'), ('  ', 'nonempty string')]:
+            reply = await request(host=host)
+            assert message in reply.get('error', {}).get('message', ''), reply
+        policy.write_text('{')
+        reply = await request(host=names[1])
+        assert 'host policy' in reply.get('error', {}).get('message', ''), reply
+        send.assert_not_awaited()
+        assert 'result' in await request()
+        policy.write_text(json.dumps(dict(active, host_exceptions=[
+            dict(host=names[1], decision='D-1', until='2999-01-01')])))
+        assert 'result' in await request(host=names[1])
+        assert send.await_count == 2
+
+def automatic():
+    # Keep both production retry loops and the transport implementation. Stub host resources
+    # and SSH/SCP, so the first selected target fails before launch and the second succeeds.
+    ready = {name: dict(ssh=name, ok=True, fresh=True, live_runs=0, mem_available_mb=9000-i,
+                        role_mb=2048, floor_mb=3000) for i, name in enumerate(names)}
+    match = {
+        'registry_caps': lambda: {},
+        'placement_config': lambda *_: {'hosts': hosts},
+        'local_limits': lambda *_: (2048, 3000),
+        'local_resources': lambda *_: (0, 1000),
+        'ready_records': lambda *_: {name: row.copy() for name, row in ready.items()},
+        'repos_public': lambda *_: True,
+    }
+    (root / 'card').write_text('{}')
+    (root / 'prompt').write_text('fixture')
+    with ExitStack() as stack:
+        for name, value in match.items():
+            stack.enter_context(patch.object(overflow, name, value))
+        stack.enter_context(patch.object(seat_spawn, 'resources', lambda *_: (0, 1000)))
+        stack.enter_context(patch.object(host_ready, 'local_disk_admission', return_value=(None, None)))
+        stdout = stack.enter_context(redirect_stdout(io.StringIO()))
+        assert overflow.main(['spawn', '--repo', str(root), '--card', str(root/'card'),
+                              '--prompt', str(root/'prompt'), '--state', str(root/'state'),
+                              '--leg', 'fixture-leg']) == 0
+        assert json.loads(stdout.getvalue())['host'] == names[1]
+        assert calls == list(names), calls
+        calls.clear()
+        record = seat_spawn.admit(SpawnService(state=root/'seat-state'),
+                                  dict(prompt='fixture', leg='fixture-leg'), card={})
+        assert record['host'] == names[1], record
+        assert calls == list(names), calls
+
+with patch.object(subprocess, 'run', transport):
+    if case == 'mcp':
+        asyncio.run(mcp())
+    elif case == 'automatic':
+        automatic()
+    elif case == 'explicit':
+        denied('placement is on')
+        policy.write_text('{"hosts":[]}')
+        assert explicit()['run_id'] == 'run-fixture'
+        assert calls == [names[1]]
+    else:
+        policy.write_text('{"hosts":[]}')
+        os.environ['PATH'] = str(installed.parent) + os.pathsep + os.environ['PATH']
+        # Model the previous host command's exact usage response. Policy decisions stay
+        # in Rust even when the local binary is too old to supply one.
+        installed.unlink()
+        installed.write_text("#!/bin/sh\necho 'Usage: pg-spawnd host <work-disk|post-run-cargo|wsl-cache-guard>' >&2\nexit 2\n")
+        installed.chmod(0o700)
+        denied('upgrade pg-spawnd')
+        assert overflow.remote_spawn(names[1], hosts[names[1]], {}, 'fixture',
+                                     ['--leg', 'fixture-leg'], automatic=True)['run_id'] == 'run-fixture'
+"##;

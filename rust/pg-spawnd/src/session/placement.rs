@@ -312,7 +312,7 @@ impl Placement {
 }
 
 pub(super) fn legacy_host(policy_path: &Path, explicit: Option<&str>) -> Result<String, String> {
-    let policy = crate::host_policy::load(policy_path);
+    let policy = crate::host_policy::load(Some(policy_path))?;
     let placement = Placement::detect(policy.as_ref(), None);
     let (host, messages) = placement.fallback(explicit, |remote| {
         let text = if let Some(host) = remote.filter(|host| !placement.local(host)) {
