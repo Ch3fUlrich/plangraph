@@ -19,6 +19,17 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
+#[cfg(unix)]
+fn write_fixture_selector(root: &Path) {
+    // Gate selection checks the repository before the Python stand-in runs.
+    fs::create_dir(root.join("tools")).unwrap();
+    fs::write(
+        root.join("tools/ci_select.py"),
+        "print('rust-worker=true')\n",
+    )
+    .unwrap();
+}
+
 fn publish_green_receipt(writer: &Path, head: &str) {
     stamp::publish(
         writer,
@@ -205,7 +216,9 @@ fn worker_fast_checks_execute_with_fixture_mode_and_visible_output() {
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path();
     git(root, &["init", "-q"]);
-    git(root, &["commit", "--allow-empty", "-qm", "base"]);
+    write_fixture_selector(root);
+    git(root, &["add", "tools/ci_select.py"]);
+    git(root, &["commit", "-qm", "base"]);
     for (path, name) in [
         ("rust/worker", "pg-worker"),
         ("rust/spikes/temporal-spike", "temporal-spike"),

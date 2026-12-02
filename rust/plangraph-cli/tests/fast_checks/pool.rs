@@ -1,4 +1,4 @@
-use super::{fs, git, Command};
+use super::{fs, git, write_fixture_selector, Command};
 
 #[cfg(unix)]
 #[test]
@@ -10,6 +10,7 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
     let fixture = tempfile::tempdir().unwrap();
     let primary = fixture.path().join("target");
     git(root, &["init", "-q"]);
+    write_fixture_selector(root);
     for (dir, name) in [
         ("worker", "pg-worker"),
         ("spikes/temporal-spike", "temporal-spike"),
