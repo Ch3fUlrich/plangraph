@@ -1,22 +1,9 @@
-"""T2b shell probes — node-run tests for PlanUI.Sidebar / DetailPanel + statics.
+"""Run the Settings router, sidebar and detail panel in Node with a fake DOM.
 
-Cycle 1 of T2b fixes the shell defects D1–D7; this file exercises the two DOM
-components against a MINIMAL fake DOM written entirely inside the harness (no
-jsdom, no packages): enough of createElement/appendChild/removeChild/
-textContent/setAttribute/getAttribute/classList/addEventListener/hidden/query-
-SelectorAll for page_side.js and page_details.js to mount and render.
+Settings requests use mocked XMLHttpRequest. The shell also checks that the
+template is self-contained and that boot exposes the shared store.
 
-Three checks, mirroring the D-list:
-  D4    `PlanUI.Sidebar.mount(ui, vm)` builds #decisions-table and #qa-table;
-  D6    `PlanUI.DetailPanel.mount(ui, vm)` followed by `ui.set("sel", key)`
-        renders a REAL fixture item's title (not "Not in this snapshot."),
-        while an unknown key still falls back to that message;
-  D2/D5b/D7 statics: the template carries ONE `<link>` (inline data: tab icon, so the
-        self-containment guard stays as written) plus `id="sb-close"`,
-        and page_boot.js wires `store: ui`.
-
-Synthetic data only: the UI fixture (254 items), never a live snapshot.
-Skips cleanly when node is missing (same contract as tests/test_ui_pure.py).
+Fixtures are synthetic. Node checks skip when Node is unavailable.
 """
 
 from __future__ import annotations
@@ -193,15 +180,19 @@ function add(parent, tag, cls, attrs, text) {
 var sidebar = add(body, "aside", "sb", [["id", "sidebar"]]);
 add(sidebar, "button", "sb-close", [["id", "sb-close"]]);
 var tablist = add(sidebar, "div", "sb-tabs");
-["needs", "qa", "answers", "settings"].forEach(function (t) {
+["needs", "qa", "answers"].forEach(function (t) {
   var b = add(tablist, "button", "sb-tab", [["data-tab", t], ["role", "tab"]]);
   var c = add(b, "span", "sb-count", [["id", "sb-count-" + t], ["hidden", ""]]);
   c.hidden = true;
 });
 var sbBody = add(sidebar, "div", "sb-body");
-["needs", "qa", "answers", "settings"].forEach(function (t) {
+["needs", "qa", "answers"].forEach(function (t) {
   add(sbBody, "section", "sb-panel", [["id", "sb-panel-" + t], ["data-panel", t]]);
 });
+var settingsTab = add(body, "button", "", [["id", "tab-settings"], ["data-page", "settings"]]);
+var settingsPanel = add(body, "section", "", [["id", "panel-settings"]]);
+settingsPanel.hidden = true;
+add(settingsPanel, "div", "", [["id", "sb-panel-settings"]]);
 var tabbar = add(body, "nav", "tabs", [["id", "tabbar"]]);
 add(tabbar, "span", "tab-badge", [["id", "inbox-badge"]]);
 var details = add(body, "aside", "details bottom-sheet", [["id", "details"], ["data-snap", "peek"]]);
@@ -255,16 +246,23 @@ function main() {
   var vm = PlanUI.buildViewModel(JSON.parse(fs.readFileSync(FIXTURE, "utf8")));
 
   if (mode === "work-mode") {
+    require(WEB + "/page_pages.js");
     PlanUI.Sidebar.mount(ui, vm);
-    function check(value) { if (!value) throw Error('work mode assertion'); }
+    PlanUI.Pages.mount(ui);
+    function check(value, message) { if (!value) throw Error(message || 'work mode assertion'); }
     function select() { return doc.querySelector("select[aria-label='Work mode']"); }
     check(select().disabled && calls.length === 0);
-    ui.set("sidebar", { open: true, tab: "settings" });
+    settingsTab.dispatch("click");
+    check(!settingsPanel.hidden && PlanUI.Pages.current() === 'settings');
+    check(calls.length === 1, 'official Settings click should load work mode once, got ' + calls.length);
+    settingsTab.dispatch("click");
     check(select().disabled && calls.length === 1);
     check(calls[0].params.name === 'plangraph_work_mode');
     check(Object.keys(calls[0].params.arguments).length === 0);
     respond({work_mode:'batch', effective_work_mode:'batch'});
     check(!select().disabled && select().value === 'batch');
+    settingsTab.dispatch("click");
+    check(calls.length === 1);
     select().value = 'auto'; select().listeners.change[0]();
     check(calls[1].params.arguments.work_mode === 'auto' && select().disabled);
     respond({work_mode:'auto', effective_work_mode:'auto', resolved_work_mode:'piecewise', work_mode_reason:'auto: no writer legs served'});
@@ -273,6 +271,14 @@ function main() {
     select().value = 'batch'; select().listeners.change[0](); respond(null, true);
     check(select().value === 'auto' && !select().disabled);
     check(doc.getElementById('sb-panel-settings').textContent.indexOf('could not be loaded or saved') >= 0);
+    var refresh = settingsPanel.querySelectorAll("button").find(function (b) { return b.textContent === "Refresh"; });
+    refresh.dispatch("click");
+    check(calls.length === 4 && Object.keys(calls[3].params.arguments).length === 0);
+    pending.shift().onerror();
+    check(select().value === 'auto' && !select().disabled);
+    check(settingsPanel.textContent.indexOf('Work mode offline.') >= 0);
+    settingsTab.dispatch("click");
+    check(calls.length === 4);
     emit({ok: true});
     return;
   }

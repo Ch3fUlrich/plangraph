@@ -7,3 +7,5 @@ persistence, invalid values, overrides, auto resolution and refused saves.
 
 Auto resolution supplies the planner's minimum positive token estimate, so
 the real routing boundary accepts the settings request.
+
+Opening the Settings page now loads Work mode through the shared page router.

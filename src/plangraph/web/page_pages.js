@@ -45,6 +45,7 @@
     if (name === "agents" && PlanUI.AgentsPage) PlanUI.AgentsPage.render();
     if (name === "hosts" && PlanUI.HostsPage) PlanUI.HostsPage.render();
     if (name === "knowledge" && PlanUI.KnowledgePage) PlanUI.KnowledgePage.render();
+    if (name === "settings" && PlanUI.Sidebar) PlanUI.Sidebar.settings(true);
     if (PlanUI.Pages.onChange) PlanUI.Pages.onChange(name);
   }
 
