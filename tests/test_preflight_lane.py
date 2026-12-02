@@ -28,6 +28,18 @@ def nextest_config(repo):
     return config
 
 
+def test_lane_runs_scrub_policy_skill_lint_and_cargo_fmt_only(repo, monkeypatch, capsys):
+    calls = fake_runner(monkeypatch)
+    monkeypatch.setattr(preflight, "rust_commands", lambda *a: [list(CARGO[0]), list(CARGO[2])])
+    assert preflight.main(["--base", "HEAD", "--lane"], repo) == 0
+    ran = names(calls)
+    assert "scrub_check.py" in ran and "check_file_size.py" in ran and "check_new_code_lang.py" in ran
+    assert "check_changelog_docs.py" in ran and "ci_commit_gate.py" in ran and "skill-rules.py" in ran
+    assert "fmt" in ran
+    assert "test" not in ran and "nextest" not in ran and "affected_tests.py" not in ran
+    assert "SKIP tests" in capsys.readouterr().out
+
+
 def test_lane_runs_scrub_policy_skill_lint_and_rust_tests(repo, monkeypatch, capsys):
     calls = fake_runner(monkeypatch)
     config = nextest_config(repo)
