@@ -522,18 +522,16 @@ impl Driver for Host {
             .ok_or("record directory missing")?;
         crate::native_steer::pending(directory, record)
     }
+    fn define_writer_slices(&self, record: &Value, head: &str) -> Result<Option<Value>, String> {
+        self.register_writer_slices(record, head)
+    }
     fn save(&mut self, record: &Value) -> Result<(), String> {
         let mut record = record.clone();
         record["cwd"] = json!(self.cwd);
         record["review_dir"] = json!(self.reviews);
-        for (field, file) in [
-            ("writer_status_path", "status.txt"),
-            ("writer_slices_path", "slices.json"),
-        ] {
-            if record[field].is_null() {
-                record[field] = json!(self.reviews.join(file));
-            }
-        }
+        let (status, slices) = self.writer_artifact_paths(&record);
+        record["writer_status_path"] = json!(status);
+        record["writer_slices_path"] = json!(slices);
         if record["plan"]["effort"].is_object() {
             record["attempt_capture"] = json!(1);
         }
@@ -592,3 +590,6 @@ mod tests;
 #[cfg(test)]
 #[path = "native_writer_host_sandbox_tests.rs"]
 mod sandbox_tests;
+
+#[path = "native_writer_slices.rs"]
+mod slices;
