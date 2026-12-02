@@ -6,6 +6,7 @@ import tomllib
 
 import pytest
 import yaml
+from test_preflight import preflight
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP = "./.github/actions/setup-rust"
@@ -399,29 +400,6 @@ def test_rust_tests_run_in_three_slices_of_one_archive():
     assert all(SETUP_NEXTEST in [s.get("uses") for s in job["steps"]] for job in (build, shards))
 
 
-def reasonless_overrides(text):
-    """Headers of nextest overrides that change a timeout without a `reason:` line in the comment above them."""
-    lines = text.splitlines()
-    found = []
-    for index, line in enumerate(lines):
-        if not re.fullmatch(r"\[\[profile\.[\w-]+\.overrides\]\]", line.strip()):
-            continue
-        body = []
-        for following in lines[index + 1:]:
-            if following.startswith("["):
-                break
-            body.append(following)
-        comments = []
-        for previous in reversed(lines[:index]):
-            if not previous.startswith("#"):
-                break
-            comments.append(previous)
-        if any(re.match(r"\s*(slow-timeout|leak-timeout)\s*=", b) for b in body) and not any(
-                "reason:" in c for c in comments):
-            found.append(line.strip())
-    return found
-
-
 def test_every_rust_test_has_a_hang_limit_and_each_longer_limit_a_reason():
     text = (ROOT / "rust/.config/nextest.toml").read_text()
     config = tomllib.loads(text)
@@ -429,7 +407,11 @@ def test_every_rust_test_has_a_hang_limit_and_each_longer_limit_a_reason():
     assert re.fullmatch(r"\d+s", limit["period"]) and 1 <= limit["terminate-after"] <= 5
     assert {"path": "debug/pg-jail", "relative-to": "target", "on-missing": "error"} in (
         config["profile"]["default"]["archive"]["include"])
-    assert reasonless_overrides(text) == []
+    assert preflight.nextest_policy_error(text) is None
     exempt = "[[profile.default.overrides]]\nfilter = 'test(=slow)'\nslow-timeout = { period = \"600s\" }\n"
-    assert reasonless_overrides(exempt) == ["[[profile.default.overrides]]"]
-    assert reasonless_overrides("# reason: builds a crate\n" + exempt) == []
+    assert "nonempty # reason:" in preflight.nextest_policy_error(text + "\n" + exempt)
+    assert "nonempty # reason:" in preflight.nextest_policy_error(text + "\n# reason:   \n" + exempt)
+    assert preflight.nextest_policy_error(text + "\n# reason: builds a crate\n" + exempt) is None
+    profiled = text.replace("[profile.ci]\n", '[profile.ci]\nslow-timeout = "20m"\n')
+    assert "nonempty # reason:" in preflight.nextest_policy_error(profiled)
+    assert preflight.nextest_policy_error(profiled.replace("[profile.ci]", "# reason: builds a crate\n[profile.ci]")) is None

@@ -13,6 +13,26 @@ import signal
 import subprocess
 import sys
 import tempfile
+import tomllib
+
+
+def nextest_policy_error(text):
+    """Return the deadline policy violation, if any, in the nextest configuration."""
+    marker = "_plangraph_timeout_reason"
+    while marker in text:
+        marker += "_"
+    annotated = re.sub(
+        r"(?m)^([ \t]*#[ \t]*reason:[ \t]*\S[^\n]*\n(?:[ \t]*#[^\n]*\n)*"
+        r"[ \t]*\[[^\n]+\][^\n]*$)", rf"\1\n{marker} = true", text)
+    profiles = tomllib.loads(annotated).get("profile", {})
+    limit = profiles.get("default", {}).get("slow-timeout")
+    if (not isinstance(limit, dict) or type(limit.get("terminate-after")) is not int
+            or limit["terminate-after"] <= 0 or limit.get("on-timeout", "fail") != "fail"):
+        return "nextest profile.default must fail tests at a finite deadline"
+    overrides = [override for profile in profiles.values() for override in profile.get("overrides", [])]
+    overrides.extend(profile for name, profile in profiles.items() if name != "default")
+    if any({"slow-timeout", "leak-timeout"} & override.keys() and marker not in override for override in overrides):
+        return "nextest timeout override requires a nonempty # reason:"
 
 
 def _job_api():
