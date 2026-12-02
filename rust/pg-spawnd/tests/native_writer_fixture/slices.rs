@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::Command,
@@ -124,6 +124,7 @@ fn serve(listener: TcpListener) -> Vec<String> {
         let (status, reply) = match request.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["GET", path, _] => {
                 let key = path.strip_prefix("/v1/show?fmt=json&key=").unwrap();
+                assert!(matches!(key, FIRST | SECOND), "unexpected lookup {key}");
                 requests.push(key.to_owned());
                 match rows.get(key) {
                     Some(row) => ("200 OK", row.clone()),
@@ -136,12 +137,18 @@ fn serve(listener: TcpListener) -> Vec<String> {
             }
             _ => panic!("unexpected Keeper request {request:?}"),
         };
-        write!(
-            stream,
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-            reply.to_string().len()
-        )
-        .unwrap();
+        let body = reply.to_string();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        if let Err(error) = stream.write_all(response.as_bytes()) {
+            // The client can close a missing-key lookup as soon as it reads the 404 headers.
+            assert!(
+                status == "404 Not Found" && error.kind() == ErrorKind::ConnectionReset,
+                "failed to send Keeper fixture response {status}: {error}"
+            );
+        }
     }
     requests
 }
