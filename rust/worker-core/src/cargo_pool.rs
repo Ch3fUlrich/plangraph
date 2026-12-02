@@ -258,7 +258,8 @@ pub(crate) fn hygiene_variants(
         .unwrap_or_default();
     variants
         .into_iter()
-        .filter_map(|(path, _)| {
+        .enumerate()
+        .filter_map(|(index, (path, _))| {
             if !path.starts_with(&item.path) {
                 return None;
             }
@@ -267,6 +268,7 @@ pub(crate) fn hygiene_variants(
                 path,
                 identity,
                 variant: true,
+                review_order: item.review_order.map(|_| index),
                 ..item.clone()
             })
         })

@@ -195,6 +195,32 @@ pub fn try_shared_lease(target: &Path) -> io::Result<Option<ExclusiveLease>> {
     try_lease(target, libc::LOCK_SH)
 }
 
+/// Remove an attempt-owned target after supervision has stopped its processes. The target must
+/// still be the original directory within the run boundary. A held cache lease keeps it intact.
+#[cfg(unix)]
+pub fn reclaim_finished_review_target(
+    boundary: &Path,
+    target: &Path,
+    original: &std::fs::Metadata,
+) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    match target.canonicalize() {
+        Ok(path) if path == target && path != boundary && path.starts_with(boundary) => (),
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    }
+    let Some(_lease) = try_exclusive_lease(target)? else {
+        return Ok(false);
+    };
+    crate::cargo_pool_trim::remove_guarded_if(boundary, target, true, |path| {
+        path.symlink_metadata().is_ok_and(|current| {
+            current.is_dir() && (current.dev(), current.ino()) == (original.dev(), original.ino())
+        })
+    })
+}
+
 /// Guard a writer from start through child exit using the same lease as preflight.
 #[cfg(target_os = "linux")]
 pub fn writer_lease(target: &Path) -> io::Result<CacheLease> {
@@ -259,6 +285,36 @@ pub fn try_shared_lease(_: &Path) -> io::Result<Option<ExclusiveLease>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn completed_review_target_preserves_a_lease_and_refuses_mounts() {
+        use crate::reap_journal::with_inventory;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let run = fixture.path().canonicalize().unwrap();
+        let target = run.join("cargo-target");
+        let mount = target.join("nested");
+        std::fs::create_dir_all(&mount).unwrap();
+        let payload = mount.join("keep");
+        std::fs::write(&payload, "fixture").unwrap();
+        let original = target.symlink_metadata().unwrap();
+        let reclaim = || reclaim_finished_review_target(&run, &target, &original);
+
+        let lease = try_shared_lease(&target).unwrap().unwrap();
+        assert!(!reclaim().unwrap());
+        drop(lease);
+        with_inventory(Some(vec![mount]), || {
+            assert!(reclaim().unwrap_err().to_string().contains("mount inside"));
+        });
+        with_inventory(None, || {
+            assert!(reclaim().unwrap_err().to_string().contains("unreadable"));
+        });
+        assert_eq!(std::fs::read_to_string(payload).unwrap(), "fixture");
+        assert!(reclaim().unwrap());
+        assert!(!target.exists());
+        assert!(run.join("cargo-target.plangraph-lock").exists());
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn writer_lease_allows_another_writer_and_protects_from_cleanup() {

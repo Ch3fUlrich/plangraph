@@ -15,7 +15,7 @@ pub(crate) fn hook_with_group(
     allow_shas: BTreeSet<String>,
     group: Option<(usize, usize, Vec<String>)>,
 ) -> FinishHook {
-    Box::new(move |record, status| {
+    FinishHook::new(move |record, status| {
         let _checkout = checkout;
         let quota = if record.get("role") == Some(&json!("review")) {
             pg_worker_core::run::review_quota::reason(
@@ -332,6 +332,8 @@ fn advance(
     if let Some(slot) = slot {
         slot.keep();
     }
+    let finish = hook_with_group(args, leg, next_attempt, checkout, allow_shas.clone(), group);
+    let finish = crate::review_cargo::finishing(state_of(record), run_id, &launch.env, finish);
     Ok(RunSpec {
         run_id: run_id.into(),
         job_id,
@@ -346,14 +348,7 @@ fn advance(
         stdin: launch.stdin.map(String::into_bytes),
         base: Default::default(),
         events: vec![],
-        finish: Some(hook_with_group(
-            args,
-            leg,
-            next_attempt,
-            checkout,
-            allow_shas.clone(),
-            group,
-        )),
+        finish: Some(finish),
         allow_shas,
     })
 }
@@ -601,3 +596,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "review_retry_cargo_tests.rs"]
+mod cargo_tests;

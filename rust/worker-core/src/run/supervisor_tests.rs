@@ -317,7 +317,7 @@ fn continuation_keeps_its_slot_ahead_of_queued_runs() {
     let s = Supervisor::new(config(d.path(), 1, 2)).unwrap();
     let next = spec(d.path(), 0, "echo substitute >> order");
     let mut first = gated_spec(d.path());
-    first.finish = Some(Box::new(move |_, _| Some(next)));
+    first.finish = Some(FinishHook::new(move |_, _| Some(next)));
     s.start(first).unwrap();
     until(|| s.counts().running == 1);
     s.start(spec(d.path(), 1, "echo queued >> order")).unwrap();
@@ -345,7 +345,7 @@ fn cancellation_during_finish_blocks_continuation_and_releases_slot() {
     first
         .base
         .insert("role".into(), serde_json::json!("review"));
-    first.finish = Some(Box::new(move |record, _| {
+    first.finish = Some(FinishHook::new(move |record, _| {
         std::fs::write(record.path().with_file_name("cancelled"), "").unwrap();
         Some(next)
     }));

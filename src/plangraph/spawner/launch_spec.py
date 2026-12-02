@@ -69,6 +69,21 @@ def _validate(req):
             raise InvalidRequest(key)
 
 
+def _discard_launch_scratch(path):
+    try:
+        # The supervisor owns lease- and mount-checked review target cleanup.
+        for scratch in path.iterdir():
+            if scratch.name.startswith('plangraph-claude-review-'):
+                try:
+                    (scratch / 'cargo-target').lstat()
+                except FileNotFoundError:
+                    continue
+                return
+        shutil.rmtree(path)
+    except OSError:
+        pass
+
+
 def _sweep(service, current):
     try:
         dirs = list(current.parent.iterdir())
@@ -79,12 +94,12 @@ def _sweep(service, current):
             if path == current or path.is_symlink() or not path.is_dir():
                 continue
             try:
-                status = json.loads(service._path(path.name).read_text())['status']
-                remove = status not in ('queued', 'running')
+                row = json.loads(service._path(path.name).read_text())
+                remove = row['status'] not in ('queued', 'running') and not row.get('survivors')
             except (OSError, ValueError, KeyError, TypeError):
                 remove = time.time() - path.stat().st_mtime > 86400
             if remove:
-                shutil.rmtree(path)
+                _discard_launch_scratch(path)
         except Exception:
             pass  # A stale directory must never fail a launch request.
 
@@ -239,7 +254,7 @@ def build(request: dict) -> dict:
                 job = prepare(True)
                 split_inline_diff = True
         except context_pack.PromptBoundError as exc:
-            shutil.rmtree(current, ignore_errors=True)
+            _discard_launch_scratch(current)
             raise LaunchRefused('inline_diff_failed', str(exc)) from None
         except InlineDiffError as exc:
             raise LaunchRefused('inline_diff_failed', str(exc)) from None

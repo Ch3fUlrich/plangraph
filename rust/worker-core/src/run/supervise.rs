@@ -17,7 +17,42 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
-pub type FinishHook = Box<dyn FnOnce(&mut RunRecord, Status) -> Option<RunSpec> + Send>;
+type TerminalHook = Box<dyn FnOnce(&mut RunRecord, Status) -> Option<RunSpec> + Send>;
+type SurvivorCleanup = Box<dyn FnOnce(&mut RunRecord) + Send>;
+
+pub struct FinishHook {
+    terminal: TerminalHook,
+    survivor_cleanup: Option<SurvivorCleanup>,
+}
+
+impl FinishHook {
+    pub fn new(
+        terminal: impl FnOnce(&mut RunRecord, Status) -> Option<RunSpec> + Send + 'static,
+    ) -> Self {
+        Self {
+            terminal: Box::new(terminal),
+            survivor_cleanup: None,
+        }
+    }
+
+    /// Attach resource cleanup that runs only after a group reported as surviving is empty.
+    pub fn with_survivor_cleanup(
+        mut self,
+        cleanup: impl FnOnce(&mut RunRecord) + Send + 'static,
+    ) -> Self {
+        self.survivor_cleanup = Some(Box::new(cleanup));
+        self
+    }
+
+    pub(super) fn take_survivor_cleanup(&mut self) -> Option<SurvivorCleanup> {
+        self.survivor_cleanup.take()
+    }
+
+    pub fn run(self, record: &mut RunRecord, status: Status) -> Option<RunSpec> {
+        (self.terminal)(record, status)
+    }
+}
+
 pub struct RunSpec {
     pub run_id: String,
     pub job_id: String,

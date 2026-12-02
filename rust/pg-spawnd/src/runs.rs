@@ -291,6 +291,17 @@ impl Runs {
         } else {
             base.as_object_mut().unwrap().remove("job_id");
             let hook_group = group_meta.map(|(_, i, t, p)| (i, t, p.to_vec()));
+            let mut finish = crate::review_retry::hook_with_group(
+                args.clone(),
+                leg.clone(),
+                attempt_id,
+                checkout,
+                allow_shas.clone(),
+                hook_group,
+            );
+            if role == "review" {
+                finish = crate::review_cargo::finishing(state, run_id, &launch.env, finish);
+            }
             let spec = RunSpec {
                 run_id: run_id.to_owned(),
                 job_id: job_id.to_owned(),
@@ -305,14 +316,7 @@ impl Runs {
                 stdin: launch.stdin.map(String::into_bytes),
                 base: base.as_object().unwrap().clone(),
                 events: events.clone(),
-                finish: Some(crate::review_retry::hook_with_group(
-                    args.clone(),
-                    leg.clone(),
-                    attempt_id,
-                    checkout,
-                    allow_shas.clone(),
-                    hook_group,
-                )),
+                finish: Some(finish),
                 allow_shas,
             };
             match self.supervisor.start(spec) {
@@ -640,6 +644,9 @@ mod progress_tests;
 #[cfg(all(test, unix))]
 #[path = "runs_record_tests.rs"]
 mod record_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "runs_review_cargo_tests.rs"]
+mod review_cargo_tests;
 #[cfg(all(test, unix))]
 #[path = "runs_tests.rs"]
 mod tests;

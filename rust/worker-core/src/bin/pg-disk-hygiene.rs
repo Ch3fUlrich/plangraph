@@ -374,6 +374,10 @@ mod pressure_tests;
 mod protection_tests;
 
 #[cfg(all(test, target_os = "linux"))]
+#[path = "pg_disk_hygiene/review_cache_tests.rs"]
+mod review_cache_tests;
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::{fs, time::Duration};

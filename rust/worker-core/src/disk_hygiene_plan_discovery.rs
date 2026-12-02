@@ -97,6 +97,7 @@ impl Layout<'_> {
         let legacy = now - idle_targets::IDLE_AFTER;
         let mut found = vec![];
         let mut sweep = vec![];
+        let mut review_targets = Vec::new();
         for (tree, locked, detached) in super::super::fast_worktrees::registered(
             self.repo,
             end.saturating_duration_since(clock()),
@@ -204,6 +205,26 @@ impl Layout<'_> {
                 report.keep_boundary(boundary.clone(), "discovery_budget");
             }
             for target in targets {
+                if scratch && target == boundary.join(LEGACY_REVIEW_TARGET) {
+                    let start = found.len();
+                    let group = vec![target.clone()].into();
+                    let cap = crate::shared_target::PoolCap(self.cap, self.cap, group);
+                    let nested = Some(nested_dirs(&target).into());
+                    capped_artifacts(
+                        &target,
+                        &boundary,
+                        cap,
+                        nested,
+                        now,
+                        &mut found,
+                        &mut permit,
+                    )?;
+                    for item in &mut found[start..] {
+                        item.review_order = Some(usize::MAX);
+                    }
+                    review_targets.push(target);
+                    continue;
+                }
                 let historical = legacy_roots.clone().any(|root| target.starts_with(root));
                 let age = if historical { legacy } else { idle };
                 let parent = boundary
@@ -215,7 +236,7 @@ impl Layout<'_> {
                 found.push(item);
             }
             if scratch {
-                sweep.extend(first..found.len());
+                sweep.extend((first..found.len()).filter(|&index| found[index].cap.is_none()));
             }
         }
         let parent = self.shared.first().and_then(|root| root.parent());
@@ -232,7 +253,7 @@ impl Layout<'_> {
             )?);
         }
         self.pool_candidates(&mut found, &mut report.summary, now, &mut permit)?;
-        self.nested_targets(&mut found, &mut sweep, now, &mut permit)?;
+        self.nested_targets(&review_targets, &mut found, &mut sweep, now, &mut permit)?;
         self.shm_runs(&mut found, &mut sweep, now, &mut permit)?;
         let shm = self.shm.and_then(|root| root.canonicalize().ok());
         for path in self
@@ -385,6 +406,7 @@ impl Layout<'_> {
     /// indices of the whole-target candidates go to `sweep`.
     fn nested_targets(
         &self,
+        review_targets: &[PathBuf],
         found: &mut Vec<Candidate>,
         sweep: &mut Vec<usize>,
         now: SystemTime,
@@ -393,6 +415,7 @@ impl Layout<'_> {
         for primary in self
             .shared
             .iter()
+            .chain(review_targets)
             .filter_map(|root| root.canonicalize().ok())
         {
             for path in nested_dirs(&primary) {
@@ -416,6 +439,7 @@ impl Layout<'_> {
 
 /// Profile and output directories of a Cargo target root, never a nested target.
 const PROFILES: [&str; 5] = ["debug", "release", "tmp", "doc", "package"];
+const LEGACY_REVIEW_TARGET: &str = "plangraph-review-shared-cargo-target";
 
 /// Cargo targets nested in a target root: real directories with their own target markers.
 fn nested_dirs(root: &Path) -> Vec<PathBuf> {
