@@ -11,6 +11,13 @@ from plangraph.routing_errors import SpawnRefused
 _REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^@{}-]{0,199}$")
 
 
+def smart_review_legs():
+    """Rule 3.66(f10) smart review legs, in family preference order."""
+    from .legs import REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_HYDROGEN, REVIEW_NEON, REVIEW_SONNET
+
+    return REVIEW_HYDROGEN, REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_NEON, REVIEW_SONNET
+
+
 def _valid_diff_path(path):
     """Repo-relative diff pathspec with no option injection or traversal."""
     if not isinstance(path, str) or not path or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in path):

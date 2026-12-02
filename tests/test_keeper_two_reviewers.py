@@ -126,3 +126,64 @@ def test_fold_and_cache_agree_across_rounds(w):
     for field in ("state", "epoch", "round", "reviewer"):
         assert folded[KEY][field] == item[field]
     assert folded[KEY]["round"] == 2
+
+
+@pytest.mark.parametrize("leg,model,family,risk,witness_head,expected", [
+    ("agy-gemini-4-hydrogen-high", "gemini-4-hydrogen-high", "google", None, "a", "done"),
+    ("claude-sonnet-5-5-high", "claude-sonnet-5-5-high", "anthropic", None, "a", "done"),
+    ("claude-sonnet-5-5-high", "claude-sonnet-5-5", "anthropic", None, "a", "done"),
+    ("opencode-go-deepseek-v4-flash", "deepseek-v4-flash", "deepseek", None, "a", "in_review"),
+    ("agy-gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "google", None, "a", "in_review"),
+    ("agy-gemini-4-hydrogen-high", "gemini-4-hydrogen-high", "google", None, "b", "in_review"),
+    ("agy-gemini-4-hydrogen-high", "gemini-4-hydrogen-high", "google", "auth", "a", "in_review"),
+])
+def test_high_bound_verdict_uses_only_exact_witnessed_smart_seat(
+        w, tmp_path, leg, model, family, risk, witness_head, expected):
+    import json
+
+    from door_util import Doors
+    from evidence_fakes import FakeGit
+    from keeper_util import to_claimed
+    from plangraph.keeper.evidence_spawner import SpawnerRecordAdapter
+
+    mirror = tmp_path / "mirror"
+    run = "run-review"
+    path = mirror / "fixture" / run / "record.json"
+    path.parent.mkdir(parents=True, mode=0o700)
+    for folder in (path.parent, path.parent.parent, mirror):
+        folder.chmod(0o700)
+    head = "a" * 40
+    w.store.ctx = {
+        "git": FakeGit(trailers_by_sha={head: {"Writer": "openai/gpt-5 run-writer"}}),
+        "spawner_records": SpawnerRecordAdapter(mirror),
+    }
+    if risk:
+        w.store.put_card(w.p("router"), KEY, {"outcome": "fixture", "risk_tags": [risk]})
+    epoch = to_claimed(w, KEY)
+    w.store.add_evidence(w.p("l1main"), KEY, epoch, "commit+ci", {"commit": head})
+    w.store.submit(w.p("l1main"), KEY, epoch)
+    w.tokens["seat"] = auth.add_principal(w.conn, "reviewer-seat", "reviewer", ["demo"], family=family)
+    binding = {"key": KEY, "epoch": epoch, "round": 1, "head": head, "seat_run": run}
+    recorded_head = witness_head * 40
+    record = {
+        "run_id": run, "host": "fixture", "item_key": KEY, "role": "review", "status": "completed",
+        "exit_code": 0, "served_model": model, "served_family": family, "finish_reason": "stop",
+        "head_sha": recorded_head, "completion": {"head_sha": recorded_head},
+        "chosen_leg": {"id": leg},
+        "attempts": [{"leg": {"id": leg, "effort": "high"}, "status": "completed", "served_model": model}],
+        "request": {"verdict_binding": binding},
+        "stdout_tail": "FILES READ: src/example.rs\nVERDICT: ACCEPT\nTEST-GAMING: no\n",
+    }
+    path.write_text(json.dumps(record))
+    path.chmod(0o600)
+    doors = Doors(w, tmp_path)
+    try:
+        assert doors.http("router", "POST", "/v1/admit_seat_verdict", binding) == (200, binding)
+        verdict = {"key": KEY, "ok": True, "reason": "seat fixture", "binding": binding}
+        assert doors.http("seat", "POST", "/v1/bind_seat_verdict", verdict)[0] == 200
+        code, result = doors.http("seat", "POST", "/v1/verdict", verdict)
+        assert code == 200, result
+        assert (result["state"], result["reviews_passed"]) == (expected, 1)
+        assert doors.http("seat", "POST", "/v1/verdict", verdict) == (200, result)
+    finally:
+        doors.close()

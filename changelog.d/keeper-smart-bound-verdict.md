@@ -1,0 +1,1 @@
+- Keeper counts one independent, witnessed smart review on the admitted head of a high-tier card. Auth and secrets cards retain their two distinct non-Anthropic review seats.
