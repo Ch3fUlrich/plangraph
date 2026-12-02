@@ -19,14 +19,19 @@ fn grant(f: &Fixture, run: &str) {
     })
     .unwrap();
 }
+fn checkout_head(path: &Path) -> String {
+    String::from_utf8(git(path, &["rev-parse", "HEAD"]).unwrap())
+        .unwrap()
+        .trim()
+        .to_owned()
+}
 fn workspace(f: &Fixture) -> Workspace {
-    let sha =
-        String::from_utf8(git(Path::new(&f.repo.root), &["rev-parse", "HEAD"]).unwrap()).unwrap();
+    let sha = checkout_head(Path::new(&f.repo.root));
     Workspace {
         repo_id: "fixture".into(),
         mode: Mode::Seat,
-        base_sha: Some(sha.trim().into()),
-        revision_sha: Some(sha.trim().into()),
+        base_sha: Some(sha.clone()),
+        revision_sha: Some(sha),
         branch: None,
     }
 }
@@ -103,6 +108,103 @@ fn head_porcelain_before_after() {
     assert!(finish_seat(&f.repo, &p).is_err());
     assert!(finish_seat(&f.repo, &p).is_ok());
 }
+
+fn commit_empty(path: &Path) -> String {
+    // Use isolated plumbing to move HEAD without changing the checkout contents.
+    let run = |args: &[&str]| {
+        let out = crate::git_test_support::command(path)
+            .args(["-c", "core.hooksPath="])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let tree = run(&["rev-parse", "HEAD^{tree}"]);
+    let sha = run(&["commit-tree", &tree, "-p", "HEAD", "-m", "advance"]);
+    run(&["update-ref", "HEAD", &sha]);
+    sha
+}
+
+#[test]
+fn seat_is_pinned_to_the_requested_head_when_repository_head_differs() {
+    let mut f = Fixture::new();
+    let ws = workspace(&f);
+    let root = Path::new(&f.repo.root);
+    let repository_head = commit_empty(root);
+    let requested = ws.revision_sha.as_deref().unwrap();
+    assert_eq!(checkout_head(root), repository_head);
+    assert_ne!(requested, repository_head);
+
+    grant(&f, "run");
+    let proof = prepare_seat(&f.repo, &ws, &f.state, "run", 1).unwrap();
+    assert_eq!(proof.head_at_start, requested);
+    assert_eq!(checkout_head(&proof.checkout), requested);
+    f.record.checkout = proof.checkout.clone();
+    save_lifecycle(&f.state, &f.record).unwrap();
+    let record = finish_seat(&f.repo, &proof).unwrap();
+    assert_eq!(record.head_at_start, requested);
+    assert_eq!(record.head_at_end, requested);
+}
+
+#[test]
+fn clean_verifier_returns_measured_checkout_head() {
+    let mut f = Fixture::new();
+    let proof = seat(&mut f);
+    // The verifier must return the observed OID so finish_seat can record it.
+    let measured: String = clean(&f.repo, &proof.checkout, &proof.head_at_start).unwrap();
+    assert_eq!(measured, checkout_head(&proof.checkout));
+}
+
+#[test]
+fn dirty_slot_is_clean_and_repinned_on_next_grant() {
+    let mut f = Fixture::new();
+    let first = seat(&mut f);
+    let leftover = first.checkout.join("leftover");
+    fs::write(&leftover, "scratch").unwrap();
+    let next_head = commit_empty(Path::new(&f.repo.root));
+    assert_ne!(first.head_at_start, next_head);
+    assert!(slots::with_table(&f.state, Duration::from_secs(5), |t| {
+        slots::release(t, &first.run_id, 1, 1)
+    })
+    .unwrap());
+
+    grant(&f, "next-run");
+    let reused = prepare_seat(&f.repo, &workspace(&f), &f.state, "next-run", 1).unwrap();
+    assert_eq!(reused.checkout, first.checkout);
+    assert_eq!(reused.head_at_start, next_head);
+    assert_eq!(checkout_head(&reused.checkout), next_head);
+    assert!(!leftover.exists());
+    assert!(git(&reused.checkout, &["status", "--porcelain=v1", "-z"])
+        .unwrap()
+        .is_empty());
+    assert!(git(&reused.checkout, &["symbolic-ref", "-q", "HEAD"]).is_err());
+}
+
+#[test]
+fn moved_detached_head_fails_and_resets() {
+    let mut f = Fixture::new();
+    let proof = seat(&mut f);
+    let moved = commit_empty(&proof.checkout);
+    assert_ne!(moved, proof.head_at_start);
+    assert_eq!(checkout_head(&proof.checkout), moved);
+    assert!(git(&proof.checkout, &["symbolic-ref", "-q", "HEAD"]).is_err());
+    assert!(git(&proof.checkout, &["status", "--porcelain=v1", "-z"])
+        .unwrap()
+        .is_empty());
+
+    assert!(matches!(
+        finish_seat(&f.repo, &proof),
+        Err(WriterError::Verify)
+    ));
+    assert_eq!(checkout_head(&proof.checkout), proof.head_at_start);
+    assert!(finish_seat(&f.repo, &proof).is_ok());
+}
+
 #[test]
 fn dirty_slot_fails_and_resets() {
     let mut f = Fixture::new();
