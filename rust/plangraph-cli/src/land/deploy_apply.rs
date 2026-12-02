@@ -290,7 +290,7 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
                 &rev,
                 &state,
                 &refused,
-                &oneshots(),
+                &oneshots()?,
             )?);
             return Ok(lines);
         }
@@ -306,7 +306,7 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
         revision: rev.clone(),
         fresh_after,
         clock: now_micros,
-        landed_oneshots: oneshots(),
+        landed_oneshots: oneshots()?,
         refused_timers: refused,
     };
     let registry = HostRegistry::load(Path::new(&need("hosts")?))

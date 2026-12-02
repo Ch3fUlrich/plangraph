@@ -52,34 +52,60 @@ fn is_oneshot(unit: &str) -> bool {
     oneshot
 }
 
+fn landed_source(repo: &Path, rev: &str, path: &str) -> Result<String, String> {
+    let source = super::git::bytes(repo, &["show", &format!("{rev}:{path}")])?;
+    String::from_utf8(source).map_err(|error| format!("{path} at {rev} is not UTF-8: {error}"))
+}
+
 pub(super) fn landed_oneshots(
     repo: &Path,
     rev: &str,
     targets: &[RunTarget],
     refused: &BTreeSet<(String, String)>,
-) -> BTreeSet<String> {
+) -> Result<BTreeSet<String>, String> {
     let candidates: BTreeSet<_> = targets
         .iter()
         .filter(|target| blocked_by_timer(target, true, refused).is_some())
         .map(|target| &target.family)
         .collect();
+    let mut oneshots = BTreeSet::new();
     if candidates.is_empty() {
-        return BTreeSet::new();
+        return Ok(oneshots);
     }
-    let manifest = super::git::out(repo, &["show", &format!("{rev}:{MANIFEST_PATH}")])
-        .ok()
-        .and_then(|text| Manifest::parse(&text).ok());
-    candidates
-        .into_iter()
-        .filter(|family| {
-            let folder = manifest
-                .iter()
-                .flat_map(|m| &m.unit)
-                .find(|entry| entry.files.iter().any(|file| file == *family))
-                .map_or_else(|| "deploy/systemd".to_owned(), |entry| entry.source_dir());
-            super::git::out(repo, &["show", &format!("{rev}:{folder}/{family}")])
-                .is_ok_and(|text| is_oneshot(&text))
-        })
-        .cloned()
-        .collect()
+    // Older landed trees can lack a manifest. A present but invalid manifest
+    // cannot establish where a service came from.
+    let entry = super::git::out(repo, &["ls-tree", "--name-only", rev, "--", MANIFEST_PATH])?;
+    let manifest = if entry.is_empty() {
+        None
+    } else {
+        Some(
+            Manifest::parse(&landed_source(repo, rev, MANIFEST_PATH)?)
+                .map_err(|error| format!("{MANIFEST_PATH} at {rev}: {error}"))?,
+        )
+    };
+    for family in candidates {
+        let folder = match &manifest {
+            None => "deploy/systemd".to_owned(),
+            Some(manifest) => {
+                let mut entries = manifest
+                    .unit
+                    .iter()
+                    .filter(|entry| entry.not_deployed.is_none() && entry.files.contains(family));
+                let entry = entries.next().ok_or_else(|| {
+                    format!("{MANIFEST_PATH} at {rev} declares no deployed source for {family}")
+                })?;
+                if entries.next().is_some() {
+                    return Err(format!(
+                        "{MANIFEST_PATH} at {rev} has ambiguous sources for {family}"
+                    ));
+                }
+                entry.source_dir()
+            }
+        };
+        let unit = landed_source(repo, rev, &format!("{folder}/{family}"))?;
+        if is_oneshot(&unit) {
+            oneshots.insert(family.clone());
+        }
+    }
+    Ok(oneshots)
 }
