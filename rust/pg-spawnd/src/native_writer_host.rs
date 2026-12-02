@@ -530,6 +530,7 @@ pub(crate) use commands::{execute, resume, resume_saved};
 mod base;
 #[path = "native_writer_context.rs"]
 mod context;
+#[cfg(test)]
 #[path = "native_writer_drops.rs"]
 mod drops;
 #[path = "native_writer_review.rs"]

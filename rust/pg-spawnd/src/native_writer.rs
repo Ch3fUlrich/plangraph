@@ -62,6 +62,8 @@ pub(crate) struct ReviewBase {
     /// The unmerged paths of a `conflict` basis.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conflict_files: Vec<String>,
+    #[serde(skip)]
+    pub already_on_main: bool,
 }
 /// Review attempts per round before the run ends BLOCKED for want of a verdict.
 const REVIEW_TRIES: usize = 3;
@@ -531,12 +533,14 @@ fn writer_attempt(
                 .map_err(|e| (if e == STOPPED { 10 } else { 7 }, e))?;
             if let Some(basis) = preparation {
                 let range_changed = base != basis.base || head != basis.head;
+                let already_on_main = basis.already_on_main;
                 base.clone_from(&basis.base);
                 record["base_sha"] = json!(base);
                 record["review_base"] = json!(basis);
                 head = basis.head;
-                // Main can now contain the original writer head.
-                if range_changed {
+                if already_on_main {
+                    has_commits = false;
+                } else if range_changed {
                     has_commits = driver
                         .has_commits_beyond(&base, &head)
                         .map_err(|e| (7, e))?;

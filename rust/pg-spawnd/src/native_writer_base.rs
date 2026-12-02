@@ -1,18 +1,12 @@
 //! Pins a native run's base: the pushed ref when `origin` has it, else the host repository's own.
 use super::{output, Host};
 use crate::native_writer::ReviewBase;
-use std::io::Write;
-use std::process::Stdio;
 
 /// A merge or rebase either finished or stopped on these unmerged paths (at least one).
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Integrated {
     Done,
-    Conflict(Vec<String>),
-}
-
-enum Rebased {
-    Done(ReviewBase),
     Conflict(Vec<String>),
 }
 
@@ -120,7 +114,7 @@ impl Host {
             .map(drop)
     }
 
-    /// Rebase the package before its checks so the stamp, receipts and push all bind to one head.
+    /// Record the main tested by merge-tree while preserving the original package range.
     pub(super) fn prepare_review_base(&self, head: &str) -> Result<ReviewBase, String> {
         let _guard = crate::writer_control::mutation_guard(&self.record_path)?;
         if self.git(&["rev-parse", "HEAD"])? != head {
@@ -134,92 +128,122 @@ impl Host {
         ])?;
         let observed_main = self.git(&["rev-parse", "--verify", ORIGIN_MAIN])?;
         let base = self.git(&["rev-parse", "--verify", &self.base_pin()])?;
-        let main = match self.git(&["rev-parse", "--verify", &self.review_main_pin()]) {
-            Ok(main) => main,
-            // Saved runs predating the main pin still have the original package base.
-            Err(_) => self.git(&["merge-base", &base, &observed_main])?,
+        let pin = self.review_main_pin();
+        let package_fork = self.unique_merge_base(&base, &observed_main)?;
+        let pinned_main = match self
+            .git_output(&["show-ref", "--exists", &pin])?
+            .status
+            .code()
+        {
+            Some(0) => Some(self.git(&["rev-parse", "--verify", &pin])?),
+            // Saved runs predating the main pin can recover it only from an unambiguous fork.
+            Some(2) => None,
+            _ => return Err(format!("review base refresh refused: could not read {pin}")),
         };
-        let current = ReviewBase {
-            head: head.into(),
-            base,
-            mode: "current",
-            main,
-            observed_main,
-            conflict_files: Vec::new(),
-        };
-        if current.main == current.observed_main {
-            return Ok(current);
-        }
         self.git(&[
             "merge-base",
             "--is-ancestor",
-            &current.main,
-            &current.observed_main,
+            pinned_main.as_deref().unwrap_or(&package_fork),
+            &observed_main,
         ])
         .map_err(|e| format!("review base refresh refused: origin/main diverged: {e}"))?;
-        self.git(&["merge-base", "--is-ancestor", &current.base, head])
+        self.git(&["merge-base", "--is-ancestor", &base, head])
             .map_err(|e| {
                 format!(
                     "review base refresh refused: HEAD no longer contains the package base: {e}"
                 )
             })?;
-        let rebased = self.rebase_package(&current);
-        match rebased {
-            Ok(Rebased::Done(basis)) => Ok(basis),
-            result => {
-                if self.git(&["rev-parse", "HEAD"])? != head {
-                    self.git(&["switch", "--detach", head])?;
-                }
-                result.map(|r| ReviewBase {
-                    mode: "conflict",
-                    conflict_files: match r {
-                        Rebased::Conflict(files) => files,
-                        Rebased::Done(_) => Vec::new(),
-                    },
-                    ..current
-                })
-            }
+
+        let mut basis = ReviewBase {
+            head: head.into(),
+            base,
+            mode: "current",
+            main: observed_main.clone(),
+            observed_main,
+            conflict_files: Vec::new(),
+            already_on_main: false,
+        };
+        if package_fork != basis.main {
+            let head_fork = self.unique_merge_base(head, &basis.main)?;
+            self.probe_review_merge(&mut basis, &package_fork, &head_fork)?;
         }
+        if basis.mode != "conflict" && pinned_main.as_deref() != Some(basis.main.as_str()) {
+            self.git(&["update-ref", &pin, &basis.main])?;
+        }
+        Ok(basis)
     }
 
-    fn rebase_package(&self, current: &ReviewBase) -> Result<Rebased, String> {
-        let main = &current.observed_main;
-        let base = if self.git(&["merge-base", &current.base, main])? == current.base {
-            main.clone()
-        } else {
-            // Keep an existing lane base in the ancestry of a same-lane push.
-            self.git(&["switch", "--detach", &current.base])?;
-            let merged = self.git(&["-c", "rerere.enabled=false", "merge", "--no-edit", main]);
-            if let Integrated::Conflict(files) =
-                self.finish_integration(merged, "MERGE_HEAD", &["merge", "--abort"])?
-            {
-                return Ok(Rebased::Conflict(files));
-            }
-            self.git(&["rev-parse", "HEAD"])?
-        };
-        if self.git(&["rev-parse", "HEAD"])? != current.head {
-            self.git(&["switch", "--detach", &current.head])?;
+    fn git_output(&self, args: &[&str]) -> Result<std::process::Output, String> {
+        self.command("git")
+            .arg("-C")
+            .arg(&self.cwd)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())
+    }
+
+    fn unique_merge_base(&self, left: &str, right: &str) -> Result<String, String> {
+        let bases = self.git(&["merge-base", "--all", left, right])?;
+        if bases.lines().count() != 1 {
+            return Err(format!(
+                "review base refresh refused: ambiguous merge base for {left} and {right}"
+            ));
         }
-        if self.git(&["merge-base", &base, &current.head])? != base {
-            if let Integrated::Conflict(files) = self.rebase(&base)? {
-                return Ok(Rebased::Conflict(files));
+        Ok(bases)
+    }
+
+    fn probe_review_merge(
+        &self,
+        basis: &mut ReviewBase,
+        package_fork: &str,
+        head_fork: &str,
+    ) -> Result<(), String> {
+        let result = self.git_output(&[
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "-z",
+            "--no-messages",
+            &basis.main,
+            &basis.head,
+        ])?;
+        let mut fields = result.stdout.split(|byte| *byte == 0);
+        let merged_tree = fields.next().unwrap_or_default();
+        match result.status.code() {
+            Some(0) => {
+                let tree = |commit: &str| {
+                    self.git(&["rev-parse", "--verify", &format!("{commit}^{{tree}}")])
+                };
+                basis.mode = "clean";
+                // Main can already contain the package under different commit IDs. An
+                // originally empty package can still carry new commits and their trailers.
+                basis.already_on_main = head_fork == basis.head
+                    || (merged_tree == tree(&basis.main)?.as_bytes()
+                        && tree(&basis.base)? != tree(&basis.head)?);
+            }
+            Some(1) => {
+                let files: Vec<_> = fields
+                    .filter(|path| !path.is_empty())
+                    .map(lossless_path)
+                    .collect();
+                if files.is_empty() {
+                    return Err(
+                        "review base refresh refused: merge-tree reported a conflict without paths"
+                            .into(),
+                    );
+                }
+                basis.mode = "conflict";
+                basis.main = package_fork.into();
+                basis.conflict_files = files;
+            }
+            _ => {
+                return Err(format!(
+                    "review base refresh refused: merge-tree: {}",
+                    String::from_utf8_lossy(&result.stderr).trim()
+                ));
             }
         }
-        let head = self.git(&["rev-parse", "HEAD"])?;
-        self.git(&["merge-base", "--is-ancestor", &base, &head])?;
-        self.update_review_pins(&base, main)?;
-        Ok(Rebased::Done(ReviewBase {
-            mode: if head == current.head {
-                "current"
-            } else {
-                "rebased"
-            },
-            head,
-            base,
-            main: main.clone(),
-            observed_main: main.clone(),
-            conflict_files: Vec::new(),
-        }))
+        Ok(())
     }
 
     /// Replay the commits of HEAD that `onto` does not hold on `onto`. `onto` is also the upstream,
@@ -228,6 +252,7 @@ impl Host {
     /// ignores whitespace and the place of the change, so a drop is allowed only where a commit
     /// of `onto` makes the same change at the same place; any other skip is refused before the
     /// rebase starts.
+    #[cfg(test)]
     pub(super) fn rebase(&self, onto: &str) -> Result<Integrated, String> {
         self.refuse_unproven_drops(onto)?;
         let result = self.git(&[
@@ -244,6 +269,7 @@ impl Host {
         self.finish_integration(result, "rebase-merge", &["rebase", "--abort"])
     }
 
+    #[cfg(test)]
     pub(super) fn finish_integration(
         &self,
         result: Result<String, String>,
@@ -275,28 +301,5 @@ impl Host {
             return Err(error);
         }
         Ok(Integrated::Conflict(files))
-    }
-
-    fn update_review_pins(&self, base: &str, main: &str) -> Result<(), String> {
-        let mut git = self
-            .command("git")
-            .arg("-C")
-            .arg(&self.cwd)
-            .args(["update-ref", "--stdin"])
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let written = writeln!(
-            git.stdin.take().ok_or("Git ref transaction has no stdin")?,
-            "update {} {base}\nupdate {} {main}",
-            self.base_pin(),
-            self.review_main_pin()
-        );
-        let status = git.wait().map_err(|e| e.to_string())?;
-        written.map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err(format!("review base ref transaction failed: {status}"));
-        }
-        Ok(())
     }
 }
