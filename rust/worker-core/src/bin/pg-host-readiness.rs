@@ -1,4 +1,5 @@
 use pg_worker_core::{
+    cargo_build_target,
     host_readiness::{self, Native, Record, Report, WRITER_SANDBOX},
     hosts::HostRegistry,
 };
@@ -62,7 +63,12 @@ fn run() -> io::Result<bool> {
             ))
         }
     };
-    let report = match host_readiness::settings(&home, &project, sandbox.clone()) {
+    let build = cargo_build_target::resolve(None);
+    let settings = build.as_ref().map_err(ToString::to_string).and_then(|_| {
+        host_readiness::settings(&home, &project, sandbox.clone())
+            .map_err(|_| "readiness configuration unavailable".into())
+    });
+    let mut report = match settings {
         Ok(settings) => {
             let scratch = tempfile::tempdir_in(scratch_root)?;
             let mut runner = Native {
@@ -72,11 +78,12 @@ fn run() -> io::Result<bool> {
             };
             host_readiness::check(&settings, scratch.path(), &mut runner)
         }
-        Err(_) => Report {
-            errors: vec!["readiness configuration unavailable".into()],
+        Err(error) => Report {
+            errors: vec![error],
             ..Report::default()
         },
     };
+    report.cargo_build = build.ok();
     if let Some((host, state)) = destination {
         Record {
             host,

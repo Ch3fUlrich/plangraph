@@ -82,6 +82,7 @@ fn execute_with_caps_legacy_review_target_oldest_first_and_respects_its_lease() 
                 })
             },
             || Ok((vec![path("tmp")], vec![], None)),
+            Default::default(),
         )
         .unwrap()
     };
@@ -212,6 +213,7 @@ fn fourth_pass_ranks_ordinary_variants_by_size_and_legacy_variants_by_age() {
             })
         },
         || Ok((vec![scratch.clone()], vec![ordinary.clone()], None)),
+        Default::default(),
     )
     .unwrap();
     drop(held);

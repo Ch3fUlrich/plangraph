@@ -9,6 +9,51 @@ mod binary;
 #[path = "native_writer_fixture/codex.rs"]
 mod codex_fixture;
 use std::{fs, path::Path, process::Command};
+
+#[test]
+fn native_build_target_refuses_before_checkout_and_keeps_admitted_pin() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = temp.path().join("state/runs/run-buildtarget");
+    let mount = temp.path().join("offline");
+    fs::create_dir_all(&run).unwrap();
+    let request = run.join("native-request.json");
+    let record = run.join("record.json");
+    let pin = pg_worker_core::cargo_build_target::Placement::legacy(temp.path().join("admitted"));
+    for carry in [false, true] {
+        let mut input = serde_json::json!({"record_path":record, "prompt":"brief",
+            "record":{"repo":temp.path(), "run_id":"run-buildtarget", "tool_path":"/missing"}});
+        if carry {
+            input["cargo_build"] = serde_json::json!(pin);
+        }
+        fs::write(&request, input.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"))
+            .arg("native-writer")
+            .arg(&request)
+            .env_remove("PLANGRAPH_WORKTREE_MOUNTS")
+            .env_remove("PLANGRAPH_DISK_MIN_FREE_PERCENT")
+            .env("PLANGRAPH_BUILD_MOUNTS", &mount)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let row: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        if carry {
+            assert_eq!(row["cargo_build"], serde_json::json!(pin));
+        } else {
+            assert_eq!(row["status"], "refused");
+            assert_eq!(row["exit_code"], 8);
+            assert_eq!(
+                row["reason"],
+                format!(
+                    "disk_low: no work mount meets 5 GiB and 10% free ({}: work mount unavailable)",
+                    mount.display()
+                )
+            );
+        }
+        assert!(!run.join("worktree").exists());
+        assert!(!mount.exists());
+    }
+}
+
 fn git(repo: &Path, args: &[&str]) -> String {
     let out = pg_worker_core::git_test_support::command(repo)
         .args(args)

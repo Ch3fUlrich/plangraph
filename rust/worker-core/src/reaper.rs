@@ -261,6 +261,12 @@ fn legacy_attempt_lock(path: &Path) -> io::Result<Option<crate::lockfile::LockGu
 fn protected_storage(roots: &[PathBuf], inventory: &[Worktree]) -> String {
     let mut report = String::new();
     let mut targets = crate::cargo_cache::shared_cache_roots().unwrap_or_default();
+    targets.extend(
+        crate::cargo_build_target::inventory()
+            .0
+            .into_iter()
+            .map(|row| row.primary),
+    );
     if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
         targets.push(target.into());
     }

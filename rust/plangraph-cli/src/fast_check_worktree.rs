@@ -25,6 +25,8 @@ fn read_checks(path: &Path) -> Result<(Vec<receipt::Check>, Option<receipt::Budg
 
 /// Run committed checks in a disposable checkout and publish the stamp only after cleanup.
 pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
+    let pin = super::resolve_placement()?;
+    let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
     let head = git(root, &["rev-parse", "HEAD"]).map_err(|error| error.to_string())?;
     let stamp = worktree::fast_check_stamp(root, &head).map_err(|error| error.to_string())?;
     let state = stamp.parent().ok_or("stamp directory missing")?;
@@ -50,13 +52,14 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut check = Command::new(executable);
     check
         .env(RESULTS_ENV, &results)
+        .env(pg_worker_core::cargo_build_target::PIN_ENV, encoded)
         .current_dir(checkout)
         .arg("fast-checks")
         .args(args.iter().filter(|arg| arg.as_str() != "--owned-worktree"));
     for variable in local_vars.lines() {
         check.env_remove(variable);
     }
-    let checked = check.status();
+    let checked = pin.revalidate().and_then(|()| check.status());
     let removed = (|| {
         let _lock = worktree::mutation_lock(root)?;
         git(root, &["worktree", "remove", "--force", "--", checkout])

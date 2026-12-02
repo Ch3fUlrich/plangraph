@@ -183,6 +183,11 @@ and a new crate ships by marking itself. It writes them to
 `${XDG_STATE_HOME:-$HOME/.local/state}/plangraph/release-built-tree`.
 Keep `~/.local/bin` on the landing and pre-push workers' PATH.
 
+Install matching builds of the worker tools before enabling build mounts. In
+the worker service's effective environment, run `pg-spawnd host build-target`
+and export the `primary` from its JSON as `CARGO_TARGET_DIR` before invoking
+`host-sync --install-release`.
+
 An authorized release install also writes a JSON receipt alongside the tree
 stamp with the build commit and the SHA-256 digest of every published binary.
 Run `plangraph host-sync --check-release REPO FULL_HEAD` on the target host
@@ -203,6 +208,11 @@ before the first tick. The disk service still reads an existing
 `disk-hygiene.env` and the installer preserves it. The sweep bootstrap
 provisions that shared file independently. When both files exist, the
 disk service uses `disk-hygiene-service.env` for keys present in both.
+The service reads `plangraph.env` first, followed by `host-link.env` and the
+disk-specific files. Configure `PLANGRAPH_BUILD_MOUNTS` in the per-worker
+`plangraph.env` and give the long-lived worker the same environment.
+See [disk admission and build mounts](../../docs/operations/spawner-disk-admission.md)
+for filesystem requirements and rollout checks.
 
 On the WSL worker, an operator installs the trusted release artifact at
 `/usr/local/bin/pg-spawnd` with `install -o root -g root -m 0755`, then runs
