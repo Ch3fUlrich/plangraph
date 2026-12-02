@@ -1,0 +1,1 @@
+Health reports show local per-leg review-seat acceptance rates, median known rounds and low-rate alerts from exact completed review records joined to native writer evidence. Local coverage is incomplete for fleet-wide accepted-head alerts.
