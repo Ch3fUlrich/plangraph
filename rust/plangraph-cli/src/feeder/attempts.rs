@@ -11,7 +11,11 @@ pub struct Fleet {
 }
 
 fn unavailable(error: String) -> Fleet {
-    Fleet { known: true, error: Some(error), ..Fleet::default() }
+    Fleet {
+        known: true,
+        error: Some(error),
+        ..Fleet::default()
+    }
 }
 
 pub(super) fn read(keeper: &dyn Transport, host: &str, policy: &Policy, now: i64) -> Fleet {
@@ -26,23 +30,31 @@ fn reduce(rows: &Value, host: &str, policy: &Policy, now: i64) -> Fleet {
         return unavailable("keeper attempts response must be an array".into());
     };
     let stamp = |value: &Value| chrono::DateTime::parse_from_rfc3339(value.as_str()?).ok();
-    let mut recent: Vec<_> = rows.iter().filter_map(|row| {
-        if row["role"] != "implement" || !same_host(row["host"].as_str()?, host, policy) {
-            return None;
-        }
-        let started = stamp(&row["started_at"])?;
-        let ended = stamp(&row["ended_at"])?;
-        let class = row["exit_class"].as_str().filter(|class| !class.is_empty())?;
-        (started <= ended && (now.saturating_sub(86_400)..=now).contains(&ended.timestamp()))
-            .then_some((ended, started, class))
-    }).collect();
+    let mut recent: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            if row["role"] != "implement" || !same_host(row["host"].as_str()?, host, policy) {
+                return None;
+            }
+            let started = stamp(&row["started_at"])?;
+            let ended = stamp(&row["ended_at"])?;
+            let class = row["exit_class"]
+                .as_str()
+                .filter(|class| !class.is_empty())?;
+            (started <= ended && (now.saturating_sub(86_400)..=now).contains(&ended.timestamp()))
+                .then_some((ended, started, class))
+        })
+        .collect();
     recent.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     Fleet {
         known: true,
         error: None,
         host_ok_24h: recent.iter().filter(|(_, _, class)| *class == "ok").count(),
-        host_recent: recent.into_iter().take(policy.barren_window_runs.min(50))
-            .map(|(_, _, class)| class.to_owned()).collect(),
+        host_recent: recent
+            .into_iter()
+            .take(policy.barren_window_runs.min(50))
+            .map(|(_, _, class)| class.to_owned())
+            .collect(),
     }
 }
 
@@ -55,17 +67,28 @@ mod tests {
     #[test]
     fn host_attempts_reduce_to_recent_classes_and_ok_count() {
         let mut p = Policy::default();
-        p.host_aliases.insert("coding-vm".into(), "coding.vm".into());
+        p.host_aliases
+            .insert("coding-vm".into(), "coding.vm".into());
         p.barren_window_runs = 2;
         let now = 1_800_000_000;
-        let at = |age| chrono::DateTime::from_timestamp(now - age, 0).unwrap().to_rfc3339();
+        let at = |age| {
+            chrono::DateTime::from_timestamp(now - age, 0)
+                .unwrap()
+                .to_rfc3339()
+        };
         let row = |host, role, started_at, ended_at, exit_class| {
             json!({"host":host,"role":role,"started_at":started_at,
                    "ended_at":ended_at,"exit_class":exit_class})
         };
         let rows = json!([
             row("coding.vm", "implement", at(400), Some(at(301)), "ok"),
-            row("coding-vm", "implement", at(300), Some(at(200)), "worker_crash"),
+            row(
+                "coding-vm",
+                "implement",
+                at(300),
+                Some(at(200)),
+                "worker_crash"
+            ),
             row("coding.vm", "implement", at(200), Some(at(100)), "timeout"),
             row("coding.vm", "implement", at(100), None, "ok"),
             row("dell", "implement", at(100), Some(at(90)), "ok"),
@@ -82,7 +105,8 @@ mod tests {
         let mut f: HostFacts = serde_json::from_value(json!({
             "host":"dell","free_ram_bytes":8000000000u64,"free_disk_bytes":20000000000u64,
             "observed_at":1000,"now":1000,"quota_remaining_percent":80
-        })).unwrap();
+        }))
+        .unwrap();
         f.fleet = fleet;
         f
     }
@@ -92,7 +116,8 @@ mod tests {
         let mut f = facts(Fleet {
             known: true,
             host_recent: ["ok", "timeout", "timeout", "worker_crash", "ok", "timeout"]
-                .map(str::to_owned).to_vec(),
+                .map(str::to_owned)
+                .to_vec(),
             host_ok_24h: 2,
             ..Fleet::default()
         });

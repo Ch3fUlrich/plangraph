@@ -116,10 +116,24 @@ fn admit_lists_every_refusal_in_check_order() {
         ..facts()
     };
     let p = Policy::default();
-    assert_eq!(refusals(&f, &p, None), ["kill_switch", "unknown_host:fixture-unknown", "provider_quota"]);
+    assert_eq!(
+        refusals(&f, &p, None),
+        [
+            "kill_switch",
+            "unknown_host:fixture-unknown",
+            "provider_quota"
+        ]
+    );
     assert_eq!(admit(&f, &p), Admission::Refuse("kill_switch".into()));
     f.quota_remaining_percent = Some(80.0);
-    assert_eq!(refusals(&f, &p, Some("quota_stale: x")), ["kill_switch", "unknown_host:fixture-unknown", "quota_stale: x"]);
+    assert_eq!(
+        refusals(&f, &p, Some("quota_stale: x")),
+        [
+            "kill_switch",
+            "unknown_host:fixture-unknown",
+            "quota_stale: x"
+        ]
+    );
 }
 
 #[test]

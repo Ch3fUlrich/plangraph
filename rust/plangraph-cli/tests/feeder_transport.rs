@@ -130,8 +130,12 @@ with patch.object(overflow,'registry_caps',return_value={'self':'dell','hosts':[
 #[test]
 fn unit_timeout_leaves_room_after_the_tick_deadline() {
     let unit = include_str!("../../../deploy/systemd/pg-feeder.service");
-    let start_timeout: u64 = unit.lines().find_map(|line| line.strip_prefix("TimeoutStartSec="))
-        .unwrap().parse().unwrap();
+    let start_timeout: u64 = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("TimeoutStartSec="))
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(start_timeout >= TICK_DEADLINE_SECS + 10);
 }
 
@@ -152,12 +156,17 @@ fn readback_surfaces_the_live_windows_probe_and_principal_without_writes() {
     fs::write(at("rules.md"), "fixture rules").unwrap();
     fs::write(at("policy.toml"),
         "ram_per_run_bytes = 1\nram_floor_bytes = 0\nwindows_ram_floor_bytes = 0\ndisk_floor_bytes = 1\ncpu_pressure_max_percent = 100").unwrap();
-    fs::write(at("docs/specs/AAA-1.card.yaml"),
-        r#"{"cards":{"AAA-1":{"write_set":["src/a.rs"]}}}"#).unwrap();
+    fs::write(
+        at("docs/specs/AAA-1.card.yaml"),
+        r#"{"cards":{"AAA-1":{"write_set":["src/a.rs"]}}}"#,
+    )
+    .unwrap();
     let script = |name: &str, body: &str| {
         write_private_executable(at(&format!("bin/{name}")), format!("#!/bin/sh\n{body}"));
     };
-    script("curl", r#"
+    script(
+        "curl",
+        r#"
 case "$*" in
   *ready*) printf '{"items":[{"key":"plangraph:AAA-1","state":"open"}]}' ;;
   *attempts*) printf '[]' ;;
@@ -165,54 +174,104 @@ case "$*" in
   *) printf 'unexpected keeper request' >> "$HOME/unexpected"; exit 1 ;;
 esac
 printf '\n200'
-"#);
-    script("python3", r#"
+"#,
+    );
+    script(
+        "python3",
+        r#"
 case "$*" in
   *'cli ps'*) printf '{"runs":[]}' ;;
   *fetch_snapshot_rows*) printf '[{"provider":"codex","window_key":"w","remaining_percentage":80,"created_at":%s}]' "$FIXTURE_TIME" ;;
   *) printf 'unexpected adapter' >> "$HOME/unexpected"; exit 1 ;;
 esac
-"#);
+"#,
+    );
     let now = chrono::Utc::now().timestamp();
     let cache = state.join("windows-free-ram.json");
     for (role, cache_age, probe_ok, expected) in [
-        ("worker", Some(0), false, "cached"), ("worker", Some(400), false, ""),
-        ("worker", None, false, ""), ("worker", Some(0), true, "live"),
-        ("l1", None, true, "live"), ("router", Some(0), true, "live")
+        ("worker", Some(0), false, "cached"),
+        ("worker", Some(400), false, ""),
+        ("worker", None, false, ""),
+        ("worker", Some(0), true, "live"),
+        ("l1", None, true, "live"),
+        ("router", Some(0), true, "live"),
     ] {
-        let before = cache_age.map(|age| json!({"free_bytes":19000000000u64,"at":now - age}).to_string());
+        let before =
+            cache_age.map(|age| json!({"free_bytes":19000000000u64,"at":now - age}).to_string());
         if let Some(contents) = &before {
             fs::write(&cache, contents).unwrap();
         } else if cache.exists() {
             fs::remove_file(&cache).unwrap();
         }
-        script("powershell.exe", if probe_ok {
-            "printf x >> \"$HOME/probes\"; printf '18874368\\n'"
-        } else {
-            "printf x >> \"$HOME/probes\"; exit 1"
-        });
+        script(
+            "powershell.exe",
+            if probe_ok {
+                "printf x >> \"$HOME/probes\"; printf '18874368\\n'"
+            } else {
+                "printf x >> \"$HOME/probes\"; exit 1"
+            },
+        );
         let _ = fs::remove_file(at("probes"));
         let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
-            .current_dir(d.path()).env_clear().env("HOME", d.path()).env("PATH", at("bin"))
-            .env("TMPDIR", d.path()).env("PLANGRAPH_HOST_NAME", "dell").env("WSL_INTEROP", "fixture")
-            .env("PG_URL", "http://fixture.invalid").env("PG_TOKEN_FILE", at("token"))
-            .env("FIXTURE_ROLE", role).env("FIXTURE_TIME", now.to_string())
-            .args(["feed", "--once", "--live-facts", "--readback", "--policy", "policy.toml",
-                "--house-rules", "rules.md"]).output().unwrap();
-        let row: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
-            panic!("{e}: {}", String::from_utf8_lossy(&output.stderr))
-        });
+            .current_dir(d.path())
+            .env_clear()
+            .env("HOME", d.path())
+            .env("PATH", at("bin"))
+            .env("TMPDIR", d.path())
+            .env("PLANGRAPH_HOST_NAME", "dell")
+            .env("WSL_INTEROP", "fixture")
+            .env("PG_URL", "http://fixture.invalid")
+            .env("PG_TOKEN_FILE", at("token"))
+            .env("FIXTURE_ROLE", role)
+            .env("FIXTURE_TIME", now.to_string())
+            .args([
+                "feed",
+                "--once",
+                "--live-facts",
+                "--readback",
+                "--policy",
+                "policy.toml",
+                "--house-rules",
+                "rules.md",
+            ])
+            .output()
+            .unwrap();
+        let row: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
         assert!(output.status.success(), "{row}");
         assert_eq!(row["dry_run"], true);
         assert_eq!(row["kill_switch_ignored"], true);
-        assert_eq!(row["capacity"]["windows_ram_source"].as_str().unwrap_or(""), expected);
-        assert_eq!(row["decision"], if probe_ok && role != "router" { "would_spawn" } else { "refused" });
+        assert_eq!(
+            row["capacity"]["windows_ram_source"].as_str().unwrap_or(""),
+            expected
+        );
+        assert_eq!(
+            row["decision"],
+            if probe_ok && role != "router" {
+                "would_spawn"
+            } else {
+                "refused"
+            }
+        );
         let reasons = row["refusals"].as_array().unwrap();
-        assert_eq!(reasons.iter().any(|v| v.as_str().unwrap().starts_with("windows_ram_live_probe:")), !probe_ok);
-        assert_eq!(reasons.iter().any(|v| *v == "keeper_principal:fixture:router"), role == "router");
+        assert_eq!(
+            reasons
+                .iter()
+                .any(|v| v.as_str().unwrap().starts_with("windows_ram_live_probe:")),
+            !probe_ok
+        );
+        assert_eq!(
+            reasons
+                .iter()
+                .any(|v| *v == "keeper_principal:fixture:router"),
+            role == "router"
+        );
         assert_eq!(fs::read(at("probes")).unwrap(), b"x");
         assert_eq!(fs::read_to_string(&cache).ok(), before);
-        assert_eq!(fs::read_dir(&state).unwrap().count(), usize::from(before.is_some()));
+        assert_eq!(
+            fs::read_dir(&state).unwrap().count(),
+            usize::from(before.is_some())
+        );
         assert!(!at("unexpected").exists());
         assert!(!at(".local/share").exists());
     }

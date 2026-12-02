@@ -102,7 +102,10 @@ fn each_dry_run_batch_consumes_one_runs_ram() {
 
 #[test]
 fn a_tick_without_time_for_another_slot_stops_and_keeps_its_start() {
-    let items = vec![item("AAA-1", 9, &["src/a.rs"]), item("BBB-1", 8, &["src/b.rs"])];
+    let items = vec![
+        item("AAA-1", 9, &["src/a.rs"]),
+        item("BBB-1", 8, &["src/b.rs"]),
+    ];
     let registry = Arc::default();
     let mut host = Host::new(&registry, &items);
     host.time_left_after = Some(1);
@@ -114,7 +117,10 @@ fn a_tick_without_time_for_another_slot_stops_and_keeps_its_start() {
 
 #[test]
 fn a_batch_whose_claim_runs_out_of_time_releases_what_it_held() {
-    let items = vec![item("AAA-1", 9, &["src/a.rs"]), item("AAA-2", 8, &["src/b.rs"])];
+    let items = vec![
+        item("AAA-1", 9, &["src/a.rs"]),
+        item("AAA-2", 8, &["src/b.rs"]),
+    ];
     let registry = Arc::default();
     let mut host = Host::new(&registry, &items);
     host.unavailable_at = Some("plangraph:AAA-2".into());
@@ -128,13 +134,26 @@ fn a_batch_whose_claim_runs_out_of_time_releases_what_it_held() {
 
 #[test]
 fn a_stopped_tick_keeps_the_refusals_of_its_stop() {
-    let items = vec![item("AAA-1", 9, &["src/a.rs"]), item("BBB-1", 8, &["src/b.rs"])];
+    let items = vec![
+        item("AAA-1", 9, &["src/a.rs"]),
+        item("BBB-1", 8, &["src/b.rs"]),
+    ];
     let registry = Arc::default();
     let mut host = Host::new(&registry, &items);
     let p = policy(1);
     let mut f = facts("dell");
     f.free_ram_bytes = p.ram_per_run_bytes;
-    let row = tick(&ready(items), &[], &f, &p, "rules", "/repo", "/reviews", false, &mut host);
+    let row = tick(
+        &ready(items),
+        &[],
+        &f,
+        &p,
+        "rules",
+        "/repo",
+        "/reviews",
+        false,
+        &mut host,
+    );
     assert_eq!(keys(&row, "started"), ["plangraph:AAA-1"]);
     assert_eq!(row["stopped"], "ram");
     assert_eq!(row["refusals"], json!(["ram"]));

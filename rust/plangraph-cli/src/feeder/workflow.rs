@@ -93,17 +93,16 @@ fn claim_batch(
 }
 /// Release each claim by its own epoch; the failures, as (key, error), stay held until expiry.
 fn release_held(
-    held: &[(Task, u64)], launch: &mut impl Launch, skipped: &mut Vec<Value>,
+    held: &[(Task, u64)],
+    launch: &mut impl Launch,
+    skipped: &mut Vec<Value>,
 ) -> Vec<(String, String)> {
     held.iter()
         .filter_map(|(item, epoch)| {
-            launch
-                .release(&item.key, *epoch)
-                .err()
-                .map(|e| {
-                    skipped.push(json!({"item_key":item.key,"reason":format!("release failed: {e}")}));
-                    (item.key.clone(), e)
-                })
+            launch.release(&item.key, *epoch).err().map(|e| {
+                skipped.push(json!({"item_key":item.key,"reason":format!("release failed: {e}")}));
+                (item.key.clone(), e)
+            })
         })
         .collect()
 }
@@ -285,7 +284,8 @@ pub fn tick(
                 .iter()
                 .map(|(item, epoch)| (item.key.clone(), *epoch))
                 .collect();
-            match launch.start_with_ownership(&card, &batch_brief(&items, rules, &status), &claims) {
+            match launch.start_with_ownership(&card, &batch_brief(&items, rules, &status), &claims)
+            {
                 Ok(run) => (items, decided(run)),
                 Err((e, true)) => {
                     let reason = format!("spawn outcome uncertain; claims retained: {e}");

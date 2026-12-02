@@ -168,7 +168,10 @@ pub enum Admission {
 }
 
 pub fn admit(f: &HostFacts, p: &Policy) -> Admission {
-    refusals(f, p, None).into_iter().next().map_or(Admission::Admit, Admission::Refuse)
+    refusals(f, p, None)
+        .into_iter()
+        .next()
+        .map_or(Admission::Admit, Admission::Refuse)
 }
 
 /// Admission failures in check order, including quota freshness when the source found it stale.
@@ -199,16 +202,30 @@ pub fn refusals(f: &HostFacts, p: &Policy, quota_stale: Option<&str>) -> Vec<Str
     if limit.is_none() {
         reasons.push(format!("unknown_host:{}", f.host));
     }
-    if let Some(pressure) = f.cpu_pressure_avg300.filter(|n| *n > p.cpu_pressure_max_percent) {
-        reasons.push(format!("cpu_pressure avg300={pressure} > {}", p.cpu_pressure_max_percent));
+    if let Some(pressure) = f
+        .cpu_pressure_avg300
+        .filter(|n| *n > p.cpu_pressure_max_percent)
+    {
+        reasons.push(format!(
+            "cpu_pressure avg300={pressure} > {}",
+            p.cpu_pressure_max_percent
+        ));
     }
     if f.fleet.known {
         if f.fleet.error.is_some() {
             reasons.push("attempts_unavailable".into());
         } else {
-            let barren = f.fleet.host_recent.iter().filter(|class| *class != "ok").count();
+            let barren = f
+                .fleet
+                .host_recent
+                .iter()
+                .filter(|class| *class != "ok")
+                .count();
             if barren > 0 && barren >= p.barren_pause_runs {
-                reasons.push(format!("barren_rate:{barren}/{}", f.fleet.host_recent.len()));
+                reasons.push(format!(
+                    "barren_rate:{barren}/{}",
+                    f.fleet.host_recent.len()
+                ));
             }
         }
     }
@@ -223,7 +240,10 @@ pub fn refusals(f: &HostFacts, p: &Policy, quota_stale: Option<&str>) -> Vec<Str
     }
     if let Some(reason) = quota_stale {
         reasons.push(reason.into());
-    } else if !f.quota_remaining_percent.is_some_and(|q| q.is_finite() && q > p.quota_floor_percent && q <= 100.0) {
+    } else if !f
+        .quota_remaining_percent
+        .is_some_and(|q| q.is_finite() && q > p.quota_floor_percent && q <= 100.0)
+    {
         reasons.push("provider_quota".into());
     }
     reasons
@@ -306,7 +326,8 @@ pub trait Launch {
         brief: &str,
         claims: &BTreeMap<String, u64>,
     ) -> Result<Value, (String, bool)> {
-        self.start(card, brief, claims).map_err(|error| (error, false))
+        self.start(card, brief, claims)
+            .map_err(|error| (error, false))
     }
     /// Reserve the status file of one launch exclusively and return its path. `wanted` is the
     /// preferred path; the result is unique among every launch that shares the review
@@ -335,7 +356,9 @@ pub fn spawn(card: &Value, brief: &str, claim: &mut impl Launch) -> Result<Value
     let claims = BTreeMap::from([(key.to_owned(), epoch)]);
     match claim.start_with_ownership(card, brief, &claims) {
         Ok(run) => Ok(run),
-        Err((e, true)) => Err(SpawnError::Start(format!("spawn outcome uncertain; claims retained: {e}"))),
+        Err((e, true)) => Err(SpawnError::Start(format!(
+            "spawn outcome uncertain; claims retained: {e}"
+        ))),
         Err((e, false)) => match claim.release(key, epoch) {
             Ok(()) => Err(SpawnError::Start(format!(
                 "spawn failed; claim released: {e}"

@@ -321,7 +321,10 @@ pub fn run(home: &Path, env: &Env, args: &[String]) -> i32 {
             let code = exit_code(&row);
             (row, code)
         }
-        Err(e) => (json!({"decision":"refused","reason":e,"error":true,"refusals":[]}), 2),
+        Err(e) => (
+            json!({"decision":"refused","reason":e,"error":true,"refusals":[]}),
+            2,
+        ),
     };
     row["at"] = json!(chrono::Utc::now().to_rfc3339());
     row["dry_run"] = json!(o.dry);

@@ -25,7 +25,9 @@ impl Deadlines {
     }
 }
 fn deadline(release: bool) -> Option<Instant> {
-    DEADLINES.get().map(|d| if release { d.hard } else { d.work })
+    DEADLINES
+        .get()
+        .map(|d| if release { d.hard } else { d.work })
 }
 pub(crate) fn request_limit(deadline: Instant, now: Instant, cap_secs: u32) -> Option<u32> {
     let remaining = deadline.saturating_duration_since(now);
@@ -81,8 +83,15 @@ fn output_until(
         child.wait().map_err(io_error)?
     };
     let mut bytes = Vec::new();
-    stdout.rewind().and_then(|_| stdout.read_to_end(&mut bytes)).map_err(io_error)?;
-    Ok(Output { status, stdout: bytes, stderr: Vec::new() })
+    stdout
+        .rewind()
+        .and_then(|_| stdout.read_to_end(&mut bytes))
+        .map_err(io_error)?;
+    Ok(Output {
+        status,
+        stdout: bytes,
+        stderr: Vec::new(),
+    })
 }
 pub type Env = BTreeMap<String, String>;
 pub(super) fn python(env: &Env, repo: &Path) -> Command {
@@ -178,7 +187,13 @@ fn http_response(raw: &[u8]) -> Result<Value, String> {
 }
 impl Transport for Keeper<'_> {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String> {
-        post(self.env, verb, body, 20, deadline(verb.split('?').next() == Some("release")))
+        post(
+            self.env,
+            verb,
+            body,
+            20,
+            deadline(verb.split('?').next() == Some("release")),
+        )
     }
 }
 impl Transport for SlowKeeper<'_> {
@@ -187,7 +202,11 @@ impl Transport for SlowKeeper<'_> {
     }
 }
 fn post(
-    env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32, end: Option<Instant>,
+    env: &Env,
+    verb: &str,
+    body: Option<Value>,
+    max_time_secs: u32,
+    end: Option<Instant>,
 ) -> Result<Value, String> {
     let now = Instant::now();
     let max_time_secs = match end {
@@ -207,7 +226,9 @@ fn post(
     }
     let config = format!("header = \"Authorization: Bearer {token}\"\n");
     let mut input = tempfile::tempfile().map_err(|_| "keeper request failed")?;
-    input.write_all(config.as_bytes()).and_then(|_| input.rewind())
+    input
+        .write_all(config.as_bytes())
+        .and_then(|_| input.rewind())
         .map_err(|_| "keeper request failed")?;
     let mut cmd = Command::new("curl");
     cmd.envs(env);
@@ -390,10 +411,14 @@ impl<T: Transport> Launch for Adapters<'_, T> {
         brief: &str,
         claims: &BTreeMap<String, u64>,
     ) -> Result<Value, String> {
-        self.start_with_ownership(card, brief, claims).map_err(|(error, _)| error)
+        self.start_with_ownership(card, brief, claims)
+            .map_err(|(error, _)| error)
     }
     fn start_with_ownership(
-        &mut self, card: &Value, brief: &str, claims: &BTreeMap<String, u64>,
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
     ) -> Result<Value, (String, bool)> {
         // The reserved status file is given back only while no writer can have started: when
         // the spawner never ran. Once it ran, a lost or malformed receipt does not prove that
@@ -469,10 +494,23 @@ mod tests {
     #[test]
     fn request_limit_rounds_up_and_refuses_after_the_deadline() {
         let now = Instant::now();
-        assert_eq!(request_limit(now + Duration::from_millis(3200), now, 20), Some(4));
-        assert_eq!(request_limit(now + Duration::from_secs(60), now, 20), Some(20));
-        let _guard = Deadlines { work: now, hard: now }.install();
-        assert_eq!(Keeper { env: &Env::new() }.call("ready", None).unwrap_err(), "tick_deadline");
+        assert_eq!(
+            request_limit(now + Duration::from_millis(3200), now, 20),
+            Some(4)
+        );
+        assert_eq!(
+            request_limit(now + Duration::from_secs(60), now, 20),
+            Some(20)
+        );
+        let _guard = Deadlines {
+            work: now,
+            hard: now,
+        }
+        .install();
+        assert_eq!(
+            Keeper { env: &Env::new() }.call("ready", None).unwrap_err(),
+            "tick_deadline"
+        );
     }
 
     #[cfg(unix)]
@@ -481,7 +519,8 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let now = Instant::now();
         let mut cmd = Command::new("sh");
-        cmd.current_dir(fixture.path()).args(["-c", "(sleep 1; touch leaked) & wait"]);
+        cmd.current_dir(fixture.path())
+            .args(["-c", "(sleep 1; touch leaked) & wait"]);
         assert_eq!(
             output_until(&mut cmd, Some(now + Duration::from_millis(200)), &mut false).unwrap_err(),
             "tick_deadline"
@@ -489,7 +528,12 @@ mod tests {
         assert!(now.elapsed() < Duration::from_secs(2));
         let mut large = Command::new("sh");
         large.args(["-c", "head -c 262144 /dev/zero"]);
-        let output = output_until(&mut large, Some(Instant::now() + Duration::from_secs(2)), &mut false).unwrap();
+        let output = output_until(
+            &mut large,
+            Some(Instant::now() + Duration::from_secs(2)),
+            &mut false,
+        )
+        .unwrap();
         assert_eq!(output.stdout.len(), 262144);
         std::thread::sleep(Duration::from_secs(1));
         assert!(!fixture.path().join("leaked").exists());

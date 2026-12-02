@@ -77,13 +77,20 @@ pub(super) fn sample(
     let mut windows_error = None;
     let windows = if windows_ram::is_wsl(&version, env.get("WSL_INTEROP").map(String::as_str)) {
         let cached = windows_ram::read_with_cache(
-            || windows_ram::read_powershell(env).inspect_err(|why| windows_error = Some(why.clone())),
+            || {
+                windows_ram::read_powershell(env)
+                    .inspect_err(|why| windows_error = Some(why.clone()))
+            },
             state,
             observed_at,
             policy.facts_max_age_seconds,
             options.dry,
         );
-        if options.readback { cached.ok() } else { Some(cached?) }
+        if options.readback {
+            cached.ok()
+        } else {
+            Some(cached?)
+        }
     } else {
         None
     };

@@ -306,10 +306,15 @@ impl DeadlineKeeper<'_> {
     ) -> Result<Value, String> {
         let max_time_secs = request_limit(self.deadline, now, self.keeper.max_time_secs)
             .ok_or(MERGE_INDEX_EXPIRED)?;
-        let result = request(SlowKeeper { env: self.keeper.env, max_time_secs });
+        let result = request(SlowKeeper {
+            env: self.keeper.env,
+            max_time_secs,
+        });
         match result {
-            Err(_) if self.deadline - now <= Duration::from_secs(u64::from(max_time_secs))
-                && Instant::now() >= self.deadline => {
+            Err(_)
+                if self.deadline - now <= Duration::from_secs(u64::from(max_time_secs))
+                    && Instant::now() >= self.deadline =>
+            {
                 Err(MERGE_INDEX_EXPIRED.into())
             }
             result => result,
