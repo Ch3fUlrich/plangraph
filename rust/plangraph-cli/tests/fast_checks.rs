@@ -246,11 +246,10 @@ echo worker-fixture-command-verified
     let mut path = bin.path().as_os_str().to_owned();
     path.push(":");
     path.push(std::env::var_os("PATH").unwrap());
-    let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+    let output = fast_checks_with_fixture_target(&bin.path().join("target"))
         .current_dir(root)
         .args(["fast-checks", "--base", "HEAD"])
         .env("PATH", path)
-        .env("PLANGRAPH_CARGO_TARGET_DIR", bin.path().join("target"))
         .env("PLANGRAPH_STATE_DIR", bin.path().join("state"))
         .env("PG_FAST_CHECK_FIXTURES_ONLY", "0")
         .env("PG_RECORD_DIR", "inherited-recording")
@@ -300,13 +299,9 @@ fn fast_checks_scrubs_affected_tests_and_refuses_a_passing_base_replay() {
     git(root, &["commit", "-qm", "base"]);
     let base = git(root, &["rev-parse", "HEAD"]);
     let run = |base: &str| {
-        Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        fast_checks_with_fixture_target(&cargo_cache.path().join("target"))
             .current_dir(root)
             .args(["fast-checks", "--base", base])
-            .env(
-                "PLANGRAPH_CARGO_TARGET_DIR",
-                cargo_cache.path().join("target"),
-            )
             .env("AUTOOS_CTX_HARD", "1")
             .env("CLAUDE_JOB_DIR", "fixture")
             .env("CLASS_SEARCH_BASE", "outer checkout base")
