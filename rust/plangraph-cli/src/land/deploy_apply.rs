@@ -9,7 +9,9 @@
 //! `{key}` and `{ref}` (the row as JSON) as whole arguments, e.g. `<keeper cli> evidence {key} --kind deploy
 //! --ref {ref}`.
 use super::deploy::DeployPlan;
-use super::deploy_post::{apply, plan_id, Gate, Installer, PostState, RowSink, RunRead, RunTarget};
+use super::deploy_post::{
+    apply, check_state_plan, plan_id, Gate, Installer, PostState, RowSink, RunRead, RunTarget,
+};
 use super::deploy_probe::{parse_findings, Finding, Probe};
 use pg_worker_core::hosts::HostRegistry;
 use std::collections::BTreeMap;
@@ -182,19 +184,14 @@ impl RowSink for CommandRows {
     }
 }
 
-/// What an apply would do, without touching a host or the state. Refuses a state of another plan.
+/// What an apply would do, without touching a host or the state. Refuses incompatible state.
 pub fn dry_run(
     targets: &[RunTarget],
     revision: &str,
     state: &PostState,
 ) -> Result<Vec<String>, String> {
     let pid = plan_id(targets, revision);
-    if !state.plan.is_empty() && state.plan != pid {
-        return Err(format!(
-            "the state belongs to plan {}, this plan is {pid}; clear it for a new plan",
-            state.plan
-        ));
-    }
+    check_state_plan(state, &pid)?;
     let mut lines = vec![format!(
         "dry run of plan {pid} at {revision}; apply requires protected GO approval"
     )];
@@ -255,7 +252,9 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     let targets = plan.run_targets();
     let rev = need("landed-head")?;
     let state_path = need("state")?;
-    let mut state: PostState = match std::fs::read(&state_path) {
+    let state_file = Path::new(&state_path);
+    crate::atomic::regular(state_file).map_err(|e| format!("{state_path}: {e}"))?;
+    let mut state: PostState = match std::fs::read(state_file) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{state_path}: {e}"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => PostState::default(),
         Err(e) => return Err(format!("{state_path}: {e}")),
@@ -298,8 +297,7 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     };
     let mut save = |s: &PostState| {
         let bytes = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
-        crate::atomic::write(Path::new(&state_path), &bytes)
-            .map_err(|e| format!("{state_path}: {e}"))
+        crate::atomic::write(state_file, &bytes).map_err(|e| format!("{state_path}: {e}"))
     };
     let report = apply(&targets, &gate, &hosts, &rows, &mut state, &mut save)?;
     let lines = report.lines();

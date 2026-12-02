@@ -5,6 +5,9 @@ use super::deploy_post_tests::{active, gate, host_of, oneshot_ok, target, Rows, 
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+#[path = "deploy_apply_state_tests.rs"]
+mod state_tests;
+
 #[test]
 fn the_dry_run_names_every_target_changes_nothing_and_refuses_another_plans_state() {
     let targets = [
