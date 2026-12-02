@@ -1,0 +1,1 @@
+The land-train merge-body command generates and checks merge trailers using the train manifest and the keeper's item- and head-bound seat records, so keeper close can count the reviews for every included part.

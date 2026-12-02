@@ -54,6 +54,21 @@ Git objects with replacement refs disabled. A mechanical merge can have an empty
 requires a passing gateway-witnessed review in the keeper mirror. The serving attempt must be from
 outside the delta's writer families, and the run must match the exact train head and artifact prompt.
 
+## Final merge body
+
+The landing caller generates the body with `plangraph land-train merge-body --repo DIR --manifest FILE
+--seat-records DIR [--review-runs FILE]`. Use the verified train manifest and the keeper's local spawner
+record mirror. The command reads each part's own commit range and emits one `Plan-Item` per qualified
+keeper key and one `Review-Run` per key and part head. A single-key part can use its READY receipt.
+For a multi-key part, supply every key's run ID in the landing receipt's review-run mapping format,
+for example `{"42":{"demo:A":"run-aaa","demo:B":"run-bbb"}}`. The keeper checks that each run
+is a passing seat for that key and exact part head.
+
+Immediately before merging, run the same command with `--check BODYFILE` and require exit status
+zero. Pass that file as the forge's merge body with the subject supplied separately, and pin the
+merge to the manifest's `train_sha`. A refusal identifies the part, witness, or trailer that failed.
+The command reads local Git objects and seat records and prints its result.
+
 ## Deploy table and computed GO
 
 `plangraph land-train deploy-plan --repo DIR --manifest FILE --authorized-hosts A,B --probe-cmd CMD
