@@ -43,6 +43,9 @@ pub(crate) trait Driver {
             30 << attempt.saturating_sub(1).min(3),
         ));
     }
+    fn define_writer_slices(&self, _record: &Value, _head: &str) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
     fn save(&mut self, record: &Value) -> Result<(), String>;
     fn pending_steer(&self, _record: &Value) -> Result<Vec<crate::native_steer::Message>, String> {
         Ok(Vec::new())

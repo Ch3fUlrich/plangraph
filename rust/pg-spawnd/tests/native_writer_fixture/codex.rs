@@ -87,6 +87,19 @@ else:
     pathlib.Path('writer.txt').write_text('written on selected host\n' + marker)
     subprocess.run(['git','add','writer.txt','writer-path'], check=True)
     subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','writer'], check=True, stdout=subprocess.DEVNULL)
+    if 'deferred slices fixture' in prompt:
+        record = json.loads((pathlib.Path.cwd().parent/'record.json').read_text())
+        status = pathlib.Path(record['writer_status_path'])
+        status.parent.mkdir(parents=True, exist_ok=True)
+        skill = prompt.split('## Fixture skill source\n', 1)[1].split('\n## End fixture skill source', 1)[0]
+        payload = json.loads(skill.split('```json\n', 1)[1].split('\n```', 1)[0])
+        second = dict(payload['items'][0], id='SECOND-SLICE')
+        payload['items'].append(second)
+        status.with_suffix('.slices.json').write_text(json.dumps(payload))
+        head = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
+        if 'deferred slices stale head' in prompt:
+            head = '0' * 40
+        status.write_text(f'batch DONE\nHEAD: {head}\nREVIEW: none\nVERDICT: REQUEST_CHANGES\n')
     print(json.dumps({'type':'thread.started','thread_id':'fixture-session'}))
     if 'quota marker' in prompt:
         import datetime

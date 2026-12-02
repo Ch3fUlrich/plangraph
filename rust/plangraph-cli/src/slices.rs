@@ -1,0 +1,236 @@
+//! Validate the complete writer artifact before asking the keeper to attach new lanes.
+use crate::{
+    ci_watch::keeper,
+    wait_files::{status_state, FileState},
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::OpenOptions,
+    io::Read,
+    path::Path,
+};
+
+use keeper::SliceKeeper;
+
+#[derive(Debug, Default, Serialize)]
+struct Report {
+    created: Vec<String>,
+    existing: Vec<String>,
+}
+
+fn component(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+fn key_reference(text: &str) -> bool {
+    text.split_once(':').map_or_else(
+        || component(text),
+        |(project, id)| component(project) && component(id),
+    )
+}
+
+fn validate(payload: &Value) -> Result<Vec<(String, Value)>, String> {
+    let items = payload["items"]
+        .as_array()
+        .ok_or("expected an items list")?;
+    let mut keys = BTreeSet::new();
+    let mut validated = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let string = |field: &str| item[field].as_str().unwrap_or("").trim();
+        let (project, id) = (string("project"), string("id"));
+        let key = format!("{project}:{id}");
+        let description = string("description");
+        let why = description.strip_prefix("Why:").unwrap_or("");
+        let (why, how) = why.split_once("\nHow:").unwrap_or((why, ""));
+        let checks = [
+            ("project", component(project) && item["project"] == project),
+            ("id", component(id) && item["id"] == id),
+            ("kind (lane)", item["kind"] == "lane"),
+            (
+                "under",
+                key_reference(string("under")) && item["under"] == string("under"),
+            ),
+            (
+                "slice_parent",
+                key_reference(string("slice_parent"))
+                    && item["slice_parent"] == string("slice_parent"),
+            ),
+            (
+                "priority (integer 0–10)",
+                item["priority"]
+                    .as_i64()
+                    .is_some_and(|n| (0..=10).contains(&n)),
+            ),
+            ("title", !string("title").is_empty()),
+            ("description Why:", !why.trim().is_empty()),
+            ("description How:", !how.trim().is_empty()),
+            ("done_criteria", !string("done_criteria").is_empty()),
+        ];
+        let invalid: Vec<_> = checks
+            .into_iter()
+            .filter_map(|(field, valid)| (!valid).then_some(field))
+            .collect();
+        if !invalid.is_empty() {
+            return Err(format!(
+                "items[{}] ({:?}, {key}): missing or invalid {}",
+                index,
+                string("title"),
+                invalid.join(", ")
+            ));
+        }
+        if let Some(field) = item.as_object().and_then(|fields| {
+            fields.keys().find(|field| {
+                ![
+                    "project",
+                    "id",
+                    "kind",
+                    "under",
+                    "slice_parent",
+                    "priority",
+                    "title",
+                    "description",
+                    "done_criteria",
+                ]
+                .contains(&field.as_str())
+            })
+        }) {
+            return Err(format!("{key}: unexpected slice field {field:?}"));
+        }
+        if !keys.insert(key.clone()) {
+            return Err(format!("duplicate slice {key}"));
+        }
+        validated.push((key, item.clone()));
+    }
+    Ok(validated)
+}
+
+fn inspect(
+    items: &[(String, Value)],
+    keeper: &mut impl SliceKeeper,
+) -> Result<(Report, Vec<Value>), String> {
+    let mut report = Report::default();
+    let mut pending = Vec::new();
+    for (key, item) in items {
+        match keeper
+            .show(key)
+            .map_err(|error| format!("{key}: {error}"))?
+        {
+            Some(existing)
+                if ["title", "description", "done_criteria", "kind"]
+                    .into_iter()
+                    .all(|field| existing[field] == item[field]) =>
+            {
+                report.existing.push(key.clone())
+            }
+            Some(_) => {
+                return Err(format!(
+                    "{key}: existing keeper item has a different definition"
+                ))
+            }
+            None => {
+                report.created.push(key.clone());
+                pending.push(item.clone());
+            }
+        }
+    }
+    Ok((report, pending))
+}
+
+fn define(items: &[(String, Value)], keeper: &mut impl SliceKeeper) -> Result<Report, String> {
+    let (report, pending) = inspect(items, keeper)?;
+    if pending.is_empty() {
+        return Ok(report);
+    }
+    if let Err(error) = keeper.create_items(pending) {
+        let refusal = format!("{}: {error}", report.created.join(", "));
+        // The write may have committed before its reply was lost, or a second
+        // caller may have defined the same lanes between lookup and create.
+        return match inspect(items, keeper) {
+            Ok((confirmed, missing)) if missing.is_empty() => Ok(confirmed),
+            Ok(_) => Err(refusal),
+            Err(read_back) => Err(format!("{refusal}. Keeper read-back failed: {read_back}")),
+        };
+    }
+    Ok(report)
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    const LIMIT: u64 = 1024 * 1024;
+    let mut text = String::new();
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    options
+        .open(path)
+        .and_then(|file| {
+            if !file.metadata()?.is_file() {
+                return Err(std::io::Error::other("expected a regular file"));
+            }
+            file.take(LIMIT + 1).read_to_string(&mut text)
+        })
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if text.len() as u64 > LIMIT {
+        return Err(format!("{}: exceeds 1 MiB", path.display()));
+    }
+    Ok(text)
+}
+
+fn done_for_head(status: &str, head: &str) -> bool {
+    let mut heads = status
+        .lines()
+        .filter_map(|line| line.strip_prefix("HEAD: "));
+    status_state(status) == FileState::Done && heads.next() == Some(head) && heads.next().is_none()
+}
+
+/// Define a writer's slices, optionally requiring a DONE status for the exact writer head.
+pub fn run(env: &BTreeMap<String, String>, args: &[String]) -> i32 {
+    let result = (|| {
+        let path = match args {
+            [verb, file] if verb == "define" => file,
+            [verb, file, flag, status, head_flag, head]
+                if verb == "define" && flag == "--status" && head_flag == "--head" =>
+            {
+                match read(Path::new(status)) {
+                    Ok(text) if done_for_head(&text, head) => {}
+                    Ok(_) => return Ok(Report::default()),
+                    Err(error) => return Err(error),
+                }
+                file
+            }
+            _ => return Err("usage: plangraph slices define FILE".into()),
+        };
+        let payload = serde_json::from_str(&read(Path::new(path))?)
+            .map_err(|error| format!("{path}: {error}"))?;
+        let items = validate(&payload)?;
+        if items.is_empty() {
+            return Ok(Report::default());
+        }
+        define(&items, &mut keeper::http(env)?)
+    })();
+    match result {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::to_string(&report).expect("serializable slice report")
+            );
+            0
+        }
+        Err(error) => {
+            eprintln!("slices define: {error}");
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "slices_tests.rs"]
+mod tests;

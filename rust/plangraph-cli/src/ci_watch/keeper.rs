@@ -13,11 +13,15 @@ pub(super) enum Cancellation {
     ActiveDependents,
 }
 
+pub(crate) trait SliceKeeper {
+    fn show(&mut self, key: &str) -> Result<Option<Value>>;
+    fn create_items(&mut self, items: Vec<Value>) -> Result<()>;
+}
 pub(super) trait Keeper {
     fn show(&mut self, key: &str) -> Result<Option<Value>>;
     fn create(&mut self, item: Value) -> Result<()>;
 }
-struct Http {
+pub(crate) struct Http {
     agent: ureq::Agent,
     base: String,
     token: String,
@@ -62,6 +66,14 @@ fn cancel_refusal(status: u16, key: &str, body: &Value) -> Option<Cancellation> 
 
 impl Keeper for Http {
     fn show(&mut self, key: &str) -> Result<Option<Value>> {
+        SliceKeeper::show(self, key)
+    }
+    fn create(&mut self, item: Value) -> Result<()> {
+        self.create_items(vec![item])
+    }
+}
+impl SliceKeeper for Http {
+    fn show(&mut self, key: &str) -> Result<Option<Value>> {
         match self
             .agent
             .get(format!("{}/v1/show?fmt=json&key={key}", self.base))
@@ -77,11 +89,11 @@ impl Keeper for Http {
             Err(_) => Err("keeper lookup failed".into()),
         }
     }
-    fn create(&mut self, item: Value) -> Result<()> {
+    fn create_items(&mut self, items: Vec<Value>) -> Result<()> {
         self.agent
             .post(format!("{}/v1/create_items?fmt=json", self.base))
             .header("Authorization", format!("Bearer {}", self.token))
-            .send_json(serde_json::json!({"items":[item]}))
+            .send_json(serde_json::json!({"items":items}))
             .map_err(|_| {
                 "keeper create_items refused; check token permissions and parent state".to_owned()
             })?;
@@ -105,7 +117,7 @@ pub(super) fn cancel_for(
 ) -> Result<Cancellation> {
     let mut http = http(env)?;
     // A task whose creation reply was lost may not exist: there is nothing to close then.
-    match http.show(key)? {
+    match Keeper::show(&mut http, key)? {
         None => Ok(Cancellation::Closed),
         // Already done or cancelled: nothing left to close.
         Some(item) if terminal(&item)? => Ok(Cancellation::Closed),
@@ -116,7 +128,7 @@ pub(super) fn cancel_for(
     }
 }
 
-fn http(env: &BTreeMap<String, String>) -> Result<Http> {
+pub(crate) fn http(env: &BTreeMap<String, String>) -> Result<Http> {
     let base = env.get("PG_URL").ok_or("PG_URL required")?;
     let token_path = env.get("PG_TOKEN_FILE").ok_or("PG_TOKEN_FILE required")?;
     let token = std::fs::read_to_string(token_path).map_err(|_| "cannot read keeper token file")?;

@@ -103,10 +103,24 @@ An empty route records `review_status: deferred_to_batch_seat` and the per-leg
 the batch review. Once a seat is admitted, normal verdict retries apply.
 The card's `review_dir` selects a target-host directory; the default is
 `<worktree>/reviews`. The run record stores `writer_status_path` and
-`writer_slices_path`. They default to `status.txt` and `slices.json` in that
-directory. A card can set either path explicitly using an absolute target-host
-path directly inside the review directory. Review prompts quote both files as writer evidence and mark absent
-artifacts as missing.
+`writer_slices_path`. A card can set either path explicitly using an absolute
+target-host path directly inside the review directory. Without explicit paths,
+the files are `status.txt` and `slices.json`. With a separate status path and no
+slice path, the slice file uses the status path with a `.slices.json` extension.
+Review prompts quote both files as writer evidence and mark absent artifacts as
+missing.
+
+When a writer turn reports DONE for its exact HEAD, the native host calls
+`plangraph slices define FILE --status STATUS --head HEAD` before starting the seat.
+The command validates the whole file and submits missing lanes in one keeper
+request. If the create reply fails, the command checks whether the requested
+lanes exist before treating the handoff as failed. The run record's
+`writer_slices` field contains the head and the created and existing keys or
+the refusal that stopped the handoff. After correcting a refusal, retry a
+deferred file with `plangraph slices define FILE`.
+
+Live acceptance requires seven days across all writer hosts with no slice artifact
+older than its writer's DONE line without matching Keeper keys.
 
 When a native batch brief provides no status-file path, put one
 `SKIPPED <key> <reason>` line per skipped item in a commit body above its trailer

@@ -6,7 +6,7 @@ pub mod batch_failure;
 mod batch_failure_tests;
 mod flake_artifact;
 pub(crate) mod github;
-mod keeper;
+pub(crate) mod keeper;
 #[cfg(test)]
 mod ledger_tests;
 pub(crate) mod logs;

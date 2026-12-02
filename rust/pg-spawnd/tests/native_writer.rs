@@ -8,6 +8,8 @@ mod test_python;
 mod binary;
 #[path = "native_writer_fixture/codex.rs"]
 mod codex_fixture;
+#[path = "native_writer_fixture/slices.rs"]
+mod slices_fixture;
 use std::{fs, path::Path, process::Command};
 
 #[test]
@@ -142,17 +144,37 @@ fn hook_git_environment_fixture_child() {
 
 #[test]
 fn native_writer_pushed_base_handshake_review_resume_and_record() {
-    native_writer_fixture(false, false);
+    native_writer_fixture(false, false, None);
 }
 #[test]
 fn native_writer_ignores_host_admission_policy() {
-    native_writer_fixture(true, false);
+    native_writer_fixture(true, false, None);
 }
 #[test]
 fn native_writer_spawn_finds_nvm_codex_outside_systemd_path() {
-    native_writer_fixture(false, true);
+    native_writer_fixture(false, true, None);
 }
-fn native_writer_fixture(hostile_policy: bool, systemd_path: bool) {
+
+#[test]
+#[ignore = "requires the plangraph-cli binary via PLANGRAPH_SLICES_FIXTURE_CLI"]
+fn native_writer_defines_deferred_slices_before_review() {
+    native_slice_fixture(true);
+}
+
+#[test]
+#[ignore = "requires the plangraph-cli binary via PLANGRAPH_SLICES_FIXTURE_CLI"]
+fn native_writer_defines_deferred_slices_without_tcp() {
+    native_slice_fixture(false);
+}
+
+fn native_slice_fixture(loopback: bool) {
+    let cli = std::env::var_os("PLANGRAPH_SLICES_FIXTURE_CLI").unwrap();
+    let cli = Path::new(&cli);
+    assert!(cli.is_absolute() && cli.is_file(), "{cli:?}");
+    native_writer_fixture(false, true, Some((cli, loopback)));
+}
+
+fn native_writer_fixture(hostile_policy: bool, systemd_path: bool, slices: Option<(&Path, bool)>) {
     let fixture = tempfile::Builder::new()
         .prefix("native-writer-e2e-")
         .tempdir()
@@ -198,7 +220,15 @@ for tool in ('cargo', 'git', 'codex'):
         &repo,
         &["remote", "add", "origin", remote.to_str().unwrap()],
     );
-    git(&repo, &["push", "origin", "main"]);
+    if slices.is_some() {
+        git(
+            &remote,
+            &["fetch", repo.to_str().unwrap(), "main:refs/heads/main"],
+        );
+        git(&repo, &["fetch", "origin", "main"]);
+    } else {
+        git(&repo, &["push", "origin", "main"]);
+    }
     let base = git(&repo, &["rev-parse", "HEAD"]);
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -246,6 +276,13 @@ run.mkdir(parents=True)
 assert card['review_workspace'] and '--cwd' not in argv
 assert card['item_key'] == 'demo:FIXTURE' and card['native_writer_run'].startswith('run-'), card
 assert __import__('os').environ['PLANGRAPH_HOST_NAME'] == 'fixture', card
+if __import__('os').environ.get('FIXTURE_SLICES_CLI'):
+    writer = run.parent / card['native_writer_run'] / 'record.json'
+    writer = json.loads(writer.read_text())
+    handoff = writer['writer_slices']
+    keys = [] if pathlib.Path(writer['writer_status_path']).name == 'stale.txt' else [
+        'plangraph:EXAMPLE-SLICE', 'plangraph:SECOND-SLICE']
+    assert handoff == {'head':head, 'report':{'created':keys, 'existing':[]}}, handoff
 marker = subprocess.check_output(['git', 'show', head + ':writer.txt'], text=True)
 if 'late marker' in marker:
     receipt = dict(run_id=run_id, status='running', started=time.time())
@@ -278,10 +315,14 @@ print(json.dumps({'run_id':run_id,'status':'completed','head_sha':head,'host':'f
     // The shared exact-head fast checks the writer host runs (the real command is tested in plangraph-cli).
     pg_worker_core::executable_test_support::write_executable(
         bin.join("plangraph"),
-        format!(
-            "#!/bin/sh\n{}",
-            include_str!("fixtures/fake-plangraph-fast-checks.txt")
-        ),
+        [
+            "#!/bin/sh\n",
+            "if [ \"$1\" = slices ] && [ -n \"${FIXTURE_SLICES_CLI:-}\" ]; then\n",
+            slices_fixture::REGISTER,
+            "fi\n",
+            include_str!("fixtures/fake-plangraph-fast-checks.txt"),
+        ]
+        .concat(),
     );
     let cargo = bin.join("cargo");
     pg_worker_core::executable_test_support::write_executable(
@@ -302,11 +343,29 @@ print(json.dumps({'run_id':run_id,'status':'completed','head_sha':head,'host':'f
             || name.starts_with("GIT_CONFIG")
             || matches!(
                 name.as_ref(),
-                "PYTHONHOME" | "PYTHONUSERBASE" | "PYTHONSTARTUP"
+                "PYTHONHOME" | "PYTHONUSERBASE" | "PYTHONSTARTUP" | "PG_URL" | "PG_TOKEN_FILE"
             )
         {
             python.env_remove(&key);
         }
+    }
+    python
+        .env_remove("FIXTURE_SLICES_CLI")
+        .env_remove("FIXTURE_SLICES_LOOPBACK");
+    let keeper = slices
+        .filter(|(_, loopback)| *loopback)
+        .map(|_| slices_fixture::KeeperStub::start(&dir));
+    if let Some((cli, loopback)) = slices {
+        if let Some(keeper) = &keeper {
+            keeper.configure(&mut python);
+        }
+        python
+            .env("FIXTURE_SLICES_CLI", cli)
+            .env("FIXTURE_SLICES_LOOPBACK", if loopback { "1" } else { "0" })
+            .env(
+                "FIXTURE_SLICES_SKILL",
+                include_str!("../../../skills/batch-writer/SKILL.md"),
+            );
     }
     if hostile_policy {
         // Host disk policy must not divert this local lifecycle fixture into a queue.
@@ -360,6 +419,97 @@ for name in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME', 'XDG_
 # Keys the fixture sets itself (isolation paths and, in the hostile-policy variant, host policy).
 FIXTURE_KEYS = {'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'PLANGRAPH_DISK_FLOOR_GB', 'PLANGRAPH_HOST_NAME', 'PLANGRAPH_OVERFLOW_HOSTS', 'PLANGRAPH_NATIVE_REVIEW_CLI'}
 assert not [k for k in os.environ if k.startswith(('AUTOOS_', 'PLANGRAPH_', 'XDG_', 'GIT_CONFIG')) and k not in FIXTURE_KEYS], sorted(os.environ)
+
+def verify_slice_retry(record, cli):
+    import subprocess
+    head = record['final_head']
+    keys = ['plangraph:EXAMPLE-SLICE', 'plangraph:SECOND-SLICE']
+    assert record['writer_slices'] == {'head':head, 'report':{'created':keys, 'existing':[]}}, record
+    path = pathlib.Path(record['writer_slices_path'])
+    assert path == pathlib.Path(record['writer_status_path']).with_suffix('.slices.json'), record
+    untouched = root/'incomplete-status.txt'
+    for text in (f'HEAD: {head}\n', f'batch DONE\nHEAD: {"0" * 40}\n',
+                 f'BLOCKED fixture\nbatch DONE\nHEAD: {head}\n'):
+        untouched.write_text(text)
+        gated = subprocess.run([cli, 'slices', 'define', str(path), '--status',
+            str(untouched), '--head', head], capture_output=True, text=True)
+        assert gated.returncode == 0 and json.loads(gated.stdout) == {'created':[], 'existing':[]}, gated
+    client = cli
+    if os.environ['FIXTURE_SLICES_LOOPBACK'] == '0':
+        validated = subprocess.run([cli, 'slices', 'define', str(path)], capture_output=True, text=True)
+        assert validated.returncode == 2 and validated.stderr.strip() == 'slices define: PG_TOKEN_FILE required', validated
+        client = str(root/'bin'/'plangraph')
+    retry = subprocess.run([client, 'slices', 'define', str(path)], capture_output=True, text=True)
+    assert retry.returncode == 0 and json.loads(retry.stdout) == {'created':[], 'existing':keys}, retry
+    incomplete = json.loads(path.read_text())
+    incomplete['items'].append({'title':'Titles-only slice'})
+    invalid = root/'incomplete-slices.json'
+    invalid.write_text(json.dumps(incomplete))
+    refusal = subprocess.run([cli, 'slices', 'define', str(invalid)], capture_output=True, text=True)
+    assert refusal.returncode == 2, refusal
+    for name in ('Titles-only slice', 'project', 'id', 'kind', 'under', 'slice_parent',
+                 'priority', 'Why:', 'How:', 'done_criteria'):
+        assert name in refusal.stderr, refusal
+    invalid.write_text(json.dumps({'items':[{
+        'key':'plangraph:STALE', 'kind':'task', 'title':'Legacy slice',
+        'description':'Done when: A fixture passes.'}]}))
+    stale = subprocess.run([cli, 'slices', 'define', str(invalid)], capture_output=True, text=True)
+    assert stale.returncode == 2 and all(field in stale.stderr for field in
+        ('Legacy slice', 'project', 'id', 'kind (lane)', 'Why:', 'done_criteria')), stale
+
+def check_slice_handoff():
+    import subprocess
+    launcher = os.environ['NATIVE_BINARY']
+    cli = os.environ['FIXTURE_SLICES_CLI']
+    tool_path = str(pathlib.Path(os.environ['FIXTURE_CODEX']).parent)
+    tool_env = dict(os.environ, PATH=tool_path + os.pathsep + os.environ['PATH'])
+    probe = subprocess.run([launcher, 'native-tools', '--check-sandbox'], env=tool_env,
+        capture_output=True, text=True, timeout=20, check=True)
+    tools = json.loads(probe.stdout)
+    assert tools['sandbox_ok'], tools['sandbox_error']
+    state = root/'state'
+    prefix, payload = os.environ['FIXTURE_BATCH_INPUT'].replace('\r\n', '\n').split('\n', 1)
+    batch = json.loads(payload)
+    batch['items'][0]['brief'] += ('\ndeferred slices fixture\n## Fixture skill source\n'
+        + os.environ['FIXTURE_SLICES_SKILL'] + '\n## End fixture skill source')
+    for name in ('stale', 'writer'):
+        run_id = 'run-slices' + name
+        run = state/'runs'/run_id
+        run.mkdir(parents=True)
+        record_path = run/'record.json'
+        card = dict(run_kind='native-codex', repo=str(root/'checkout'), base_ref='refs/heads/main',
+            item_key='demo:FIXTURE', review_leg='claude-sonnet-5-5-high',
+            review_override_reason='D-6550 fixture credential review', review_dir=str(root/'review'),
+            writer_status_path=str(root/'review'/(name + '.txt')))
+        item = batch['items'][0]
+        original = item['brief']
+        if name == 'stale':
+            item['brief'] += '\ndeferred slices stale head'
+        prompt = prefix + '\n' + json.dumps(batch)
+        item['brief'] = original
+        admitted = subprocess.run([launcher, 'lane-admit', '--state', str(state)],
+            input=json.dumps(dict(card=card, prompt=prompt)),
+            capture_output=True, text=True, timeout=20, check=True)
+        card = json.loads(admitted.stdout)
+        record = dict(run_id=run_id, repo=card['repo'], base_ref=card['base_ref'],
+            item_key=card['item_key'], item_keys=card['item_keys'], run_kind='native-codex',
+            role='implement', writer_family='openai', host='fixture', status='running',
+            started=time.time(), **tools)
+        request = run/'native-request.json'
+        request.write_text(json.dumps(dict(record_path=str(record_path), record=record,
+            card=card, prompt=prompt)))
+        result = subprocess.run([launcher, 'native-writer', str(request)],
+            capture_output=True, text=True, timeout=90)
+        assert result.returncode == 0, result.stderr
+        record = json.loads(record_path.read_text())
+        assert record['status'] == 'completed' and record['base_admitted'] is True, record
+        assert record['review']['head'] == record['final_head'] and record['review']['verdict'] == 'ACCEPT', record
+        if name == 'stale':
+            assert record['writer_slices'] == {'head':record['final_head'],
+                'report':{'created':[], 'existing':[]}}, record
+        else:
+            verify_slice_retry(record, cli)
+
 async def check():
     service = SpawnService(state=root/'state')
     card = dict(run_kind='native-codex', repo=str(root/'checkout'), base_ref='refs/heads/main', item_key='demo:FIXTURE',
@@ -554,8 +704,11 @@ async def check():
             except ProcessLookupError: pass
 # Exercise admission with fixed local policy; installed host policy may queue or
 # remotely place the run, neither of which has a local supervisor task.
-with patch('asyncio.create_subprocess_exec', side_effect=different_supervisor_path), patch('plangraph.spawner.host_ready.disk_free_gb', return_value=10), patch.object(overflow, 'placement_policy', return_value=('fixture', False)), patch.object(overflow, 'local_limits', return_value=(2048, 3000)), patch('plangraph.spawner.host_ready.local_disk_admission', return_value=(None, None)):
-    asyncio.run(check())
+if os.getenv('FIXTURE_SLICES_CLI'):
+    check_slice_handoff()
+else:
+    with patch('asyncio.create_subprocess_exec', side_effect=different_supervisor_path), patch('plangraph.spawner.host_ready.disk_free_gb', return_value=10), patch.object(overflow, 'placement_policy', return_value=('fixture', False)), patch.object(overflow, 'local_limits', return_value=(2048, 3000)), patch('plangraph.spawner.host_ready.local_disk_admission', return_value=(None, None)):
+        asyncio.run(check())
 "#]).output().unwrap();
     assert!(
         out.status.success(),
@@ -563,6 +716,9 @@ with patch('asyncio.create_subprocess_exec', side_effect=different_supervisor_pa
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    if let Some(keeper) = keeper {
+        keeper.verify();
+    }
     let mut completed = Vec::new();
     for entry in fs::read_dir(dir.join("state/runs")).unwrap() {
         let path = entry.unwrap().path().join("ledger.jsonl");
@@ -583,7 +739,13 @@ with patch('asyncio.create_subprocess_exec', side_effect=different_supervisor_pa
     // writer-path, one line each; the kill-marker relaunch also keeps the killed
     // attempt's partial.txt.
     completed.sort_unstable();
-    let expected: &[u64] = if systemd_path { &[2] } else { &[2, 2, 2, 3] };
+    let expected: &[u64] = if slices.is_some() {
+        &[2, 2]
+    } else if systemd_path {
+        &[2]
+    } else {
+        &[2, 2, 2, 3]
+    };
     assert_eq!(completed, expected);
     fixture.close().unwrap();
 }

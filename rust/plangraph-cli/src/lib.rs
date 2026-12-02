@@ -35,6 +35,7 @@ pub mod route_shadow;
 pub mod router_batch;
 pub mod runner;
 pub mod setup;
+pub mod slices;
 pub mod state_shadow;
 pub mod throughput;
 pub mod wait;
