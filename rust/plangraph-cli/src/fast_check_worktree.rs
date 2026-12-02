@@ -103,16 +103,7 @@ pub(super) fn fixture_status(passed: bool) -> ExitStatus {
 }
 
 /// Include local edits for interactive validation; an owned checkout has no such edits.
-pub(super) fn diff_paths(root: &Path, base: &str) -> Result<Vec<String>> {
-    let merge_base = output(
-        root,
-        &[
-            "git".into(),
-            "merge-base".into(),
-            base.into(),
-            "HEAD".into(),
-        ],
-    )?;
+pub(super) fn diff_paths(root: &Path, merge_base: &str) -> Result<Vec<String>> {
     let tracked = output(
         root,
         &[
@@ -121,7 +112,7 @@ pub(super) fn diff_paths(root: &Path, base: &str) -> Result<Vec<String>> {
             "--name-only".into(),
             "--no-renames".into(),
             "-z".into(),
-            merge_base.trim().into(),
+            merge_base.into(),
         ],
     )?;
     let untracked = output(
