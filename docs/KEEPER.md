@@ -761,3 +761,17 @@ Spawn delivery retries through the watchdog, and the keeper deduplicates by
 spawn ID. An unwitnessed serving model and unknown usage remain explicit.
 
 `keeper sweep-claims` reports `unbound_runs` for active runs without a local record and binds local runs to their recorded branch; see [keeper operations](keeper-operations.md) and [lane lifetime](lane-lifetime.md).
+
+## Merged heads missing review evidence
+
+`pg --json review-missing --project PROJECT --since RFC3339` reads merged PR
+heads from the published Keeper merge scan. Each head lists its Plan-Item keys
+and the subset still missing counted evidence on that head. The default window
+is the alert window. Keeper names repositories with unavailable evidence in
+`unavailable`, so the dispatcher can defer an incomplete queue.
+
+`pg alerts --project PROJECT` and `pg digest` expose the most recently observed
+queue count, window, and completeness. The HTTP read is `GET /v1/review_missing`
+with `project` and optional `since`. The Keeper and native CLI versions must
+both support the view. See [the post-land review queue](spawner-seats.md#post-land-review-queue)
+for the dispatcher contract.

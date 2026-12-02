@@ -1,7 +1,13 @@
 """Worker ownership and state guards."""
 import json
+import shutil
+import subprocess
+from copy import copy
+from pathlib import Path
 
+from . import timing
 from .errors import Refused
+from .evidence_types import as_epoch, valid_commit_ref
 from .evidence_floor import record_bases
 from .store_merge_locks import _landing_data
 from .store_cards import _exec_parts, SETTABLE_STATES
@@ -11,7 +17,100 @@ _AWAY_STATES = frozenset(("waiting", "needs_input"))
 _EXEC_IDS = ("workflow_id", "run_id", "attempt")
 
 
+
+def project_review_missing(facts):
+    binary = shutil.which("plangraph") or str(Path.home() / ".local/bin/plangraph")
+    try:
+        proc = subprocess.run([binary, "review", "missing", "--input"],
+                              input=json.dumps(facts), text=True, capture_output=True,
+                              timeout=timing.io_timeout(5), check=True)
+        return json.loads(proc.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise Refused("evidence_unverified", "review_missing_projector_unavailable") from None
+
+
 class WorkerGuardsMixin:
+    def review_missing(self, principal, project, since=None):
+        if not isinstance(project, str) or not project:
+            raise Refused("validation", "project required for review-missing")
+        self._may_manage(principal, project)
+        now = self.now()
+        cutoff = now - self.alert_window_s if since is None else as_epoch(since)
+        if cutoff is None:
+            raise Refused("validation", "invalid review-missing since")
+        with timing.io_budget(45):
+            facts = self._review_missing_facts(project, cutoff, now)
+            result = project_review_missing(facts)
+        self._review_missing_counts[project] = {"count": result["count"], "since": result["since"],
+                                               "observed_at": self._iso(now),
+                                               "complete": not result["unavailable"]}
+        return result
+
+    def _review_missing_facts(self, project, cutoff, now):
+        # Read only the published merge scan. In particular, a squash landing may not fetch forge
+        # evidence from this view, and a moved default ref must wait for the next update.
+        frozen = copy(self)
+        frozen.__dict__["_frozen_lanes"] = True
+        git = self._adapter("git")
+        scan = getattr(git, "scan_projects", None)
+        repos = list(scan()) if callable(scan) else []
+        unavailable, rows, counted = {}, [], []
+        receipts = self._counted_seat_heads(project)
+        items = {i["key"]: i for i in self._all_items() if i["project"] == project
+                 and i["kind"] == "lane" and i["state"] != "cancelled" and i["review_tier"] != "none"}
+        for repo in repos or [project]:
+            if not frozen._warm(repo):
+                unavailable[repo] = "landing_index_unavailable"
+                continue
+            index = frozen._warmed[repo]
+            landings, paths, seen = {}, {}, set()
+            for key, item in items.items():
+                names = {key, item["id"]} if repo == project else {key}
+                for name in sorted(names):
+                    for commit in index["commits"].get(name, ()):
+                        sha = commit["sha"]
+                        if name not in index.get("trailed", {}).get(sha, ()):
+                            continue
+                        timing.check_io_deadline("review missing landing")
+                        intro = (commit.get("merge") or {}).get("sha", sha)
+                        landed = index.get("merged_history", {}).get(intro, (None, None))[1]
+                        if (hinted := as_epoch((landed or {}).get("date"))) is not None and hinted < cutoff:
+                            continue
+                        if sha not in landings:
+                            try:
+                                landings[sha] = frozen._commit_landing(repo, commit)
+                            except Refused as exc:
+                                if exc.code != "evidence_unverified":
+                                    raise
+                                unavailable[repo] = "landing_proof_unavailable"
+                                landings[sha] = None
+                        if landings[sha] is None:
+                            continue
+                        pr, head, date, merge = landings[sha]
+                        when = as_epoch(date)
+                        if not pr or not valid_commit_ref(head) or not valid_commit_ref(merge) \
+                                or when is None or when < cutoff or (pr, head, merge, key) in seen:
+                            continue
+                        if merge not in paths:
+                            proc = git._run(git.repo_path(repo), ["diff", "--name-only", "--no-renames",
+                                                                  "-z", f"{merge}^1", merge, "--"])
+                            paths[merge] = [p for p in proc.stdout.split("\0") if p] if proc.returncode == 0 else []
+                            if proc.returncode != 0:
+                                unavailable[repo] = "landing_diff_unavailable"
+                        seen.add((pr, head, merge, key))
+                        rows.append(dict(repo=repo, pr=pr, head=head, merge_sha=merge, merged_at=self._iso(when),
+                                         key=key, paths=paths[merge]))
+                        if (repo == project and (key, head) in receipts) or self._review_missing_counted(
+                                dict(item, _merge_project=repo), head, now):
+                            counted.append(dict(repo=repo, head=head, key=key))
+        return dict(since=self._iso(cutoff), landings=rows, counted=counted, unavailable=unavailable)
+
+    def _review_missing_counted(self, item, head, now):
+        adapter = self._adapter("spawner_records")
+        return adapter is not None and adapter.counted_at_head(
+            item, head, lambda: self._merged_writer_families(item, now),
+            allow_cli_reported=not self._card_requires_non_anthropic_seats(item))
+
     def _open_claim_trains(self):
         return [_landing_data(row) for row in self.conn.execute(
             "SELECT * FROM landing_trains WHERE merged IS NULL AND abandoned=0"

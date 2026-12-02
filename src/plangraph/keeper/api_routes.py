@@ -26,7 +26,7 @@ __all__ = ["READ_VERBS", "WRITE_VERBS", "TEXT_DEFAULT", "STATUS",
            "SWEEP_READ_VERBS", "check_sweep"]
 
 READ_VERBS = {"ready", "show", "blocked", "waves", "critical_path", "percent",
-              "alerts", "digest", "snapshot", "whoami", "aliases", "needs_you",
+              "alerts", "digest", "snapshot", "whoami", "aliases", "needs_you", "review_missing",
               "answers", "progress", "changelog", "audit-meta", "metrics",
               "jev_report", "write_context", "events", "attempts", "spawn_attempt_coverage"}
 WRITE_VERBS = {"create_items", "import_items", "edit_definition",

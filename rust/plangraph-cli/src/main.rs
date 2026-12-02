@@ -40,6 +40,9 @@ fn run() -> i32 {
     if args.first().map(String::as_str) == Some("route-shadow") {
         return plangraph_cli::route_shadow::cli(&args[1..]);
     }
+    if args == ["review", "missing", "--input"] {
+        return plangraph_cli::land::review_missing::run();
+    }
     if let [review, inspect, state, id] = args.as_slice() {
         if review == "review" && inspect == "inspect-run" {
             return match pg_worker_core::review_run::inspect(std::path::Path::new(state), id) {
