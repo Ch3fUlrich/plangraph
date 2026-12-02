@@ -204,6 +204,35 @@ within it. The timer rechecks the newest unit before removal. A slot total
 cut short by the deadline is treated as incomplete unless the bytes already
 observed exceed the cap.
 
+## Controlled build reuse fixture (D-7070 X0)
+
+The December 2, 2026 workstation comparison used the stock fast-check CLI at
+c031f12b5e9ec655d4695d4e8959761961f6c51c and Cargo 1.100.0 on Ubuntu WSL.
+The two fixture repositories had identical committed trees and one leaf source change.
+Each arm used its own private slot 0 target, one Cargo job and no compiler wrapper.
+Both arms ran the independent control test and the same Cargo checks.
+The disposable arm used the owned CLI. The stable arm kept one fixture-only linked
+checkout and used the interactive CLI. Write bytes are the Linux process-tree counter
+delta, including source checkout work and excluding trace retention.
+
+| Arm and head | Wall seconds | Bytes written | Dirty packages | Cold packages | Raw stderr SHA-256 |
+| --- | ---: | ---: | --- | --- | --- |
+| disposable A | 0.813012 | 34,234,368 | none | pg-jail, reuse-control, reuse-leaf, reuse-user | `e15fbcd8ad04eb0e8a2ad83f8716fa69d4913afd79191b40c5c9b1261f318272` |
+| disposable B | 1.236654 | 34,226,176 | pg-jail, reuse-control, reuse-leaf, reuse-user | none | `62425a882d4e4891314547361300789e8f463e6be38850236eba4cdab2c1f611` |
+| stable A | 1.160509 | 34,209,792 | none | pg-jail, reuse-control, reuse-leaf, reuse-user | `4b56c87254b06ed177f498f24957511c7a04330aff007ab5c403fd50e8cd6902` |
+| stable B | 0.539067 | 14,745,600 | reuse-leaf, reuse-user | none | `83943a41b8f1169ce8cfb27e04a238578a9281d203cecfc8f5d730556cb9f35b` |
+
+D1 keeps the stable slot for implementation and further verification. Stable B dirtied
+exactly the leaf and its dependent. Disposable B also dirtied both independent crates.
+The two A runs were cold. This fixture provides one pair of warm runs.
+The separate 20-run deployed comparison and its baseline remain unmeasured.
+
+Run the ignored fixture with the admitted private target and toolchain.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test fast_check_slot_reuse measure_checkout_reuse -- --ignored --exact --nocapture --test-threads=1
+```
+
 ## Dell data-drive handoff (D-5122)
 
 `SKIPPED plangraph:DELL-DATA-DRIVE` in batch84-disk. The fleet host policy and
