@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     os::unix::fs::OpenOptionsExt,
     sync::mpsc,
@@ -9,6 +9,7 @@ use std::{
 
 pub(super) const WATCHDOG: Duration = Duration::from_secs(30);
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const OLD_REQUEST_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[test]
 fn loopback_validation_accepts_only_local_hosts() {
@@ -25,7 +26,11 @@ fn loopback_validation_accepts_only_local_hosts() {
     assert!(!loopback(&std::net::Ipv4Addr::UNSPECIFIED.to_string()));
 }
 
-fn exercise(status: &str, body: &str, delay: bool, write: bool) -> Result<Value, Error> {
+fn exercise(status: &str, body: &str, hold: bool, write: bool) -> Result<Value, Error> {
+    run([status, body], hold, write, None)
+}
+
+fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Result<Value, Error> {
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let base = format!("http://{}/graphs/local", listener.local_addr().unwrap());
     let path = std::env::temp_dir().join(format!(
@@ -41,27 +46,21 @@ fn exercise(status: &str, body: &str, delay: bool, write: bool) -> Result<Value,
         .unwrap();
     file.write_all(format!("local-{}", std::process::id()).as_bytes())
         .unwrap();
-    let client = Http::new(&base, &path, if delay { REQUEST_TIMEOUT } else { WATCHDOG }).unwrap();
+    let timeout = slow.unwrap_or(if hold { REQUEST_TIMEOUT } else { WATCHDOG });
+    let client = Http::new(&base, &path, timeout).unwrap();
     assert!(client.agent.config().proxy().is_none());
     std::fs::remove_file(path).unwrap();
-    let status = status.to_owned();
-    let body = body.to_owned();
+    let [status, body] = reply.map(str::to_owned);
     let (done, complete) = mpsc::channel();
     let server = thread::spawn(move || {
         let fixture = Http::fixture_exchanges(listener, complete);
         let mut stream = fixture.accept();
+        let mut reader = BufReader::new(&mut stream);
         let mut bytes = Vec::new();
-        let header_end = loop {
-            let mut byte = [0];
-            stream.read_exact(&mut byte).unwrap();
-            bytes.push(byte[0]);
-            if bytes.ends_with(b"\r\n\r\n") {
-                break bytes.len();
-            }
-        };
-        let headers = String::from_utf8(bytes[..header_end].to_vec())
-            .unwrap()
-            .to_lowercase();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            assert_ne!(reader.read_until(b'\n', &mut bytes).unwrap(), 0);
+        }
+        let headers = String::from_utf8(bytes).unwrap().to_lowercase();
         assert!(headers.contains("omnigraph-http-api: 0.13\r\n"));
         assert!(headers.contains(&format!(
             "authorization: bearer local-{}\r\n",
@@ -74,7 +73,7 @@ fn exercise(status: &str, body: &str, delay: bool, write: bool) -> Result<Value,
             .parse()
             .unwrap();
         let mut payload = vec![0; length];
-        stream.read_exact(&mut payload).unwrap();
+        reader.read_exact(&mut payload).unwrap();
         let payload: Value = serde_json::from_slice(&payload).unwrap();
         assert_eq!(payload["params"]["project"], "global");
         assert_eq!(payload["params"]["count"], 1);
@@ -84,7 +83,7 @@ fn exercise(status: &str, body: &str, delay: bool, write: bool) -> Result<Value,
         } else {
             assert!(headers.starts_with("post /graphs/local/query "));
         }
-        if delay {
+        if hold {
             fixture.finish();
         } else {
             if !status.is_empty() {
@@ -94,7 +93,14 @@ fn exercise(status: &str, body: &str, delay: bool, write: bool) -> Result<Value,
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                stream.write_all(response.as_bytes()).unwrap();
+                if slow.is_some() {
+                    thread::sleep(Duration::from_millis(300));
+                }
+                let sent = stream.write_all(response.as_bytes());
+                // The short-budget client can close before the delayed reply is sent.
+                if slow.is_none() {
+                    sent.unwrap();
+                }
             }
             drop(stream);
             fixture.finish();
@@ -157,6 +163,22 @@ fn query_sends_typed_params_and_bearer_header() {
     )
     .is_ok());
 }
+#[test]
+fn success_survives_a_slow_server() {
+    let result = slow_query(WATCHDOG).unwrap();
+    assert_eq!(result["graphCommitId"], "delayed");
+}
+#[test]
+fn old_client_budget_expires_before_slow_success() {
+    let result = slow_query(OLD_REQUEST_TIMEOUT);
+    assert!(matches!(result, Err(Error::Outage)));
+}
+
+fn slow_query(timeout: Duration) -> Result<Value, Error> {
+    let reply = ["200 OK", r#"{"graphCommitId":"delayed","results":[]}"#];
+    run(reply, false, false, Some(timeout))
+}
+
 #[test]
 fn malformed_write_response_is_unknown() {
     assert!(matches!(
