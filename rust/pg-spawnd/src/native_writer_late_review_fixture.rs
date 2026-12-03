@@ -104,3 +104,74 @@ pub(super) fn check_review_replaces_unreadable_run(host: &mut Host, head: &str, 
         assert!(!pending.exists());
     }
 }
+
+pub(super) fn check_review_reads_fallback_seat_results(host: &mut Host, head: &str, cli: &Path) {
+    for mode in [
+        "accept",
+        "request_changes",
+        "duplicate",
+        "excluded",
+        "wrong_head",
+        "incomplete",
+    ] {
+        fs::write(host.state.join("review-mode"), mode).unwrap();
+        write_review_transport_fixture(
+            cli,
+            r#"import json, pathlib, sys
+assert '--seats' in sys.argv, sys.argv
+value = lambda flag: sys.argv[sys.argv.index(flag) + 1]
+head = json.loads(value('--card'))['diff_ref']['head']
+mode = (pathlib.Path(value('--state')) / 'review-mode').read_text()
+group = 'seats-' + 'e' * 32
+def seat(run_id, identity, family):
+    chosen = dict(id=identity, harness='opencode', family=family, tool_mode='tools')
+    return dict(run_id=run_id, status='completed', role='review', exit_code=0,
+                head_sha=head, host='fixture-worker', chosen_leg=chosen,
+                served_family=family, served_model=family + '-fixture', witness_kind='response-side',
+                plan=dict(legs=[chosen], review_seats=[chosen],
+                          seat_coverage=[dict(seat_group=group, leg=identity, family=family,
+                                              keeper_family=family, eligible_families=[family])]),
+                stdout_tail='FILES READ: src/lib.rs:1\nHEAD: ' + head + '\nVERDICT: ACCEPT\n')
+left = seat('run-deepseek', 'opencode-go-deepseek-v4-flash', 'deepseek')
+right = seat('run-glm', 'opencode-go-glm-5.3-flash',
+             {'duplicate':'deepseek', 'excluded':'openai'}.get(mode, 'zhipu'))
+if mode == 'request_changes':
+    right['stdout_tail'] = 'MED src/lib.rs:1 - fixture finding\nVERDICT: REQUEST_CHANGES\n'
+if mode == 'wrong_head':
+    right['head_sha'] = '3' * 40
+print(json.dumps(dict(seat_group=group, seats=[left, right], status='completed',
+                      verdict='PASS', incomplete=mode == 'incomplete')))
+"#,
+        )
+        .unwrap();
+        let review = host.review(head, None);
+        match mode {
+            "accept" | "request_changes" => {
+                let review = review.unwrap();
+                assert_eq!(
+                    review["verdict"],
+                    if mode == "accept" {
+                        "ACCEPT"
+                    } else {
+                        "REQUEST_CHANGES"
+                    },
+                    "{review}",
+                );
+                let text = review["text"].as_str().unwrap();
+                assert!(text.contains("src/lib.rs:1"), "{text}");
+                assert!(review.to_string().contains("run-deepseek"), "{review}");
+                assert!(review.to_string().contains("run-glm"), "{review}");
+                if mode == "request_changes" {
+                    assert!(
+                        text.contains("MED src/lib.rs:1 - fixture finding"),
+                        "{text}"
+                    );
+                }
+            }
+            _ => assert!(
+                review.is_err() || review.unwrap()["verdict"] != "ACCEPT",
+                "accepted invalid seat group: {mode}",
+            ),
+        }
+    }
+}
