@@ -551,7 +551,7 @@ def test_the_committed_quarantine_ledger_applies_in_xfail_mode_by_default():
 @pytest.mark.parametrize('budget', [0, 301])
 def test_timeout_exemption_needs_a_reason(tmp_path, budget):
     (tmp_path / 'test_exempt.py').write_text(
-        f'import pytest\n@pytest.mark.timeout({budget}, reason="  ")\n'
+        'import pytest\n' f'@pytest.mark.timeout({budget}, reason="  ")\n'
         'def test_exempt():\n    pass\n')
     result, _ = _plugin_run(tmp_path, 'test_exempt.py')
     assert result.returncode != 0
