@@ -15,10 +15,7 @@ impl Model {
     pub fn observe_attempt(&mut self, binding: Binding, attempt: Attempt) -> Result<(), Refusal> {
         self.require_pushed_binding(binding)?;
         let pushed = self.pushed_mut(binding.train)?;
-        if pushed
-            .latest_attempt
-            .is_none_or(|latest| latest < attempt)
-        {
+        if pushed.latest_attempt.is_none_or(|latest| latest < attempt) {
             pushed.latest_attempt = Some(attempt);
         }
         Ok(())

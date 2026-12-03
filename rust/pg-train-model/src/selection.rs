@@ -37,9 +37,7 @@ impl Model {
             let next = self.queue.iter().find(|part| {
                 self.reviewed_parts.contains(&part.head)
                     && !included.contains(&part.head)
-                    && part
-                        .parent
-                        .is_none_or(|parent| included.contains(&parent))
+                    && part.parent.is_none_or(|parent| included.contains(&parent))
             });
             let Some(part) = next else { break };
             included.insert(part.head);
