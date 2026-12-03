@@ -9,12 +9,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,6 +27,8 @@ from plangraph.keeper.errors import Refused as KeeperRefused
 from plangraph.keeper.store import Store
 from test_fleet_msg import bus  # noqa: F401  (fixture)
 from test_keeper_api import make_cfg
+
+PG_DSN = os.environ.get("PG_DSN")
 
 
 @pytest.fixture()
@@ -182,59 +184,94 @@ def test_a_stored_delivered_state_is_not_a_confirmation(fleet):
     assert [r["seq"] for r in _messages(fleet, unanswered_s=600)] == [legacy["seq"]]
 
 
+def _seed_ambiguous_ack(world):
+    store, router, worker = world.store, world.p("router"), world.p("workerA")
+    message = store.post_message(router, fields={
+        "from": "router", "to": worker.name, "body": {"text": "hi"}})
+    seq = message["seq"]
+    # A pre-upgrade ordinary post could have exactly the same fields and valid hash.
+    with store._write():
+        legacy = store._insert_message(**{
+            "from": worker.name, "to": "bus-ack", "trace_id": f"ack:{seq}", "key": "",
+            "run_id": "", "attempt_n": 0, "ts": int(world.clock() * 1000),
+            "ack_state": "delivered", "posted_by": worker.name, "body": {"ack": seq}})
+    world.clock.advance(700)
+    return message, legacy
+
+
+def _assert_ambiguous_ack_requires_receipt(store, world, message, legacy):
+    router = auth.authenticate(store.conn, world.tok("router"))
+    worker = auth.authenticate(store.conn, world.tok("workerA"))
+    seq = message["seq"]
+    assert store.messages(router, since=0) == [
+        {**row, "delivery": "unconfirmed"} for row in (message, legacy)]
+    assert [row["seq"] for row in store.messages(router, unanswered_s=600)] == [seq]
+    assert store.conn.execute("SELECT COUNT(*) FROM message_acks").fetchone()[0] == 0
+
+    receipt = store.ack_message(worker, fields={"seq": seq})
+    assert receipt["ack_seq"] == legacy["seq"] + 1
+    assert store.ack_message(worker, fields={"seq": seq}) == receipt
+    confirmed = store.messages(router, seq=seq)[0]
+    assert confirmed == {**message, "delivery": "confirmed"}
+    assert _hashed(confirmed) == message["hash"]
+    assert store.messages(router, unanswered_s=600) == []
+    preserved = store.messages(router, seq=legacy["seq"])[0]
+    assert preserved == {**legacy, "delivery": "unconfirmed"}
+    assert _hashed(preserved) == legacy["hash"]
+
+
 def test_ambiguous_ack_row_requires_a_new_server_receipt(tmp_path):
     world = World(tmp_path)
     try:
-        store, router, worker = world.store, world.p("router"), world.p("workerA")
-        seq = store.post_message(router, fields={
-            "from": "router", "to": worker.name, "body": {"text": "hi"}})["seq"]
-        # A pre-upgrade ordinary post could have exactly the same fields and valid hash.
-        with store._write():
-            legacy = store._insert_message(**{
-                "from": worker.name, "to": "bus-ack", "trace_id": f"ack:{seq}", "key": "",
-                "run_id": "", "attempt_n": 0, "ts": int(world.clock() * 1000),
-                "ack_state": "delivered", "posted_by": worker.name, "body": {"ack": seq}})
-        world.clock.advance(700)
-        assert store.messages(router, seq=seq)[0]["delivery"] == "unconfirmed"
-        assert [row["seq"] for row in store.messages(router, unanswered_s=600)] == [seq]
-
-        receipt = store.ack_message(worker, fields={"seq": seq})
-        assert receipt["ack_seq"] == legacy["seq"] + 1
-        assert store.ack_message(worker, fields={"seq": seq}) == receipt
-        assert store.messages(router, seq=seq)[0]["delivery"] == "confirmed"
-        assert store.messages(router, unanswered_s=600) == []
-        preserved = store.messages(router, seq=legacy["seq"])[0]
-        assert preserved == {**legacy, "delivery": "unconfirmed"}
-        assert _hashed(preserved) == legacy["hash"]
+        _assert_ambiguous_ack_requires_receipt(world.store, world, *_seed_ambiguous_ack(world))
     finally:
         world.close()
 
 
-def test_sqlite_upgrade_preserves_ambiguous_rows(tmp_path):
-    world = World(tmp_path, backend="sqlite")
-    path, clock, token = world.path, world.clock, world.tok("router")
-    message = world.store.post_message(world.p("router"), fields={
-        "from": "router", "to": "workerA", "body": {"text": "hi"}})
-    with world.store._write():
-        legacy = world.store._insert_message(**{
-            "from": "workerA", "to": "bus-ack", "trace_id": f"ack:{message['seq']}", "key": "",
-            "run_id": "", "attempt_n": 0, "ts": int(clock() * 1000),
-            "ack_state": "delivered", "posted_by": "workerA", "body": {"ack": message["seq"]}})
-    world.close()
-    old = sqlite3.connect(path)
+def test_sqlite_upgrade_preserves_ambiguous_rows(tmp_path, monkeypatch):
+    with monkeypatch.context() as prior:
+        old_schema = "\n".join(stmt for stmt in db._split_statements(db.SCHEMA, disallow=())
+                               if "message_acks" not in stmt)
+        prior.setattr(db, "SCHEMA", old_schema)
+        world = World(tmp_path, backend="sqlite")
     try:
-        old.execute("DROP TABLE message_acks")
+        assert world.conn.execute(
+            "SELECT name FROM sqlite_master WHERE name = 'message_acks'").fetchone() is None
+        historical = _seed_ambiguous_ack(world)
     finally:
-        old.close()
+        world.close()
+    with closing(db.open_db(world.path, backend="sqlite")) as conn:
+        _assert_ambiguous_ack_requires_receipt(Store(conn, clock=world.clock), world, *historical)
 
-    conn = db.open_db(path, backend="sqlite")
-    try:
-        store = Store(conn, clock=clock)
-        rows = store.messages(auth.authenticate(conn, token), since=0)
-        assert rows == [{**row, "delivery": "unconfirmed"} for row in (message, legacy)]
-        assert conn.execute("SELECT COUNT(*) FROM message_acks").fetchone()[0] == 0
-    finally:
-        conn.close()
+
+@pytest.mark.skipif(not PG_DSN, reason="PG_DSN not set (Postgres service container)")
+def test_pg_upgrade_preserves_ambiguous_rows(tmp_path, monkeypatch):
+    import psycopg
+
+    from plangraph.keeper import db_pg, schema_pg
+
+    path = tmp_path / "keeper.db"
+    namespace = db_pg.derive_schema(path)
+    with psycopg.connect(PG_DSN, autocommit=True) as raw:
+        try:
+            with monkeypatch.context() as prior:
+                prior.setenv("PG_SCHEMA", namespace)
+                prior.setattr(schema_pg, "MIGRATIONS", tuple(
+                    step for step in schema_pg.MIGRATIONS if step.version <= 28))
+                world = World(tmp_path, backend="postgres", dsn=PG_DSN)
+            try:
+                assert world.conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 28
+                assert world.conn.execute("SELECT to_regclass('message_acks')").fetchone()[0] is None
+                historical = _seed_ambiguous_ack(world)
+            finally:
+                world.close()
+            applied = db_pg.migrate(raw, namespace)
+            with closing(db.open_db(path, backend="postgres", dsn=PG_DSN, schema=namespace)) as conn:
+                _assert_ambiguous_ack_requires_receipt(Store(conn, clock=world.clock), world, *historical)
+            assert applied == list(range(29, schema_pg.LATEST + 1))
+            assert db_pg.migrate(raw, namespace) == []
+        finally:
+            raw.execute(f'DROP SCHEMA IF EXISTS "{namespace}" CASCADE')
 
 
 def test_reads_keep_the_hashed_fields_and_project_delivery_apart(fleet):
