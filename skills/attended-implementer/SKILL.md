@@ -45,12 +45,16 @@ train, and prove each claim before you make it.
 - Coordinators and writers do the writing. You write code only for a small unblocking edit on a
   landing branch: `Hand-Edit: <reason>` in its own commit, at most 50 changed lines. A task that
   touches several files or more than that goes to an executor with a brief.
+- The spawner route picks every writer and seat (`plangraph_agent_route`, then
+  `plangraph_agent_spawn` with a card placed on a connected host). An in-process subagent writes
+  only when the route returns no available leg; say so in the brief. The speed of starting a
+  subagent is no reason.
 - Start or replace a coordinator session only when the owner has allowed it, with exactly the
   model, effort and settings he gave the original; read them from its launch spec before the
   start. Details and the start check: `references/coordination.md`.
 - Every brief you write carries the standing rules: new code is Rust with Rust tests; no
   duplicate names, one implementation per capability (`capabilities.toml`); look a symbol up
-  (`git grep`, the symbol tools) before writing one; the 800-line file cap; every issue becomes a
+  (`git grep`, the symbol tools) before writing one; the file-size cap of `tools/check_file_size.py`; every issue becomes a
   lesson with a fix. Also: goal, files, done check, where it runs (a host), report of at most 10
   lines.
 - Hand a capable coordinator of another agent family batches, not tasks: goal, constraints,

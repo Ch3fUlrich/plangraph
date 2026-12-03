@@ -55,6 +55,6 @@ Read before a landing, a close, or a keeper verb.
   50 changed lines; `Gate-Edit:` and `Test-Removal:` need a D-id. One `changelog.d/` fragment per
   change.
 - Before a push: `tools/ci_commit_gate.py check --base origin/main --head HEAD`,
-  `tools/check_file_size.py` (800-line cap: pay added lines by removing lines),
+  `tools/check_file_size.py` (its line cap: pay added lines by removing lines),
   `tools/split/scrub_check.py --base origin/main --head HEAD .`, `tools/check_changelog_docs.py`.
 - Never push main, never force-push, never bypass a hook.
