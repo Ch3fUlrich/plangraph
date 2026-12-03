@@ -5,6 +5,15 @@ use std::{collections::BTreeMap, path::Path};
 
 const WINDOW: usize = 10;
 
+pub(crate) fn timeout(record: &Value) -> bool {
+    matches!(record["status"].as_str(), Some("timeout" | "timed_out"))
+        || record["exit_code"] == 124
+        || matches!(
+            record["reason"].as_str(),
+            Some("timeout" | "max_time" | "max_s")
+        )
+}
+
 pub(crate) fn classify(record: &Value, text: &str) -> &'static str {
     let reason = record["reason"].as_str().unwrap_or("");
     let events = record["events"].as_array().into_iter().flatten();
@@ -44,10 +53,7 @@ pub(crate) fn classify(record: &Value, text: &str) -> &'static str {
         || reason.contains("empty diff")
     {
         "missing_material"
-    } else if matches!(record["status"].as_str(), Some("timeout" | "timed_out"))
-        || record["exit_code"] == 124
-        || matches!(reason, "timeout" | "max_time" | "max_s")
-    {
+    } else if timeout(record) {
         "timeout"
     } else if reason.contains("client_missing") {
         "client_missing"

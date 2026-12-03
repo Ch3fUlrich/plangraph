@@ -1,6 +1,6 @@
 //! Review rounds of the native writer: fast checks with a per-head stamp, then one
 //! spawner review run on the exact head, its verdict read from the run record.
-use super::{context, Host};
+use super::{context, review_group, Host};
 use crate::{late_review, native_writer::Driver};
 use pg_worker_core::review_split::REVIEW_OUTPUT_SECTION;
 use pg_worker_core::run::record_io::atomic_write_private;
@@ -444,6 +444,8 @@ impl Host {
                 reason,
                 "--no-fallthrough",
             ]);
+        } else {
+            command.arg("--seats");
         }
         let printed = command
             .arg("--prompt-file")
@@ -457,7 +459,12 @@ impl Host {
         if printed.status.code() == Some(10) {
             let stderr_tail = record
                 .as_ref()
-                .and_then(|row| row["stderr_tail"].as_str())
+                .and_then(|row| {
+                    let seat = review_group::seats(row)
+                        .ok()
+                        .and_then(|seats| seats.first());
+                    seat.unwrap_or(row)["stderr_tail"].as_str()
+                })
                 .unwrap_or_default();
             let diagnostic = stderr_tail.lines().chain(stderr.lines()).find(|line| {
                 line.strip_prefix("REVIEW ")
@@ -481,12 +488,39 @@ impl Host {
         let record =
             record.ok_or_else(|| format!("review run returned no record: {}", stderr.trim()))?;
         let paths = crate::review_citation::diff_paths(&self.cwd, Some(&self.base_pin()), head);
-        if late_review::live(&record) {
-            let started = record["started"]
+        let group = if record["seat_group"].is_string() {
+            Some(record.clone())
+        } else {
+            review_group::attached(&self.state, &record)?
+        };
+        let expected_leg = self.review_override.as_ref().map(|(leg, _)| leg.as_str());
+        if expected_leg.is_some() && group.is_some() {
+            return Err("pinned review returned a seat group".into());
+        }
+        let primary = match group.as_ref() {
+            Some(group) => &review_group::seats(group)?[0],
+            None => &record,
+        };
+        let live = group
+            .as_ref()
+            .map_or_else(|| late_review::live(&record), review_group::live);
+        if live {
+            let started = primary["started"]
                 .as_f64()
                 .unwrap_or_else(pg_worker_core::run::finalize::now);
-            let request = json!({"head":head,"run_id":record["run_id"],"expected_leg":self.review_override.as_ref().map(|(leg, _)| leg),
+            let mut request = json!({"head":head,"run_id":primary["run_id"],"expected_leg":expected_leg,
                 "expected_end":started + f64::from(max_min * 60),"changed_paths":paths});
+            if let Some(group) = group {
+                let ids = review_group::run_ids(&group)?;
+                // Keep only the original receipt identities. The finisher re-reads the
+                // authoritative seat records before it judges any member.
+                request["group"] = json!({"seat_group":group["seat_group"],
+                    "pending_replacement":group["pending_replacement"],
+                    "seats":ids.iter().map(|id| json!({"run_id":id})).collect::<Vec<_>>(),
+                    "replaced_run":group["replaced_run"]});
+                request["writer_families"] = json!(families);
+                request["python_src"] = json!(self.python_src);
+            }
             let pending = self.reviews.join(format!("late-review-{head}.json"));
             late_review::save_pending(&pending, &request)?;
             let mut result = late_review::pending_result(&request);
@@ -498,23 +532,31 @@ impl Host {
             }
             return Ok(result);
         }
-        if record["status"] != "completed" {
-            if let Some(reason) = record["reason"].as_str() {
+        if primary["status"] != "completed"
+            && group
+                .as_ref()
+                .is_none_or(|group| review_group::seats(group).is_ok_and(|seats| seats.len() == 1))
+        {
+            if let Some(reason) = primary["reason"].as_str() {
                 if reason.starts_with("base_stale:") {
                     return Ok(json!({"status":"base_stale","head":head,"reason":reason,
-                                     "run_id":record["run_id"]}));
+                                     "run_id":primary["run_id"]}));
                 }
             }
-            return Err(format!("review run incomplete: {}", record["reason"]));
+            return Err(format!("review run incomplete: {}", primary["reason"]));
         }
-        let mut verdict = review_record_verdict(
-            &self.state,
-            &record,
-            head,
-            &paths,
-            self.review_override.as_ref().map(|(leg, _)| leg.as_str()),
-        )?;
-        let id = record["run_id"].as_str().unwrap_or("run-unknown");
+        let mut verdict = match group {
+            Some(group) => review_group::verdict(
+                &self.state,
+                &group,
+                head,
+                &paths,
+                &families,
+                self.python_src.as_deref(),
+            )?,
+            None => review_record_verdict(&self.state, &record, head, &paths, expected_leg)?,
+        };
+        let id = verdict["run_id"].as_str().unwrap_or("run-unknown");
         let path = self.reviews.join(format!("{tag}-{id}.txt"));
         let text = verdict["text"].as_str().unwrap_or_default();
         atomic_write_private(&path, text.as_bytes()).map_err(|e| e.to_string())?;
@@ -632,7 +674,7 @@ pub(super) fn printed_record(stdout: &str) -> Option<Value> {
             let start = stdout.rfind("\n{")? + 1;
             serde_json::from_str::<Value>(stdout[start..].trim()).ok()
         })
-        .filter(|record| record["run_id"].is_string())
+        .filter(|record| record["run_id"].is_string() || record["seat_group"].is_string())
 }
 /// Review text of a review run record: the rendered result of its live log, else the
 /// record's `stdout_tail` (OpenCode legs keep their answer text there).

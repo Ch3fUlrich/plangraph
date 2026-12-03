@@ -1,0 +1,1 @@
+- Read native writer seat-group receipts and require both independent, exact-head results before accepting a pair.

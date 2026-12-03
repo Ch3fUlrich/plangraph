@@ -348,6 +348,15 @@ model's limit) for that run only; without it opencode answers `provider.no-route
 Leg notes ("after its Friday-evening reset") are static text: availability is the leg state (`limited` after a provider stop), not a schedule.
 Two review seats must differ in family from every writer and each other; an impossible fence returns fewer seats and an explicit plan error, not a fallback. Route slots are planned, final only after dispatch. Seat-group answers and each run's `plan.review_seats` / `plan.seat_coverage` follow `chosen_leg`, including cross-family fallthrough; exhausted slots report `distinct_family_unavailable` with attempt reasons. Whole canonical families (including alternate legs) are reserved per slot and resolved identities are checked again on save and group publication. Routes explicitly name an anthropic second family; see [seat records](spawner-seats.md). The existing `spawner/seat_artifact.py` owns resolved-slot metadata and final review-evidence publication, separately from seat dispatch; retaining its name avoids introducing a new Python module.
 
+Automatic native workspace reviews use the spawner's seat-group response. An exhausted
+seat can switch to another eligible family after timeout or stall. Its attempt stays
+in the receipt and each automatic workspace seat gets up to 20 minutes within the
+run's wall limit. A pinned review uses its one requested leg. When a smart seat
+is replaced by a pair, the native writer evaluates both completed records against
+the requested head, the assigned families and the reported served identities.
+An incomplete pair cannot approve the head. Deferred review retains the group ID
+and re-reads both records when the spawner settles them.
+
 An explicitly supplied `benchmark=` mapping (model or leg id to resolver metric
 row), or sequence of rows with `model_id`, ranks measured legs only inside their
 existing tier. Legs without rows go **last inside their tier**, retaining their

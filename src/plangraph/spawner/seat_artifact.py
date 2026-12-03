@@ -115,15 +115,37 @@ async def launch_seat_slots(service, plan, writers, group, options):
             for i, (seat, run) in enumerate(zip(plan.review_seats, runs))]
 
 
+def bounded_review_stop(status, exit_code, reason, events, survivors, answer):
+    """A spent seat may switch families after its process group has exited."""
+    from plangraph.review.verdict import parse_verdict
+    from .exit_outcome import LOCAL_FAULTS, TERMINAL_REASONS
+
+    protected = (set(TERMINAL_REASONS) - {'stuck'}) | set(LOCAL_FAULTS) | {'kill_incomplete', 'model_refusal'}
+    return (not survivors and reason not in protected
+            and not any(event.get('event') in protected for event in events)
+            and parse_verdict(answer) not in ('fix', 'halt')
+            and (status in ('timeout', 'timed_out', 'stalled')
+                 or status == 'failed' and (exit_code == 124 or reason in ('max_time', 'max_s', 'timeout', 'stalled'))))
+
+
 def weak_pair_after_smart(plan, run):
     """Reuse the weak route only after all permitted smart attempts end without a verdict."""
     from plangraph.planner.seats import complete_weak_review_pair
+    from plangraph.review.verdict import parse_verdict
     from .exit_outcome import LOCAL_FAULTS, TERMINAL_REASONS
 
-    if ("smart_review_seat" not in plan.reasons or not isinstance(run, dict)
-            or run.get('status') not in ('failed', 'refused') or run.get('survivors')
-            or run.get('reason') in (*TERMINAL_REASONS, *LOCAL_FAULTS, 'kill_incomplete', 'model_refusal')):
+    if "smart_review_seat" not in plan.reasons or not isinstance(run, dict) or run.get('survivors'):
         return None
+    status, reason = run.get('status'), run.get('reason')
+    last = next((a for a in reversed(run.get('attempts', ())) if a.get('status') != 'skipped'), {})
+    answer = last.get('stdout_tail', '')
+    if parse_verdict(answer) in ('fix', 'halt'):
+        return None
+    if not bounded_review_stop(status, run.get('exit_code'), reason, run.get('events', ()),
+                               run.get('survivors'), answer):
+        if status not in ('failed', 'refused') or reason in (
+                *TERMINAL_REASONS, *LOCAL_FAULTS, 'kill_incomplete', 'model_refusal'):
+            return None
     if pair := complete_weak_review_pair(plan.legs):
         covers = plan.seat_coverage[0]['covers']
         return replace(plan, review_seats=pair, legs=pair,
