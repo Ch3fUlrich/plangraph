@@ -128,7 +128,7 @@ def test_show_carries_deps_dependents_reasons_decisions_and_last_activity(w, dec
                                    "reason": "superseded by the new design"}]
     assert info["dependents"] == [{"key": "demo:NEXT", "state": "open", "reason": None}]
     assert info["linked_decisions"] == ["D-41", "D-50"]
-    assert info["newer_decisions"] == ["D-50"]
+    assert info["newer_decisions"] == []  # D-50 explicitly keeps the existing scope.
     last = info["last_activity"]
     assert last["actor"] == "router" and last["type"] == "item_created" and last["at"]
     text = fmt.show_text(info)
@@ -477,3 +477,72 @@ def test_a_changed_audit_value_publishes_the_citations_it_keeps(w, decisions):
     assert _clock_top(w) == 5800
     _decide(decisions, 5900, "demo:B scope moved")
     assert "D-5900" in _refuses(w, "demo:B")
+
+
+def test_a_title_edit_publishes_its_recorded_decision(w):
+    _mk(w, defn("A", description="per D-10"))
+    w.store.edit_definition(w.p("router"), "demo:A", {"title": "Scope per D-20"})
+    assert _clock_top(w) == 20
+
+
+def test_own_source_decision_allows_claim_but_later_scope_decision_refuses(w, decisions):
+    _decide(decisions, 20, "demo:A: build the keeper check")
+    _decide(decisions, 25, "demo:B: build the other check")
+    _mk(w, defn("A", description="from D-10", source="D-20"),
+        defn("B", description="from D-10", source="D-25"))
+    _decide(decisions, 30, "demo:B: scope changed to include legacy rows")
+    assert w.store.claim(w.p("l1main"), "demo:A")["epoch"] == 1
+    assert "D-30" in _refuses(w, "demo:B")
+
+
+def test_operational_note_does_not_reconfirm_a_premise(w, decisions):
+    _mk(w, defn("A", description="per D-10"))
+    _decide(decisions, 20, "demo:A scope changed")
+    w.store.edit_definition(w.p("router"), "demo:A", {"note": "read D-20"})
+    assert "D-20" in _refuses(w, "demo:A")
+
+
+def test_a_key_in_decision_metadata_cannot_change_its_premise(w, decisions):
+    _mk(w, defn("A", description="per D-10"))
+    _decide(decisions, 20, "scope for demo:B | comparison with demo:A")
+    assert w.store.claim(w.p("l1main"), "demo:A")["epoch"] == 1
+
+
+def test_phase_worker_claim_refuses_the_same_later_scope_decision_as_ready(w, decisions):
+    _mk(w, defn("A", description="per D-10"))
+    _decide(decisions, 20, "demo:A scope changed")
+    worker = auth.authenticate(w.conn, auth.add_principal(w.conn, "phase", "phase-worker", ["demo"]))
+    ready = w.store.ready_data(w.p("reader"), project="demo")
+    assert "premise outdated: D-20" in ready["needs_reconcile"][0]["reason"]
+    assert "D-20" in _refuses(w, "demo:A", who=worker)
+
+
+def test_a_superseded_premise_blocks_until_its_replacement_is_cited(w, decisions):
+    _mk(w, defn("A", description="per D-10"))
+    _decide(decisions, 20, "supersedes D-10")
+    with pytest.raises(Refused, match="premise D-10 superseded by D-20"):
+        w.store.claim(w.p("l1main"), "demo:A")
+    w.store.edit_definition(w.p("router"), "demo:A", {"description": "was D-10, now D-20"})
+    assert w.store.claim(w.p("l1main"), "demo:A")["epoch"] == 1
+
+
+def test_explicit_item_supersession_refuses_even_with_its_decision_as_source(w, decisions):
+    _decide(decisions, 20, "demo:NEW replaces the old scope. Supersedes: demo:OLD")
+    _mk(w, defn("OLD", source="D-20"), defn("NEW", source="D-20"))
+    assert {row["key"] for row in w.store.ready_data(w.p("reader"))["items"]} == {"demo:NEW"}
+    with pytest.raises(Refused, match="item superseded by D-20"):
+        w.store.claim(w.p("l1main"), "demo:OLD")
+    assert w.store.claim(w.p("l1main"), "demo:NEW")["epoch"] == 1
+
+
+def test_a_closes_clause_does_not_supply_a_premise_change(w, decisions):
+    _mk(w, defn("A", description="per D-10"))
+    _decide(decisions, 20, "Router checked delivery. Closes: demo:A")
+    assert w.store.show(w.p("reader"), "demo:A")["linked_decisions"] == ["D-10", "D-20"]
+    assert w.store.claim(w.p("l1main"), "demo:A")["epoch"] == 1
+
+
+def test_a_closes_clause_cannot_hide_an_independent_scope_change(w, decisions):
+    _mk(w, defn("A", description="per D-10"))
+    _decide(decisions, 20, "demo:A scope changed. Closes: demo:A")
+    assert "D-20" in _refuses(w, "demo:A")

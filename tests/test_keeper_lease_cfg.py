@@ -1,11 +1,12 @@
 """SU-LEASE-CFG: daemon construction applies loaded lease and alert settings."""
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from keeper_util import seed, to_in_review
 from test_keeper_config import write_config
-from plangraph.keeper import config, daemon
+from plangraph.keeper import config, daemon, evidence_decisions, timing
 from plangraph.keeper.store import DEFAULT_LEASE_S, LEASE_WARN_S, REVIEW_OVERDUE_S
 
 
@@ -24,6 +25,31 @@ def configured_store(w, tmp_path):
 def test_daemon_applies_claim_preflight_budget(configured_store):
     assert configured_store({}).claim_preflight_s == 30
     assert configured_store({"claim_preflight_s": 9}).claim_preflight_s == 9
+
+
+@pytest.mark.parametrize("outer_budget, elapsed, expect", [(30, 8, 7), (4, 5, 4), (30, 1, 7)])
+def test_go_row_snapshot_respects_configured_read_budget(
+        configured_store, monkeypatch, outer_budget, elapsed, expect):
+    store = configured_store({"decisions_file": "decision-fixture.md", "go_row_read_timeout_s": 7})
+    clock = Mock(return_value=100)
+    monkeypatch.setattr(timing, "time", SimpleNamespace(monotonic=clock))
+    timeouts = []
+
+    def read(path):
+        timeouts.append(timing.io_timeout(60))
+        clock.return_value += elapsed
+        return "| D-1 | demo | demo:A scope changed |"
+
+    monkeypatch.setattr(evidence_decisions, "read_decisions_origin", read)
+    with timing.io_budget(outer_budget):
+        snapshot = store._decision_snapshot(["demo:A"])
+        assert timing.io_timeout(60) == max(0, outer_budget - elapsed)
+    assert timeouts == [expect]
+    if elapsed >= expect:
+        assert snapshot is None
+    else:
+        assert snapshot["texts"] == {"D-1": "demo:A scope changed"}
+    assert timing.io_timeout(60) == 60
 
 
 def test_daemon_run_builds_store_through_make_store(tmp_path, monkeypatch):

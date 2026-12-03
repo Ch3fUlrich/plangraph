@@ -244,17 +244,17 @@ class ContextMixin:
             clock["seqs"].append(row["seq"])
             clock["marks"].append(mark)
         clock["last"] = reader.anchor
+        clock["carried"] = reader.carried
         self._ctx_clock = clock
         return clock
 
-    def _watermark(self, item, clock, cited=None):
+    def _watermark(self, item, clock, cited):
         """The newest decision the item's premise knew of, as a number.
 
-        The highest D-id cited in the item text; failing that, the decision
+        The highest D-id cited in the item's premise; failing that, the decision
         clock at its creation or last recorded premise change (the highest D-id
         any premise value had introduced by then).  ``None`` = unknown, which never refuses.
         """
-        cited = src.decision_ids(*self._texts(item)) if cited is None else cited
         if cited:
             return _num(cited[-1])
         seq = clock["last"].get(item["key"])
@@ -263,10 +263,32 @@ class ContextMixin:
         mark = clock["marks"][bisect.bisect_right(clock["seqs"], seq) - 1]
         return mark if mark >= 0 else None
 
-    @staticmethod
-    def _texts(item):
-        return [item.get(name) for name in
-                ("title", "description", "done_criteria", "note")]
+    def _premise_context(self, item, inputs):
+        key = item["key"]
+        book, clock = inputs["book"], inputs["clock"]
+        naming = src.decisions_naming(book, key)
+        premise_names = src.decisions_naming(book, key, premise_only=True)
+        textual = src.decision_ids(*(item.get(name) for name in CLOCK_PREMISE_FIELDS))
+        direct = set(src.decision_ids(item.get("title"), item.get("done_criteria")))
+        direct.update(set(src.decision_ids(item.get("description")))
+                      - clock["carried"].get(key, set()))
+        # Source is provenance when the recorded decision actually binds this item.
+        direct.update(did for did in src.decision_ids(item.get("source")) if did in naming)
+        cited = sorted(direct, key=_num)
+        mark = self._watermark(item, clock, cited)
+        superseded = book["superseded"]
+        ctx = {
+            "linked_decisions": sorted(set(textual) | set(naming)
+                                       | set(src.decision_ids(item.get("note"))), key=_num),
+            "superseded_premises": {d: superseded[d] for d in cited
+                                    if d in superseded and superseded[d] not in direct},
+            "newer_decisions": [d for d in premise_names if mark is not None and _num(d) > mark],
+        }
+        retired_by = book["retired_items"].get(key)
+        contract = f"item superseded by {retired_by}" if retired_by else superseded_contract(item)
+        if contract:
+            ctx["superseded_contract"] = contract
+        return ctx
 
     def _work(self, item, fetch, fresh_lanes=False):
         gitad = self._adapter("git")
@@ -295,26 +317,16 @@ class ContextMixin:
                     ",".join(sorted(corrected[k]))
             return {"key": k, "state": index.get(k, {}).get("state"), "reason": why}
 
-        cited = src.decision_ids(*self._texts(item))
-        naming = src.decisions_naming(inputs["book"], key)
-        mark = self._watermark(item, inputs["clock"], cited)
-        newer = [d for d in naming if d not in cited
-                 and mark is not None and _num(d) > mark]
-        superseded = inputs["book"]["superseded"]
         ctx = {
             "dep_states": [entry(k) for k in deps],
             "dependents": [entry(k) for k in dependents],
             "corrected_by": sorted(corrected.get(key, [])),
-            "linked_decisions": sorted(set(cited) | set(naming), key=_num),
-            "superseded_premises": {d: superseded[d] for d in cited if d in superseded},
-            "newer_decisions": newer,
+            **self._premise_context(item, inputs),
             "last_activity": (activity.get(key) if activity is not None
                               else self._last_activity(key)),
             "work_exists": (self._work(item, fetch, fresh_lanes) if git
                             else {"commits": None, "lanes": None}),
         }
-        if contract := superseded_contract(item):
-            ctx["superseded_contract"] = contract
         ctx["stale"] = self._stale_reason(item, ctx)
         return ctx
 
@@ -517,7 +529,7 @@ class ContextMixin:
                 row["ready_status"] = "unknown"
             else:
                 row["ready_status"] = "ready"
-        rows.sort(key=lambda r: (r["ready_status"] != "ready",
+        rows.sort(key=lambda r: (r["ready_status"] != "ready", -r["effective_priority"],
                                  r["context"]["stale"] is not None))
         # Keep the legacy internal all-rows view for context consumers.
         return rows if n is None else rows[:max(0, int(n))]
@@ -575,20 +587,6 @@ class ContextMixin:
                           + ", ".join(f"#{number}" for number in prs))
         unknown = [name for name, entry in indexes.items()
                    if name == project and entry and entry.get("prs_unverified")]  # own repo only
-        if not stale_checks:
-            adapter = self._adapter("decisions")
-            with timing.outside_request_lock():
-                book = src.decision_book(adapter)
-            work = self._indexed_delivery(indexes, item["key"], project, book)
-            facts = []
-            if work["commits"]:
-                head = work["commits"][0]
-                facts.append(f"already merged: {head.get('source', 'Plan-Item commit')} {head['sha'][:8]}")
-            override = self._stale_override(item["key"], reason, facts)
-            if unknown:
-                raise Refused("bad_state", "open PR inventory unavailable: " + ", ".join(unknown))
-            return override
-        index = self._item_neighborhood(item)
         if "clock" not in shared:
             shared["clock"] = self._decision_clock()
         timing.check_io_deadline("decision clock")
@@ -605,12 +603,20 @@ class ContextMixin:
             timing.check_io_deadline("decision book")
             path = getattr(self._adapter("decisions"), "_path", None)
             raise Refused("bad_state", f"cannot read decisions file: {path}") from None
-        ctx = self._task_context(item, index, inputs={
-            "graph": _graph(index), "book": shared["book"], "clock": shared["clock"]}, git=False)
+        ctx = self._premise_context(item, shared)
         timing.check_io_deadline("task context")
-        work_index = indexes[project]
         ctx["work_exists"] = self._indexed_delivery(indexes, item["key"], project, shared["book"])
+        if not stale_checks:
+            facts = self._claim_premise_facts(ctx)
+            if ctx["work_exists"]["commits"]:
+                head = ctx["work_exists"]["commits"][0]
+                facts.append(f"already merged: {head.get('source', 'Plan-Item commit')} {head['sha'][:8]}")
+            override = self._stale_override(item["key"], reason, facts)
+            if unknown:
+                raise Refused("bad_state", "open PR inventory unavailable: " + ", ".join(unknown))
+            return override
         facts = self._claim_staleness(ctx)
+        work_index = indexes[project]
         if work_index is not None and work_index.get("stale"):
             facts.append("work index unverified: " + work_index["reason"])
         if unknown:
@@ -768,7 +774,7 @@ class ContextMixin:
     @staticmethod
     def _claim_staleness(ctx):
         """Shared refusal facts for claim and ready; informational age is separate."""
-        facts = [ctx["superseded_contract"]] if ctx.get("superseded_contract") else []
+        facts = ContextMixin._claim_premise_facts(ctx)
         commits = ctx["work_exists"]["commits"]
         lanes = ctx["work_exists"]["lanes"]
         if commits and (not lanes or commits[0].get("source")):
@@ -778,6 +784,13 @@ class ContextMixin:
                 f"already merged: {head.get('source', 'Plan-Item commit')} {head['sha'][:8]} ({head['date']})"
                 + (f" via PR #{merge['pr']}" if merge.get("pr") else "")
                 + " is on the default branch; attach evidence/submit instead")
+        return facts
+
+    @staticmethod
+    def _claim_premise_facts(ctx):
+        facts = [ctx["superseded_contract"]] if ctx.get("superseded_contract") else []
+        facts.extend(f"premise {old} superseded by {new}"
+                     for old, new in ctx["superseded_premises"].items())
         if ctx["newer_decisions"]:
             facts.append("premise outdated: " + ",".join(ctx["newer_decisions"])
                          + " names this item after its definition; re-confirm"

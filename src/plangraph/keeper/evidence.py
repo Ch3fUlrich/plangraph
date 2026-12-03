@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .evidence_ci import CIAdapter
-from .evidence_decisions import DecisionsAdapter
+from .evidence_decisions import DEFAULT_GO_ROW_READ_TIMEOUT_S, DecisionsAdapter
 from .evidence_floor import check_floor
 from .evidence_pr import validate_merge
 from .evidence_forgejo import ForgejoStatusAdapter
@@ -776,7 +776,9 @@ def default_context(config: Any, *, now: float | None = None) -> Context:
         ci=CIAdapter(_cfg(config, "ci", {}) or {}, forgejo=forgejo),
         runs=RunRecordAdapter(_cfg(config, "runs_dir")),
         semaphore=SemaphoreAdapter(),
-        decisions=DecisionsAdapter(_cfg(config, "decisions_file"), from_origin=True),
+        decisions=DecisionsAdapter(
+            _cfg(config, "decisions_file"), from_origin=True,
+            read_timeout_s=_cfg(config, "go_row_read_timeout_s", DEFAULT_GO_ROW_READ_TIMEOUT_S)),
         claude_projects_dir=_cfg(config, "claude_projects_dir"),
         spawner_records=SpawnerRecordAdapter.for_keeper(_cfg(config, "spawner_records_dir"), _cfg(config, "runs_dir")),
         now=time.time() if now is None else float(now),
