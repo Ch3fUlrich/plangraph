@@ -1,0 +1,1 @@
+- Add an audited native Codex review pin for `gpt-6.2-astra` at High effort, subject to the existing writer-family and witness gates.
