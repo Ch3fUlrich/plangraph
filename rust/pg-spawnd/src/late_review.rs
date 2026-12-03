@@ -361,3 +361,7 @@ mod tests {
         assert!(!text.starts_with("HEAD: abc\n"), "{text}");
     }
 }
+
+#[cfg(test)]
+#[path = "late_review_group_tests.rs"]
+mod group_tests;

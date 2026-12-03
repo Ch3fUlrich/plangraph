@@ -74,24 +74,29 @@ pub(crate) fn hook_with_group(
             record.set("chosen_leg", Value::Null);
         }
         let exhausted = bounded_review_stop(record, status);
-        let may_retry = (quota.is_some() || weak || missing_smart_verdict || exhausted)
-            && !crate::cli_review::binding_completed(record)
-            && status != Status::Cancelled
-            && record.status().is_some_and(|status| !status.is_terminal())
-            && !record.path().with_file_name("cancelled").exists()
-            && record.get("survivors").is_none()
-            && args.get("no_fallthrough") != Some(&json!(true))
-            && status != Status::DryRun;
+        if exhausted {
+            let mut attempts = record.get("attempts").cloned().unwrap_or_default();
+            if let Some(row) = attempts
+                .as_array_mut()
+                .and_then(|rows| rows.get_mut(attempt as usize - 1))
+            {
+                row["bounded_review_stop"] = json!(true);
+                record.set("attempts", attempts);
+            }
+        }
+        let start_failed =
+            attempt > 1 && followup.is_some() && harness_start_failed(record, status);
+        let may_retry =
+            (quota.is_some() || weak || missing_smart_verdict || exhausted || start_failed)
+                && !crate::cli_review::binding_completed(record)
+                && status != Status::Cancelled
+                && record.status().is_some_and(|status| !status.is_terminal())
+                && !record.path().with_file_name("cancelled").exists()
+                && record.get("survivors").is_none()
+                && args.get("no_fallthrough") != Some(&json!(true))
+                && status != Status::DryRun;
         if may_retry {
-            if let Some(next) = next(
-                record,
-                args.clone(),
-                &leg,
-                attempt,
-                group,
-                &mut followup,
-                exhausted,
-            ) {
+            if let Some(next) = next(record, args.clone(), &leg, attempt, group, &mut followup) {
                 return Some(next);
             }
             if !record.path().with_file_name("cancelled").exists() {
@@ -167,6 +172,14 @@ fn bounded_review_stop(record: &RunRecord, status: Status) -> bool {
         )
 }
 
+fn harness_start_failed(record: &RunRecord, status: Status) -> bool {
+    status == Status::Failed
+        && matches!(
+            record.get("reason").and_then(Value::as_str),
+            Some("spawn failed: NotFound" | "spawn failed: PermissionDenied")
+        )
+}
+
 fn weak_acceptance(record: &RunRecord) -> bool {
     use pg_worker_core::review_split::{has_files_read, parse_verdict_text, SeatVerdict};
     let Some(state) = record
@@ -189,7 +202,6 @@ fn next(
     attempt: u32,
     group: Option<(usize, usize, Vec<String>)>,
     followup: &mut Option<crate::seat_fallback::Followup>,
-    exhausted: bool,
 ) -> Option<RunSpec> {
     let value = record.to_value();
     let legs = value["plan"]["legs"].as_array();
@@ -197,8 +209,18 @@ fn next(
     else {
         return None;
     };
+    let spent: BTreeSet<_> = value["attempts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["bounded_review_stop"] == true)
+        .filter_map(|row| row["leg"]["family"].as_str())
+        .collect();
     for leg in &legs.unwrap()[index + 1..] {
-        if exhausted && leg["family"] == previous["family"] {
+        if leg["family"]
+            .as_str()
+            .is_some_and(|family| spent.contains(family))
+        {
             continue;
         }
         if followup.is_some()
@@ -615,7 +637,7 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        assert!(next(&mut record, args, &weak, 1, None, &mut None, false).is_none());
+        assert!(next(&mut record, args, &weak, 1, None, &mut None).is_none());
         let saved = record.to_value();
         let skipped = &saved["attempts"][1];
         assert_eq!(skipped["leg"]["id"], "agy-gemini-4-hydrogen-high");

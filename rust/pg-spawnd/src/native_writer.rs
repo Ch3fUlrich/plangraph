@@ -643,6 +643,9 @@ fn writer_attempt(
         if let Some(group) = review.get("seat_group") {
             summary["seat_group"] = group.clone();
             summary["seat_run_ids"] = review["seat_run_ids"].clone();
+            if let Some(replaced) = review.get("replaced_run") {
+                summary["replaced_run"] = replaced.clone();
+            }
         }
         record["review"] = review;
         if record["reviews"].as_array().is_none() {

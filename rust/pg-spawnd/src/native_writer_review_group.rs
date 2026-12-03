@@ -106,17 +106,22 @@ pub(crate) fn attached(state: &Path, record: &Value) -> Result<Option<Value>, St
         ));
     }
     group_id(fallback)?;
-    let ids = fallback["groups"]
-        .as_array()
-        .ok_or("review fallback did not report its seats")?
-        .iter()
-        .map(|slot| {
-            slot["run_id"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or("review fallback did not report a run id")
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let ids = if let Some(ids) = fallback["runs"].as_array() {
+        serde_json::from_value::<Vec<String>>(json!(ids))
+            .map_err(|_| "review fallback did not report valid run ids")?
+    } else {
+        fallback["groups"]
+            .as_array()
+            .ok_or("review fallback did not report its seats")?
+            .iter()
+            .map(|slot| {
+                slot["run_id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or("review fallback did not report a run id")
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    };
     let mut group = fallback.clone();
     group["seats"] = json!(read_records(state, &ids)?);
     group["replaced_run"] = record["run_id"].clone();
@@ -134,17 +139,25 @@ pub(crate) fn verdict(
     let ids = run_ids(group)?;
     let group_id = group_id(group)?;
     let seats = seats(group)?;
+    let replacement = group["replaced_run"].is_string()
+        || seats.iter().any(|seat| {
+            seat["plan"]["reasons"].as_array().is_some_and(|reasons| {
+                reasons
+                    .iter()
+                    .any(|reason| reason == "smart_review_weak_pair")
+            })
+        });
     if group["incomplete"] == true
         || group["unstarted_groups"].as_u64().unwrap_or_default() > 0
         || group["pending_replacement"] == true
-        || seats.len() > 2
+        || (replacement && seats.len() != 2)
     {
-        return Err("review seat group did not return a complete single seat or pair".into());
+        return Err("review seat group did not return complete coverage".into());
     }
 
     // The automatic single uses the existing verdict and evidence contract. A pair must also
     // prove the two resolved families independently of the envelope's aggregate verdict.
-    let pair = seats.len() == 2;
+    let multiple = seats.len() > 1;
     let names = seats
         .iter()
         .flat_map(|seat| {
@@ -178,6 +191,12 @@ pub(crate) fn verdict(
         if writers.contains(family) || !seen.insert(family) {
             return Err("review seat family is excluded or duplicated".into());
         }
+        if !seat["plan"]["legs"]
+            .as_array()
+            .is_some_and(|eligible| eligible.contains(leg))
+        {
+            return Err("review seat chose a leg outside its recorded route".into());
+        }
         let coverage = seat["plan"]["seat_coverage"]
             .as_array()
             .and_then(|slots| slots.iter().find(|slot| slot["seat_group"] == group_id));
@@ -190,11 +209,11 @@ pub(crate) fn verdict(
             {
                 return Err("review seat is outside its assigned family reservation".into());
             }
-        } else if !seat["plan"]["legs"]
+        } else if seat["plan"]["seat_coverage"]
             .as_array()
-            .is_some_and(|eligible| eligible.contains(leg))
+            .is_some_and(|slots| slots.iter().any(|slot| slot["seat_group"].is_string()))
         {
-            return Err("review seat chose a leg outside its recorded route".into());
+            return Err("review seat belongs to a different group".into());
         }
         let served = seat["served_family"]
             .as_str()
@@ -202,7 +221,7 @@ pub(crate) fn verdict(
         let served_model = seat["served_model"]
             .as_str()
             .and_then(|name| canonical.get(name));
-        if (pair || served.is_some_and(|family| family != "unwitnessed"))
+        if (multiple || served.is_some_and(|family| family != "unwitnessed"))
             && (served != Some(family)
                 || served_model != Some(family)
                 || seat["served_model_mismatch"] == true)
@@ -237,7 +256,7 @@ pub(crate) fn verdict(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    if pair {
+    if multiple {
         text.push_str(&format!("\n\nHEAD: {head}\nVERDICT: {outcome}\n"));
     } else {
         text = verdicts[0]["text"].as_str().unwrap_or_default().to_owned();
@@ -248,6 +267,12 @@ pub(crate) fn verdict(
     result["tested"] = json!(verdicts.iter().all(|seat| seat["tested"] == true));
     result["seat_group"] = json!(group_id);
     result["seat_run_ids"] = json!(ids);
+    if let Some(replaced) = group["replaced_run"].as_str() {
+        if !valid_run_id(replaced) || ids.iter().any(|id| id == replaced) {
+            return Err("invalid replaced review seat".into());
+        }
+        result["replaced_run"] = json!(replaced);
+    }
     result["seats"] = json!(verdicts);
     if outcome != "ACCEPT" {
         result.as_object_mut().unwrap().remove("accepted_at");
@@ -255,6 +280,10 @@ pub(crate) fn verdict(
     if outcome == "no_verdict" {
         result["status"] = json!("no_verdict");
         result["reason"] = json!("review seat group did not produce enough verdicts");
+    } else {
+        let fields = result.as_object_mut().unwrap();
+        fields.remove("status");
+        fields.remove("reason");
     }
     Ok(result)
 }

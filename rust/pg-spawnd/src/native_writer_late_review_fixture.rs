@@ -113,6 +113,8 @@ pub(super) fn check_review_reads_fallback_seat_results(host: &mut Host, head: &s
         "excluded",
         "wrong_head",
         "incomplete",
+        "short_replacement",
+        "unwitnessed",
     ] {
         fs::write(host.state.join("review-mode"), mode).unwrap();
         write_review_transport_fixture(
@@ -139,8 +141,12 @@ if mode == 'request_changes':
     right['stdout_tail'] = 'MED src/lib.rs:1 - fixture finding\nVERDICT: REQUEST_CHANGES\n'
 if mode == 'wrong_head':
     right['head_sha'] = '3' * 40
-print(json.dumps(dict(seat_group=group, seats=[left, right], status='completed',
-                      verdict='PASS', incomplete=mode == 'incomplete')))
+if mode == 'unwitnessed':
+    right['served_family'] = right['served_model'] = 'unwitnessed'
+print(json.dumps(dict(seat_group=group,
+                      seats=[left] if mode == 'short_replacement' else [left, right],
+                      replaced_run='run-smartseat',
+                      status='completed', verdict='PASS', incomplete=mode == 'incomplete')))
 "#,
         )
         .unwrap();

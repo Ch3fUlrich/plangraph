@@ -489,14 +489,14 @@ impl Host {
             record.ok_or_else(|| format!("review run returned no record: {}", stderr.trim()))?;
         let paths = crate::review_citation::diff_paths(&self.cwd, Some(&self.base_pin()), head);
         let group = if record["seat_group"].is_string() {
-            if self.review_override.is_some() {
-                return Err("pinned review returned a seat group".into());
-            }
             Some(record.clone())
         } else {
             review_group::attached(&self.state, &record)?
         };
         let expected_leg = self.review_override.as_ref().map(|(leg, _)| leg.as_str());
+        if expected_leg.is_some() && group.is_some() {
+            return Err("pinned review returned a seat group".into());
+        }
         let primary = match group.as_ref() {
             Some(group) => &review_group::seats(group)?[0],
             None => &record,
