@@ -595,6 +595,16 @@ jobs:
       - uses: ./.github/actions/setup-nextest
       - name: Build pg-jail helper
         run: cargo build -p pg-jail
+      - &rust-userns-hosted
+        name: Allow unprivileged user namespaces on hosted runners
+        if: env.CI_SELF_HOSTED_RUN != '1'
+        # The hosted Ubuntu 24.04 image restricts unprivileged user namespaces through AppArmor,
+        # so the bubblewrap probe below fails with "setting up uid map: Permission denied".
+        # Self-hosted runners keep their own policy.
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - &rust-archive-namespace
         name: Set up Rust archive namespace
         run: |
@@ -707,6 +717,7 @@ jobs:
             # Cap threads to keep the spawnd launch tests within their timing bounds.
             echo 'NEXTEST_TEST_THREADS=8' >> "$GITHUB_ENV"
           fi
+      - *rust-userns-hosted
       - *rust-archive-namespace
       - uses: actions/download-artifact@v4
         with:
