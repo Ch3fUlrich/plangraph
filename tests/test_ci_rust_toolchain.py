@@ -1,6 +1,7 @@
 """Local Rust builds and every CI installer share one release pin (D-5297)."""
 from pathlib import Path
 import re
+import json
 import subprocess
 import tomllib
 
@@ -453,16 +454,32 @@ def test_rust_shard_only_accepts_empty_full_workspace_slices(tmp_path):
     jobs = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]
     step = next(s for s in jobs["rust-test"]["steps"] if s.get("name") == "cargo nextest run")
     shim = tmp_path / "cargo"
-    shim.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    shim.write_text(
+        "#!/bin/sh\n"
+        'if [ "$2" = list ]; then cat "$LISTING"; exit; fi\n'
+        'printf "%s\\n" "$@"\n'
+    )
     shim.chmod(0o755)
-    script = step["run"].replace("${{ matrix.shard }}", "1")
-    for packages, policy in (("pg-jail pg-spawnd", "fail"), ("", "warn")):
-        result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env={
+    listing = tmp_path / "listing.json"
+    cases = [
+        ("pg-jail", 1, {}, False),
+        ("pg-jail", 1, {"ignored": {"ignored": True, "filter-match": {"status": "matches"}}}, False),
+        ("pg-jail", 1, {"one": {"ignored": False, "filter-match": {"status": "matches"}}}, True),
+        ("pg-jail", 2, {}, True),
+        ("pg-jail", 3, {}, True),
+        ("", 1, {}, True),
+    ]
+    for packages, shard, tests, success in cases:
+        listing.write_text(json.dumps({"rust-suites": {"fixture": {"testcases": tests}}}))
+        script = step["run"].replace("${{ matrix.shard }}", str(shard))
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tmp_path, env={
             "PATH": f"{tmp_path}:/usr/bin:/bin", "RUST_PACKAGES": packages,
             "RUST_ARCHIVE_NAMESPACE": "/usr/bin/env", "RUST_ARCHIVE_ROOT": "/.plangraph-ci",
-            "RUST_SHARD_DIR": str(tmp_path / "shard"),
-        }, text=True, capture_output=True, check=True)
-        assert f"--no-tests={policy}" in result.stdout.splitlines()
+            "RUST_SHARD_DIR": str(tmp_path / "shard"), "LISTING": str(listing),
+        }, text=True, capture_output=True)
+        assert (result.returncode == 0) == success, (packages, shard, result.stderr)
+        if success:
+            assert "--no-tests=warn" in result.stdout.splitlines()
 
 
 def test_rust_tests_run_in_three_slices_of_one_archive():

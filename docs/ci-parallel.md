@@ -95,5 +95,5 @@ namespaces. An archive build using sccache starts its compiler cache inside
 the namespace so the daemon resolves those paths. Each shard downloads and
 extracts into a unique runner temp
 directory and writes its JUnit report there. The Python 3.14 native-writer
-pass reuses its shard's extracted binaries. Shards fail when a nonempty
-package selection yields zero tests, and an empty whole-workspace slice warns.
+pass reuses its shard's extracted binaries. The first shard checks the unpartitioned archive for runnable tests when packages are
+selected. Any individual slice may be empty.

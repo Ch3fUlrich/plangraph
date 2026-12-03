@@ -722,12 +722,18 @@ jobs:
           printf '\n[store]\ndir = "%s/build/nextest-store"\n' "$RUST_ARCHIVE_ROOT" >> "$RUST_SHARD_DIR/nextest.toml"
       - name: cargo nextest run
         run: |
-          no_tests=warn
-          if [ -n "$RUST_PACKAGES" ]; then no_tests=fail; fi
+          set -euo pipefail
           metadata="$RUST_ARCHIVE_ROOT/build/target/nextest"
-          "$RUST_ARCHIVE_NAMESPACE" cargo nextest run --profile ci --no-tests="$no_tests" \
-            --config-file "$RUST_SHARD_DIR/nextest.toml" --binaries-metadata "$metadata/binaries-metadata.json" \
-            --cargo-metadata "$metadata/cargo-metadata.json" --partition "slice:${{ matrix.shard }}/3"
+          source_args=(--profile ci --config-file "$RUST_SHARD_DIR/nextest.toml"
+            --binaries-metadata "$metadata/binaries-metadata.json" --cargo-metadata "$metadata/cargo-metadata.json")
+          if [ -n "$RUST_PACKAGES" ] && [ "${{ matrix.shard }}" = 1 ]; then
+            "$RUST_ARCHIVE_NAMESPACE" cargo nextest list "${source_args[@]}" --message-format json |
+              python3 -c 'import json, sys
+          suites = json.load(sys.stdin)["rust-suites"].values()
+          runnable = any(not t["ignored"] and t["filter-match"]["status"] == "matches" for s in suites for t in s["testcases"].values())
+          sys.exit(0 if runnable else "selected Rust packages contain no runnable tests")'
+          fi
+          "$RUST_ARCHIVE_NAMESPACE" cargo nextest run "${source_args[@]}" --no-tests=warn --partition "slice:${{ matrix.shard }}/3"
       - name: Upload per-test durations
         if: always()
         uses: actions/upload-artifact@v4

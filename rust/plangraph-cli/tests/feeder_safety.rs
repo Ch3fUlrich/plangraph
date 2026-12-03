@@ -39,7 +39,7 @@ fn pending_receipt_is_unchanged_while_marker_is_present_or_unreadable() {
         assert_eq!(held["reason"], "kill_switch");
         assert_eq!(held["refusals"], json!(["kill_switch"]));
         assert_eq!(held["dry_run"], false);
-        assert_eq!(f.rows(JOURNAL), [held.clone()]);
+        assert_eq!(f.rows(JOURNAL).as_slice(), std::slice::from_ref(&held));
 
         let (exit, preview) = f.feed("", &["--live-facts", "--readback"]);
         assert_eq!(exit, 0, "{preview}");
@@ -101,7 +101,7 @@ fn spawn_release_requires_definitive_outcome_and_uses_owned_batch_epochs() {
         assert_eq!(exit, 2, "{row}");
         assert_eq!(row["decision"], "refused");
         assert_eq!(row["error"], true);
-        assert_eq!(f.rows(JOURNAL), [row.clone()]);
+        assert_eq!(f.rows(JOURNAL).as_slice(), std::slice::from_ref(&row));
         assert_eq!(fs::read_to_string(f.at("spawns")).unwrap(), "spawn\n");
         assert_eq!(
             f.rows("claims"),
