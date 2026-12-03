@@ -37,7 +37,7 @@ const CARGO_LABELS: &[&str] = &["jail-helper", "rust/fmt", "rust/clippy", "rust/
 type Reasons = BTreeMap<String, BTreeSet<String>>;
 
 #[test]
-#[ignore = "X0 requires coordinator admission and a fresh private H-backed run directory"]
+#[ignore = "X0 requires coordinator admission and a fresh private run directory on the admitted volume"]
 fn measure_checkout_reuse() {
     let scratch = fixture::directory("PG_X0_SCRATCH");
     let target = fixture::directory("CARGO_TARGET_DIR");
@@ -72,7 +72,7 @@ fn measure_checkout_reuse() {
 
 fn measure(target: &Path, evidence: &Path) -> &'static str {
     let admission =
-        env::var("PG_X0_ADMISSION").expect("record H backing, limits and competing workload");
+        env::var("PG_X0_ADMISSION").expect("record volume backing, limits and competing workload");
     assert!(!admission.trim().is_empty());
     let cli = Path::new(env!("CARGO_BIN_EXE_plangraph"))
         .canonicalize()
@@ -95,7 +95,7 @@ fn measure(target: &Path, evidence: &Path) -> &'static str {
     save_json(
         &evidence.join("manifest.json"),
         &json!({
-            "experiment": "D-7070 X0", "design": "prospective", "expected_rows": 4,
+            "experiment": "X0", "design": "prospective", "expected_rows": 4,
             "started_utc": chrono::Utc::now().to_rfc3339(), "admission": admission,
             "source_revision": env::var("PG_X0_SOURCE_REVISION").expect("record the exact source base"),
             "harness_sha256": sha256(include_bytes!("fast_check_slot_reuse.rs")),

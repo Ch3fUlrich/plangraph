@@ -71,7 +71,16 @@ fn options(home: &Path, args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
+fn feeder_off(home: &Path) -> bool {
+    // The marker is the directory entry itself. Preserve the hold if the lookup fails.
+    !matches!(
+        fs::symlink_metadata(home.join(".config/plangraph/feeder.off")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 fn decision(home: &Path, env: &Env, o: &Options, state: &Path) -> Result<Value, String> {
+    let off = feeder_off(home);
     let mut policy: Policy =
         toml::from_str(&fs::read_to_string(&o.policy).map_err(|_| "policy unreadable")?)
             .map_err(|_| "invalid policy")?;
@@ -82,7 +91,7 @@ fn decision(home: &Path, env: &Env, o: &Options, state: &Path) -> Result<Value, 
     let keeper = Keeper { env };
     let ready = keeper.call("ready?fmt=json&all=1&agent=1&project=plangraph", None)?;
     validate_ready(&ready)?;
-    let running = sources::runs(env, &o.repo, &ready, state, home, o.dry)?;
+    let running = sources::runs(env, &o.repo, &ready, state, home, o.dry || off)?;
     let (admitted, no_spec) = super::with_spec_write_sets(&ready, &o.repo);
     let mut row = decide(
         home,
@@ -91,6 +100,7 @@ fn decision(home: &Path, env: &Env, o: &Options, state: &Path) -> Result<Value, 
         state,
         policy,
         local.as_deref(),
+        off,
         &admitted,
         &running,
         Some(&keeper),
@@ -148,6 +158,7 @@ fn decide(
     state: &Path,
     mut policy: Policy,
     local: Option<&str>,
+    off: bool,
     ready: &Value,
     running: &[Run],
     keeper: Option<&dyn Transport>,
@@ -177,6 +188,7 @@ fn decide(
         &policy,
         local,
         now,
+        off,
         o.local_quota,
     )? {
         sources::FactsOutcome::Ready(facts) => (facts, None),

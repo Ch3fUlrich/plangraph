@@ -1,0 +1,1 @@
+- Use synthetic host aliases in feeder attempt tests and volume-neutral labels in the manual checkout-reuse fixture.

@@ -64,11 +64,13 @@ mod tests {
     use crate::feeder::{refusals, HostFacts};
     use serde_json::json;
 
+    const HOST: &str = "alder.build.example";
+    const ALIAS: &str = "alder-worker";
+
     #[test]
     fn host_attempts_reduce_to_recent_classes_and_ok_count() {
         let mut p = Policy::default();
-        p.host_aliases
-            .insert("coding-vm".into(), "coding.vm".into());
+        p.host_aliases.insert(ALIAS.into(), HOST.into());
         p.barren_window_runs = 2;
         let now = 1_800_000_000;
         let at = |age| {
@@ -81,29 +83,36 @@ mod tests {
                    "ended_at":ended_at,"exit_class":exit_class})
         };
         let rows = json!([
-            row("coding.vm", "implement", at(400), Some(at(301)), "ok"),
+            row(HOST, "implement", at(400), Some(at(301)), "ok"),
+            row(ALIAS, "implement", at(300), Some(at(200)), "worker_crash"),
+            row(HOST, "implement", at(200), Some(at(100)), "timeout"),
+            row(HOST, "implement", at(100), None, "ok"),
             row(
-                "coding-vm",
+                "birch.build.example",
                 "implement",
-                at(300),
-                Some(at(200)),
-                "worker_crash"
+                at(100),
+                Some(at(90)),
+                "ok"
             ),
-            row("coding.vm", "implement", at(200), Some(at(100)), "timeout"),
-            row("coding.vm", "implement", at(100), None, "ok"),
-            row("dell", "implement", at(100), Some(at(90)), "ok"),
-            row("coding.vm", "review", at(100), Some(at(80)), "ok"),
-            row("coding.vm", "implement", at(90_001), Some(at(90_000)), "ok"),
-            row("coding.vm", "implement", at(50), Some(at(-1)), "ok")
+            row(HOST, "review", at(100), Some(at(80)), "ok"),
+            row(HOST, "implement", at(90_001), Some(at(90_000)), "ok"),
+            row(HOST, "implement", at(50), Some(at(-1)), "ok")
         ]);
-        let fleet = reduce(&rows, "coding.vm", &p, now);
+        let fleet = reduce(&rows, HOST, &p, now);
         assert_eq!(fleet.host_recent, ["timeout", "worker_crash"]);
         assert_eq!(fleet.host_ok_24h, 1);
     }
 
+    fn policy() -> Policy {
+        Policy {
+            max_writers: [(HOST.into(), 5)].into(),
+            ..Policy::default()
+        }
+    }
+
     fn facts(fleet: Fleet) -> HostFacts {
         let mut f: HostFacts = serde_json::from_value(json!({
-            "host":"dell","free_ram_bytes":8000000000u64,"free_disk_bytes":20000000000u64,
+            "host":HOST,"free_ram_bytes":8000000000u64,"free_disk_bytes":20000000000u64,
             "observed_at":1000,"now":1000,"quota_remaining_percent":80
         }))
         .unwrap();
@@ -121,9 +130,9 @@ mod tests {
             host_ok_24h: 2,
             ..Fleet::default()
         });
-        assert_eq!(refusals(&f, &Policy::default(), None), ["barren_rate:4/6"]);
+        assert_eq!(refusals(&f, &policy(), None), ["barren_rate:4/6"]);
         f.fleet.host_recent[1] = "ok".into();
-        assert!(refusals(&f, &Policy::default(), None).is_empty());
+        assert!(refusals(&f, &policy(), None).is_empty());
     }
 
     #[test]
@@ -136,8 +145,8 @@ mod tests {
                 Err("offline".into())
             }
         }
-        let p = Policy::default();
-        let fleet = read(&Offline, "dell", &p, 1000);
+        let p = policy();
+        let fleet = read(&Offline, HOST, &p, 1000);
         assert_eq!(refusals(&facts(fleet), &p, None), ["attempts_unavailable"]);
     }
 }

@@ -44,6 +44,7 @@ pub struct Host {
     pub files: BTreeMap<String, Vec<String>>,
     pub time_left_after: Option<usize>,
     pub fail_start: bool,
+    pub start_uncertain: bool,
     pub fail_start_after: Option<usize>,
     pub fail_release: bool,
     /// The claim of this key fails as unavailable; the rival check of this key errors.
@@ -69,6 +70,7 @@ impl Host {
             files,
             time_left_after: None,
             fail_start: false,
+            start_uncertain: false,
             fail_start_after: None,
             fail_release: false,
             unavailable_at: None,
@@ -137,9 +139,6 @@ impl Launch for Host {
         claims: &BTreeMap<String, u64>,
     ) -> Result<Value, String> {
         let mut registry = self.registry.lock().unwrap();
-        if self.fail_start || self.fail_start_after == Some(registry.started.len()) {
-            return Err("spawner denied".into());
-        }
         let keys: Vec<String> = card["item_keys"].as_array().map_or_else(
             || vec![card["item_key"].as_str().unwrap().to_owned()],
             |keys| {
@@ -155,6 +154,12 @@ impl Launch for Host {
                 .map(|key| (key.clone(), registry.epochs[key]))
                 .collect()
         );
+        if self.start_uncertain {
+            return Err("admission reply missing".into());
+        }
+        if self.fail_start || self.fail_start_after == Some(registry.started.len()) {
+            return Err("spawner denied".into());
+        }
         if let Some((_, payload)) = brief
             .split_once('\n')
             .filter(|(version, _)| *version == "PLANGRAPH-BATCH-INPUT-V1")
@@ -171,6 +176,16 @@ impl Launch for Host {
         registry.started.push(keys);
         Ok(json!({"run_id":"run-1","status":if self.queued {"queued"} else {"running"}}))
     }
+    fn start_with_ownership(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, (String, bool)> {
+        self.start(card, brief, claims)
+            .map_err(|error| (error, self.start_uncertain))
+    }
+
     fn release(&mut self, key: &str, epoch: u64) -> Result<(), String> {
         if self.fail_release {
             return Err("release denied".into());

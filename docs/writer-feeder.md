@@ -195,9 +195,11 @@ host measurements through your host facts collector at least every two minutes
 Replace `observed_at` with the current Unix seconds, not the example timestamp.
 Facts older than 300 seconds, future timestamps, missing measurements, or malformed
 JSON refuse. Runtime overwrites `now`, `running_writers` and `kill_switch` from
-the actual clock, live runs and `~/.config/plangraph/feeder.off` existence. Touching
-that file stops admission; removing it permits subsequent ticks. Capacity uses
-active writers on the facts host; overlap and duplicate detection use all runs.
+the actual clock, live runs and `~/.config/plangraph/feeder.off`. The feeder checks
+the marker before reconciling receipts. A present marker or a filesystem error
+checking it stops admission and preserves pending receipts and their claim epochs.
+Removing the marker permits subsequent ticks. Capacity uses active writers on
+the facts host. Overlap and duplicate detection use all runs.
 
 Quota prefers the existing read-only
 `plangraph.routing_support.quota_snapshots.fetch_snapshot_rows` reader, including
@@ -240,18 +242,19 @@ files and notes/PR/CI metadata, rendering string done criteria as plain text and
 `run_kind` to `native-codex` and `base_ref` to `refs/heads/main`; it also includes
 repo, item key, review directory, files and the policy token estimate. Successful prompts
 and cards remain in private `launch-*` directories beside the event log for the
-asynchronous spawner. Definitively failed launches remove their artifacts and
-release the claim; failed compensation is reported explicitly for operator repair.
-Receipts are parsed before exit codes: valid queued (exit 5) and unknown (exit 1)
-receipts with a run ID retain the claim and produce `pending`. Empty, non-JSON,
-unadmitted or definitively failed outputs release the claim. Accepted receipts
-are atomically saved beside the card so
-anonymous queued PS records can recover their item/files/host after a restart.
-Unknown/queued `run.status` in a handoff event requires reconciliation; it does not
-mean execution was witnessed. Unreadable receipt files are ignored rather than
-halting the host; known terminal receipts are pruned only during live ticks.
-Dry-run never prunes or writes receipts. Retain launch directories while their
-runs are active.
+asynchronous spawner. If the launcher never starts, or returns a definitive
+refusal or final failure, the feeder releases only the epochs this attempt
+claimed. Failed compensation is recorded in the event.
+Receipts are parsed before exit codes. Valid queued (exit 5) and unknown (exit 1)
+receipts with a run ID retain their claims and produce `pending`. Missing or
+malformed receipts after the launcher starts leave ownership uncertain, so the
+feeder retains the claims. Accepted receipts are atomically saved beside the
+card so anonymous queued PS records can recover their item, files and host
+after a restart.
+Unknown or queued `run.status` in a handoff event requires reconciliation before
+execution can be confirmed. The feeder skips unreadable receipt files and prunes
+known terminal receipts only during live ticks with the switch open. Retain
+launch directories while their runs are active.
 
 Dry-run against the live keeper is read-only. After the scoped rollout GO,
 deploy the CLI, policy, and feeder credentials to each approved Linux or WSL

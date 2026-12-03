@@ -174,7 +174,7 @@ pub(super) fn runs(
     ready: &Value,
     state: &Path,
     home: &Path,
-    dry: bool,
+    read_only: bool,
 ) -> Result<Vec<Run>, String> {
     let mut cmd = python(env, repo);
     cmd.args(["-m", "plangraph.spawner.cli", "ps"]);
@@ -187,7 +187,7 @@ pub(super) fn runs(
     let receipts = super::receipts::associations(
         state,
         data["runs"].as_array().expect("decoded runs"),
-        dry,
+        read_only,
         &Keeper { env },
     )?;
     check_work()?;
@@ -248,6 +248,7 @@ pub(super) fn facts(
     p: &Policy,
     local: Option<&str>,
     now: i64,
+    off: bool,
     read_quota: LocalQuota,
 ) -> Result<FactsOutcome, String> {
     check_work()?;
@@ -286,7 +287,7 @@ pub(super) fn facts(
         runs,
         p,
         now,
-        home.join(".config/plangraph/feeder.off").exists(),
+        off,
         env.get("PLANGRAPH_HOST_NAME").map(String::as_str).or(local),
         rows,
     )
@@ -504,6 +505,7 @@ mod tests {
                 &Policy::default(),
                 None,
                 1000,
+                false,
                 |_, _| panic!("disk failure must precede quota lookup"),
             )
             .expect_err("configured work disk must constrain the host facts")
