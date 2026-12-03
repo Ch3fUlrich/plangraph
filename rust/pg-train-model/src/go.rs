@@ -17,7 +17,7 @@ impl Model {
         let pushed = self.pushed_mut(binding.train)?;
         if pushed
             .latest_attempt
-            .map_or(true, |latest| latest < attempt)
+            .is_none_or(|latest| latest < attempt)
         {
             pushed.latest_attempt = Some(attempt);
         }

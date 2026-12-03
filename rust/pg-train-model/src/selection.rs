@@ -39,7 +39,7 @@ impl Model {
                     && !included.contains(&part.head)
                     && part
                         .parent
-                        .map_or(true, |parent| included.contains(&parent))
+                        .is_none_or(|parent| included.contains(&parent))
             });
             let Some(part) = next else { break };
             included.insert(part.head);
