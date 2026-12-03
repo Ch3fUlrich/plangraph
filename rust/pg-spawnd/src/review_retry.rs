@@ -205,10 +205,7 @@ fn next(
 ) -> Option<RunSpec> {
     let value = record.to_value();
     let legs = value["plan"]["legs"].as_array();
-    let Some(index) = legs.and_then(|legs| legs.iter().position(|leg| leg["id"] == previous["id"]))
-    else {
-        return None;
-    };
+    let index = legs.and_then(|legs| legs.iter().position(|leg| leg["id"] == previous["id"]))?;
     let spent: BTreeSet<_> = value["attempts"]
         .as_array()
         .into_iter()

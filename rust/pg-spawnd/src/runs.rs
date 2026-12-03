@@ -293,7 +293,7 @@ impl Runs {
             let hook_group = group_meta.map(|(_, i, t, p)| (i, t, p.to_vec()));
             let followup = (hook_group.is_none()
                 && crate::seat_admission::automatic_review(args)
-                && crate::seat_fallback::smart_alternates(&plan).is_some())
+                && crate::seat_fallback::smart_alternates(plan).is_some())
             .then(|| crate::seat_fallback::Followup::new(self, host));
             let mut finish = crate::review_retry::hook_with_group(
                 args.clone(),

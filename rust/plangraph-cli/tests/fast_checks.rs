@@ -642,7 +642,7 @@ fn an_atomic_push_moves_both_refs_or_neither_and_a_split_lane_has_no_green_recei
     for (rejected, accepted) in [(lane, receipt.as_str()), (receipt.as_str(), lane)] {
         pg_worker_core::executable_test_support::write_executable(
             &hook,
-            &format!("#!/bin/sh\nif [ \"$1\" = '{rejected}' ]; then exit 1; fi\nexit 0\n"),
+            format!("#!/bin/sh\nif [ \"$1\" = '{rejected}' ]; then exit 1; fi\nexit 0\n"),
         );
         let atomic = push(true).unwrap_err();
         assert!(atomic.contains("hook declined"), "{rejected}: {atomic}");
