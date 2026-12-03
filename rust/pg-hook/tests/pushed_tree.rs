@@ -89,10 +89,10 @@ fn push_other_branch_ignores_checkout_only_oversize_file() {
     fs::write(fixture_path(root, "topic.txt"), "clean\n").unwrap();
     let head = commit(root);
     git(root, &["switch", "main"]);
-    fs::write(fixture_path(root, "oversize.txt"), "line\n".repeat(801)).unwrap();
+    fs::write(fixture_path(root, "oversize.txt"), "line\n".repeat(1001)).unwrap();
     commit(root);
     // Also exercise dirty tracked content in the pushing checkout.
-    fs::write(fixture_path(root, "notes.txt"), "dirty\n".repeat(802)).unwrap();
+    fs::write(fixture_path(root, "notes.txt"), "dirty\n".repeat(1001)).unwrap();
     let output = hook(root, &[&head], false);
     assert!(output.status.success(), "{output:?}");
 }
@@ -101,7 +101,7 @@ fn push_other_branch_ignores_checkout_only_oversize_file() {
 fn push_other_branch_refuses_oversize_blob_even_with_checkout_exemption() {
     let (dir, _) = fixture();
     let root = dir.path();
-    fs::write(fixture_path(root, "oversize.txt"), "line\n".repeat(801)).unwrap();
+    fs::write(fixture_path(root, "oversize.txt"), "line\n".repeat(1001)).unwrap();
     let head = commit(root);
     git(root, &["switch", "main"]);
     fs::write(
@@ -112,27 +112,37 @@ fn push_other_branch_refuses_oversize_blob_even_with_checkout_exemption() {
     let output = hook(root, &[&head], false);
     assert!(!output.status.success(), "{output:?}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("FAIL oversize.txt: 801"),
+        String::from_utf8_lossy(&output.stderr).contains("FAIL oversize.txt: 1001"),
         "{output:?}"
     );
+}
+
+#[test]
+fn push_allows_a_1000_line_blob_through_the_real_hook() {
+    let (dir, _) = fixture();
+    let root = dir.path();
+    fs::write(fixture_path(root, "edge.txt"), "line\n".repeat(1000)).unwrap();
+    let head = commit(root);
+    let output = hook(root, &[&head], false);
+    assert!(output.status.success(), "{output:?}");
 }
 
 #[test]
 fn push_checks_every_ref_and_uses_pushed_baseline() {
     let (dir, base) = fixture();
     let root = dir.path();
-    fs::write(fixture_path(root, "oversize.txt"), "line\n".repeat(801)).unwrap();
+    fs::write(fixture_path(root, "oversize.txt"), "line\n".repeat(1001)).unwrap();
     let head = commit(root);
     git(root, &["switch", "main"]);
     fs::write(
         fixture_path(root, ".filesize-baseline"),
-        "oversize.txt 801\n",
+        "oversize.txt 1001\n",
     )
     .unwrap();
     let output = hook(root, &[&base, &head], false);
     assert!(!output.status.success(), "{output:?}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("FAIL oversize.txt: 801"),
+        String::from_utf8_lossy(&output.stderr).contains("FAIL oversize.txt: 1001"),
         "{output:?}"
     );
 }
@@ -209,7 +219,7 @@ fn push_scrub_reads_pushed_rules_instead_of_dirty_checkout_rules() {
 fn push_file_size_uses_pushed_exemption_when_checkout_has_none() {
     let (dir, _) = fixture();
     let root = dir.path();
-    fs::write(fixture_path(root, "oversize.txt"), "line\n".repeat(801)).unwrap();
+    fs::write(fixture_path(root, "oversize.txt"), "line\n".repeat(1001)).unwrap();
     fs::write(
         fixture_path(root, ".filesize-allow"),
         "oversize.txt reviewed fixture\n",

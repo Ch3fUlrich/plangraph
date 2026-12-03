@@ -1,0 +1,1 @@
+- The writer finalizer and pushed-tree hook now accept 1,000 lines and refuse 1,001, matching the Python file-size gate. The Rust finalizer also enforces the tighter `docs/SPAWNER.md` cap, with parity coverage for both limits.

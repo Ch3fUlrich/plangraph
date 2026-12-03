@@ -209,6 +209,8 @@ that tree's `.filesize-allow` and `.filesize-baseline`. Scrub reads committed
 blobs and the public rules from each pushed head; private word lists and explicit
 operator rules remain external configuration. The pushing checkout's files do
 not grant exemptions or create file-size failures for another branch.
+The size boundary accepts 1,000 lines and refuses 1,001; tests exercise the pushed
+blob through the actual hook path.
 
 Preflight runs in a temporary detached worktree of each pushed head, including
 when the pushing checkout has dirty files at that same revision. Git's local
