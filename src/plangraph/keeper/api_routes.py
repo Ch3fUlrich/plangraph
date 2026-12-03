@@ -365,8 +365,8 @@ class MergeRefresh:
     """Publish a complete scan to HTTP close calls, including partial-scan errors.
 
     States: ``idle``, ``running``, ``ready`` and ``failed``. A scan that outlives
-    SCAN_BUDGET_SECONDS ends ``failed``: nothing is published and ``consume`` refuses
-    until a new ``start`` (or ``resume``) releases it.
+    SCAN_BUDGET_SECONDS ends ``failed`` and ``consume`` refuses until a fresh scan is ready.
+    Completed lookups can seed the next scan privately.
     """
 
     MAX_AGE_SECONDS = 300
@@ -385,6 +385,7 @@ class MergeRefresh:
         self._lock = threading.Lock()
         self._generation = 0
         self._bundle = None
+        self._retry_cache = {}, {}
 
     def control(self, action):
         server = self.server
@@ -446,10 +447,31 @@ class MergeRefresh:
         scan.__dict__.pop("_frozen_lanes", None)
         return candidates, scan
 
+    @staticmethod
+    def _seed_retry(scan, landings, deployments):
+        if landings:
+            now = scan.now()
+            for key, value in landings.items():
+                if not scan._landing_cached(scan._landings.get(key), now):
+                    scan._landings[key] = deepcopy(value)
+        if deployments:
+            scan.__dict__.setdefault("_deploy_warm", {}).update(deepcopy(deployments))
+
+    @staticmethod
+    def _log_budget_repos(generation, observations):
+        projects = set(observations["_merge_scan_errors"])
+        projects.update(project for (project, _), result in observations["_deploy_warm"].items()
+                        if result["changes"] is None)
+        names = [re.sub(r"[^a-zA-Z0-9_.-]", "?", name[:64]) for name in sorted(projects)[:10]]
+        logging.getLogger("plangraph.keeper").warning(
+            "merge_index_refresh_repos generation=%s failed_repos=%s omitted=%s",
+            generation, ",".join(names) or "-", len(projects) - len(names))
+
     def _build(self, generation, started):
         deadline = started + self.SCAN_BUDGET_SECONDS
         counters = timing.MergeRefreshTiming(started, monotonic)
         outcome, published = "scan_error", None
+        retry_landings, retry_deployments = self._retry_cache
         try:
             with counters.active(), timing.io_budget(max(0, deadline - monotonic())):
                 try:
@@ -460,6 +482,7 @@ class MergeRefresh:
                             value = scan.__dict__.get(field)
                             if isinstance(value, dict):
                                 scan.__dict__[field] = deepcopy(value.copy())
+                        self._seed_retry(scan, retry_landings, retry_deployments)
                     scan.warm_merge_scan(candidates)
                     published = {field: scan.__dict__[field] for field in self._FIELDS}
                 except Exception:
@@ -475,11 +498,20 @@ class MergeRefresh:
                     self.state = "ready" if self._bundle is not None else "failed"
                     if over:
                         outcome = "budget_exceeded"
-                    elif published is not None:
-                        outcome = "ready"
+                        if published is not None:
+                            # The next scan validates these inputs against its own candidates and refs.
+                            deployments = {key: value for key, value in published["_deploy_warm"].items()
+                                           if value["changes"] is not None}
+                            self._retry_cache = published["_landings"], {**retry_deployments, **deployments}
+                    else:
+                        self._retry_cache = {}, {}
+                        if published is not None:
+                            outcome = "ready"
         finally:
             counters.emit(generation, outcome, published)
-            if outcome == "ready":
+            if outcome == "budget_exceeded" and published is not None:
+                self._log_budget_repos(generation, published)
+            elif outcome == "ready":
                 for project, reason in published["_merge_scan_errors"].items():
                     if reason.startswith("merge_scan_failed: "):
                         logging.getLogger("plangraph.keeper").warning(

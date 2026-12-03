@@ -5,6 +5,7 @@ The claim of such an item is refused as stale, so the claimant door of
 the default branch, from a principal that could claim it, and audits the commit.
 """
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +20,8 @@ from test_keeper_run_tokens import FakeRuns
 from test_keeper_deploy_gate_paths import _land_with_unit
 from test_task_context_guard import _commit, _decide, _git, decisions, repo, w  # noqa: F401 - fixtures
 from test_keeper_merge_close_auto import auto, env, git  # noqa: F401 - env is a fixture
+
+from test_keeper_merge_refresh_budget import scan_clock  # noqa: F401
 
 KEY = "demo:A"
 PROOF = {"host": "fixture", "unit": "new.service", "is_active": "active"}
@@ -269,3 +272,93 @@ def test_merged_open_deploy_refuses_a_definition_edited_during_verification(env,
     assert exc.value.code == "conflict" and "edited" in exc.value.msg
     assert _events(env) == []
     assert env.conn.execute("SELECT COUNT(*) AS n FROM evidence WHERE key=?", (KEY,)).fetchone()["n"] == 0
+
+
+@pytest.fixture
+def synthetic_merge_refresh(env, scan_clock, monkeypatch, caplog):
+    """Five ordered candidates precede the malformed row and 63 follow it."""
+    import logging
+    from collections import Counter
+    from threading import Lock, enumerate as threads
+    from keeper_util import defn
+    from plangraph.keeper import api, api_routes, context_sources, timing
+    from test_keeper_merge_refresh_budget import _fields, _records, _REFRESH_PATH
+
+    caplog.set_level(logging.INFO, "plangraph.keeper")
+    monkeypatch.setattr(timing, "time", SimpleNamespace(monotonic=scan_clock.seconds))
+    ids = [f"REPLAY-{n:02}" for n in range(1, 69)]
+    env.store.create_items(env.p("router"), [defn(pid, under="G") for pid in ids])
+    keys = [f"demo:{pid}" for pid in ids]
+    commits = {key: [{"sha": f"{n:040x}"}] for n, key in enumerate(keys, 1)}
+    head = git(env.repo.root, "rev-parse", "HEAD")
+    adapter = env.store.ctx["git"]
+    adapter._repos["pending"] = str(env.repo.root)
+    candidates = type(env.store).merge_candidates
+    counts, lock = Counter(), Lock()
+
+    def ordered(store):
+        rows = dict(candidates(store))
+        return [(key, rows[key]) for key in keys[:5]] + [("malformed key", "demo")] + [
+            (key, rows[key]) for key in keys[5:]]
+
+    def read(operation, result, ms=0):
+        with lock:
+            counts[operation] += 1
+            scan_clock.advance(ms)
+        return result
+
+    def default_ref(_git, project):
+        if project == "pending":
+            scan_clock.advance(15_000)
+            timing.check_io_deadline("fixture default ref")
+        return True
+
+    monkeypatch.setattr(type(env.store), "merge_candidates", ordered)
+    monkeypatch.setattr(type(env.store), "_refresh_merged_default_ref", staticmethod(default_ref))
+    monkeypatch.setattr(context_sources, "work_index", lambda git_, project, **kw: {
+        "commits": commits if project == "demo" else {}, "branches": ["main"], "prs": {},
+        "target": head, "ref": "main"})
+    monkeypatch.setattr(context_sources, "plan_item_commits", lambda git_, project, key, **kw: commits[key])
+    monkeypatch.setattr(adapter, "deploy_changes", lambda *args: read("deploy_snapshot", [], 2500))
+    env.store.ctx["ci"] = SimpleNamespace(
+        mode=lambda project: project, merged_pr_for=lambda project, sha, ref: {"head": {"sha": sha}},
+        check_runs=lambda *_: read("check_runs", [{"name": "ci", "conclusion": "success"}]))
+
+    server = object.__new__(api.KeeperHTTPServer)
+    server.store, server.lock, server.read_path = env.store, timing.KeeperLock(), env.path
+    server.read_schema = server.read_dsn = None
+    server.merge_refresh = api_routes.MergeRefresh(server)
+
+    def post(**body):
+        handler = object.__new__(api.KeeperHandler)
+        handler.server, handler.path, handler.headers = server, _REFRESH_PATH, {}
+        handler._token, handler._read_body = lambda: env.tok("system"), lambda: body
+        response = []
+        handler._json = lambda *args: response.append(args)
+        handler.do_POST()
+        return response[0]
+
+    def scan(action):
+        counts.clear()
+        assert post(refresh=action) == (200, {"scan": "running"})
+        for thread in threads():
+            if thread.name == "keeper-merge-index":
+                thread.join(10)
+        status, body = post(refresh="status")
+        fields = _fields(_records(caplog)[-1])
+        print(f"synthetic {action}: {body['scan']} elapsed_ms={fields['elapsed_ms']} "
+              f"check_runs={counts['check_runs']} deploy_snapshot={counts['deploy_snapshot']}")
+        assert status == 200
+        return body["scan"], counts["check_runs"], counts["deploy_snapshot"]
+
+    return post, scan
+
+
+def test_synthetic_budget_retry_reuses_completed_reads(synthetic_merge_refresh, caplog):
+    post, scan = synthetic_merge_refresh
+    assert scan("start") == ("failed", 68, 68)
+    assert post(apply=False)[1]["error"] == "merge_index_failed"
+    assert scan("resume") == ("ready", 0, 0)
+    status, report = post(apply=False)
+    assert status == 200 and report["scan_errors"] == {}
+    assert "merge_index_refresh_repos generation=1 failed_repos=pending omitted=0" in caplog.messages
