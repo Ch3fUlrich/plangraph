@@ -68,7 +68,7 @@ def build_target(*, pin=None, inventory=False, inherit=True):
             argv.append('--pin')
             if pin is not None:
                 env[BUILD_PIN] = json.dumps(pin)
-        reply = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=15)
+        reply = subprocess.run(argv, env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15)
     except (OSError, RuntimeError, subprocess.SubprocessError):
         raise OSError(BUILD_PROBE_ERROR) from None
     if reply.returncode == 2 and reply.stderr.startswith('disk_low:') and not reply.stdout:

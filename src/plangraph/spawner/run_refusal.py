@@ -14,7 +14,7 @@ def named_spawn_refusal(name):
         return 'host must be a nonempty string'
     try:
         checked = subprocess.run([_projection_binary(), 'host', 'check-spawn-host', name],
-                                 capture_output=True, text=True, timeout=10)
+                                 capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=10)
         if checked.returncode == 0:
             refusal = json.loads(checked.stdout)
             if refusal is None or isinstance(refusal, str) and refusal:

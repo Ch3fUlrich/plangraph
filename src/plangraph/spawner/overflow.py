@@ -32,7 +32,7 @@ def reclaim_build_inventory(checkout):
             env = dict(os.environ)
             env.pop(BUILD_PIN, None)
             reply = subprocess.run([build_target_binary(), 'host', 'post-run-cargo'],
-                                   cwd=checkout, env=env, capture_output=True, text=True, timeout=30)
+                                   cwd=checkout, env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
             return not reply.returncode and json.loads(reply.stdout)['freed_bytes'] > 0
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError):
         pass

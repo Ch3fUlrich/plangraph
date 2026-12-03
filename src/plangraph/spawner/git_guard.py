@@ -408,7 +408,7 @@ def codex_writer_dirs(client, role, cwd, extra=()):
     dirs = [str(d) for d in extra]
     try:
         git = subprocess.run(['git', '-C', str(cwd), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-                             capture_output=True, text=True, timeout=15, env=checkout_env())
+                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15, env=checkout_env())
     except (OSError, subprocess.SubprocessError):
         git = None
     if git is not None and git.returncode == 0 and git.stdout.strip():
