@@ -1,25 +1,30 @@
-"""Delivery confirmation on the fleet bus: ``ack``, ``status`` and ``unanswered``.
+"""Keeper delivery confirmation over the bus HTTP API and through fleet-msg.
 
 Runs against the real keeper of ``test_fleet_msg.bus`` over loopback HTTP, with the store's
 fake clock.  ``messages`` is append-only, so an acknowledgement is a new row addressed to
-``bus-ack``; the stored row never changes and ``ack_state`` is derived on read.
+``bus-ack``; ``delivery`` is derived without changing the stored row.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import sqlite3
+import subprocess
+import sys
 import threading
 import time
+import urllib.request
 from dataclasses import replace
-from urllib.parse import urlparse
+from pathlib import Path
 
 import pytest
 
 from keeper_util import World
-from plangraph.fleet_bus import client_endpoints
-from plangraph.fleet_bus.client import HttpTransport, Refused, TransportError, build_client, main
-from plangraph.keeper import api, auth, store_messages
+from plangraph.fleet_bus.client import HttpTransport, Refused, build_client, load_config
+from plangraph.keeper import api, auth, db, store_messages
 from plangraph.keeper.errors import Refused as KeeperRefused
+from plangraph.keeper.store import Store
 from test_fleet_msg import bus  # noqa: F401  (fixture)
 from test_keeper_api import make_cfg
 
@@ -39,27 +44,41 @@ def _post(fleet, to, text="hi"):
         fleet.w.p("router"), fields={"from": "router", "to": to, "body": {"text": text}})
 
 
-def _state(client, ref, to="worker"):
-    """The verified delivery of a row the sender wrote to *to*."""
-    return client.state(str(ref), to=to)["delivery"]
+def _request(fleet, who, path, **kwargs):
+    transport = HttpTransport(load_config(fleet.env(who)))
+    return transport.request(f"{fleet.url}/v1/{path}", **kwargs)
+
+
+def _ack(fleet, who, seq):
+    return _request(fleet, who, "ack_message", method="POST", payload={"seq": seq})
+
+
+def _messages(fleet, **query):
+    return _request(fleet, "router", "messages", query=query)["rows"]
+
+
+def _state(fleet, ref):
+    query = {"seq": ref} if isinstance(ref, int) else {"msg_id": ref}
+    return _messages(fleet, **query)[0]["delivery"]
 
 
 def test_addressee_acknowledges_and_sender_sees_delivered(fleet):
-    sender, worker = build_client(fleet.env("router")), build_client(fleet.env("worker"))
+    sender = build_client(fleet.env("router"))
     sent = sender.send("worker", "wake up")
-    assert _state(sender, sent["msg_id"]) == _state(sender, sent["seq"]) == "unconfirmed"
-    assert worker.ack([sent["seq"]]) == [
-        {"seq": sent["seq"], "ack_state": "delivered", "delivery": "confirmed", "ack_seq": sent["seq"] + 1}]
-    assert _state(sender, sent["msg_id"]) == _state(sender, sent["seq"]) == "confirmed"
+    assert _state(fleet, sent["msg_id"]) == _state(fleet, sent["seq"]) == "unconfirmed"
+    assert _ack(fleet, "worker", sent["seq"]) == {
+        "seq": sent["seq"], "ack_state": "delivered", "delivery": "confirmed",
+        "ack_seq": sent["seq"] + 1}
+    assert _state(fleet, sent["msg_id"]) == _state(fleet, sent["seq"]) == "confirmed"
     stored = fleet.w.conn.execute("SELECT ack_state FROM messages WHERE seq = ?",
                                   (sent["seq"],)).fetchone()
     assert stored["ack_state"] == "pending"          # the append-only row is untouched
 
 
 def test_acknowledging_twice_is_harmless(fleet):
-    sender, worker = build_client(fleet.env("router")), build_client(fleet.env("worker"))
+    sender = build_client(fleet.env("router"))
     seq = sender.send("worker", "once")["seq"]
-    first, second = worker.ack([seq]), worker.ack([seq])
+    first, second = _ack(fleet, "worker", seq), _ack(fleet, "worker", seq)
     assert first == second
     acks = fleet.w.conn.execute('SELECT COUNT(*) AS n FROM messages WHERE "to" = ?',
                                 ("bus-ack",)).fetchone()
@@ -67,37 +86,33 @@ def test_acknowledging_twice_is_harmless(fleet):
 
 
 def test_only_the_addressee_may_acknowledge(fleet):
-    sender, other = build_client(fleet.env("router")), build_client(fleet.env("a"))
+    sender = build_client(fleet.env("router"))
     seq = sender.send("worker", "private")["seq"]
-    for impostor in (other, sender):
+    for impostor in ("a", "router"):
         with pytest.raises(Refused, match="forbidden"):
-            impostor.ack([seq])
-    assert _state(sender, seq) == "unconfirmed"
+            _ack(fleet, impostor, seq)
+    assert _state(fleet, seq) == "unconfirmed"
     with pytest.raises(Refused, match="not_found"):
-        build_client(fleet.env("worker")).ack([999])
+        _ack(fleet, "worker", 999)
 
 
 def test_the_host_an_alias_resolves_to_may_acknowledge(fleet):
     fleet.registry.agents["build-l1"] = "worker"        # alias -> host, as the inventory maps it
     seq = _post(fleet, "build-l1")["seq"]
-    build_client(fleet.env("worker")).ack([seq])
-    assert build_client(fleet.env("router")).state(str(seq), local=True)["delivery"] == "confirmed"
+    _ack(fleet, "worker", seq)
+    assert _state(fleet, seq) == "confirmed"
 
 
 def test_unanswered_lists_old_pending_rows_by_addressee(fleet):
-    clock, router = fleet.w.clock, build_client(fleet.env("router"))
+    clock = fleet.w.clock
     first, second = _post(fleet, "worker")["seq"], _post(fleet, "a")["seq"]
     clock.advance(400)
     third = _post(fleet, "worker")["seq"]
     clock.advance(300)                       # ages: 700, 700, 300 seconds
-    late = router.unanswered()               # default threshold: 600 seconds
-    assert {to: [row["seq"] for row in rows] for to, rows in late.items()} == {
-        "worker": [first], "a": [second]}
-    assert {to: [r["seq"] for r in rows] for to, rows in router.unanswered(200).items()} == {
-        "worker": [first, third], "a": [second]}
-    build_client(fleet.env("worker")).ack([first])
-    assert [r["seq"] for r in router.unanswered()["a"]] == [second]
-    assert "worker" not in router.unanswered()            # acknowledged rows drop out
+    assert [row["seq"] for row in _messages(fleet, unanswered_s=600)] == [first, second]
+    assert [row["seq"] for row in _messages(fleet, unanswered_s=200)] == [first, second, third]
+    _ack(fleet, "worker", first)
+    assert [row["seq"] for row in _messages(fleet, unanswered_s=600)] == [second]
 
 
 def test_send_and_read_are_unchanged_without_an_ack(fleet):
@@ -106,26 +121,37 @@ def test_send_and_read_are_unchanged_without_an_ack(fleet):
     rows = client.read()
     assert [(r["seq"], r["to"], r["ack_state"]) for r in rows] == [(sent["seq"], "worker", "pending")]
     assert rows[0]["body"] == {"text": "plain"} and "msg_id" in rows[0]
-    assert client.unanswered() == {}                      # nothing is old yet
+    assert _messages(fleet, unanswered_s=600) == []                      # nothing is old yet
 
 
-def test_cli_ack_status_and_unanswered(fleet, capsys):
-    router, worker = build_client(fleet.env("router")), build_client(fleet.env("worker"))
-    sent = router.send("worker", "cli")
-    assert main(["status", sent["msg_id"], "--to", "worker"], client=router) == 0
-    assert json.loads(capsys.readouterr().out)["row"]["delivery"] == "unconfirmed"
+def test_cli_ack_status_and_unanswered(fleet, monkeypatch):
+    binary = os.environ.get("PLANGRAPH_BIN")
+    if not binary:
+        pytest.skip("set PLANGRAPH_BIN to the host-built Rust CLI")
+    shim = Path(__file__).resolve().parents[1] / "tools" / "fleet-msg"
+    monkeypatch.setattr(store_messages, "MESSAGES_PAGE", 1)
+
+    def run(who, *args, code=0):
+        env = {**os.environ, **fleet.env(who), "PLANGRAPH_BIN": binary}
+        command = [str(shim)] if os.name != "nt" else [binary, "fleet-msg"]
+        result = subprocess.run([*command, *args], env=env, text=True, capture_output=True, timeout=20)
+        assert result.returncode == code, result.stderr
+        return json.loads(result.stdout) if code == 0 else result.stderr
+
+    sent = build_client(fleet.env("router")).send("worker", "cli")
+    later = _post(fleet, "a")
+    assert run("router", "status", sent["msg_id"], "--to", "worker")["row"]["delivery"] == "unconfirmed"
     fleet.w.clock.advance(601)
-    assert main(["unanswered"], client=router) == 0
-    assert list(json.loads(capsys.readouterr().out)["unanswered"]) == ["worker"]
-    assert main(["ack", str(sent["seq"])], client=worker) == 0
-    assert json.loads(capsys.readouterr().out)["acked"][0]["ack_state"] == "delivered"
-    assert main(["status", str(sent["seq"]), "--to", "worker"], client=router) == 0
-    assert json.loads(capsys.readouterr().out)["row"]["delivery"] == "confirmed"
-    assert main(["ack", str(sent["seq"])], client=router) == 2      # not the addressee
-    assert "refused: forbidden" in capsys.readouterr().err
+    assert {to: [row["seq"] for row in rows]
+            for to, rows in run("router", "unanswered")["unanswered"].items()} == {
+        "worker": [sent["seq"]], "a": [later["seq"]]}
+    assert run("worker", "ack", str(sent["seq"]))["acked"][0]["ack_state"] == "delivered"
+    assert run("router", "status", str(sent["seq"]), "--to", "worker")["row"]["delivery"] == "confirmed"
+    assert run("router", "status", str(sent["seq"]), "--local")["row"]["delivery"] == "confirmed"
+    assert run("router", "status", str(sent["seq"]), "--to", "a") == {"row": None}
+    assert "refused: forbidden" in run("router", "ack", str(sent["seq"]), code=2)
+    assert list(run("router", "unanswered")["unanswered"]) == ["a"]
 
-
-# ---- fix round 1: reserved namespace, verified projection, pages, per-keeper status ----
 
 def _hashed(row):
     """Recompute a row's hash from the fields ``_insert_message`` hashes."""
@@ -144,7 +170,7 @@ def test_ordinary_posts_cannot_write_the_ack_namespace(fleet):
     row = fleet.w.store.messages(fleet.w.p("router"), seq=seq)[0]
     assert row["delivery"] == "unconfirmed"
     fleet.w.clock.advance(700)
-    assert [r["seq"] for r in build_client(fleet.env("router")).unanswered()["worker"]] == [seq]
+    assert [r["seq"] for r in _messages(fleet, unanswered_s=600)] == [seq]
 
 
 def test_a_stored_delivered_state_is_not_a_confirmation(fleet):
@@ -153,47 +179,87 @@ def test_a_stored_delivered_state_is_not_a_confirmation(fleet):
     row = fleet.w.store.messages(fleet.w.p("router"), seq=legacy["seq"])[0]
     assert (row["ack_state"], row["delivery"]) == ("delivered", "unconfirmed")
     fleet.w.clock.advance(700)
-    late = build_client(fleet.env("router")).unanswered()
-    assert [r["seq"] for r in late["worker"]] == [legacy["seq"]]
+    assert [r["seq"] for r in _messages(fleet, unanswered_s=600)] == [legacy["seq"]]
+
+
+def test_ambiguous_ack_row_requires_a_new_server_receipt(tmp_path):
+    world = World(tmp_path)
+    try:
+        store, router, worker = world.store, world.p("router"), world.p("workerA")
+        seq = store.post_message(router, fields={
+            "from": "router", "to": worker.name, "body": {"text": "hi"}})["seq"]
+        # A pre-upgrade ordinary post could have exactly the same fields and valid hash.
+        with store._write():
+            legacy = store._insert_message(**{
+                "from": worker.name, "to": "bus-ack", "trace_id": f"ack:{seq}", "key": "",
+                "run_id": "", "attempt_n": 0, "ts": int(world.clock() * 1000),
+                "ack_state": "delivered", "posted_by": worker.name, "body": {"ack": seq}})
+        world.clock.advance(700)
+        assert store.messages(router, seq=seq)[0]["delivery"] == "unconfirmed"
+        assert [row["seq"] for row in store.messages(router, unanswered_s=600)] == [seq]
+
+        receipt = store.ack_message(worker, fields={"seq": seq})
+        assert receipt["ack_seq"] == legacy["seq"] + 1
+        assert store.ack_message(worker, fields={"seq": seq}) == receipt
+        assert store.messages(router, seq=seq)[0]["delivery"] == "confirmed"
+        assert store.messages(router, unanswered_s=600) == []
+        preserved = store.messages(router, seq=legacy["seq"])[0]
+        assert preserved == {**legacy, "delivery": "unconfirmed"}
+        assert _hashed(preserved) == legacy["hash"]
+    finally:
+        world.close()
+
+
+def test_sqlite_upgrade_preserves_ambiguous_rows(tmp_path):
+    world = World(tmp_path, backend="sqlite")
+    path, clock, token = world.path, world.clock, world.tok("router")
+    message = world.store.post_message(world.p("router"), fields={
+        "from": "router", "to": "workerA", "body": {"text": "hi"}})
+    with world.store._write():
+        legacy = world.store._insert_message(**{
+            "from": "workerA", "to": "bus-ack", "trace_id": f"ack:{message['seq']}", "key": "",
+            "run_id": "", "attempt_n": 0, "ts": int(clock() * 1000),
+            "ack_state": "delivered", "posted_by": "workerA", "body": {"ack": message["seq"]}})
+    world.close()
+    old = sqlite3.connect(path)
+    try:
+        old.execute("DROP TABLE message_acks")
+    finally:
+        old.close()
+
+    conn = db.open_db(path, backend="sqlite")
+    try:
+        store = Store(conn, clock=clock)
+        rows = store.messages(auth.authenticate(conn, token), since=0)
+        assert rows == [{**row, "delivery": "unconfirmed"} for row in (message, legacy)]
+        assert conn.execute("SELECT COUNT(*) FROM message_acks").fetchone()[0] == 0
+    finally:
+        conn.close()
 
 
 def test_reads_keep_the_hashed_fields_and_project_delivery_apart(fleet):
     seq = _post(fleet, "worker")["seq"]
-    build_client(fleet.env("worker")).ack([seq])
+    _ack(fleet, "worker", seq)
     rows = fleet.fetch_rows()
     assert [(r["seq"], r["to"], r["ack_state"], r.get("delivery")) for r in rows] == [
-        (seq, "worker", "pending", "confirmed"), (seq + 1, "bus-ack", "delivered", None)]
+        (seq, "worker", "pending", "confirmed"), (seq + 1, "bus-ack", "delivered", "unconfirmed")]
     assert all(_hashed(row) == row["hash"] for row in rows)
 
 
-def test_unanswered_follows_every_page_of_the_backlog(fleet, monkeypatch):
+def test_keeper_filters_each_page_of_the_unanswered_backlog(fleet, monkeypatch):
     monkeypatch.setattr(store_messages, "MESSAGES_PAGE", 2)
     old = [_post(fleet, "worker")["seq"] for _ in range(5)]
     late = _post(fleet, "a")["seq"]
     fleet.w.clock.advance(700)
-    found = build_client(fleet.env("router")).unanswered()
-    assert {to: [r["seq"] for r in rows] for to, rows in found.items()} == {
-        "worker": old, "a": [late]}
-
-
-def test_unanswered_fails_loudly_when_the_cursor_does_not_advance():
-    class Stuck:
-        def request(self, url, **kwargs):
-            return {"rows": [{"seq": 4, "to": "a", "from": "b", "ts": 1}]}
-    with pytest.raises(TransportError, match="cursor"):
-        client_endpoints.unanswered(Stuck(), "http://keeper", 600)
-
-
-def test_status_names_its_keeper(fleet):
-    client = build_client(fleet.env("router"))
-    seq = client.send("worker", "scope")["seq"]
-    for bad in ({}, {"to": "worker", "local": True}):
-        with pytest.raises(Refused, match="name the keeper"):
-            client.state(str(seq), **bad)
-    with pytest.raises(Refused, match="ref must be"):
-        client.state("not-a-ref", to="worker")
-    assert client.state(str(seq), to="a") is None          # that row is not addressed to "a"
-    assert client.state(str(seq), to="worker")["seq"] == seq
+    _ack(fleet, "worker", old[2])
+    since, found = 0, []
+    for _ in range(4):
+        page = _messages(fleet, unanswered_s=600, since=since)
+        if not page:
+            break
+        found.extend(row["seq"] for row in page)
+        since = page[-1]["seq"]
+    assert found == [old[0], old[1], old[3], old[4], late]
 
 
 class Routed:
@@ -209,22 +275,16 @@ class Routed:
             raise LookupError(identity) from None
 
 
-class PerKeeper:
-    """One transport per keeper: each keeper issues its own bearer tokens."""
-
-    def __init__(self, by_port):
-        self.by_port = by_port
-
-    def request(self, url, **kwargs):
-        return self.by_port[urlparse(url).port].request(url, **kwargs)
-
-
 def test_sender_status_reads_the_addressees_keeper(fleet, tmp_path):
     """Two isolated stores: the row lives on the addressee's keeper, not the sender's."""
     (tmp_path / "keeper-b").mkdir()
     other = World(tmp_path / "keeper-b")
     other.clock.t = time.time()
-    srv = api.make_server(other.store, make_cfg(tmp_path / "keeper-b", other), port=0)
+    native = os.environ.get("PLANGRAPH_BIN") if sys.platform.startswith("linux") else None
+    fixture_host = "127.0.0.2" if native else "127.0.0.1"
+    port = fleet.registry.port if native else 0
+    srv = api.make_server(other.store, make_cfg(tmp_path / "keeper-b", other),
+                          host=fixture_host, port=port)
     srv.bus_registry = srv.store.bus_registry = fleet.registry
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
@@ -232,27 +292,45 @@ def test_sender_status_reads_the_addressees_keeper(fleet, tmp_path):
         (fleet.root / "token-b-worker.txt").write_text(
             auth.add_principal(other.conn, "worker", "worker", []), encoding="utf-8")
         (fleet.root / "token-b-router.txt").write_text(other.tok("router"), encoding="utf-8")
-        a, b = fleet.url, f"http://127.0.0.1:{srv.server_address[1]}"
+        a, b = fleet.url, f"http://{fixture_host}:{srv.server_address[1]}"
 
-        def client(host, token_b):
-            built = build_client(fleet.env(host))
-            b_transport = HttpTransport(replace(built.cfg, token_file=str(fleet.root / token_b)))
-            built.registry = Routed({"router": a, "worker": b})
-            built.transport = PerKeeper({urlparse(a).port: built.transport,
-                                         urlparse(b).port: b_transport})
-            return built
-
-        sender = client("router", "token-b-router.txt")
-        worker = client("worker", "token-b-worker.txt")
+        sender = build_client(fleet.env("router"))
+        sender.registry = Routed({"router": a, "worker": b})
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        sender.transport = HttpTransport(
+            replace(sender.cfg, token_file=str(fleet.root / "token-b-router.txt")), opener=direct)
+        worker = HttpTransport(
+            replace(sender.cfg, token_file=str(fleet.root / "token-b-worker.txt")), opener=direct)
         sent = sender.send("worker", "across keepers")
         assert sent["seq"] == 1                      # also keeper A's local sequence 1
-        for ref in (sent["msg_id"], str(sent["seq"])):
-            assert sender.state(ref, to="worker")["delivery"] == "unconfirmed"
-        assert sender.state(str(sent["seq"]), local=True)["to"] == "a"     # the unrelated row
-        assert sender.state(sent["msg_id"], local=True) is None
-        worker.ack([sent["seq"]])
-        assert sender.state(str(sent["seq"]), to="worker")["delivery"] == "confirmed"
-        assert sender.state(sent["msg_id"], to="worker")["to"] == "worker"
+        for query in ({"msg_id": sent["msg_id"]}, {"seq": sent["seq"]}):
+            assert sender.transport.request(f"{b}/v1/messages", query=query)["rows"][0]["delivery"] == "unconfirmed"
+        assert _messages(fleet, seq=sent["seq"])[0]["to"] == "a"
+        assert _messages(fleet, msg_id=sent["msg_id"]) == []
+        if native:
+            snapshot = fleet.root / "split-status.json"
+            snapshot.write_text(json.dumps({
+                "Self": {"PublicKey": "node-router", "Online": True, "DNSName": "fixture"},
+                "Peer": {"node-worker": {"Online": True, "DNSName": fixture_host}},
+            }), encoding="utf-8")
+
+            def status(*args, split_token="token-router.txt"):
+                env = {**os.environ, **fleet.env("router"),
+                       "FLEET_MSG_STATUS_FILE": str(snapshot),
+                       "PG_TOKEN_FILE": str(fleet.root / split_token)}
+                result = subprocess.run([native, "fleet-msg", "status", *args], env=env,
+                                        text=True, capture_output=True, timeout=20, check=True)
+                return json.loads(result.stdout)["row"]
+
+            assert status("1", "--local")["to"] == "a"
+            assert status("1", "--to", "worker", split_token="token-b-router.txt")["delivery"] == "unconfirmed"
+        worker.request(f"{b}/v1/ack_message", method="POST", payload={"seq": sent["seq"]})
+        for query in ({"msg_id": sent["msg_id"]}, {"seq": sent["seq"]}):
+            row = sender.transport.request(f"{b}/v1/messages", query=query)["rows"][0]
+            assert (row["to"], row["delivery"]) == ("worker", "confirmed")
+        if native:
+            for ref in ("1", sent["msg_id"]):
+                assert status(ref, "--to", "worker", split_token="token-b-router.txt")["delivery"] == "confirmed"
     finally:
         srv.shutdown()
         srv.server_close()

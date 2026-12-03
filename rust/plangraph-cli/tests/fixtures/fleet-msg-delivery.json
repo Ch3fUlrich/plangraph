@@ -1,0 +1,27 @@
+[
+  {"args":["status","1","--local"],"identity":"sender","requests":[
+    {"query":[["seq","1"]],"response":{"rows":[{"seq":1,"to":"other","delivery":"unconfirmed"}]}}
+  ],"output":{"row":{"seq":1,"to":"other","delivery":"unconfirmed"}}},
+  {"args":["status","--to=receiver","1"],"identity":"receiver","requests":[
+    {"query":[["seq","1"]],"response":{"rows":[{"seq":1,"to":"receiver","ack_state":"pending","delivery":"confirmed"}]}}
+  ],"output":{"row":{"seq":1,"to":"receiver","ack_state":"pending","delivery":"confirmed"}}},
+  {"args":["status","0123456789abcdef0123456789abcdef","--to","receiver"],"identity":"receiver","requests":[
+    {"query":[["msg_id","0123456789abcdef0123456789abcdef"]],"response":{"rows":[{"seq":1,"to":"other"}]}}
+  ],"output":{"row":null}},
+  {"args":["status","1","--to","receiver"],"identity":"receiver","requests":[
+    {"query":[["seq","1"]],"response":{"rows":[]}}
+  ],"output":{"row":null}},
+  {"args":["ack","1","2"],"identity":"sender","requests":[
+    {"params":{"seq":1},"response":{"seq":1,"ack_state":"delivered","delivery":"confirmed","ack_seq":3}},
+    {"params":{"seq":2},"response":{"seq":2,"ack_state":"delivered","delivery":"confirmed","ack_seq":4}}
+  ],"output":{"acked":[{"seq":1,"ack_state":"delivered","delivery":"confirmed","ack_seq":3},{"seq":2,"ack_state":"delivered","delivery":"confirmed","ack_seq":4}]}},
+  {"args":["unanswered"],"identity":"sender","requests":[
+    {"query":[["unanswered_s","600"],["since","0"]],"response":{"rows":[{"seq":1,"to":"receiver","from":"sender","ts":5,"body":"omitted"}]}},
+    {"query":[["unanswered_s","600"],["since","1"]],"response":{"rows":[{"seq":2,"to":"other","from":"sender","ts":7,"msg_id":"0123456789abcdef0123456789abcdef"}]}},
+    {"query":[["unanswered_s","600"],["since","2"]],"response":{"rows":[]}}
+  ],"output":{"unanswered":{"receiver":[{"seq":1,"from":"sender","ts":5}],"other":[{"seq":2,"from":"sender","ts":7,"msg_id":"0123456789abcdef0123456789abcdef"}]}}},
+  {"args":["unanswered","--older-than=200"],"identity":"sender","requests":[
+    {"query":[["unanswered_s","200"],["since","0"]],"response":{"rows":[{"seq":4,"to":"receiver","from":"sender","ts":1}]}},
+    {"query":[["unanswered_s","200"],["since","4"]],"response":{"rows":[{"seq":4,"to":"receiver","from":"sender","ts":1}]}}
+  ],"error":"keeper message cursor did not advance"}
+]

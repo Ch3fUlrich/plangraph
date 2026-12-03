@@ -41,7 +41,20 @@ CREATE TABLE IF NOT EXISTS bus_hosts (
     updated_ts BIGINT NOT NULL
 );
 '''
-SQLITE = TABLE + '''
+# Only ack_message writes this association. Upgrades must leave it empty:
+# the original row fields cannot establish which verb appended a historical row.
+ACK_TABLE = '''
+CREATE TABLE IF NOT EXISTS message_acks (
+    message_seq BIGINT NOT NULL PRIMARY KEY REFERENCES messages(seq),
+    ack_seq BIGINT NOT NULL UNIQUE REFERENCES messages(seq),
+    CHECK (ack_seq > message_seq)
+);
+'''
+SQLITE = TABLE + ACK_TABLE + '''
+CREATE TRIGGER IF NOT EXISTS trg_message_acks_no_update BEFORE UPDATE ON message_acks
+BEGIN SELECT RAISE(ABORT, 'message_acks are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_message_acks_no_delete BEFORE DELETE ON message_acks
+BEGIN SELECT RAISE(ABORT, 'message_acks are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS trg_messages_no_update BEFORE UPDATE ON messages
 BEGIN SELECT RAISE(ABORT, 'messages are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS trg_messages_no_delete BEFORE DELETE ON messages
@@ -118,4 +131,11 @@ CREATE TRIGGER trg_message_envelopes_no_update BEFORE UPDATE ON message_envelope
 FOR EACH STATEMENT EXECUTE FUNCTION message_envelopes_immutable();
 CREATE TRIGGER trg_message_envelopes_no_delete BEFORE DELETE OR TRUNCATE ON message_envelopes
 FOR EACH STATEMENT EXECUTE FUNCTION message_envelopes_immutable();
+'''
+
+ACK_PG = ACK_TABLE + '''
+CREATE TRIGGER trg_message_acks_no_update BEFORE UPDATE ON message_acks
+FOR EACH STATEMENT EXECUTE FUNCTION messages_immutable();
+CREATE TRIGGER trg_message_acks_no_delete BEFORE DELETE OR TRUNCATE ON message_acks
+FOR EACH STATEMENT EXECUTE FUNCTION messages_immutable();
 '''

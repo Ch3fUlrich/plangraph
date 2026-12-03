@@ -1,4 +1,9 @@
-# fleet-msg: thin Windows shim for the Python bus client.
+# fleet-msg forwards the delivery commands to the native CLI.
+if ($args.Count -gt 0 -and $args[0] -cin @('ack', 'status', 'unanswered')) {
+  $native = if ($env:PLANGRAPH_BIN) { $env:PLANGRAPH_BIN } else { 'plangraph' }
+  & $native fleet-msg @args
+  exit $LASTEXITCODE
+}
 #
 # Quoting contract: PowerShell hands this script an argument vector, and
 # @args forwards that vector untouched -- no re-parsing, so metacharacters

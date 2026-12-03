@@ -418,15 +418,18 @@ To preview a particular close, include the item's `key` and `decision_id` with
 `GET /v1/audit-meta?project=&stale_days=` (router/L1 only), `GET /v1/changelog?since=` and the [principal-scoped event replay route](contract/keeper-contract-v1-routes.md#get-v1events).
 The shadow collector also reads `GET /v1/messages?since=SEQ` for bus messages and
 `GET /v1/hosts` for current host levels.
-Delivery confirmation: `messages` rows are append-only, so `POST /v1/ack_message {"seq": N}` appends a row to
-`bus-ack` (`trace_id` `ack:N`) and leaves the original row as stored. `bus-ack` is reserved: `post_message`
-refuses it, so only this verb writes it. Only the row's addressee may post it: the principal named in `to`, or
-the host the registry maps that alias to; anyone else gets `forbidden`, an unknown seq `not_found`, and a repeat
-returns the first ack and appends nothing. `GET /v1/messages` returns each row as hashed (`ack_state` is what
-the poster stored) plus `delivery`: `confirmed` when an ack row exists, else `unconfirmed`. Responses hold at most
-1000 rows, oldest first; follow `since`. Filters `seq=N` and `unanswered_s=S` (rows older than S seconds on the
-keeper clock with no ack row) feed `fleet-msg ack <seq>...`, `status <msg_id|seq> (--to AGENT | --local)` (the
-addressee's keeper for a sender, this host's keeper for a receiver) and `unanswered [--older-than 600]` (all pages).
+`POST /v1/ack_message {"seq": N}` appends a `bus-ack` row and its server-owned receipt in one transaction.
+The message row and its hash stay intact. The principal named in `to` or the host the registry maps that alias to
+may acknowledge. A retry returns the existing receipt. Ordinary posts to `bus-ack` are refused.
+The schema upgrade preserves historical rows and starts the receipt table empty because their fields cannot establish
+which verb wrote them. An addressee can acknowledge a historical message again to create a verified receipt.
+`GET /v1/messages` projects `delivery` as `confirmed` for messages with a receipt and `unconfirmed` otherwise.
+The stored `ack_state` is returned as hashed. The `unanswered_s=S` filter lists unconfirmed messages older than S
+seconds on the keeper clock and skips internal `bus-ack` rows. A response holds at most 1000 rows in sequence order.
+The Rust `plangraph` binary backs `fleet-msg ack <seq>...`, `fleet-msg status <msg_id|seq> (--to AGENT | --local)`,
+and `fleet-msg unanswered [--older-than SECONDS]`. The sender uses `--to` to locate the addressee's keeper.
+The receiver uses `--local`. Unanswered follows every page and defaults to 600 seconds. The shims find
+`plangraph` on PATH or through `PLANGRAPH_BIN`.
 The spawner's `record_run` call can include `native_launch_refusal` for a finished run with a nonzero exit. Keeper publishes a `native_launch_refused` finding when it records that run for the first time.
 An automatic merge close records the terminal verdict for the claimant and
 delegate whose claim it released.

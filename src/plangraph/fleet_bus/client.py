@@ -60,7 +60,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import discovery
-from .client_endpoints import UNANSWERED_S, Refused, TransportError, ack_rows, row_state, unanswered
+from .client_endpoints import Refused, TransportError
 from .client_endpoints import peer_endpoints as _peer_endpoints
 from .contract import BODY_MAX, TEXT_MAX, canonical_post, sign
 from .wake import SessionTarget, WakeHook, WakeState
@@ -594,26 +594,6 @@ class BusClient:
             raise TransportError("keeper returned no message rows")
         return [row for row in rows if isinstance(row, dict)]
 
-    def ack(self, seqs):
-        """Mark rows delivered; call it once the text really reached the session."""
-        return ack_rows(self.transport, self.resolve(self.cfg.host), seqs)
-
-    def state(self, ref, *, to=None, local=False):
-        """The row (with its ``delivery``) for a ``msg_id`` or a sequence number.
-
-        A sequence number is only meaningful on one keeper: name it with *to* (the
-        addressee a sender wrote to) or ``local=True`` (this host's own keeper).
-        """
-        if bool(to) == bool(local):
-            raise Refused("name the keeper: to=<addressee> or local=True")
-        ref = str(ref)
-        if not re.fullmatch(r"[0-9a-f]{32}|[0-9]{1,18}", ref):
-            raise Refused("ref must be a 32-hex msg_id or a sequence number")
-        return row_state(self.transport, self.resolve(to or self.cfg.host), ref, to=to)
-
-    def unanswered(self, older_than_s=UNANSWERED_S):
-        return unanswered(self.transport, self.resolve(self.cfg.host), older_than_s)
-
 
 def parse_since(value):
     """``--since``: digits are a sequence cursor, an ISO instant or a
@@ -712,7 +692,8 @@ def _parser():
     parser = argparse.ArgumentParser(
         prog="fleet-msg",
         description="Signed fleet-bus client: write to an agent, read the"
-                    " local inbox.")
+                    " local inbox.",
+        epilog="Delivery commands: ack, status, unanswered.")
     commands = parser.add_subparsers(dest="command", required=True)
     send = commands.add_parser("send", help="fleet-msg send <agent> <text> [--json]")
     send.add_argument("agent", help="agent alias or host name (discovery)")
@@ -724,15 +705,6 @@ def _parser():
     read = commands.add_parser("read", help="fleet-msg read [--since <seq|time>]")
     read.add_argument("--since", default=None, metavar="SEQ|TIME",
                       help="sequence number, ISO timestamp or epoch seconds")
-    ack = commands.add_parser("ack", help="fleet-msg ack <seq>... (after delivering to the session)")
-    ack.add_argument("seqs", nargs="+", type=int)
-    status = commands.add_parser("status", help="fleet-msg status <msg_id|seq> (--to <agent> | --local)")
-    status.add_argument("ref")
-    scope = status.add_mutually_exclusive_group(required=True)
-    scope.add_argument("--to", default=None, help="the addressee whose keeper holds the row (the sender's view)")
-    scope.add_argument("--local", action="store_true", help="this host's own keeper (the addressee's view)")
-    late = commands.add_parser("unanswered", help="fleet-msg unanswered [--older-than SECONDS]")
-    late.add_argument("--older-than", type=int, default=UNANSWERED_S, dest="older_than")
     return parser
 
 
@@ -777,11 +749,7 @@ def main(argv=None, *, client=None):
                 print(f"sent {result['msg_id']} seq={result['seq']}")
         else:
             active = client if client is not None else build_client()
-            out = {"read": lambda: {"rows": active.read(args.since)},
-                   "ack": lambda: {"acked": active.ack(args.seqs)},
-                   "status": lambda: {"row": active.state(args.ref, to=args.to, local=args.local)},
-                   "unanswered": lambda: {"unanswered": active.unanswered(args.older_than)}}
-            print(json.dumps(out[args.command](), sort_keys=True, ensure_ascii=False))
+            print(json.dumps({"rows": active.read(args.since)}, sort_keys=True, ensure_ascii=False))
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2

@@ -33,9 +33,10 @@ __all__ = ["SCHEMA_VERSION", "OVERSIGHT_SCHEMA_VERSION", "SCHEMA", "ALIASES_DDL"
 #: v19 landing stages, v20 landing settlement, v21 Actions job timings, v22 train claims, v23 item incident index,
 #: v24 card effort decisions and spawn attempt outcomes, v25 claim definition event index.
 #: v26 criteria amendment ledger, v27 definition design references, v28 step journal names.
+#: v29 server-issued bus delivery receipts.
 #: Every step past v12 installs presence-based in ``db._upgrade``; nothing keys off
 #: this number at runtime.
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 _LEGACY_LANDING_STAGES = (
     "writing", "review", "fast_checks", "push", "ci", "delta_review", "go", "merge", "host_sync",
