@@ -1,34 +1,12 @@
 from pathlib import Path
-import json
 import shutil
 import subprocess
-import types
 import pytest
 from test_preflight import preflight, repo, fake_runner
 
 
-@pytest.fixture(autouse=True)
-def fixed_build_placement(monkeypatch, tmp_path_factory):
-    """Answer `pg-spawnd host build-target` with a fixed placement on no mount.
-
-    The preflight asks the installed Rust projection where to build; no test in this file may
-    depend on which pg-spawnd a host has installed. host_ready_source gets its own copy of the
-    subprocess module whose run answers that one command, so the tests that patch the shared
-    subprocess.run still see only their own calls."""
-    from plangraph.spawner import host_ready_source as source
-    reply = json.dumps({"schema": 1, "primary": str(tmp_path_factory.mktemp("probe") / "cargo-target"),
-                        "skipped": [], "mount": None, "device": 1, "inode": 1, "samples": [],
-                        "free_bytes": 1 << 40, "total_bytes": 1 << 40})
-    real_run = subprocess.run
-
-    def run(argv, *args, **kwargs):
-        if list(argv[1:3]) == ["host", "build-target"]:
-            return subprocess.CompletedProcess(argv, 0, reply, "")
-        return real_run(argv, *args, **kwargs)
-
-    probe = types.ModuleType("subprocess")
-    probe.__dict__.update(vars(subprocess), run=run)
-    monkeypatch.setattr(source, "subprocess", probe)
+# No test in this file may depend on the pg-spawnd a host has installed.
+pytestmark = pytest.mark.usefixtures("fixed_build_placement")
 
 @pytest.mark.parametrize("command,family", [
     (["cargo", "clippy"], "rust"), (["cargo", "test"], "rust"),

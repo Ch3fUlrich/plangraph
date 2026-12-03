@@ -11,6 +11,9 @@ import pytest
 from plangraph.spawner.runner import SpawnerRunner, spawn_service
 from plangraph.routing_support.clients import build_command, launch_stdin_payload
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux MAX_ARG_STRLEN regression')
 @pytest.mark.parametrize('size', [200 * 1024, 300 * 1024])

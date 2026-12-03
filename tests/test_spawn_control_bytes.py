@@ -11,6 +11,9 @@ from plangraph.spawner.prompt_guard import admit_prompt
 from plangraph.spawner.service import SpawnService
 from sessions_support import site, make, go, FakeRun
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 @pytest.mark.parametrize('code', [0x00, 0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x7F, 0x85])
 @pytest.mark.parametrize('newline', ['\n', '\r', '\r\n'])

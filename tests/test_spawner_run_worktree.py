@@ -14,6 +14,9 @@ from registry_route_util import use_projected_overflow_config
 
 from plangraph.spawner import git_guard
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 def test_configured_workdisk_controls_admission_and_worktree_creation(tmp_path, monkeypatch):
     from plangraph.routing_errors import SpawnRefused

@@ -503,3 +503,28 @@ def admission_memory(monkeypatch):
         monkeypatch.setattr(seat_spawn, 'resources', lambda service: (0, megabytes))
         return megabytes
     return pin
+
+@pytest.fixture
+def fixed_build_placement(monkeypatch, tmp_path_factory):
+    """Answer `pg-spawnd host build-target` with a fixed placement on no mount.
+
+    Preflight and spawner launches ask the installed Rust projection where to build; a test that
+    does not exercise that probe must not depend on which pg-spawnd a host has installed, nor trip
+    over its own subprocess patches. host_ready_source gets its own copy of the subprocess module
+    whose run answers that one command, so tests that patch the shared subprocess.run see only
+    their own calls."""
+    import json, types
+    from plangraph.spawner import host_ready_source as source
+    default_target = str(tmp_path_factory.mktemp('probe') / 'cargo-target')
+    real_run = subprocess.run
+    def run(argv, *args, **kwargs):
+        if list(argv[1:3]) == ['host', 'build-target']:
+            # Like the probe, an explicit PLANGRAPH_CARGO_TARGET_DIR names the primary target.
+            primary = (kwargs.get('env') or os.environ).get('PLANGRAPH_CARGO_TARGET_DIR') or default_target
+            reply = json.dumps({'schema': 1, 'primary': primary, 'skipped': [], 'mount': None, 'device': 1,
+                                'inode': 1, 'samples': [], 'free_bytes': 1 << 40, 'total_bytes': 1 << 40})
+            return subprocess.CompletedProcess(argv, 0, reply, '')
+        return real_run(argv, *args, **kwargs)
+    probe = types.ModuleType('subprocess')
+    probe.__dict__.update(vars(subprocess), run=run)
+    monkeypatch.setattr(source, 'subprocess', probe)
