@@ -40,12 +40,14 @@ def test_spawner_resolves_the_configured_target_and_never_creates_the_home_cache
     assert not (home / ".cache").exists()
 
 
+@pytest.mark.real_build_probe
 def test_unset_setting_keeps_the_default_under_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("PLANGRAPH_CARGO_TARGET_DIR", raising=False)
     assert h.shared_cargo_target() == tmp_path / ".cache/plangraph/cargo-target"
 
 
+@pytest.mark.real_build_probe
 @pytest.mark.parametrize("value", ["~/data/target", "/mnt/data/cargo"])
 def test_home_expansion_and_absolute_values(tmp_path, monkeypatch, value):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -54,6 +56,7 @@ def test_home_expansion_and_absolute_values(tmp_path, monkeypatch, value):
     assert h.shared_cargo_target() == expected
 
 
+@pytest.mark.real_build_probe
 @pytest.mark.parametrize(('args', 'minimum', 'maximum'), [
     ('wait=0.2', 0.2, 1.0),
     ('', 5.0, 6.0),
