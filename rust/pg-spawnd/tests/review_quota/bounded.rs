@@ -40,7 +40,8 @@ case "$request" in
     if [ {fault} = archive ]; then
         run=$(printf '%s' "$request" | sed -nE 's/.*"run_id"[[:space:]]*:[[:space:]]*"(run-[a-zA-Z0-9]+)".*/\1/p')
         test -n "$run" || exit 2
-        mkdir {state}/runs/"$run"/live-attempt-1.log || exit 3
+        test -f {state}/runs/"$run"/live.log || exit 3
+        mkdir {state}/runs/"$run"/live-attempt-1.log || exit 4
     fi
     printf '%s' {alternate};;
   *) printf '%s' {other};;
@@ -81,7 +82,9 @@ fn timed_out_or_stalled_smart_reviews_retry_an_independent_family() {
 #[test]
 fn a_retry_that_cannot_start_keeps_the_pair_and_first_attempt() {
     for startup_fault in ["archive", "process"] {
-        let run = exercise_failover("exit 1", startup_fault);
+        // The live log is materialized on output, so give the exhausted seat a
+        // reply without a verdict. The archive collision must then hit rename.
+        let run = exercise_failover("printf 'incomplete review\\n'; exit 1", startup_fault);
         assert_eq!(run["status"], "failed", "{startup_fault}: {run}");
         assert_eq!(run["attempts"][0]["skip_reason"], "harness exit 1", "{run}");
         assert_eq!(run["attempts"][1]["leg"]["family"], "anthropic", "{run}");
@@ -91,6 +94,15 @@ fn a_retry_that_cannot_start_keeps_the_pair_and_first_attempt() {
                 "skipped"
             } else {
                 "failed"
+            },
+            "{run}",
+        );
+        assert_eq!(
+            run["attempts"][1]["skip_reason"],
+            if startup_fault == "archive" {
+                "could not archive review attempt log"
+            } else {
+                "spawn failed: NotFound"
             },
             "{run}",
         );
