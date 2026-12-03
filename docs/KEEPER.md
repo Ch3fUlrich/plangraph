@@ -349,6 +349,13 @@ errors as `failed`. Ready and superseded records use INFO or the Keeper
 diagnostic stream when INFO is disabled. Scan failures use WARNING or the
 diagnostic stream when WARNING is disabled.
 
+After an over-budget scan, the next generation can reuse private landing
+observations that pass the normal cache checks and completed deploy diffs for
+unchanged deliveries. Close requests remain refused until a new scan is ready.
+If the failed scan assembled a snapshot, its `merge_index_refresh_repos`
+warning lists up to ten repositories with scan failures or incomplete deploy
+reads in `failed_repos` and counts any additional repositories in `omitted`.
+
 Each of `candidate_snapshot`, `decision_snapshot`, `default_ref`, `work_index`,
 `delivery_lookup`, `landing_warm`, `open_lanes`, `deploy_snapshot` and
 `publish_wait` has a `_ms` duration and an `_attempts` count. Attempts include
