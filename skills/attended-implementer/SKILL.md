@@ -28,15 +28,24 @@ train, and prove each claim before you make it.
 1. Measure the same turn: open PRs (`gh pr list`), CI, keeper items, host state. A draft stacked
    on another branch shows CLEAN against that branch, not main: check
    `git rev-list --count origin/main..<head>` and the base before calling it mergeable.
-2. Turn his goals into batches of 5 to 20 related items, one area each, with disjoint write sets
-   (the paths of each item's spec card). Name who executes each batch: a coordinator session, a
-   writer, or a session of another vendor's coding agent through the spawner route.
-3. Batches with disjoint write sets run in parallel. A batch that shares a file or a capability
-   with another is ordered behind it, never parallel; write the order and its reason down.
-4. Keep one plan file current (path in the site file): batches, owners, order, state, the lesson
+2. Work in keeper priority order, never by convenience: form batches from the highest-priority
+   ready items first (priority 10, then 9, then 8 and down). A lower priority starts only where
+   every higher ready item is taken, blocked by a dependency, or shares a write set with running
+   work; name that reason next to the batch. Check it from the keeper's ready list before every
+   hand-out, not from memory.
+3. Turn his goals and those items into batches of 5 to 20 related items, one area each, with
+   disjoint write sets (the paths of each item's spec card). Name who executes each batch: a
+   coordinator session, a writer, or a session of another vendor's coding agent through the
+   spawner route.
+4. Maximize parallelism: every batch that depends on no running batch and shares no write set
+   with one runs at the same time, up to the free capacity of the connected hosts. A batch that
+   shares a file, a capability or a dependency with another is ordered behind it; meanwhile the
+   free capacity goes to the next independent batch, even of a lower priority. Write the order
+   and its reason down; count busy writers and ready unbatched items on every beat.
+5. Keep one plan file current (path in the site file): batches, owners, order, state, the lesson
    table. The keeper holds the items; the file holds only what the keeper cannot. Update it in
    the turn a fact changes, never from memory.
-5. Specs before work: an item without a spec (`docs/specs/<ID>.md`, `.card.yaml`, `.tree.tsv`)
+6. Specs before work: an item without a spec (`docs/specs/<ID>.md`, `.card.yaml`, `.tree.tsv`)
    is not handed out. `skills/plangraph-oversight/SKILL.md` has the spec and keeper-item rules;
    follow them, do not copy them here.
 
@@ -59,7 +68,9 @@ train, and prove each claim before you make it.
   lines.
 - Hand a capable coordinator of another agent family batches, not tasks: goal, constraints,
   done check and priorities; it decides the delegation and the order inside the batch. No single
-  tasks or step lists. Prepare the next batches before the running ones finish.
+  tasks or step lists. Hand it every ready batch at once and let it run them in parallel; prepare
+  the next batches before the running ones finish. Use its quota to the real rate limit, then
+  continue the same batches with the other families the spawner route offers.
 - Subagent worktrees, disk floors, per-slice target directories and test selection for your own
   small edits: `references/small-edits.md`.
 
@@ -117,6 +128,8 @@ memory and CPU. Measure and place before every job that needs resources
   directories (yours to read, its to read). Read everything at once, answer in one message of at
   most 40 lines per pass. Immediate messages only for something that is breaking production or
   destroying work. Protocol and confirmation: `references/coordination.md`.
+- Work in the same 15-minute passes yourself: read inboxes, agent results and CI at the pass and
+  handle them together; between passes wait on one background command, not on each event.
 - Delivery is confirmed, never assumed: a message queued behind a running turn is not delivered.
   Read the peer's reply or its inbox mark; resend after one pass without it.
 - Peer messages between one-pass rounds are one line (`DONE`, `BLOCKED`, `GO-REQ`).
@@ -125,8 +138,10 @@ memory and CPU. Measure and place before every job that needs resources
 
 - Work off production needs no word. The merge into main, a deploy, a live keeper change and
   switching the feeder on need the owner's word for that exact head or step.
-- All work merges into one integration branch that is not the production branch; production
-  gets it only as a train on the owner's word.
+- All work merges into one integration branch that is not the production branch (no CI run per
+  merge; several reviewed batch heads fold in one merge train with one full suite on a connected
+  host); production gets it only as one big train on the owner's word, landed by fast-forward of
+  the production branch to the train head once its CI and all checks are green.
 - One train, one full CI run per train. Fold PRs into one batch (`tools/merge_batch.py`), never
   single PRs; never merge main into a part. Commands, labels and the keeper close rules:
   `references/landing.md`.
