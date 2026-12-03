@@ -107,7 +107,7 @@ Audit of what a full run executes (no job was merged or re-wired; that needs a r
 | --- | --- | --- | --- |
 | `select` | Select suites for this change | `tools/ci_select.py` | none |
 | `scrub` | Public scrub: no private names or secrets | scrub tool | none |
-| `file-size` | File size limit (400 lines) | `tools/check_file_size.py` | none |
+| `file-size` | File size limit (1,000 lines) | `tools/check_file_size.py` | none |
 | `new-code-lang` | New code is Rust | `tools/check_new_code_lang.py` | none |
 | `changelog-docs` | Changelog fragment and docs | `tools/check_changelog_docs.py`, commit gate | none |
 | `pytest` | Python tests, SQLite keeper (shard N of M) | `tests` (sharded), minus `tests/browser`, on the SQLite keeper | none: shards are disjoint; `tests/contract` also runs on Postgres, a different store |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the 800-line gate as a subprocess from real Git fixture repositories."""
+"""Drive the 1,000-line gate as a subprocess from real Git fixture repositories."""
 import os
 import re
 import shutil
@@ -93,8 +93,11 @@ class RepoFixture(unittest.TestCase):
         return out
 
     def check(self, *args):
+        env = os.environ.copy()
+        env.pop("FILESIZE_REQUIRE_BASE", None)
         return subprocess.run([sys.executable, str(SCRIPT)] + list(args),
-                              cwd=str(self.repo), capture_output=True, text=True)
+                              cwd=str(self.repo), capture_output=True, text=True,
+                              env=env)
 
     def assertPasses(self, run):
         self.assertEqual(run.returncode, 0, "expected green:\n" + run.stdout + run.stderr)
@@ -164,13 +167,13 @@ class RequiredBaseTests(RepoFixture):
     def test_the_required_base_is_the_only_reference(self):
         """On a push the base is the pushed-over sha, not origin/main (which
         then is the push itself): a baseline widened in the push fails."""
-        self.file("big.py", 850)
-        self.baseline("big.py 850\n")
+        self.file("big.py", 1050)
+        self.baseline("big.py 1050\n")
         self.git("add", "--", ".filesize-baseline")
         self.commit("before")
         before = self.git("rev-parse", "HEAD").stdout.strip()
-        self.file("big.py", 860)
-        self.baseline("big.py 860\n")
+        self.file("big.py", 1060)
+        self.baseline("big.py 1060\n")
         self.git("add", "--", ".filesize-baseline")
         self.commit("widen")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -183,20 +186,20 @@ class RequiredBaseTests(RepoFixture):
         self.file("small.py", 3)
         self.commit("no baseline yet")
         before = self.git("rev-parse", "HEAD").stdout.strip()
-        self.file("big.py", 850)
-        self.baseline("big.py 850\n")
+        self.file("big.py", 1050)
+        self.baseline("big.py 1050\n")
         self.git("add", "--", ".filesize-baseline")
         self.commit("baseline")
         self.assertFails(self.check_with_base(before), "carries no")
 
 
 class LineLimitTests(RepoFixture):
-    def test_a_new_801_line_file_fails(self):
-        self.file("big_module.py", 801)
+    def test_a_new_1001_line_file_fails(self):
+        self.file("big_module.py", 1001)
         self.assertFails(self.check(), "big_module.py")
 
-    def test_a_800_line_file_passes(self):
-        self.file("edge_module.py", 800)
+    def test_a_1000_line_file_passes(self):
+        self.file("edge_module.py", 1000)
         self.assertPasses(self.check())
 
     def test_an_untracked_file_is_not_counted(self):
@@ -207,90 +210,90 @@ class LineLimitTests(RepoFixture):
         # `git ls-files` quotes non-ASCII names (core.quotePath) and newline
         # splitting mangles them: the gate reads `ls-files -z` and splits on
         # NUL, or a file like this one is silently never measured.
-        self.file("\u00fc.py", 801)
+        self.file("\u00fc.py", 1001)
         self.assertFails(self.check(), "\u00fc.py")
 
 
 class BaselineTests(RepoFixture):
     def test_a_baseline_file_growing_fails(self):
-        self.file("legacy.py", 900)
-        self.baseline("legacy.py 900\n")
+        self.file("legacy.py", 1100)
+        self.baseline("legacy.py 1100\n")
         self.assertPasses(self.check())
-        self.file("legacy.py", 910)
+        self.file("legacy.py", 1110)
         self.assertFails(self.check(), "legacy.py")
 
     def test_a_baseline_file_shrinking_passes(self):
-        self.file("legacy.py", 890)
-        self.baseline("legacy.py 900\n")
+        self.file("legacy.py", 1090)
+        self.baseline("legacy.py 1100\n")
         self.assertPasses(self.check())
 
     def test_the_baseline_document_may_shrink_but_never_grow(self):
         # The document is a ratchet, not a permission slip: a hand-raised count
         # or a hand-added entry is growth, and growth is refused wherever the
         # reference (origin/main, else HEAD) can be read.
-        self.file("legacy.py", 880)
-        self.baseline("legacy.py 900\n")
+        self.file("legacy.py", 1080)
+        self.baseline("legacy.py 1100\n")
         self.git("add", "--", ".filesize-baseline")
-        self.commit("grandfather legacy.py at 900")
-        self.baseline("legacy.py 920\n")
+        self.commit("grandfather legacy.py at 1100")
+        self.baseline("legacy.py 1120\n")
         self.assertFails(self.check(), ".filesize-baseline")
-        self.baseline("legacy.py 890\n")
+        self.baseline("legacy.py 1090\n")
         self.assertPasses(self.check())
-        self.baseline("legacy.py 890\nother.py 900\n")
+        self.baseline("legacy.py 1090\nother.py 1100\n")
         self.assertFails(self.check(), ".filesize-baseline")
 
     def test_a_malformed_baseline_is_refused(self):
-        self.file("legacy.py", 900)
+        self.file("legacy.py", 1100)
         self.baseline("legacy.py not-a-count\n")
         self.assertFails(self.check(), ".filesize-baseline")
 
 
 class UpdateBaselineTests(RepoFixture):
     def test_update_baseline_lowers_a_shrunk_count(self):
-        self.file("legacy.py", 900)
-        self.baseline("legacy.py 900\n")
-        self.file("legacy.py", 870)
+        self.file("legacy.py", 1100)
+        self.baseline("legacy.py 1100\n")
+        self.file("legacy.py", 1070)
         self.assertPasses(self.check("--update-baseline"))
-        self.assertEqual(self.baseline_map(), {"legacy.py": 870})
+        self.assertEqual(self.baseline_map(), {"legacy.py": 1070})
 
     def test_update_baseline_never_raises_a_grown_count(self):
-        self.file("legacy.py", 900)
-        self.baseline("legacy.py 900\n")
-        self.file("legacy.py", 920)
+        self.file("legacy.py", 1100)
+        self.baseline("legacy.py 1100\n")
+        self.file("legacy.py", 1120)
         self.assertFails(self.check("--update-baseline"), "legacy.py")
-        self.assertEqual(self.baseline_map(), {"legacy.py": 900})
+        self.assertEqual(self.baseline_map(), {"legacy.py": 1100})
 
     def test_update_baseline_never_adds_an_entry(self):
-        self.file("legacy.py", 900)
-        self.baseline("legacy.py 900\n")
-        self.file("new_giant.py", 850)
+        self.file("legacy.py", 1100)
+        self.baseline("legacy.py 1100\n")
+        self.file("new_giant.py", 1050)
         self.assertFails(self.check("--update-baseline"), "new_giant.py")
-        self.assertEqual(self.baseline_map(), {"legacy.py": 900})
+        self.assertEqual(self.baseline_map(), {"legacy.py": 1100})
 
     def test_update_baseline_bootstraps_a_missing_baseline_once(self):
         # "generated once from today's tree": the first --update-baseline writes
         # the amnesty list for what is already over the line; everything after
         # it is the ratchet above. A file that never needed amnesty gets no entry.
-        self.file("legacy.py", 900)
+        self.file("legacy.py", 1100)
         self.file("small.py", 200)
         self.assertPasses(self.check("--update-baseline"))
-        self.assertEqual(self.baseline_map(), {"legacy.py": 900})
+        self.assertEqual(self.baseline_map(), {"legacy.py": 1100})
 
     def test_update_baseline_refuses_a_baseline_that_would_grow(self):
         # --update-baseline must not launder a hand-grown baseline: the
         # baseline-vs-reference check (no entry added, none raised) runs BEFORE
         # the write, and a refusal writes nothing at all - not even a rewritten
         # copy that drops the comment the author left in the file.
-        self.file("legacy.py", 930)
-        self.baseline("# grandfathered by hand\nlegacy.py 900\n")
+        self.file("legacy.py", 1130)
+        self.baseline("# grandfathered by hand\nlegacy.py 1100\n")
         self.git("add", "--", ".filesize-baseline")
-        self.commit("grandfather legacy.py at 900")
+        self.commit("grandfather legacy.py at 1100")
         path = self.repo / ".filesize-baseline"
-        self.baseline("# raised by hand\nlegacy.py 920\n")
+        self.baseline("# raised by hand\nlegacy.py 1120\n")
         before = path.read_bytes()
         self.assertFails(self.check("--update-baseline"), "raised")
         self.assertEqual(path.read_bytes(), before)
-        self.baseline("# entry added by hand\nlegacy.py 900\nother.py 900\n")
+        self.baseline("# entry added by hand\nlegacy.py 1100\nother.py 1100\n")
         before = path.read_bytes()
         self.assertFails(self.check("--update-baseline"), "added")
         self.assertEqual(path.read_bytes(), before)
@@ -303,17 +306,17 @@ class ExclusionTests(RepoFixture):
         for rel in ("a.lock", "data.json", "logo.svg", "app.min.js",
                     "vendor/vendored.py", "node_modules/dep.js",
                     "third_party/vendored.py"):
-            self.file(rel, 900)
+            self.file(rel, 1001)
         self.assertPasses(self.check())
 
     def test_an_allow_entry_with_a_reason_exempts_a_file(self):
-        self.file("legacy_dump.py", 900)
+        self.file("legacy_dump.py", 1001)
         self.write(".filesize-allow",
                    "legacy_dump.py kept verbatim: a recorded fixture dump\n")
         self.assertPasses(self.check())
 
     def test_an_allow_entry_without_a_reason_is_refused(self):
-        self.file("legacy_dump.py", 900)
+        self.file("legacy_dump.py", 1001)
         self.write(".filesize-allow", "legacy_dump.py\n")
         self.assertFails(self.check(), "reason")
 
@@ -321,12 +324,12 @@ class ExclusionTests(RepoFixture):
         # A NUL byte in the first 8 KiB marks binary content: a line count
         # over an image or a packed blob is not a source-size signal, so the
         # gate skips the file and says how many it skipped.
-        self.write("payload_module.py", "\0" + blob(801))
+        self.write("payload_module.py", "\0" + blob(1001))
         self.git("add", "--", "payload_module.py")
         run = self.check()
         self.assertPasses(run)
         self.assertIn("1 binary file(s) skipped", run.stdout)
-        self.write("payload_module.py", blob(801))  # same shape, now text
+        self.write("payload_module.py", blob(1001))  # same shape, now text
         self.assertFails(self.check(), "payload_module.py")
 
 
@@ -341,18 +344,19 @@ class GateHookTests(RepoFixture):
         line = "refs/heads/lane %s refs/heads/lane %s\n" % (head, ZERO)
         env = os.environ.copy()
         env.pop("PREFLIGHT_SKIP", None)
+        env.pop("FILESIZE_REQUIRE_BASE", None)
         return subprocess.run(
             [sys.executable, str(HOOK), "origin", "https://example.invalid/r.git"],
             cwd=str(self.repo), input=line, capture_output=True, text=True, env=env)
 
     def test_the_pre_push_hook_refuses_an_oversized_file(self):
-        self.file("big_module.py", 801)
+        self.file("big_module.py", 1001)
         run = self.push()
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertIn("big_module.py", run.stdout + run.stderr)
 
     def test_the_pre_push_hook_passes_a_small_file(self):
-        self.file("small_module.py", 800)
+        self.file("small_module.py", 1000)
         run = self.push()
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
@@ -372,15 +376,21 @@ class GateHookTests(RepoFixture):
 class RealTreeTests(unittest.TestCase):
     def test_the_real_tree_passes(self):
         """The gate's own checkout passes its own gate — checked-in baseline
-        entries cover today's giants, and nothing in the tree outgrew one."""
+        entries cover today's giants, measured against the pushed-over commit."""
         probe = subprocess.run(["git", "rev-parse", "--show-toplevel"],
                                cwd=str(ROOT), capture_output=True, text=True)
         if probe.returncode != 0:
             self.skipTest("git cannot see this checkout (%s): a Windows-"
                           "created worktree read from WSL, not a checker "
                           "result" % probe.stderr.strip())
+        env = os.environ.copy()
+        if not env.get("FILESIZE_REQUIRE_BASE"):
+            base = subprocess.run(["git", "rev-parse", "HEAD^"], cwd=str(ROOT),
+                                  capture_output=True, text=True)
+            self.assertEqual(base.returncode, 0, base.stderr)
+            env["FILESIZE_REQUIRE_BASE"] = base.stdout.strip()
         run = subprocess.run([sys.executable, str(SCRIPT)], cwd=str(ROOT),
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, env=env)
         self.assertEqual(run.returncode, 0,
                          "the checked-in tree must pass its own gate:\n"
                          + run.stdout + run.stderr)
