@@ -1,6 +1,10 @@
 # fleet-msg forwards the delivery commands to the native CLI.
 if ($args.Count -gt 0 -and $args[0] -cin @('ack', 'status', 'unanswered')) {
   $native = if ($env:PLANGRAPH_BIN) { $env:PLANGRAPH_BIN } else { 'plangraph' }
+  if (-not (Get-Command -Name $native -ErrorAction SilentlyContinue)) {
+    [Console]::Error.WriteLine('fleet-msg: native plangraph executable not found')
+    exit 127
+  }
   & $native fleet-msg @args
   exit $LASTEXITCODE
 }

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import runpy
+import shutil
 
 import pytest
 
@@ -125,6 +126,10 @@ def test_shims():
         '# fleet-msg forwards the delivery commands to the native CLI.\n'
         "if ($args.Count -gt 0 -and $args[0] -cin @('ack', 'status', 'unanswered')) {\n"
         "  $native = if ($env:PLANGRAPH_BIN) { $env:PLANGRAPH_BIN } else { 'plangraph' }\n"
+        '  if (-not (Get-Command -Name $native -ErrorAction SilentlyContinue)) {\n'
+        "    [Console]::Error.WriteLine('fleet-msg: native plangraph executable not found')\n"
+        '    exit 127\n'
+        '  }\n'
         '  & $native fleet-msg @args\n'
         '  exit $LASTEXITCODE\n'
         '}\n'
@@ -149,6 +154,19 @@ def test_shims():
             launcher = launcher.replace(native, shared)
         artifact = Path('tools/fleet-artifact' + suffix).read_text(encoding='utf-8')
         assert artifact == launcher.replace('plangraph.fleet_bus.client', 'plangraph.fleet_artifact')
+
+
+@pytest.mark.parametrize('verb', ['ack', 'status', 'unanswered'])
+def test_powershell_shim_refuses_missing_native_cli(tmp_path, verb):
+    shell = shutil.which('pwsh') or (shutil.which('powershell') if os.name == 'nt' else None)
+    if shell is None:
+        pytest.skip('PowerShell is unavailable')
+    shim = Path(__file__).resolve().parents[1] / 'tools' / 'fleet-msg.ps1'
+    env = {**os.environ, 'PLANGRAPH_BIN': str(tmp_path / 'unavailable-native.exe')}
+    result = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-File', str(shim), verb],
+                            capture_output=True, text=True, env=env, timeout=20)
+    assert result.returncode == 127, result.stderr
+    assert 'native plangraph executable not found' in result.stderr
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX shim execution requires a POSIX shell')

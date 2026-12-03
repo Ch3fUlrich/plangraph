@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from keeper_util import World
+from merge_batch_env import train_cli  # noqa: F401  (fixture)
 from plangraph.fleet_bus.client import HttpTransport, Refused, build_client, load_config
 from plangraph.keeper import api, auth, db, store_messages
 from plangraph.keeper.errors import Refused as KeeperRefused
@@ -62,6 +63,20 @@ def _messages(fleet, **query):
 def _state(fleet, ref):
     query = {"seq": ref} if isinstance(ref, int) else {"msg_id": ref}
     return _messages(fleet, **query)[0]["delivery"]
+
+
+@pytest.mark.parametrize("direct,staged,expected", [
+    ("direct-cli", "staged-cli", "direct-cli"),
+    (None, "staged-cli", "staged-cli"),
+    (None, None, None),
+])
+def test_receipt_cli_selection(direct, staged, expected, monkeypatch):
+    for name, value in (("PLANGRAPH_BIN", direct), ("PLANGRAPH_TEST_CLI", staged)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert _receipt_cli() == expected
 
 
 def test_addressee_acknowledges_and_sender_sees_delivered(fleet):
@@ -126,10 +141,12 @@ def test_send_and_read_are_unchanged_without_an_ack(fleet):
     assert _messages(fleet, unanswered_s=600) == []                      # nothing is old yet
 
 
-def test_cli_ack_status_and_unanswered(fleet, monkeypatch):
-    binary = os.environ.get("PLANGRAPH_BIN")
-    if not binary:
-        pytest.skip("set PLANGRAPH_BIN to the host-built Rust CLI")
+def _receipt_cli():
+    return os.environ.get("PLANGRAPH_BIN") or os.environ.get("PLANGRAPH_TEST_CLI")
+
+
+def test_cli_ack_status_and_unanswered(fleet, monkeypatch, request):
+    binary = _receipt_cli() or str(request.getfixturevalue("train_cli"))
     shim = Path(__file__).resolve().parents[1] / "tools" / "fleet-msg"
     monkeypatch.setattr(store_messages, "MESSAGES_PAGE", 1)
 
@@ -317,7 +334,7 @@ def test_sender_status_reads_the_addressees_keeper(fleet, tmp_path):
     (tmp_path / "keeper-b").mkdir()
     other = World(tmp_path / "keeper-b")
     other.clock.t = time.time()
-    native = os.environ.get("PLANGRAPH_BIN") if sys.platform.startswith("linux") else None
+    native = _receipt_cli() if sys.platform.startswith("linux") else None
     fixture_host = "127.0.0.2" if native else "127.0.0.1"
     port = fleet.registry.port if native else 0
     srv = api.make_server(other.store, make_cfg(tmp_path / "keeper-b", other),

@@ -240,10 +240,13 @@ class MessagesMixin:
         Acknowledging twice returns the first acknowledgement and appends nothing.
         """
         registry = registry or getattr(self, "bus_registry", None)
-        fields = fields or {}
+        if fields is None:
+            fields = {}
 
         def work(now):
             self._require_role(principal, "router", "l1", "worker", "system")
+            if not isinstance(fields, dict):
+                raise Refused("validation", "body must be a JSON object")
             seq = fields.get("seq")
             if set(fields) != {"seq"} or type(seq) is not int or not -2**63 <= seq < 2**63:
                 raise Refused("validation", "ack needs exactly an integer seq")

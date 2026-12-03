@@ -26,6 +26,15 @@ struct Inventory {
     port: u16,
 }
 
+impl Inventory {
+    fn host_for<'a>(&'a self, identity: &'a str) -> &'a str {
+        self.agents
+            .as_ref()
+            .and_then(|agents| agents.get(identity))
+            .map_or(identity, String::as_str)
+    }
+}
+
 fn default_port() -> u16 {
     8765
 }
@@ -92,12 +101,7 @@ impl Environment {
         let unavailable =
             || Failure::Refused(format!("unknown agent or unavailable host: '{identity}'"));
         let endpoints = endpoints(&self.inventory, &self.status);
-        let host = self
-            .inventory
-            .agents
-            .as_ref()
-            .and_then(|agents| agents.get(identity))
-            .map_or(identity, String::as_str);
+        let host = self.inventory.host_for(identity);
         let url = endpoints.get(host).ok_or_else(unavailable)?;
         let expected = self
             .inventory
@@ -201,7 +205,16 @@ fn endpoints(inventory: &Inventory, status: &Value) -> BTreeMap<String, String> 
             }
             let name = match peer.get("DNSName") {
                 None | Some(Value::Null) => peer["HostName"].as_str()?,
-                Some(value) if value == "" || value == false => peer["HostName"].as_str()?,
+                // Match the Python clients' fallback for falsy JSON values.
+                Some(value)
+                    if value == ""
+                        || value == false
+                        || value.as_f64() == Some(0.0)
+                        || value.as_array().is_some_and(Vec::is_empty)
+                        || value.as_object().is_some_and(serde_json::Map::is_empty) =>
+                {
+                    peer["HostName"].as_str()?
+                }
                 Some(value) => value.as_str()?,
             }
             .trim_end_matches('.');
@@ -314,5 +327,41 @@ impl Keeper {
         } else {
             format!("{code}: {detail}")
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fleet_msg_endpoint_parity() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/fleet-msg-endpoints.json"
+        ))
+        .unwrap();
+        let inventory = inventory(vectors["inventory"].clone(), "local").unwrap();
+        for case in vectors["cases"].as_array().unwrap() {
+            let identity = case["target"].as_str().unwrap();
+            let host = inventory.host_for(identity);
+            let endpoints = endpoints(&inventory, &case["status"]);
+            let url = endpoints.get(host);
+            assert_eq!(
+                url.map(String::as_str),
+                case["url"].as_str(),
+                "{}",
+                case["name"]
+            );
+            let accepted = url.is_some_and(|url| {
+                identity_ok(
+                    &case["health"],
+                    inventory
+                        .hosts
+                        .iter()
+                        .filter(|entry| endpoints.get(&entry.host) == Some(url)),
+                )
+            });
+            assert_eq!(Some(accepted), case["accept"].as_bool(), "{}", case["name"]);
+        }
     }
 }

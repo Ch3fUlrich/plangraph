@@ -178,7 +178,8 @@ class KeeperHandler(BaseHTTPRequestHandler):
                 if method == "GET":
                     payload, as_text = self._read(name, extra, query, principal)
                 else:
-                    payload, replayed = self._request_write(name, body or {}, principal, extra)
+                    write_body = body if name == "ack_message" else (body or {})
+                    payload, replayed = self._request_write(name, write_body, principal, extra)
                     as_text = query.get("fmt", ["json"])[0] == "text"
                     receipt_read = name == "write_receipt" and (
                         payload.get("result") == "duplicate" or payload.get("http_replayed"))
@@ -483,15 +484,15 @@ class KeeperHandler(BaseHTTPRequestHandler):
                 raise Refused("validation", "body contains reserved keys")
             registry = getattr(self.server, "bus_registry", getattr(self.server.store, "bus_registry", None))
             return {"row": self.server.store.post_message(principal, registry=registry, fields=body)}
-        if name == "ack_message":
-            registry = getattr(self.server, "bus_registry", getattr(self.server.store, "bus_registry", None))
-            return self.server.store.ack_message(principal, registry=registry, fields=body)
         store = self.server.store
         if not isinstance(body, dict):
             if name in ("create_items", "import_items") and isinstance(body, list):
                 body = {"items": body}
             else:
                 raise Refused("validation", "body must be a JSON object")
+        if name == "ack_message":
+            registry = getattr(self.server, "bus_registry", getattr(store, "bus_registry", None))
+            return store.ack_message(principal, registry=registry, fields=body)
         if name in api_routes.WORKER_VERBS:   # RT-P1-KEEPER: the store resolves the card
             return api_routes.worker_write(store, principal, name, extra, body)
         if name in api_routes.JEV_VERBS:      # RT-P1-JEV-SHADOW: the store resolves card

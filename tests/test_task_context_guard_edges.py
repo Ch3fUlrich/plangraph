@@ -366,24 +366,27 @@ def test_unverified_pr_inventory_blocks_only_its_own_project(
 
     mine, leased = seed(w, [("A", []), ("B", [])])
     phase = authenticate(w.conn, add_principal(w.conn, "phase", "phase-worker", ["data"]))
+    l1_data = authenticate(w.conn, add_principal(w.conn, "l1-data", "l1", ["data"]))
     theirs, = seed(w, [("A", [])], project="data")
-    data = tmp_path / "data"
-    _git(tmp_path, "clone", "-q", str(repo), str(data))
-    _git(data, "remote", "set-url", "origin", "https://github.com/example/data")
-    adapter = GitAdapter({"demo": str(repo), "data": str(data)})
+    other, = seed(w, [("A", [])], project="other")
+    paths = {name: str(tmp_path / name) for name in ("data", "other")}
+    for name, path in paths.items():
+        _git(tmp_path, "clone", "-q", str(repo), path)
+        _git(path, "remote", "set-url", "origin", f"https://github.com/example/{name}")
+    other_failure = "origin-fetch" if failure == "pr-list" else "pr-list"
+    failures = {paths["data"]: failure, paths["other"]: other_failure}
+    adapter = GitAdapter({"demo": str(repo), **paths})
     w.store.ctx["git"] = adapter
     real_git, real_run = adapter._run, subprocess.run
 
     def git(path, args, **kwargs):
         if args == ["fetch", "--no-tags", "origin"]:
-            assert path == str(data)
-            return _Proc(int(failure == "origin-fetch"))
+            return _Proc(int(failures[path] == "origin-fetch"))
         return real_git(path, args, **kwargs)
 
     def run(args, **kwargs):
         if args[:3] == ["gh", "pr", "list"]:
-            assert kwargs["cwd"] == str(data)
-            return _Proc(int(failure == "pr-list"), "[]")
+            return _Proc(int(failures[kwargs["cwd"]] == "pr-list"), "[]")
         return real_run(args, **kwargs)
 
     monkeypatch.setattr(adapter, "_run", git)
@@ -392,15 +395,23 @@ def test_unverified_pr_inventory_blocks_only_its_own_project(
     message = "open PR inventory unavailable: data"
     with pytest.raises(Refused, match=f"^bad_state: {message}$"):
         w.store.claim(phase, theirs, force_stale="checked")
+    with pytest.raises(Refused, match=rf"{message} \(override:"):
+        w.store.claim(l1_data, theirs)
     system = w.p("system")
     with pytest.raises(Refused, match=f"^bad_state: {message}$"):
         w.store.worker_claim_lease(system, theirs)
     assert w.store._item(theirs)["epoch"] == 0
 
     ready = w.store.ready_data(w.p("reader"))
-    row, = ready["unknown"]
-    assert (row["key"], row["ready_status"], row["work_index"]["status"]) == (theirs, "unknown", "stale")
-    assert ready["warnings"] == [row["work_index"]]
+    reasons = {"pr-list": "open PR inventory unavailable",
+               "origin-fetch": "origin fetch failed or timed out"}
+    assert {r["key"]: (r["ready_status"], r["work_index"]["status"],
+                       r["work_index"]["project"], r["work_index"]["reason"])
+            for r in ready["unknown"]} == {
+        theirs: ("unknown", "stale", "data", reasons[failure]),
+        other: ("unknown", "stale", "other", reasons[other_failure]),
+    }
+    assert ready["warnings"] == [r["work_index"] for r in ready["unknown"]]
     assert {r["key"] for r in ready["items"]} == {mine, leased}
     assert w.store.claim(w.p("l1main"), mine)["epoch"] == 1
     assert w.store.worker_claim_lease(system, leased)["epoch"] == 1
