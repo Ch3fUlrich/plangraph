@@ -27,11 +27,11 @@ When the local affected selection includes the fleet projection tests, the selec
 builds `pg-spawnd` from the selected checkout before pytest starts.
 `tools/pgtest.py` runs the bounded test subprocess and handles process-tree
 cleanup when it times out. Preflight chooses the deadline and reports failures.
-When preflight selects `tests/test_hooks_prepush_paths.py`, it builds and stages
-one `plangraph` CLI before starting the 420-second step. Every pytest worker
-uses that executable through `PLANGRAPH_TEST_CLI`. Direct pytest and selector
-runs build the CLI once per pytest session when the variable is unset. Set it
-to a prebuilt executable's path to reuse a build.
+When preflight selects `tests/test_hooks_prepush_paths.py`, it builds and stages one `plangraph` CLI before the 420-second step and shares it with pytest workers through `PLANGRAPH_TEST_CLI`.
+Direct pytest and selector runs build once per session when the variable is unset. Set it to a prebuilt executable's path to reuse a build.
+
+`tools/fleet-msg`, `tools/fleet-msg.cmd` and `tools/fleet-msg.ps1` forward `ack`, `status` and `unanswered` to the Rust `fleet-msg` subcommand via `PLANGRAPH_BIN` (default `plangraph` on PATH). Send and read use the Python client.
+Run `PYTHONPATH=src python3 -m pytest -q tests/test_fleet_msg_ack.py::test_sqlite_upgrade_preserves_ambiguous_rows` to verify in a temporary SQLite store that historical rows stay unconfirmed until the addressee acknowledges. For a loopback CLI test, point `PLANGRAPH_BIN` at a build from this checkout and select `tests/test_fleet_msg_ack.py::test_cli_ack_status_and_unanswered`.
 
 The Rust step bound is `max(600, planned test binaries x 15)` seconds times `1 + load/cores`, capped at 3600 (`rust_bound`), and a timeout names the test binary that was running. `CARGO_BUILD_JOBS` follows the free cores (cores minus load, floor 4) unless it is set. `cargo test` runs with `--no-fail-fast`, the Rust family runs every cargo check, and the Python tests still run after a Rust failure, so one pass lists every failing Rust test (`failing test:` lines) and every Python failure. The affected-test selector takes `--parts-union` (preflight passes it): a pushed batch or train selects the tests of every part's changed files. Standalone preflight uses the train and base first-parent histories to find the range.
 
