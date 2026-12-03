@@ -51,7 +51,20 @@ fn main() {
         .unwrap()
         .to_str()
         .unwrap();
-    if peers::invoke(name, args.collect()) {
+    let rest: Vec<String> = args.collect();
+    if peers::invoke(name, rest.clone()) {
+        return;
+    }
+    // Speak the libtest protocol nextest uses: `--list` names the one test (and no ignored test),
+    // and a run filtered with `--exact` to another name runs nothing.
+    let flag = |wanted: &str| rest.iter().any(|arg| arg == wanted);
+    if flag("--list") {
+        if !flag("--ignored") {
+            println!("fleet_launch_parity: test");
+        }
+        return;
+    }
+    if flag("--exact") && !rest.iter().any(|arg| arg == "fleet_launch_parity") {
         return;
     }
     use sandbox::Launcher;
