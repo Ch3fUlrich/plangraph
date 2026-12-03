@@ -418,6 +418,12 @@ To preview a particular close, include the item's `key` and `decision_id` with
 `GET /v1/audit-meta?project=&stale_days=` (router/L1 only), `GET /v1/changelog?since=` and the [principal-scoped event replay route](contract/keeper-contract-v1-routes.md#get-v1events).
 The shadow collector also reads `GET /v1/messages?since=SEQ` for bus messages and
 `GET /v1/hosts` for current host levels.
+Delivery confirmation: `messages` rows are append-only, so `POST /v1/ack_message {"seq": N}` appends a row to
+`bus-ack` (`trace_id` `ack:N`) and leaves the original row as stored. Only the row's addressee may post it: the
+principal named in `to`, or the host the registry maps that alias to; anyone else gets `forbidden`, an unknown seq
+`not_found`, and a repeat returns the first ack and appends nothing. `GET /v1/messages` then shows `ack_state`
+`delivered` on that row. Filters `seq=N` and `unanswered_s=S` (pending rows older than S seconds on the keeper
+clock, no ack row) feed `fleet-msg ack <seq>...`, `status <msg_id|seq>` and `unanswered [--older-than 600]`.
 The spawner's `record_run` call can include `native_launch_refusal` for a finished run with a nonzero exit. Keeper publishes a `native_launch_refused` finding when it records that run for the first time.
 An automatic merge close records the terminal verdict for the claimant and
 delegate whose claim it released.

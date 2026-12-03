@@ -1,0 +1,1 @@
+Fleet bus delivery confirmation: the addressee acknowledges a row (`fleet-msg ack <seq>...`, keeper verb `ack_message`, an append-only `bus-ack` row), the sender reads its `ack_state` (`fleet-msg status`), and `fleet-msg unanswered` lists rows still pending past 600 seconds by addressee; no schema change.

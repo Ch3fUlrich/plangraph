@@ -483,6 +483,9 @@ class KeeperHandler(BaseHTTPRequestHandler):
                 raise Refused("validation", "body contains reserved keys")
             registry = getattr(self.server, "bus_registry", getattr(self.server.store, "bus_registry", None))
             return {"row": self.server.store.post_message(principal, registry=registry, fields=body)}
+        if name == "ack_message":
+            registry = getattr(self.server, "bus_registry", getattr(self.server.store, "bus_registry", None))
+            return self.server.store.ack_message(principal, registry=registry, fields=body)
         store = self.server.store
         if not isinstance(body, dict):
             if name in ("create_items", "import_items") and isinstance(body, list):

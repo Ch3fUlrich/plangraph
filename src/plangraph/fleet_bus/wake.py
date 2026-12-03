@@ -83,7 +83,7 @@ POLL_WAIT_MAX_MS = 30000
 #: The router authors commits and reports; its own rows must wake nothing.
 QUIET_SENDERS = frozenset({"router"})
 #: Infrastructure recipients that are never a session, so never a refusal.
-NON_SESSION_RECIPIENTS = frozenset({"keeper", "relay"})
+NON_SESSION_RECIPIENTS = frozenset({"keeper", "relay", "bus-ack"})
 #: Refusal records are bounded: a stuck sender cannot grow memory without end.
 MAX_REFUSED = 100
 

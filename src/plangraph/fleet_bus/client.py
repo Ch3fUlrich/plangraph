@@ -60,6 +60,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import discovery
+from .client_endpoints import UNANSWERED_S, ack_rows, row_state, unanswered
 from .client_endpoints import peer_endpoints as _peer_endpoints
 from .contract import BODY_MAX, TEXT_MAX, canonical_post, sign
 from .wake import SessionTarget, WakeHook, WakeState
@@ -601,6 +602,17 @@ class BusClient:
             raise TransportError("keeper returned no message rows")
         return [row for row in rows if isinstance(row, dict)]
 
+    def ack(self, seqs):
+        """Mark rows delivered; call it once the text really reached the session."""
+        return ack_rows(self.transport, self.resolve(self.cfg.host), seqs)
+
+    def state(self, ref):
+        """The row (with its ``ack_state``) for a ``msg_id`` or a sequence number."""
+        return row_state(self.transport, self.resolve(self.cfg.host), ref)
+
+    def unanswered(self, older_than_s=UNANSWERED_S):
+        return unanswered(self.transport, self.resolve(self.cfg.host), older_than_s)
+
 
 def parse_since(value):
     """``--since``: digits are a sequence cursor, an ISO instant or a
@@ -711,6 +723,11 @@ def _parser():
     read = commands.add_parser("read", help="fleet-msg read [--since <seq|time>]")
     read.add_argument("--since", default=None, metavar="SEQ|TIME",
                       help="sequence number, ISO timestamp or epoch seconds")
+    ack = commands.add_parser("ack", help="fleet-msg ack <seq>... (after delivering to the session)")
+    ack.add_argument("seqs", nargs="+", type=int)
+    commands.add_parser("status", help="fleet-msg status <msg_id|seq>").add_argument("ref")
+    late = commands.add_parser("unanswered", help="fleet-msg unanswered [--older-than SECONDS]")
+    late.add_argument("--older-than", type=int, default=UNANSWERED_S, dest="older_than")
     return parser
 
 
@@ -755,9 +772,11 @@ def main(argv=None, *, client=None):
                 print(f"sent {result['msg_id']} seq={result['seq']}")
         else:
             active = client if client is not None else build_client()
-            rows = active.read(args.since)
-            print(json.dumps({"rows": rows}, sort_keys=True,
-                             ensure_ascii=False))
+            out = {"read": lambda: {"rows": active.read(args.since)},
+                   "ack": lambda: {"acked": active.ack(args.seqs)},
+                   "status": lambda: {"row": active.state(args.ref)},
+                   "unanswered": lambda: {"unanswered": active.unanswered(args.older_than)}}
+            print(json.dumps(out[args.command](), sort_keys=True, ensure_ascii=False))
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
