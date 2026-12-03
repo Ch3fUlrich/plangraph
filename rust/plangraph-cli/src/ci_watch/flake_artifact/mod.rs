@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 pub(super) use archive::ZIP_CAP;
+const MAX_NEW_LESSONS_PER_SCAN: usize = 10;
 
 struct Bundle {
     record: String,
@@ -113,6 +114,7 @@ impl Suite<'_> {
 
 struct Observed<'a> {
     repo: &'a str,
+    repo_id: u64,
     run_id: u64,
     attempt: u64,
     sha: &'a str,
@@ -184,6 +186,8 @@ impl Observed<'_> {
             || size > ZIP_CAP as u64
             || artifact["expired"] != false
             || artifact["workflow_run"]["id"] != self.run_id
+            || artifact["workflow_run"]["repository_id"] != self.repo_id
+            || artifact["workflow_run"]["head_repository_id"] != self.repo_id
             || artifact["workflow_run"]["head_sha"] != self.sha
         {
             return Err("invalid or expired flake artifact metadata for the observed run".into());
@@ -207,6 +211,18 @@ impl Observed<'_> {
     }
 }
 
+fn repository_id(run: &Value, repo: &str) -> Option<u64> {
+    let in_repo = |metadata: &Value| {
+        metadata["full_name"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(repo))
+    };
+    let base = &run["repository"];
+    let head = &run["head_repository"];
+    let id = base["id"].as_u64().filter(|id| *id != 0)?;
+    (in_repo(base) && in_repo(head) && head["id"] == id).then_some(id)
+}
+
 /// Stage corroborated sightings and return the exact job/test pairs they cover.
 pub(super) fn observe(
     gh: &mut impl Github,
@@ -215,6 +231,7 @@ pub(super) fn observe(
     dry: bool,
     run: &Value,
     output: &mut Vec<String>,
+    new_lessons: &mut BTreeSet<String>,
 ) -> Result<Corroborated> {
     let (Some(run_id @ 1..), Some(attempt @ 1..), Some(sha)) = (
         run["id"].as_u64(),
@@ -229,9 +246,16 @@ pub(super) fn observe(
     {
         return Ok(Corroborated::new());
     }
+    let Some(repo_id) = repository_id(run, repo) else {
+        output.push(format!(
+            "ci-watch flake artifacts skipped run={run_id} attempt={attempt}: unproved repository origin"
+        ));
+        return Ok(Corroborated::new());
+    };
     let path = dir.join(STATE);
     let mut ledger: Ledger = read(&path)?;
-    let scope = format!("{repo}:{run_id}:{attempt}:{sha}");
+    // Older cache keys never proved repository origin, so their corroboration cannot be reused.
+    let scope = format!("{repo}:{repo_id}:{run_id}:{attempt}:{sha}");
     let archive_state = ledger.archives.entry(scope).or_default();
     let artifacts = match gh.flake_artifacts(run_id) {
         Ok(artifacts) => artifacts,
@@ -272,6 +296,7 @@ pub(super) fn observe(
     };
     let observed = Observed {
         repo,
+        repo_id,
         run_id,
         attempt,
         sha,
@@ -285,12 +310,12 @@ pub(super) fn observe(
             continue;
         }
         match observed.classify(gh, artifact, name, &suites) {
-            Ok(items) => {
-                if !items.is_empty() {
-                    confirmed.extend(artifact["id"].as_u64());
-                    findings.extend(items);
-                }
+            Ok(items) if !items.is_empty() => {
+                let id = super::number(artifact, "id")?;
+                confirmed.insert(id);
+                findings.extend(items.into_iter().map(|(job, evidence)| (id, job, evidence)));
             }
+            Ok(_) => (),
             Err(error) => output.push(format!(
                 "ci-watch flake artifact refused run={run_id} attempt={attempt} artifact={}: {error}",
                 artifact["id"].as_u64().unwrap_or_default()
@@ -300,11 +325,22 @@ pub(super) fn observe(
     if findings.is_empty() {
         return Ok(archive_state.corroborated.clone());
     }
-    for (job, evidence) in findings {
+    let mut deferred = 0;
+    for (artifact_id, job, evidence) in findings {
         let id = &evidence.id;
+        let first = ledger.lessons.get(id).filter(|row| row.verified_for(repo));
+        if first.is_none() {
+            if new_lessons.len() >= MAX_NEW_LESSONS_PER_SCAN && !new_lessons.contains(id) {
+                // Leave this archive eligible for the next scan even if some of it was recorded.
+                confirmed.remove(&artifact_id);
+                deferred += 1;
+                continue;
+            }
+            new_lessons.insert(id.clone());
+        }
         let key = format!("plangraph:{id}");
         let mut report = true;
-        if let Some(first) = ledger.lessons.get(id) {
+        if let Some(first) = first {
             if first.evidence.suite != evidence.suite || first.evidence.test != evidence.test {
                 output.push(format!("ci-watch flake key collision: {key} run={run_id}"));
                 continue;
@@ -336,10 +372,16 @@ pub(super) fn observe(
             .entry(job)
             .or_default()
             .insert(evidence.test.clone());
-        ledger
-            .lessons
-            .entry(id.clone())
-            .or_insert(FirstSighting::new(evidence));
+        if first.is_none() {
+            ledger
+                .lessons
+                .insert(id.clone(), FirstSighting::new(evidence, repo));
+        }
+    }
+    if deferred > 0 {
+        output.push(format!(
+            "ci-watch flake lesson cap reached run={run_id} attempt={attempt}: {deferred} deferred"
+        ));
     }
     archive_state.ids.extend(confirmed);
     let result = archive_state.corroborated.clone();

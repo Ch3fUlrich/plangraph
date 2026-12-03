@@ -140,7 +140,7 @@ fn scan_with_owner(
     // GitHub returns newest first, but sorting also makes fixtures/order changes safe.
     runs.sort_by_key(|r| std::cmp::Reverse(r["id"].as_u64().unwrap_or(0)));
     let mut seen = BTreeSet::new();
-    let mut output = Vec::new();
+    let (mut output, mut new_flake_lessons) = (Vec::new(), BTreeSet::new());
     let mut artifact_runs = BTreeMap::new();
     for run in runs {
         let sha = text(&run, "head_sha")?;
@@ -199,9 +199,17 @@ fn scan_with_owner(
                 .unwrap_or_default();
             let corroborated = match artifact_runs.entry((run_id, run["run_attempt"].as_u64())) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                    flake_artifact::observe(gh, repo, dir, dry, &run, &mut output)?,
-                ),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(flake_artifact::observe(
+                        gh,
+                        repo,
+                        dir,
+                        dry,
+                        &run,
+                        &mut output,
+                        &mut new_flake_lessons,
+                    )?)
+                }
             };
             let mut failures = Vec::new();
             let mut classified = false;

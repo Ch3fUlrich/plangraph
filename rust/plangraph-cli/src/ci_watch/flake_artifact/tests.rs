@@ -5,6 +5,7 @@ use std::io::{Cursor, Write};
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const REPO: &str = "example/plangraph";
+const REPO_ID: u64 = 123;
 const TEST: &str = "tests/test_sample.py::test_retry[param with spaces]";
 const RUNNER: &str = "fixture-runner";
 
@@ -53,9 +54,12 @@ impl Actions {
     ) -> Self {
         Self {
             run: json!({"id":run_id,"head_sha":SHA,"head_branch":"main","event":"push",
-                "status":"completed","conclusion":"failure","run_attempt":attempt}),
+                "status":"completed","conclusion":"failure","run_attempt":attempt,
+                "repository":{"id":REPO_ID,"full_name":REPO},
+                "head_repository":{"id":REPO_ID,"full_name":REPO}}),
             artifacts: vec![json!({"id":500,"name":name,"size_in_bytes":archive.len(),
-                "expired":false,"created_at":"2026-02-01T10:05:00Z","workflow_run":{"id":run_id,"head_sha":SHA}})],
+                "expired":false,"created_at":"2026-02-01T10:05:00Z",
+                "workflow_run":{"id":run_id,"head_sha":SHA,"repository_id":REPO_ID,"head_repository_id":REPO_ID}})],
             job: json!({"id":100,"run_id":run_id,"head_sha":SHA,"runner_name":RUNNER,
                 "name":job,"conclusion":"failure",
                 "started_at":"2026-02-01T10:00:00Z","completed_at":"2026-02-01T10:06:00Z"}),
@@ -321,3 +325,6 @@ fn pending_delivery_survives_run_advancement_and_a_lost_keeper_response() {
 
 #[path = "layout_tests.rs"]
 mod layout_tests;
+
+#[path = "admission_tests.rs"]
+mod admission_tests;

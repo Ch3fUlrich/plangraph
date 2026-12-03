@@ -388,7 +388,7 @@ MIGRATIONS = (Migration(1, "baseline: sqlite schema v9", _V1),
               Migration(27, "definition design reference",
                         'ALTER TABLE items ADD COLUMN IF NOT EXISTS design_ref TEXT COLLATE "C";'),
               Migration(28, "landing step journal stage names",
-                        "ALTER TABLE landing_stages DROP CONSTRAINT landing_stages_stage_check, "
+                        "ALTER TABLE landing_stages DROP CONSTRAINT IF EXISTS landing_stages_stage_check, "
                         f"ADD {LANDING_STAGE_CONSTRAINT};"))
 LATEST = MIGRATIONS[-1].version
 

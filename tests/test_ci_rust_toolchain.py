@@ -364,21 +364,105 @@ def test_self_hosted_pull_request_builds_into_ephemeral_dir_outside_persistent_r
     assert not (home / "cargo-target").exists()
 
 
-def test_rust_shards_find_pg_jail_in_the_archive_target_dir_with_and_without_cargo_target_dir():
+def test_rust_shards_find_pg_jail_in_the_archive_target_dir_with_and_without_cargo_target_dir(tmp_path):
     jobs = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]
-    archive = next(s for s in jobs["rust"]["steps"] if s.get("id") == "archive")["run"]
-    target = next(l.strip() for l in archive.splitlines() if l.strip().startswith("target="))
-    run = next(s for s in jobs["rust-test"]["steps"] if s.get("name") == "cargo nextest run")["run"]
-    jail = run.split("PG_JAIL_BIN=", 1)[1].split(" cargo ", 1)[0]
-    base = {"PATH": "/usr/bin:/bin", "GITHUB_WORKSPACE": "/w"}
+    steps = [next(s for s in jobs[job]["steps"] if s.get("name") == "Set up Rust archive namespace")
+             for job in ("rust", "rust-test")]
+    assert steps[0] == steps[1]
+    shim = tmp_path / "bwrap"
+    shim.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    shim.chmod(0o755)
+    workspace = tmp_path / "checkout"
+    output = tmp_path / "env"
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "CI_SELF_HOSTED_RUN": "1", "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_ENV": str(output), "GITHUB_WORKSPACE": str(workspace)}
+    subprocess.run(["bash", "-c", steps[0]["run"]], env=env, check=True, capture_output=True)
+    env.update(line.split("=", 1) for line in output.read_text().splitlines())
+    root = env["RUST_ARCHIVE_ROOT"]
+    for target in (None, tmp_path / "shard" / "target"):
+        run_env = {**env, **({"CARGO_TARGET_DIR": str(target)} if target else {})}
+        if target:
+            run_env["RUST_ARCHIVE_CACHE"] = str(tmp_path / "cache")
+        result = subprocess.run([env["RUST_ARCHIVE_NAMESPACE"], "cargo", "nextest"], env=run_env,
+                                check=True, text=True, capture_output=True)
+        args = result.stdout.splitlines()
+        aliases = ["--bind", str(workspace), f"{root}/workspace", "--bind",
+                   str(target.parent if target else workspace / "rust"), f"{root}/build",
+                   "--chdir", f"{root}/workspace/rust", "--setenv", "CARGO_TARGET_DIR",
+                   f"{root}/build/target", "--setenv", "PG_JAIL_BIN", f"{root}/build/target/debug/pg-jail",
+                   "--", "cargo", "nextest"]
+        assert args[:2] == ["--unshare-user", "--die-with-parent"]
+        assert args[-len(aliases):] == aliases
+        if target:
+            assert args[-len(aliases)-12:-len(aliases)] == [
+                "--unshare-pid", "--proc", "/proc", "--bind", str(tmp_path / "cache"), f"{root}/cache",
+                "--setenv", "SCCACHE_DIR", f"{root}/cache/data",
+                "--setenv", "SCCACHE_SERVER_UDS", f"{root}/cache/server.sock",
+            ]
 
-    def resolve(extra):
-        script = f'{target}\nTARGET_DIR="$target"\nprintf %s {jail}'
-        return subprocess.run(["bash", "-c", script], env={**base, **extra},
-                              capture_output=True, text=True, check=True).stdout
 
-    assert resolve({}) == "/w/rust/target/debug/pg-jail"
-    assert resolve({"CARGO_TARGET_DIR": "/t/x/target"}) == "/t/x/target/debug/pg-jail"
+
+def test_rust_archive_build_stops_its_private_compiler_cache(tmp_path):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]
+    script = next(step["run"] for step in jobs["rust"]["steps"] if step.get("id") == "archive")
+    shims = {
+        "cargo": 'test -d "$RUST_ARCHIVE_CACHE"; printf "%s\\n" "$RUST_ARCHIVE_CACHE" > "$CACHE_RECORD"',
+        "sccache": 'test "$1" = --stop-server; echo stopped >> "$CACHE_RECORD"',
+    }
+    for name, shell in shims.items():
+        shim = tmp_path / name
+        shim.write_text(f"#!/bin/sh\nset -eu\n{shell}\n")
+        shim.chmod(0o755)
+    record = tmp_path / "cache-record"
+    subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, check=True, env={
+        "PATH": f"{tmp_path}:/usr/bin:/bin", "RUST_ARCHIVE_NAMESPACE": "/usr/bin/env",
+        "RUSTC_WRAPPER": str(tmp_path / "sccache"), "RUNNER_TEMP": str(tmp_path),
+        "RUST_PACKAGES": "pg-spawnd", "CACHE_RECORD": str(record),
+    })
+    cache, stopped = record.read_text().splitlines()
+    assert stopped == "stopped"
+    assert Path(cache).parent == tmp_path and not Path(cache).exists()
+
+
+def test_rust_shard_settings_make_private_targets_across_checkout_paths(tmp_path):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]
+    settings = next(step for step in jobs["rust-test"]["steps"] if step.get("name") == "Test settings")
+    temp = tmp_path / "runner"
+    temp.mkdir()
+    targets = []
+    for number in (1, 2):
+        output = tmp_path / f"env-{number}"
+        output.touch()
+        subprocess.run(["bash", "-e", "-c", settings["run"]], cwd=tmp_path, check=True, env={
+            "PATH": "/usr/bin:/bin", "CI_SELF_HOSTED_RUN": "1", "RUNNER_TEMP": str(temp),
+            "GITHUB_ENV": str(output), "GITHUB_OUTPUT": str(tmp_path / f"output-{number}"),
+            "GITHUB_WORKSPACE": str(tmp_path / "shard checkout"),
+            "BUILD_WORKSPACE": str(tmp_path / "build checkout"),
+            "TARGET_DIR": str(tmp_path / "build target" / "target"),
+        })
+        env = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        target = Path(env["CARGO_TARGET_DIR"])
+        assert target.name == "target" and target.parent.parent == temp
+        assert target.parent == Path(env["RUST_SHARD_DIR"])
+        assert (tmp_path / f"output-{number}").read_text() == f"dir={target.parent}\n"
+        targets.append(target)
+    assert targets[0] != targets[1]
+
+
+def test_rust_shard_only_accepts_empty_full_workspace_slices(tmp_path):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]
+    step = next(s for s in jobs["rust-test"]["steps"] if s.get("name") == "cargo nextest run")
+    shim = tmp_path / "cargo"
+    shim.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    shim.chmod(0o755)
+    script = step["run"].replace("${{ matrix.shard }}", "1")
+    for packages, policy in (("pg-jail pg-spawnd", "fail"), ("", "warn")):
+        result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin", "RUST_PACKAGES": packages,
+            "RUST_ARCHIVE_NAMESPACE": "/usr/bin/env", "RUST_ARCHIVE_ROOT": "/.plangraph-ci",
+            "RUST_SHARD_DIR": str(tmp_path / "shard"),
+        }, text=True, capture_output=True, check=True)
+        assert f"--no-tests={policy}" in result.stdout.splitlines()
 
 
 def test_rust_tests_run_in_three_slices_of_one_archive():
@@ -393,9 +477,15 @@ def test_rust_tests_run_in_three_slices_of_one_archive():
     download = next(s for s in shards["steps"] if str(s.get("uses", "")).startswith("actions/download-artifact"))
     assert download["with"]["name"] == "rust-tests"
     run = next(s for s in shards["steps"] if s.get("name") == "cargo nextest run")["run"]
-    for arg in ('--partition "slice:${{ matrix.shard }}/3"', "--archive-file", "--profile ci",
-                '--extract-to "$(dirname "$TARGET_DIR")"'):
+    extract = next(s for s in shards["steps"] if s.get("name") == "Extract Rust test archive")["run"]
+    assert download["with"]["path"] == "${{ steps.shard.outputs.dir }}"
+    assert '--archive-file "$RUST_SHARD_DIR/rust-tests.tar.zst"' in extract
+    assert '--extract-to "$RUST_ARCHIVE_ROOT/build"' in extract
+    for arg in ('--partition "slice:${{ matrix.shard }}/3"', "--binaries-metadata", "--cargo-metadata", "--profile ci"):
         assert arg in run
+    native = next(s for s in shards["steps"] if s.get("name") == "Native writer lifecycle (Python 3.14)")["run"]
+    assert "--binaries-metadata" in native and "--cargo-metadata" in native
+    assert "--archive-file" not in run and "--archive-file" not in native
     assert "rust-test" in jobs["ci-gate"]["needs"]
     assert all(SETUP_NEXTEST in [s.get("uses") for s in job["steps"]] for job in (build, shards))
 

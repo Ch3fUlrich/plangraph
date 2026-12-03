@@ -55,18 +55,23 @@ or printing. Raw logs are never stored. Failures beyond the cap may be represent
 by a job fallback instead of their test IDs.
 
 For a completed red test run, CI Watch looks for the same-attempt `flake-*`
-artifacts. It checks the archive layout, run, attempt and head SHA, and ties the
+artifacts when GitHub reports matching base and head repository identities for
+the watched repository. The artifact metadata must repeat both repository IDs.
+CI Watch checks the archive layout, run, attempt and head SHA, and ties the
 upload to the failed suite job’s time window. It verifies each fail-pass
 classification against both logs. With
 `--keeper`, it creates one priority-10 lesson under
 `plangraph:LESSONS-ENFORCE` per suite and test. The definition links the
 artifact and names both log files. CI Watch builds the definition locally.
-A fail-fail classification continues through the regular failure path.
-Unrelated failures still receive their usual handling. The workflow stays red.
+Each scan admits at most ten new lessons and attempts at most ten pending
+Keeper deliveries. Excess new sightings use the regular failure path and can
+be reconsidered on a later scan. Runs with unproved origin and fail-fail
+classifications also use the regular failure path. The workflow stays red.
 
 `flake-sightings.json` holds the first corroborated sighting, the Keeper
-delivery status, and verified archive identities for replay. Later run/attempt
-sightings of that suite and test add one record each to `recurrences.jsonl`,
+delivery status, and verified archive identities for replay. A pending lesson
+from before origin validation requires fresh same-repository evidence.
+Later run/attempt sightings of that suite and test add one record each to `recurrences.jsonl`,
 even when the lesson has since closed.
 The Keeper token needs create access under the lessons parent. Dry runs
 report corroborated sightings and leave state untouched.

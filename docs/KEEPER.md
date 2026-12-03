@@ -30,7 +30,7 @@ SQLite v25 and PostgreSQL migration 25 index item definition events for claim pr
 
 SQLite schema v22 and PostgreSQL migration 21 add `landing_claim_bases` to pin the train and supporting parts to the claim epoch. If the train head changes, a supporting part is dropped, or a supporting train closes unmerged, the keeper records a `released` event with the reason, clears lane ownership, and returns the item to `open`. The item appears in `pg ready` again when its dependencies qualify.
 
-The lander checks dependencies before merging. When settlement verifies a merge on main, the keeper records the actual included parts and keeps the first unmet dependency as `dependency_warning` in the landing journal. Settlement can then finish and the warning remains visible in the journal.
+The lander checks dependencies before merging. When settlement verifies a merge on main, the keeper records the actual included parts and keeps the first unmet dependency as `dependency_warning` in the landing journal. Settlement can then finish and the warning remains visible in the journal. A failed documentation fold is reported to stderr and the evidence step still advances. PostgreSQL migration 28 replaces the former landing stage check even if it has already been removed.
 
 ## Tables (all in one SQLite file)
 `principals(name PK, role, projects json, family, token_sha256, active)` ·

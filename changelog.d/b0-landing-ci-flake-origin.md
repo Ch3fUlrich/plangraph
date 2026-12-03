@@ -1,0 +1,1 @@
+- CI Watch corroborates flake artifacts only from runs with matching GitHub repository identities and admits and delivers at most ten new lessons per scan.
