@@ -25,7 +25,7 @@ from test_cargo_data_drive_target import isolated_cargo_lease_target  # noqa: F4
 
 #: The policy restated literally.  Widening claude_env.CLAUDE_ENV_ALLOW has to change this list too.
 POLICY = (
-    'APPDATA', 'CARGO_HOME', 'CARGO_TARGET_DIR', 'CARGO_INCREMENTAL', 'CLAUDE_CODE_SHELL',
+    'APPDATA', 'CARGO_BUILD_BUILD_DIR', 'CARGO_HOME', 'CARGO_TARGET_DIR', 'CARGO_INCREMENTAL', 'CLAUDE_CODE_SHELL',
     'CLAUDE_CONFIG_DIR', 'COMSPEC', 'HOME', 'HOMEDRIVE', 'HOMEPATH', 'HTTPS_PROXY', 'HTTP_PROXY',
     'LANG', 'LANGUAGE', 'LOCALAPPDATA', 'LOGNAME', 'NODE_EXTRA_CA_CERTS', 'NO_PROXY',
     'NPM_CONFIG_CACHE', 'PATH', 'PATHEXT', 'PIP_CACHE_DIR', 'PROGRAMDATA', 'PWD',
@@ -150,7 +150,7 @@ def test_cargo_target_and_shared_lease_at_spawn(monkeypatch, tmp_path, role):
         cargo_lease.assert_called_once_with()
         shared_lease.close.assert_called_once_with()
         assert env['CARGO_TARGET_DIR'] == shared
-        assert 'CARGO_BUILD_BUILD_DIR' not in env
+        assert env.get('CARGO_BUILD_BUILD_DIR') == shared   # the ambient value never wins over the admitted target
 
 
 @pytest.mark.parametrize('render_target', [True, False], ids=['rendered-target', 'configured-target'])
@@ -269,7 +269,7 @@ def test_spawn_path_child_env_is_exactly_the_allowlist(monkeypatch, tmp_path, ca
     check_env(env)
     configured_cache_reaches_child = env.get('RUSTC_WRAPPER') == 'sccache' and env.get('SCCACHE_CACHE_SIZE') == '12G'
     assert configured_cache_reaches_child
-    expected = {name for name in os.environ if policy_allows(name)} | {'PWD', 'XDG_DATA_HOME', 'CARGO_TARGET_DIR', 'CARGO_INCREMENTAL'}
+    expected = {name for name in os.environ if policy_allows(name)} | {'PWD', 'XDG_DATA_HOME', 'CARGO_TARGET_DIR', 'CARGO_BUILD_BUILD_DIR', 'CARGO_INCREMENTAL'}
     if cache_mode == 'blank-unavailable':
         expected.remove('SCCACHE_DIR')
     elif cache_mode == 'blank-discovered':
