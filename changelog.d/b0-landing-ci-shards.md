@@ -1,0 +1,1 @@
+- Linux Rust shards stage one shared nextest archive in separate job directories, map embedded build paths privately across runner checkouts, and fail empty slices when packages are explicitly selected.

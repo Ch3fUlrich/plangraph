@@ -526,9 +526,6 @@ jobs:
     name: 'Rust workspace on Linux: fmt, clippy, tests'
     needs: select
     if: needs.select.outputs.rust == 'true'
-    outputs:
-      target-dir: ${{ steps.archive.outputs.target-dir }}
-      workspace: ${{ steps.archive.outputs.workspace }}
     runs-on: ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_LINUX_RUNNER_LABELS) || 'ubuntu-24.04' }}
     defaults:
       run:
@@ -554,7 +551,6 @@ jobs:
         run: |
           set -euo pipefail
           # Only pushes to the default branch share a persistent target dir ($HOME/cargo-target/<repository>/<job>/<key>/target, key = hash of Cargo.lock and manifests); every other run builds into an empty per-run dir under RUNNER_TEMP, so a pull request never plants artifacts that later runs execute.
-          # The dir is named target: the job rust-test extracts the test archive at the same path.
           cap="${CI_CARGO_TARGET_CAP_GB:-40}"
           case "$cap" in ''|*[!0-9]*) cap=40 ;; esac
           if [ "$CI_CARGO_PERSIST" = "1" ]; then
@@ -599,19 +595,69 @@ jobs:
       - uses: ./.github/actions/setup-nextest
       - name: Build pg-jail helper
         run: cargo build -p pg-jail
-      # Test binaries hold absolute paths of the target directory (env!), so the shards extract the archive at the
-      # same path: the directory must be named target.
+      - &rust-archive-namespace
+        name: Set up Rust archive namespace
+        run: |
+          set -euo pipefail
+          if ! command -v bwrap >/dev/null && [ "$CI_SELF_HOSTED_RUN" != 1 ]; then
+            sudo apt-get -o DPkg::Lock::Timeout=600 update
+            sudo apt-get -o DPkg::Lock::Timeout=600 install -y bubblewrap
+          fi
+          if ! command -v bwrap >/dev/null || ! bwrap --unshare-user --ro-bind / / -- /usr/bin/true; then
+            echo 'Rust archive jobs require bubblewrap with unprivileged user namespaces' >&2
+            exit 1
+          fi
+          wrapper=$(mktemp "$RUNNER_TEMP/rust-archive-namespace.XXXXXX")
+          cat > "$wrapper" <<'BASH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          target="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/rust/target}"
+          case "$target" in /*/target) ;; *) echo "target dir $target must be absolute and end in /target" >&2; exit 1 ;; esac
+          mkdir -p "$(dirname "$target")"
+          shopt -s dotglob
+          mounts=()
+          # Mirror the runner's paths into an initially empty root, leaving only our alias private.
+          for path in /*; do
+            if [ "$path" = "$RUST_ARCHIVE_ROOT" ]; then continue; fi
+            if [ -L "$path" ]; then
+              mounts+=(--symlink "$(readlink -- "$path")" "$path")
+            elif [ "$path" = /dev ]; then
+              mounts+=(--dev-bind "$path" "$path")
+            else
+              mounts+=(--bind "$path" "$path")
+            fi
+          done
+          if [ -n "${RUST_ARCHIVE_CACHE:-}" ]; then
+            mounts+=(--unshare-pid --proc /proc --bind "$RUST_ARCHIVE_CACHE" "$RUST_ARCHIVE_ROOT/cache"
+              --setenv SCCACHE_DIR "$RUST_ARCHIVE_ROOT/cache/data"
+              --setenv SCCACHE_SERVER_UDS "$RUST_ARCHIVE_ROOT/cache/server.sock")
+          fi
+          # env! embeds these paths at build time. Give every job the same paths in its own mount namespace.
+          exec bwrap --unshare-user --die-with-parent "${mounts[@]}" \
+            --bind "$GITHUB_WORKSPACE" "$RUST_ARCHIVE_ROOT/workspace" \
+            --bind "$(dirname "$target")" "$RUST_ARCHIVE_ROOT/build" \
+            --chdir "$RUST_ARCHIVE_ROOT/workspace/rust" \
+            --setenv CARGO_TARGET_DIR "$RUST_ARCHIVE_ROOT/build/target" \
+            --setenv PG_JAIL_BIN "$RUST_ARCHIVE_ROOT/build/target/debug/pg-jail" -- "$@"
+          BASH
+          chmod +x "$wrapper"
+          printf '%s\n' "RUST_ARCHIVE_NAMESPACE=$wrapper" 'RUST_ARCHIVE_ROOT=/.plangraph-ci' >> "$GITHUB_ENV"
       - name: cargo nextest archive
         id: archive
         env:
           RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
         run: |
           packages=(); for p in $RUST_PACKAGES; do packages+=(-p "$p"); done
-          target="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/rust/target}"
-          case "$target" in /*/target) ;; *) echo "target dir $target is not an absolute path ending in /target" >&2; exit 1 ;; esac
-          cargo nextest archive --profile ci "${packages[@]}" --archive-file "$RUNNER_TEMP/rust-tests.tar.zst"
-          echo "target-dir=$target" >> "$GITHUB_OUTPUT"
-          echo "workspace=$GITHUB_WORKSPACE" >> "$GITHUB_OUTPUT"
+          archive=(cargo nextest archive --profile ci "${packages[@]}" --archive-file "$RUNNER_TEMP/rust-tests.tar.zst")
+          compiler_wrapper="${RUSTC_WRAPPER:-}"
+          if [ "${compiler_wrapper##*/}" = sccache ]; then
+            # The host compiler daemon cannot resolve the paths in this namespace.
+            cache_dir=$(mktemp -d "$RUNNER_TEMP/rust-archive-cache.XXXXXX")
+            export RUST_ARCHIVE_CACHE="$cache_dir"
+            trap 'rm -rf -- "$cache_dir"' EXIT
+            archive=(bash -c 'stop_cache() { "$RUSTC_WRAPPER" --stop-server || true; }; trap stop_cache EXIT; "$@"' -- "${archive[@]}")
+          fi
+          "$RUST_ARCHIVE_NAMESPACE" "${archive[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: rust-tests
@@ -645,45 +691,49 @@ jobs:
         working-directory: rust
     env:
       CI_SELF_HOSTED_RUN: ${{ (vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '0' }}
-      TARGET_DIR: ${{ needs.rust.outputs.target-dir }}
+      RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-nextest
+      - name: Test settings
+        id: shard
+        run: |
+          set -euo pipefail
+          shard_dir=$(mktemp -d "$RUNNER_TEMP/rust-test.XXXXXX")
+          printf '%s\n' "RUST_SHARD_DIR=$shard_dir" "CARGO_TARGET_DIR=$shard_dir/target" >> "$GITHUB_ENV"
+          printf 'dir=%s\n' "$shard_dir" >> "$GITHUB_OUTPUT"
+          if [ "$CI_SELF_HOSTED_RUN" = 1 ]; then
+            # Cap threads to keep the spawnd launch tests within their timing bounds.
+            echo 'NEXTEST_TEST_THREADS=8' >> "$GITHUB_ENV"
+          fi
+      - *rust-archive-namespace
       - uses: actions/download-artifact@v4
         with:
           name: rust-tests
-          path: ${{ runner.temp }}/rust-tests
-      - name: Test settings
-        env:
-          BUILD_WORKSPACE: ${{ needs.rust.outputs.workspace }}
-        run: |
-          case "$TARGET_DIR" in /*/target) ;; *) echo "target dir $TARGET_DIR is not an absolute path ending in /target" >&2; exit 1 ;; esac
-          # Test binaries also hold the checkout path of the build (env!("CARGO_MANIFEST_DIR")).
-          if [ "$BUILD_WORKSPACE" != "$GITHUB_WORKSPACE" ]; then
-            echo "the archive was built in $BUILD_WORKSPACE; this runner checks out in $GITHUB_WORKSPACE" >&2; exit 1
-          fi
-          mkdir -p "$(dirname "$TARGET_DIR")"
-          # Self-hosted builds use a target dir outside the checkout, which tests read from CARGO_TARGET_DIR.
-          if [ "$CI_SELF_HOSTED_RUN" = 1 ]; then
-            echo "CARGO_TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
-            # Test threads stay capped: one thread per CPU on a large runner makes the pg-spawnd launch tests flake.
-            echo "NEXTEST_TEST_THREADS=8" >> "$GITHUB_ENV"
-          fi
+          path: ${{ steps.shard.outputs.dir }}
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
+      - name: Extract Rust test archive
+        run: |
+          "$RUST_ARCHIVE_NAMESPACE" cargo nextest list --archive-file "$RUST_SHARD_DIR/rust-tests.tar.zst" \
+            --workspace-remap . --extract-to "$RUST_ARCHIVE_ROOT/build" --list-type binaries-only
+          cp .config/nextest.toml "$RUST_SHARD_DIR/nextest.toml"
+          printf '\n[store]\ndir = "%s/build/nextest-store"\n' "$RUST_ARCHIVE_ROOT" >> "$RUST_SHARD_DIR/nextest.toml"
       - name: cargo nextest run
         run: |
-          PG_JAIL_BIN="$TARGET_DIR/debug/pg-jail" cargo nextest run --profile ci --no-tests=warn \
-            --archive-file "$RUNNER_TEMP/rust-tests/rust-tests.tar.zst" --workspace-remap . \
-            --extract-to "$(dirname "$TARGET_DIR")" --extract-overwrite --partition "slice:${{ matrix.shard }}/3"
+          no_tests=warn
+          if [ -n "$RUST_PACKAGES" ]; then no_tests=fail; fi
+          metadata="$RUST_ARCHIVE_ROOT/build/target/nextest"
+          "$RUST_ARCHIVE_NAMESPACE" cargo nextest run --profile ci --no-tests="$no_tests" \
+            --config-file "$RUST_SHARD_DIR/nextest.toml" --binaries-metadata "$metadata/binaries-metadata.json" \
+            --cargo-metadata "$metadata/cargo-metadata.json" --partition "slice:${{ matrix.shard }}/3"
       - name: Upload per-test durations
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: rust-junit-shard-${{ matrix.shard }}
-          # The nextest store dir (target/nextest) is relative to the workspace root, also with CARGO_TARGET_DIR.
-          path: ${{ github.workspace }}/rust/target/nextest/ci/junit.xml
+          path: ${{ steps.shard.outputs.dir }}/nextest-store/ci/junit.xml
           if-no-files-found: ignore
           retention-days: 7
       - uses: actions/setup-python@v5
@@ -692,8 +742,10 @@ jobs:
       - name: Native writer lifecycle (Python 3.14)
         if: matrix.shard == 1 && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd '))
         run: |
-          cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/rust-tests/rust-tests.tar.zst" --workspace-remap . \
-            --extract-to "$(dirname "$TARGET_DIR")" --extract-overwrite -E 'package(pg-spawnd) & binary(native_writer)'
+          metadata="$RUST_ARCHIVE_ROOT/build/target/nextest"
+          "$RUST_ARCHIVE_NAMESPACE" cargo nextest run --profile ci --no-tests=fail \
+            --config-file "$RUST_SHARD_DIR/nextest.toml" --binaries-metadata "$metadata/binaries-metadata.json" \
+            --cargo-metadata "$metadata/cargo-metadata.json" -E 'package(pg-spawnd) & binary(native_writer)'
 
   rust-windows:
     name: 'Rust spawner and worker core tests on Windows'
