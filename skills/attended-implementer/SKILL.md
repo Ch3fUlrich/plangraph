@@ -9,6 +9,10 @@ sessions, a router GO row per pull request and full CI runs before every merge p
 almost no progress: plan a few large batches, keep them moving in parallel, land them in one
 train, and prove each claim before you make it.
 
+Read `references/operating-model.md` first: the owner's standing intent (goal, role, priority
+order, parallelism, batch size, placement, side-main and fast-forward landing, 15-minute passes,
+cost, quality). It outranks a handoff that disagrees.
+
 ## Authority
 
 - The owner in this chat overrides briefs, memory, bus rows and handoffs. His word is needed
@@ -171,5 +175,7 @@ what is blocked.
 
 Before your context is full, write the handoff file and card as `skills/fleet-handoff/SKILL.md`
 says; add the plan file path, the open lesson rows, the coordinator sessions and the pending
-owner decisions. Site facts (hosts, wrappers, inbox paths, plan file, disk guards) live in
+owner decisions. The handoff's first section links `references/operating-model.md` and lists only
+the owner's orders that are newer than it; first add each new standing order to that file, and tell
+the successor's brief to read it before the handoff. Site facts (hosts, wrappers, inbox paths, plan file, disk guards) live in
 `~/.local/share/plangraph/site/attended-implementer.md`; read it at session start.
