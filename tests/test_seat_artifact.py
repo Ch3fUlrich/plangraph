@@ -151,6 +151,10 @@ def test_dispatch_hash_is_in_memory(tmp_path, monkeypatch, dry_run):
     from plangraph.spawner import host_ready, runner as module
     # Host cache discovery is independent of constructing and hashing the prompt.
     monkeypatch.setattr(host_ready, 'cargo_child_env', lambda env, **kwargs: env)
+    # The lease still asks where to build; the fixed placement answers it, and the binary lookup
+    # must not read the home directory this test forbids.
+    from plangraph.spawner import host_ready_source
+    monkeypatch.setattr(host_ready_source, 'build_target_binary', lambda: 'pg-spawnd')
     received = []
     monkeypatch.setattr(module, 'build_command', lambda **kw:
         (received.append(kw['prompt']), ['synthetic'])[1])
