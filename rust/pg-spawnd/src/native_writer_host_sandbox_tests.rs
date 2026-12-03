@@ -57,6 +57,53 @@ fn fixture_host(dir: &tempfile::TempDir) -> (Host, PathBuf, PathBuf) {
 }
 
 #[test]
+fn writer_and_fast_checks_use_admitted_build_target() {
+    use pg_worker_core::cargo_build_target::{Placement, BUILD_MOUNTS, PIN_ENV};
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, _) = fixture_host(&dir);
+    let run = host.record_path.parent().unwrap();
+    fs::create_dir(run).unwrap();
+    let pin = Placement::legacy(dir.path().join("admitted/target"));
+    fs::write(&host.record_path, json!({"cargo_build":pin}).to_string()).unwrap();
+    for session in [None, Some("session-1")] {
+        let command = host.writer_command("codex", session, run).unwrap();
+        let vars: std::collections::HashMap<_, _> = command.get_envs().collect();
+        for key in [
+            "PLANGRAPH_CARGO_TARGET_DIR",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_BUILD_DIR",
+        ] {
+            assert_eq!(
+                vars.get(std::ffi::OsStr::new(key)),
+                Some(&Some(pin.primary.as_os_str()))
+            );
+        }
+        for key in [BUILD_MOUNTS, PIN_ENV] {
+            assert!(!vars.contains_key(std::ffi::OsStr::new(key)));
+        }
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+        let roots = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("sandbox_workspace_write.writable_roots="))
+            .unwrap();
+        let roots: Vec<PathBuf> = serde_json::from_str(roots).unwrap();
+        assert!(roots.contains(&pin.primary));
+        assert!(!roots.contains(&pin.primary.parent().unwrap().to_path_buf()));
+    }
+    let checks = host.fast_checks_command().unwrap();
+    assert_eq!(checks.get_program(), "plangraph");
+    assert_eq!(
+        checks.get_args().collect::<Vec<_>>(),
+        ["fast-checks", "--owned-worktree"]
+    );
+    let (_, encoded) = checks.get_envs().find(|(key, _)| *key == PIN_ENV).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Placement>(encoded.unwrap().to_str().unwrap()).unwrap(),
+        pin
+    );
+}
+
+#[test]
 fn writer_command_is_workspace_write_and_never_danger_full_access() {
     let dir = tempfile::tempdir().unwrap();
     let (host, repo, worktree) = fixture_host(&dir);

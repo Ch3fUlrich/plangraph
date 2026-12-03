@@ -539,7 +539,7 @@ def affected_only(command, cwd, env):
 
 def run_with_deadline(command, **kwargs):
     assert {{"--files-only", "--local", "--run"}} <= set(command)
-    assert kwargs["timeout"] == 240
+    assert kwargs["timeout"] == settings["TEST_TIMEOUT"]
     return run_test_process(command, **kwargs)
 
 def unexpected_plan(*args):

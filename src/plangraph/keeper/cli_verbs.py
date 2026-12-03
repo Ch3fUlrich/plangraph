@@ -38,7 +38,7 @@ CLAIM_VERBS = frozenset({"claim", "claim_batch"})
 #: reads that build the whole plan view on the daemon (ready: 24 s measured on a
 #: 4285-item plan, behind the keeper lock); the 15 s default gave up on a read
 #: the daemon then finished.
-SLOW_READS = frozenset({"ready", "blocked", "waves"})
+SLOW_READS = frozenset({"ready", "blocked", "waves", "review_missing"})
 NOTICE = "READ-ONLY fallback (keeper unreachable)"
 
 
@@ -379,6 +379,11 @@ def cmd_alerts(args, session):
                      fmt.alerts_text)
     return read(session, "alerts", {"project": args.project},
                 lambda r: fmt.alerts_text(r), local)
+
+
+def cmd_review_missing(args, session):
+    return read(session, "review_missing", {"project": args.project, "since": args.since},
+                json.dumps)
 
 
 def cmd_digest(args, session):

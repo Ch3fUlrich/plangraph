@@ -1,0 +1,1 @@
+- Keeper lists merged PR heads missing counted review evidence by exact key and head. The alert digest includes the observed queue count and identifies incomplete landing coverage.

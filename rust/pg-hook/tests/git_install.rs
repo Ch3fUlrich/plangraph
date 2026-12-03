@@ -26,9 +26,16 @@ fn installing_and_removing_a_lane_preserves_other_worktrees_hooks() {
     let root = dir.path();
     assert!(git(root, &["init", "-b", "main"]).status.success());
     std::fs::create_dir_all(root.join("tools/hooks")).unwrap();
-    for path in ["tools/ci_commit_gate.py", "tools/hooks/pre-push"] {
-        std::fs::copy(source.join(path), root.join(path)).unwrap();
-    }
+    std::fs::copy(
+        source.join("tools/ci_commit_gate.py"),
+        root.join("tools/ci_commit_gate.py"),
+    )
+    .unwrap();
+    let pre_push = "tools/hooks/pre-push";
+    pg_worker_core::executable_test_support::write_executable(
+        root.join(pre_push),
+        std::fs::read(source.join(pre_push)).unwrap(),
+    );
     assert!(git(root, &["add", "."]).status.success());
     assert!(git(
         root,

@@ -56,10 +56,15 @@ Pytest CI environment (read by `tests/conftest.py`, implemented in `tests/_split
 - Without `PYTEST_QUARANTINE_FILE` the committed ledger `tests/quarantine.json` (same format)
   applies in `xfail` mode as of the current UTC time (or `PYTEST_QUARANTINE_AS_OF`).
 - `PYTEST_TEST_TIMEOUT`: seconds each setup, call and teardown phase may take (default 300,
-  `0` turns it off; `@pytest.mark.timeout(seconds)` overrides it per test). A phase over budget
-  fails with `TEST-TIMEOUT <nodeid> (<phase>) exceeded <N>s` and the stack where it hung; a hang
-  that never returns to the interpreter is dumped by faulthandler 60 s later and the process exits.
-  A cold cargo build inside a test runs under `timeout_extended(1500)` and does not count.
+  `0` turns it off for the run). Use `@pytest.mark.timeout(seconds, reason="...")` to override
+  a test's budget. Disabling the timeout or exceeding the default requires a nonempty reason.
+  A phase over budget reports `HUNG <nodeid> (<phase>)` with its stack and preserves
+  `TEST-TIMEOUT <nodeid> (<phase>) exceeded <N>s` for report readers. Timeouts fail even
+  under xfail. When the interpreter cannot handle the alarm, faulthandler dumps all threads
+  after a 60-second grace. On Linux, the watchdog ends the stuck worker after cleaning up
+  processes it can tie to the timed-out test, including detached processes that inherit
+  the test's token. The affected runner keeps its timeout records and skips reruns of hangs.
+  A cold Cargo build can use `timeout_extended(seconds)` to pause the phase budget for that step.
 
 Pytest supports expiry-bound quarantine selection. The part-entry replay is
 tracked by `LE-CI-FLAKE-ENTRY-REPLAY`. The nonblocking job, retry ledger and
@@ -91,6 +96,15 @@ Targets: typical affected run under 3 minutes; full parallel run under 8 minutes
 These are performance goals, not assertions to weaken when a host is overloaded.
 
 ## Preflight Rust target and sccache
+
+Install the repository-pinned cargo-nextest release (see `.github/actions/setup-nextest/action.yml`)
+for Rust preflight. Ordinary preflight runs the selected Rust cases using
+`rust/.config/nextest.toml` (`preflight --lane`, the push gate, runs formatting and
+lints only and still checks that file), including offline worker unit tests
+and the spike's replay test when selected. Ordinary preflight also runs workspace
+doctests through Cargo. Preflight prints `HUNG <binary>::<test>` for a nextest
+`TIMEOUT` and fails the Rust check. The repository and preflight require a
+nonempty `# reason:` comment above any nextest timeout override.
 
 `tools/preflight.py` runs its Rust family with a private `CARGO_TARGET_DIR`
 (`preflight-cargo-*` under `PLANGRAPH_PREFLIGHT_RUN_DIR`, default the parent of

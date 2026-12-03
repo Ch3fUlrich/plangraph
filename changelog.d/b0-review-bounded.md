@@ -1,0 +1,1 @@
+- Let timed-out and stalled review seats fall through to an eligible independent family and preserve the weak pair when retry startup fails.

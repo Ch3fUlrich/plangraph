@@ -1,4 +1,5 @@
 use super::adapters::{output, python, Env, Keeper, Transport};
+use super::deadline::{check_work, work_deadline};
 use super::lanes;
 use super::*;
 use pg_worker_core::work_disks;
@@ -36,35 +37,6 @@ pub(super) fn registry_policy(home: &Path, p: &mut Policy) -> Result<Option<Stri
         }
     }
     Ok(r["self"].as_str().map(str::to_string))
-}
-fn associations(state: &Path, runs: &[Run], dry: bool) -> Result<Vec<Value>, String> {
-    let mut found = vec![];
-    let entries = match fs::read_dir(state) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(found),
-        Err(_) => return Err("cannot read launch associations".into()),
-    };
-    for e in entries {
-        let e = e.map_err(|_| "cannot read launch association")?;
-        if e.file_name().to_string_lossy().starts_with("launch-") {
-            let path = e.path().join("receipt.json");
-            if path.exists() {
-                if let Ok(receipt) = read_json(&path) {
-                    let terminal = runs
-                        .iter()
-                        .any(|r| !r.active() && receipt["run_id"].as_str() == Some(&r.run_id));
-                    if terminal {
-                        if !dry {
-                            let _ = fs::remove_file(&path);
-                        }
-                    } else {
-                        found.push(receipt);
-                    }
-                }
-            }
-        }
-    }
-    Ok(found)
 }
 // Older run producers stored the identity only in the launch card.
 fn read_runs(data: &Value) -> Result<Vec<Run>, String> {
@@ -171,14 +143,24 @@ fn merge_hand_lanes(data: &mut Value, home: &Path, env: &Env) -> Result<(), Stri
         .collect();
     let sessions = lanes::sessions_dir(home, env);
     lanes::mark_lane_cards(data, &lanes::lane_cards(&sessions));
+    let roster_failure = std::cell::Cell::new(None);
     let extra = lanes::live_lane_runs(&lanes::Evidence {
         sessions: &sessions,
         jobs: &lanes::jobs_dir(home, env),
         now: std::time::SystemTime::now(),
         listed: &listed,
-        roster: &|| lanes::claude_roster(env),
+        roster: &|| {
+            lanes::claude_roster(env).unwrap_or_else(|expired| {
+                roster_failure.set(Some(expired));
+                None
+            })
+        },
         pid_alive: &lanes::pid_alive,
     });
+    if let Some(expired) = roster_failure.into_inner() {
+        return Err(expired.into());
+    }
+    check_work()?;
     data["runs"]
         .as_array_mut()
         .expect("checked runs")
@@ -192,7 +174,7 @@ pub(super) fn runs(
     ready: &Value,
     state: &Path,
     home: &Path,
-    dry: bool,
+    read_only: bool,
 ) -> Result<Vec<Run>, String> {
     let mut cmd = python(env, repo);
     cmd.args(["-m", "plangraph.spawner.cli", "ps"]);
@@ -201,7 +183,14 @@ pub(super) fn runs(
     // Snapshot is the existing API with full persisted notes, including claimed
     // items. Show omits note; brief only includes its final line and truncates it.
     let raw = read_runs(&data)?;
-    let receipts = associations(state, &raw, dry)?;
+    check_work()?;
+    let receipts = super::receipts::associations(
+        state,
+        data["runs"].as_array().expect("decoded runs"),
+        read_only,
+        &Keeper { env },
+    )?;
+    check_work()?;
     let need_snapshot = raw
         .iter()
         .any(|r| r.writer() && (r.item_key.starts_with("plangraph:") || r.item_key.is_empty()));
@@ -259,16 +248,23 @@ pub(super) fn facts(
     p: &Policy,
     local: Option<&str>,
     now: i64,
+    off: bool,
     read_quota: LocalQuota,
 ) -> Result<FactsOutcome, String> {
-    f.free_disk_bytes = disk_limit(
-        f.free_disk_bytes,
-        work_disks::worktree_disk_with(
-            env.get(work_disks::WORKTREE_MOUNTS).map(OsStr::new),
-            env.get("PLANGRAPH_DISK_MIN_FREE_PERCENT").map(OsStr::new),
-            work_disks::mounted_space,
-        ),
-    )?;
+    check_work()?;
+    let mounts = work_disks::worktree_disk_with(
+        env.get(work_disks::WORKTREE_MOUNTS).map(OsStr::new),
+        env.get("PLANGRAPH_DISK_MIN_FREE_PERCENT").map(OsStr::new),
+        |mount| {
+            work_disks::mounted_space_before(
+                mount,
+                work_deadline(),
+                env.get("PATH").map(OsStr::new),
+            )
+        },
+    );
+    check_work()?;
+    f.free_disk_bytes = disk_limit(f.free_disk_bytes, mounts)?;
     let center = env
         .get("PLANGRAPH_QUOTA_FACTS")
         .filter(|path| !path.is_empty())
@@ -276,8 +272,10 @@ pub(super) fn facts(
             || home.join(".config/plangraph/quota-facts.json"),
             PathBuf::from,
         );
+    let local_rows = read_quota(env, repo);
+    check_work()?;
     let rows = quota::rows_for_host(
-        read_quota(env, repo).ok(),
+        local_rows.ok(),
         f.quota_remaining_percent,
         &center,
         now,
@@ -289,7 +287,7 @@ pub(super) fn facts(
         runs,
         p,
         now,
-        home.join(".config/plangraph/feeder.off").exists(),
+        off,
         env.get("PLANGRAPH_HOST_NAME").map(String::as_str).or(local),
         rows,
     )
@@ -507,6 +505,7 @@ mod tests {
                 &Policy::default(),
                 None,
                 1000,
+                false,
                 |_, _| panic!("disk failure must precede quota lookup"),
             )
             .expect_err("configured work disk must constrain the host facts")
@@ -635,27 +634,41 @@ mod tests {
     }
     #[test]
     fn corrupt_receipts_do_not_stall_and_only_live_ticks_prune_terminal_receipts() {
-        let d = tempfile::tempdir().unwrap();
-        let bad = d.path().join("launch-bad");
-        fs::create_dir(&bad).unwrap();
-        fs::write(bad.join("receipt.json"), "{").unwrap();
-        let done = d.path().join("launch-done");
-        fs::create_dir(&done).unwrap();
-        crate::atomic::write(
-            &done.join("receipt.json"),
-            br#"{"run_id":"run-done","item_key":"p:A"}"#,
+        let state = tempfile::tempdir().unwrap();
+        let path = |name| {
+            let dir = state.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            dir.join("receipt.json")
+        };
+        let bad = path("launch-bad");
+        fs::write(&bad, "{").unwrap();
+        let legacy = path("launch-legacy");
+        crate::atomic::write(&legacy, br#"{"run_id":"run-legacy","item_key":"p:A"}"#).unwrap();
+        let done = path("launch-done");
+        super::super::receipts::write_admission(
+            &done,
+            &json!({"run_id":"run-done","item_key":"p:B"}),
+            &BTreeMap::from([("p:B".into(), 16)]),
         )
         .unwrap();
-        let rs = vec![Run {
-            run_id: "run-done".into(),
-            status: "completed".into(),
-            ..Run::default()
-        }];
-        assert!(associations(d.path(), &rs, true).unwrap().is_empty());
-        assert!(done.join("receipt.json").exists());
-        assert!(associations(d.path(), &rs, false).unwrap().is_empty());
-        assert!(!done.join("receipt.json").exists());
-        assert!(bad.join("receipt.json").exists());
+        let runs = [
+            json!({"run_id":"run-legacy","role":"implement","status":"failed","ended":2.0,
+                "exit_code":7,"reason":"no_commit: no new commit"}),
+            json!({"run_id":"run-done","status":"completed"}),
+        ];
+        let keeper = Keeper { env: &Env::new() };
+        assert!(
+            super::super::receipts::associations(state.path(), &runs, true, &keeper)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(done.exists() && legacy.exists());
+        assert!(
+            super::super::receipts::associations(state.path(), &runs, false, &keeper)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!done.exists() && !legacy.exists() && bad.exists());
     }
     #[test]
     fn finished_writers_without_identity_do_not_consume_capacity_or_ram() {

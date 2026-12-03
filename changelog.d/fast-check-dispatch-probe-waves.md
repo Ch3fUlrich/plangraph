@@ -1,0 +1,1 @@
+- Fast-check dispatch samples eligible hosts in groups of up to three with one eight-second remote probe window per group. Selection still follows registry order on equal load. Only a confirmed check exit carrying the busy marker can trigger one fresh placement attempt. SSH transport failures and checks with no exit status are terminal.

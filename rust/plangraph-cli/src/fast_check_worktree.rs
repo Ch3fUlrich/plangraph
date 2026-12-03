@@ -1,4 +1,4 @@
-use super::{output, Result};
+use super::{output, Result, POOL_BUSY};
 use pg_worker_core::{fast_check_stamp as receipt, git::git, worktree};
 use std::process::ExitStatus;
 use std::{fs, path::Path, process::Command};
@@ -25,6 +25,8 @@ fn read_checks(path: &Path) -> Result<(Vec<receipt::Check>, Option<receipt::Budg
 
 /// Run committed checks in a disposable checkout and publish the stamp only after cleanup.
 pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
+    let pin = super::resolve_placement()?;
+    let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
     let head = git(root, &["rev-parse", "HEAD"]).map_err(|error| error.to_string())?;
     let stamp = worktree::fast_check_stamp(root, &head).map_err(|error| error.to_string())?;
     let state = stamp.parent().ok_or("stamp directory missing")?;
@@ -50,13 +52,14 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut check = Command::new(executable);
     check
         .env(RESULTS_ENV, &results)
+        .env(pg_worker_core::cargo_build_target::PIN_ENV, encoded)
         .current_dir(checkout)
         .arg("fast-checks")
         .args(args.iter().filter(|arg| arg.as_str() != "--owned-worktree"));
     for variable in local_vars.lines() {
         check.env_remove(variable);
     }
-    let checked = check.status();
+    let checked = pin.revalidate().and_then(|()| check.status());
     let removed = (|| {
         let _lock = worktree::mutation_lock(root)?;
         git(root, &["worktree", "remove", "--force", "--", checkout])
@@ -72,6 +75,11 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
 
 pub(super) fn settle(root: &Path, head: &str, results: &Path, status: ExitStatus) -> Result<()> {
     let (mut checks, budget) = read_checks(results)?;
+    if status.code() == Some(receipt::BUSY_EXIT) && checks.is_empty() {
+        return Err(format!(
+            "{POOL_BUSY}: nothing checked; no receipt for {head}"
+        ));
+    }
     if !status.success() && checks.iter().all(|check| check.rc == 0) {
         // A child that died before it listed a failure still leaves a red receipt.
         checks.push(receipt::Check {
@@ -80,7 +88,7 @@ pub(super) fn settle(root: &Path, head: &str, results: &Path, status: ExitStatus
             seconds: 0.0,
         });
     }
-    // The receipt is written for every outcome: a red one makes the push and review refuse this head.
+    // Publish the outcome of completed or failed checks so push and review can read it.
     receipt::publish_with_budget(root, head, &checks, budget)?;
     if !status.success() {
         return Err(format!("owned worktree checks failed ({status})"));
@@ -95,16 +103,7 @@ pub(super) fn fixture_status(passed: bool) -> ExitStatus {
 }
 
 /// Include local edits for interactive validation; an owned checkout has no such edits.
-pub(super) fn diff_paths(root: &Path, base: &str) -> Result<Vec<String>> {
-    let merge_base = output(
-        root,
-        &[
-            "git".into(),
-            "merge-base".into(),
-            base.into(),
-            "HEAD".into(),
-        ],
-    )?;
+pub(super) fn diff_paths(root: &Path, merge_base: &str) -> Result<Vec<String>> {
     let tracked = output(
         root,
         &[
@@ -113,7 +112,7 @@ pub(super) fn diff_paths(root: &Path, base: &str) -> Result<Vec<String>> {
             "--name-only".into(),
             "--no-renames".into(),
             "-z".into(),
-            merge_base.trim().into(),
+            merge_base.into(),
         ],
     )?;
     let untracked = output(

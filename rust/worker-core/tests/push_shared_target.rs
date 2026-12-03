@@ -43,8 +43,15 @@ def run(command, cwd, env):
 with patch.object(p, 'run', run), patch.object(p, 'rust_commands', return_value=[['cargo', 'test']]):
     assert p.main(['--base', 'HEAD', '--fast']) == 0
 # The policy step's one pg-policy build runs first, under the same shared lease.
-assert [c[:2] for c in seen] == [['cargo', 'build'], ['cargo', 'test']], seen
-assert not Path(os.environ['CARGO_TARGET_DIR']).exists()
+assert len(seen) == 2 and seen[0][:2] == ['cargo', 'build'], seen
+config = Path(p.__file__).resolve().parents[1] / 'rust/.config/nextest.toml'
+assert seen[1] == [
+    'cargo', 'nextest', 'run', '--config-file', str(config), '--profile', 'default',
+    '--no-fail-fast', '--no-tests=warn', '--color', 'never',
+], seen
+with cargo_lease(exclusive=True):
+    # The shared lease has been released and the caller's private target was never used.
+    assert not Path(os.environ['CARGO_TARGET_DIR']).exists()
 seen.clear()
 with patch.dict(os.environ, PLANGRAPH_CARGO_TARGET_CAP_GB='0'), patch.object(p, 'run', run), patch.object(p, 'rust_commands', return_value=[['cargo', 'test']]):
     assert p.main(['--base', 'HEAD', '--fast']) == 1

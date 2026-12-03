@@ -4,7 +4,8 @@ from pathlib import Path
 from plangraph.planner.legs import HARNESSES, REVIEW_ORDER
 from plangraph.planner.routing import plan_spawn
 
-CARD = {"estimate_tokens": 1000, "diff_ref": {"repo": str(Path.cwd()), "base": "HEAD~1", "head": "HEAD"}}
+# pins the D-6652 order; the default is in test_route_order_d6652 test_f10_*.
+CARD = {"estimate_tokens": 1000, "witness_required": True, "diff_ref": {"repo": str(Path.cwd()), "base": "HEAD~1", "head": "HEAD"}}
 UP = lambda model, **kwargs: {"state": "available", "evidence": None}
 
 

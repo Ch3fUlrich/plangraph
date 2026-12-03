@@ -23,7 +23,8 @@ import pytest
 from pathlib import Path
 from _split_ci_environment import (git_config_guard, _test_environment, _clear_inherited_git_environment,
     pytest_sessionstart, pytest_terminal_summary, detached_git_environment, isolated_git_session, config_guard,
-    pytest_runtest_setup, pytest_runtest_call, pytest_runtest_teardown)
+    pytest_runtest_setup, pytest_runtest_call, pytest_runtest_teardown, pytest_runtest_protocol,
+    pytest_deadline_configure, pytest_configure_node, pytest_runtest_makereport)
 from _stray_git_guard import no_git_outside_tmp_path, settings_root_ceiling, SharedTempCheck  # noqa: F401
 
 # Initial nested conftests load before sessionstart and may invoke Git at import.
@@ -272,9 +273,10 @@ def pytest_configure(config):
         atexit.register(_remove_windows_basetemp, root)
     config.addinivalue_line('markers', 'real_probe: exercise the real served-model probe, not the host stub')
     config.addinivalue_line('markers', 'writer_change_check: keep the D-3236 writer no-change check live')
+    config.addinivalue_line('markers', 'real_build_probe: run the real `pg-spawnd host build-target` probe, not the fixed placement')
     config.addinivalue_line('markers', 'real_base_fresh: use real admission against a local origin')
     config.addinivalue_line('markers', 'pinned_base: stub admission even inside a real_base_fresh module')
-    config.addinivalue_line('markers', 'timeout(seconds): per-phase test budget (default 300 s, PYTEST_TEST_TIMEOUT, 0 = off)')
+    config.addinivalue_line('markers', 'timeout(seconds, reason=None): per-phase budget; exemptions require a reason')
 
 @pytest.fixture
 def real_served_models():
@@ -502,3 +504,41 @@ def admission_memory(monkeypatch):
         monkeypatch.setattr(seat_spawn, 'resources', lambda service: (0, megabytes))
         return megabytes
     return pin
+
+@pytest.fixture(autouse=True)
+def fixed_build_placement(request, monkeypatch, tmp_path_factory):
+    """Answer `pg-spawnd host build-target` with a fixed placement on no mount.
+
+    Preflight and spawner launches ask the installed Rust projection where to build; a test that
+    does not exercise that probe must not depend on which pg-spawnd a host has installed, nor trip
+    over its own subprocess patches. host_ready_source gets its own copy of the subprocess module
+    whose run answers that one command, so tests that patch the shared subprocess.run see only
+    their own calls.
+
+    Autouse, so no test answers it from the host's installed binary; a test that exercises the real
+    probe carries the `real_build_probe` marker."""
+    if request.node.get_closest_marker('real_build_probe') is not None:
+        return
+    import json, types
+    from plangraph.spawner import host_ready_source as source
+    default_target = str(tmp_path_factory.mktemp('probe') / 'cargo-target')
+    real_run = subprocess.run
+    def run(argv, *args, **kwargs):
+        if list(argv[1:3]) == ['host', 'build-target'] and '--inventory' not in argv:
+            # Like the probe, an explicit PLANGRAPH_CARGO_TARGET_DIR names the primary target.
+            primary = (kwargs.get('env') or os.environ).get('PLANGRAPH_CARGO_TARGET_DIR') or default_target
+            reply = json.dumps({'schema': 1, 'primary': primary, 'skipped': [], 'mount': None, 'device': 1,
+                                'inode': 1, 'samples': [], 'free_bytes': 1 << 40, 'total_bytes': 1 << 40})
+            return subprocess.CompletedProcess(argv, 0, reply, '')
+        return real_run(argv, *args, **kwargs)
+    probe = types.ModuleType('subprocess')
+    probe.__dict__.update(vars(subprocess), run=run)
+    monkeypatch.setattr(source, 'subprocess', probe)
+    real_binary = source.build_target_binary
+    def binary():
+        # A host without an installed pg-spawnd still gets the fixed placement; the name is only argv[0].
+        try:
+            return real_binary()
+        except (OSError, RuntimeError):
+            return 'pg-spawnd'
+    monkeypatch.setattr(source, 'build_target_binary', binary)

@@ -19,9 +19,24 @@ from plangraph.keeper.credential_guard import mask
 from plangraph.fleet_sync.genconfig import REMOTE_PLACEMENT_CLOSED, config_dir, generate, remote_open
 from plangraph.routing_errors import ParameterRefused
 
+from .host_ready_source import available_memory_mb, _windows_available_memory_mb
 from .private_io import atomic_write_private
-from .run_refusal import remote_refusal_fields
+from .run_refusal import named_spawn_refusal, remote_refusal_fields
 
+
+def reclaim_build_inventory(checkout):
+    from .host_ready_source import BUILD_PIN, build_target, build_target_binary
+    try:
+        inventory = build_target(inventory=True)
+        if inventory['shared'] or inventory['mounts']:
+            env = dict(os.environ)
+            env.pop(BUILD_PIN, None)
+            reply = subprocess.run([build_target_binary(), 'host', 'post-run-cargo'],
+                                   cwd=checkout, env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
+            return not reply.returncode and json.loads(reply.stdout)['freed_bytes'] > 0
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError):
+        pass
+    return False
 
 def __getattr__(name):
     # Keep the compatibility attribute without loading the executable module on import.
@@ -305,34 +320,6 @@ def local_resources(state=None):
     return sum(row.get('status') == 'running' for row in runs), available_memory_mb()
 
 
-def _windows_available_memory_mb():
-    """MemAvailable's Windows twin: GlobalMemoryStatusEx ullAvailPhys."""
-    import ctypes
-
-    class MemoryStatus(ctypes.Structure):
-        _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong),
-                    *((name, ctypes.c_ulonglong) for name in (
-                        'ullTotalPhys', 'ullAvailPhys', 'ullTotalPageFile', 'ullAvailPageFile',
-                        'ullTotalVirtual', 'ullAvailVirtual', 'ullAvailExtendedVirtual'))]
-    status = MemoryStatus()
-    status.dwLength = ctypes.sizeof(status)
-    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-        raise OSError('GlobalMemoryStatusEx failed')
-    return status.ullAvailPhys // (1024 * 1024)
-
-
-def available_memory_mb():
-    # Windows has no /proc: every local spawn died with ENOENT before launch (2026-11-09).
-    if os.name == 'nt':
-        return _windows_available_memory_mb()
-    try:
-        memory = next(int(line.split()[1]) // 1024 for line in Path('/proc/meminfo').read_text().splitlines()
-                      if line.startswith('MemAvailable:'))
-    except (StopIteration, IndexError) as exc:
-        raise ValueError('MemAvailable missing') from exc
-    return memory
-
-
 def swap_used_pct():
     try:
         values = {line.split(':')[0]: int(line.split()[1])
@@ -405,7 +392,7 @@ def stage_review_diff(diff, directory):
     return [bundle]
 
 
-def remote_spawn(name, host, card, prompt, options):
+def remote_spawn(name, host, card, prompt, options, *, automatic=False):
     """Use private staging, quote every remote argument, never echo SSH stderr."""
     from plangraph.planner.route_policy import refuse_card_sandbox
     refuse_card_sandbox(card)   # a wider card never leaves this host
@@ -413,6 +400,8 @@ def remote_spawn(name, host, card, prompt, options):
     if 'cwd' in card or any(v == '--cwd' or v.startswith('--cwd=') for v in options):
         raise RemoteRefusal('explicit cwd cannot overflow to another checkout')
     from .remote_ps import invocation
+    if not automatic and (refusal := named_spawn_refusal(name)) is not None:
+        raise RemoteRefusal(refusal)
     alias = host['ssh']
     checkout = target_checkout(host, card)
     def ssh(command, *, binary=False, steps=None, plan=None, **kwargs):
@@ -438,6 +427,7 @@ def remote_spawn(name, host, card, prompt, options):
     try:
         with tempfile.TemporaryDirectory() as local:
             rewritten = json.loads(json.dumps(card))
+            rewritten.pop('cargo_build', None)
             if rewritten.get('run_kind') == 'native-codex':
                 rewritten['repo'] = checkout
             diff = rewritten.get('diff_ref')
@@ -605,7 +595,7 @@ async def native_spawn(self, card, options):
     repo, effort = native_launch_checks(card, options)
     binary = _projection_binary()
     card = await asyncio.to_thread(lane_admit, self, card, options.get('prompt', ''))
-    from .host_ready import cargo_child_env, harness_path
+    from .host_ready import CARGO_BUILD, cargo_child_env, harness_path
     from .probe_cleanup import acquire_cargo_lease
     tool_env = dict(os.environ)
     tool_env['PATH'] = harness_path(tool_env, native_writer=True)
@@ -640,7 +630,11 @@ async def native_spawn(self, card, options):
     directory = self._path(record['run_id']).parent
     self._save(record)
     request = dict(record=record, card=card, prompt=options.get('prompt', ''), record_path=str(self._path(record['run_id'])))
+    if cargo_build := CARGO_BUILD.get():
+        request['cargo_build'] = cargo_build
     atomic_write_private(directory / 'native-request.json', json.dumps(request))
+    # The lease admits the launch only (refused while a reclaim holds it); the native writer
+    # takes it again around each writer turn and cargo check, so an idle run never blocks a trim.
     lease = None
     try:
         env = cargo_child_env(os.environ)
@@ -650,13 +644,11 @@ async def native_spawn(self, card, options):
             stderr=asyncio.subprocess.PIPE, start_new_session=True,
             env=env)
     except (OSError, RuntimeError) as exc:
-        if lease: lease.close()
         native_launch_failure(record, exc)
         self._save(record)
         return record
-    except BaseException:
+    finally:
         if lease: lease.close()
-        raise
     from .proc_kill import root_identity
     identity = root_identity(process.pid)
     async def finish():
@@ -684,8 +676,6 @@ async def native_spawn(self, card, options):
             if survivors: record.update(reason='kill_incomplete', survivors=survivors)
             self._save(record)
             raise
-        finally:
-            lease.close()
     self.tasks[record['run_id']] = asyncio.create_task(finish())
     if options.get('wait_seconds') is None:
         await self.tasks[record['run_id']]
@@ -779,7 +769,7 @@ def main(argv=None):
             try:
                 if refusal := worker_host_refusal(name, args.state):
                     raise RemoteRefusal(refusal)
-                result = remote_spawn(name, config['hosts'][name], card, prompt, options)
+                result = remote_spawn(name, config['hosts'][name], card, prompt, options, automatic=True)
                 refusal = 'remote spawn failed'
             except RemoteRefusal as exc:
                 result, refusal = None, str(exc)

@@ -14,6 +14,7 @@ from .runner import spawn_service as SpawnService, redact_output
 from plangraph.planner.routing import BenchmarkError, SpawnRefused
 from plangraph.routing_support import background_process_options
 from .base_fresh import admitted_spawn, run_exit_code, run_settled, spawn_runs, spawn_exit_code
+from .seat_artifact import refresh_seat_group
 from .seat_spawn import live_runner
 
 def _wait_runs(service, result, wait):
@@ -27,8 +28,12 @@ def _wait_runs(service, result, wait):
         return run.get('status') == 'running'
 
     deadline = time.monotonic() + max(0, wait)
-    runs = spawn_runs(result)
-    while any(pending(run) for run in runs) and time.monotonic() < deadline:
+    while True:
+        refresh_seat_group(service, result)
+        runs = spawn_runs(result)
+        if time.monotonic() >= deadline or (not result.get('pending_replacement')
+                                             and not any(pending(run) for run in runs)):
+            break
         interval = 2 if any(run.get('overflow_remote') for run in runs) else .02
         time.sleep(min(interval, max(0, deadline - time.monotonic())))
         for run in runs:
@@ -378,10 +383,16 @@ def main(argv=None):
                 service.save_refusal(exc, args.role)
             raise
         if args.verb == 'route':
+            from .prompt_input import workspace_review
             if args.role == 'review' and args.json and (args.card or {}).get('repository_review_required') is True:
                 options['repository_preview'] = True
             routed = service.route(args.card, args.role, args.writer_family, args.review_of, **options)
             result = routed.to_dict()
+            if options.get('repository_preview') and not routed.legs and workspace_review(args.card, args.role):
+                preview = dict(role=args.role, dry_run=True, benchmark=options.get('benchmark'))
+                service.admit_spawn(preview, card=args.card)
+                if preview.get('_placement', {}).get('overflow_remote'):
+                    result['placement'] = preview['_placement']
             if args.role == 'review':
                 from plangraph.planner.route_policy import load_route_policy
                 # The native spawner queues seats beyond a leg's bound from this (seat_admission.rs).
@@ -423,7 +434,7 @@ def main(argv=None):
                 exc = SpawnRefused('spawn by card; card required')
                 service.save_refusal(exc, args.role)
                 raise exc
-            from .prompt_input import resolve_prompt
+            from .prompt_input import resolve_prompt, review_source_cwd, workspace_review
             try:
                 prompt = resolve_prompt(args.prompt, args.prompt_file)
                 from .prompt_guard import admit_prompt
@@ -448,7 +459,11 @@ def main(argv=None):
                 service.save_refusal(exc, args.role)
                 raise
             # Explicit model/leg overrides intentionally bypass routing, not admission.
-            if not args.model and not args.leg and (args.card or {}).get('run_kind') != 'native-codex':
+            # Reviews that can move must route on the admitted worker, where legs may differ.
+            movable_review = (workspace_review(args.card, args.role)
+                              or review_source_cwd(args.card, args.role, args.cwd))
+            if (not args.model and not args.leg and not movable_review
+                    and (args.card or {}).get('run_kind') != 'native-codex'):
                 # service.route saves the refusal record itself (one record per route error).
                 service.route(args.card, args.role, args.writer_family, args.review_of, **options)
             if args.dry_run:

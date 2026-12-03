@@ -71,13 +71,13 @@ fn rebase_failure_without_an_unmerged_path_is_an_error_not_a_conflict() {
 }
 
 #[test]
-fn review_base_stays_rebased_when_every_commit_is_already_on_main() {
+fn review_base_keeps_the_head_when_every_patch_is_already_on_main() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = local_base_fixture(dir.path());
     host.base_ref = "refs/heads/main".into();
     host.record_path = dir.path().join("runs/run-local-base/record.json");
     fs::create_dir_all(host.record_path.parent().unwrap()).unwrap();
-    host.prepare().unwrap();
+    let base = host.prepare().unwrap();
     fs::write(host.cwd.join("a.txt"), "a\n").unwrap();
     git_in(&host.cwd, &["add", "a.txt"]);
     git_in(&host.cwd, &["commit", "-qm", "part"]);
@@ -89,10 +89,12 @@ fn review_base_stays_rebased_when_every_commit_is_already_on_main() {
     git_in(&host.repo, &["push", "-q", "origin", "main"]);
     let main = git_in(&host.repo, &["rev-parse", "main"]);
     let review_base = host.prepare_review_base(&head).unwrap();
-    assert_eq!(review_base.mode, "rebased");
+    assert_eq!(review_base.mode, "clean");
     assert!(review_base.conflict_files.is_empty());
-    assert_eq!(review_base.base, main);
-    assert_eq!(git_in(&host.cwd, &["rev-parse", "HEAD"]), main);
+    assert_eq!(review_base.base, base);
+    assert_eq!(review_base.main, main);
+    assert!(review_base.already_on_main);
+    assert_eq!(git_in(&host.cwd, &["rev-parse", "HEAD"]), head);
 }
 
 /// Commit `content` as `name` on the checked-out branch of the host's clone.

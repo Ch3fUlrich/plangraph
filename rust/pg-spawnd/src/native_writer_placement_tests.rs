@@ -61,24 +61,62 @@ with tempfile.TemporaryDirectory() as directory:
 
 #[cfg(unix)]
 #[test]
-fn overflow_review_bundle_materializes_unpublished_commits_on_receiver() {
+fn repository_review_overflow_launches_at_the_unpublished_head() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let folder = tempfile::tempdir().unwrap();
     let mut python = test_python::command();
     let executable = python.get_program().to_string_lossy();
     let script = r#"from pathlib import Path
-import json, os, sys, tempfile
-from plangraph.spawner.prompt_input import checkout_review
+import asyncio, json, os, subprocess, sys
+from unittest.mock import patch
+from plangraph.planner.legs import DEFAULT_LEGS
+from plangraph.planner.routing import SpawnPlan
+from plangraph.spawner import host_ready, overflow, seat_spawn
+from plangraph.spawner.prompt_input import checkout_env
+from plangraph.spawner.runner import JobInfo
+from plangraph.spawner.service import SpawnService
 
 args = sys.argv
-diff = json.loads(Path(args[args.index('--card') + 1][1:]).read_text())['diff_ref']
-assert Path(diff['repo']) == Path.cwd()
-with tempfile.TemporaryDirectory() as directory:
-    checkout = Path(directory) / 'checkout'
-    head = checkout_review(diff, checkout)
-    assert (checkout / 'change.txt').read_text() == 'reviewed exactly'
-print(json.dumps({'run_id':'run-fixture', 'status':'completed', 'head_sha':head,
-                  'host':os.environ['PLANGRAPH_PLACED_HOST']}))
+card = json.loads(Path(args[args.index('--card') + 1][1:]).read_text())
+diff = card['diff_ref']
+receiver = Path.cwd()
+assert Path(diff['repo']) == receiver
+assert os.environ['PLANGRAPH_PLACED_HOST'] == os.environ['PLANGRAPH_HOST_NAME'] == 'worker'
+service = SpawnService(state=receiver.parent / 'worker-state')
+service.runner.default_cwd = str(receiver)
+leg = next(leg for leg in DEFAULT_LEGS if leg.id == 'opencode-go-deepseek-v4-flash')
+
+async def prepare(*args, **kwargs):
+    return 'fixture'
+
+async def launch(chosen, cwd, **options):
+    assert Path(cwd).is_relative_to(service.state) and Path(cwd) != receiver
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=cwd, env=checkout_env(), text=True).strip()
+    assert git('rev-parse', 'HEAD') == diff['head']
+    assert git('remote') == ''
+    assert (Path(cwd) / 'change.txt').read_text() == 'reviewed exactly'
+    return JobInfo('fixture', 'completed', 'review', chosen.model, role='review', exit_code=0,
+                   cwd=cwd, stdout='FILES READ: change.txt\nVERDICT: ACCEPT\n')
+
+registry = {'self': 'worker', 'hosts': [{'id': 'worker', 'caps': {'mem_floor_mb': 3000},
+            'warmup': {'ramp_mb': {'review': 512}}}]}
+with (
+    patch.object(overflow, 'registry_caps', return_value=registry),
+    patch.object(overflow, 'placement_config', return_value={'registry': True, 'hosts': {}}),
+    patch.object(seat_spawn, 'resources', return_value=(0, 30000)),
+    patch.object(host_ready, 'local_disk_admission', return_value=(None, None)),
+    patch.object(service, '_annotate_spawn', return_value=None),
+    patch.object(service, '_prepare_leg_prompt', prepare),
+    patch.object(service, '_continue_writer', prepare),
+    patch.object(service.runner, 'spawn', launch),
+):
+    result = asyncio.run(service.spawn(card=card, role='review', prompt='fixture',
+        writer_families=('openai',), _plan=SpawnPlan((leg,), (), 'fixture', (), ()), wait_seconds=None))
+assert result['status'] == 'completed', result
+assert result['head_sha'] == diff['head'] and result['host'] == 'worker', result
+assert result['cwd'] == result['review_checkout'] and not Path(result['cwd']).exists(), result
+print(json.dumps(result))
 "#;
     pg_worker_core::executable_test_support::write_private_executable(
         folder.path().join("python3"),
@@ -88,12 +126,20 @@ print(json.dumps({'run_id':'run-fixture', 'status':'completed', 'head_sha':head,
         .current_dir(&root)
         .env("PG_FIXTURE_PYTHON_BIN", folder.path())
         .env("PYTHONPATH", root.join("src"))
+        .env("HOME", folder.path())
+        .env("XDG_CONFIG_HOME", folder.path().join("config"))
+        .env("XDG_STATE_HOME", folder.path().join("state"))
+        .env("PLANGRAPH_SETTINGS", "")
+        .env_remove("PLANGRAPH_LIFECYCLE_PUBLISHER")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", r#"
 from pathlib import Path
 import os, shlex, shutil, subprocess, sys, tempfile
 from unittest.mock import patch
-from plangraph.spawner.overflow import remote_spawn
+from plangraph.spawner import host_ready, overflow, seat_spawn
 from plangraph.spawner.prompt_input import checkout_env
+from plangraph.spawner.service import SpawnService
 
 def git(repo, *args):
     return subprocess.check_output(['git', '-C', str(repo),
@@ -119,24 +165,62 @@ with tempfile.TemporaryDirectory() as directory:
     assert absent.returncode != 0
     folder = Path(os.environ['PG_FIXTURE_PYTHON_BIN'])
     run = subprocess.run
+    transfers = []
     def transport(argv, **options):
         if argv[0] == 'ssh':
+            transfers.append('ssh')
             env = dict(os.environ, PATH=str(folder) + os.pathsep + os.environ['PATH'])
             return run(['/bin/sh', '-c', argv[-1]], env=env, **options)
         if argv[0] == 'scp':
+            transfers.append('scp')
             destination, = shlex.split(argv[-1].split(':', 1)[1])
             for path in argv[2:-1]:
                 shutil.copy(path, destination)
             return subprocess.CompletedProcess(argv, 0)
         return run(argv, **options)
 
-    host = {'ssh': 'fixture', 'registry': True, 'repo': str(target),
-            'public_repo_ids': {'plangraph': str(source)}, 'repos': {'plangraph': str(target)},
-            'spawner_src': str(Path.cwd() / 'src')}
-    card = {'review_workspace': True, 'diff_ref': {'repo': str(source), 'base': base, 'head': head}}
-    with patch('subprocess.run', side_effect=transport):
-        receipt = remote_spawn('worker', host, card, 'fixture', ['--role', 'review'])
-    assert receipt == {'run_id':'run-fixture', 'status':'completed', 'head_sha':head, 'host':'worker'}, receipt
+    def capabilities(name):
+        return {'id': name, 'caps': {'mem_floor_mb': 3000}, 'warmup': {'ramp_mb': {'review': 512}}}
+
+    registry = {'self': 'origin', 'hosts': [capabilities('origin'), capabilities('worker')]}
+    host = {'ssh': 'fixture', 'registry': True, 'repo': str(target), 'remote_placement': True,
+            'repos': {'plangraph': str(target)}, 'spawner_src': str(Path.cwd() / 'src')}
+    config = {'registry': True, 'hosts': {'worker': host},
+              'public_repos': [str(source)], 'public_repo_ids': {'plangraph': str(source)}}
+    def readiness(host):
+        return {'ok': True, 'fresh': True, 'disk_free_gb': 30, 'live_runs': 0,
+                'mem_available_mb': 50000 if host == 'worker' else 10000}
+
+    card = {'repository_review_required': True, 'diff_ref': {'repo': str(source), 'base': base, 'head': head}}
+    service = SpawnService(state=root / 'origin-state')
+    def admit(cwd=source):
+        return service.admit_spawn({'role': 'review', 'cwd': str(cwd), 'prompt': 'fixture'}, card=dict(card))
+
+    with (
+        patch.dict(os.environ, PLANGRAPH_HOST='origin', PLANGRAPH_HOST_NAME='origin',
+                   PLANGRAPH_PLACED_HOST='', PLANGRAPH_ADMISSION_WAIT_S='0'),
+        patch('subprocess.run', side_effect=transport),
+        patch.object(overflow, 'registry_caps', return_value=registry),
+        patch.object(overflow, 'placement_config', side_effect=lambda *_: dict(config)),
+        patch.object(overflow, 'read_readiness', side_effect=readiness),
+        patch.object(seat_spawn, 'resources', return_value=(0, 10000)),
+        patch.object(host_ready, 'local_disk_admission', return_value=(None, None)),
+    ):
+        host['remote_placement'] = False
+        assert admit() is None
+        assert not transfers
+        host['remote_placement'] = True
+        config['public_repos'] = []
+        assert admit() is None
+        assert not transfers
+        config['public_repos'] = [str(source)]
+        assert admit(cwd=target) is None
+        assert not transfers
+        card['cwd'] = str(source)
+        receipt = admit()
+        assert receipt and receipt['status'] == 'completed', receipt
+        assert receipt['head_sha'] == head and receipt['host'] == 'worker', receipt
+        assert receipt['overflow_remote'] and receipt['placement']['host'] == 'worker', receipt
     assert git(target, 'merge-base', base, head) == base
     assert git(target, 'show', head + ':change.txt') == 'reviewed exactly'
     assert git(target, 'rev-parse', 'HEAD') == public

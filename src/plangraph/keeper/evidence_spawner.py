@@ -8,6 +8,7 @@ import stat
 from contextlib import ExitStack
 from pathlib import Path
 
+from .errors import Refused
 from .evidence_runs import RUN_ID_RE, RunRecordAdapter
 from .evidence_types import Result
 
@@ -38,6 +39,30 @@ def _required_seat(record):
     from ..planner.legs import REVIEW_REQUIRED
     leg = record.get("chosen_leg")
     return isinstance(leg, dict) and leg.get("id") in REVIEW_REQUIRED
+
+
+def _smart_verdict_leg(record, serving, binding, text):
+    from ..planner.legs import REVIEW_SONNET
+    from ..planner.seats import smart_review_legs
+    from ..review.verdict import has_files_read
+
+    leg = record.get("chosen_leg")
+    attempt = serving.get("leg")
+    request = record.get("request")
+    if not all(isinstance(value, dict) for value in (leg, attempt, request)):
+        return None
+    leg_id = leg.get("id")
+    model = record.get("served_model")
+    if not isinstance(model, str) or not isinstance(leg_id, str):
+        return None
+    served = model.rsplit("/", 1)[-1]
+    matches_sonnet = (leg_id == REVIEW_SONNET and attempt.get("effort") == "high"
+                      and served == REVIEW_SONNET.removesuffix("-high"))
+    if (leg_id in smart_review_legs() and attempt.get("id") == leg_id
+            and (served == leg_id.removeprefix("agy-") or matches_sonnet)
+            and request.get("verdict_binding") == binding and has_files_read(text)):
+        return leg_id
+    return None
 
 
 def _quota_refusal(text):
@@ -110,7 +135,8 @@ class SpawnerRecordAdapter:
             raise ValueError("record exceeds size limit")
 
     def review_seats(self, item, head, decision_text, *, allow_cli_reported=False, allow_empty=False,
-                     require_diff_head=False, require_explicit_accept=False, train_delta=None):
+                     require_diff_head=False, require_explicit_accept=False, train_delta=None,
+                     verdict_binding=None):
         """Read cited review witnesses without inferring a served model."""
         from ..review.family import model_family
         from ..review.verdict import has_files_read
@@ -212,11 +238,45 @@ class SpawnerRecordAdapter:
                     or (_required_seat(record) and not has_files_read(text))
                     or record.get("served_family", family) != family):
                 raise ValueError(f"{run_id}: review is not a passing witnessed seat")
-            seats.append({"model": model, "verdict": "pass", "run_id": run_id,
-                          "head": completion["head_sha"]})
+            seat = {"model": model, "verdict": "pass", "run_id": run_id, "head": completion["head_sha"]}
+            if verdict_binding is not None:
+                seat["smart_leg"] = _smart_verdict_leg(record, serving, verdict_binding, text)
+            seats.append(seat)
         if not seats and not allow_empty:
             raise ValueError("no cited review witnesses")
         return seats
+
+    def smart_verdict_leg(self, item, binding, family):
+        """Only a passing witness bound to this verdict can reduce the seat count."""
+        from ..review.family import model_family
+
+        try:
+            seat, = self.review_seats(dict(item, run_ids=json.dumps([binding["seat_run"]])),
+                                      binding["head"], "", require_diff_head=True,
+                                      require_explicit_accept=True, allow_cli_reported=True,
+                                      verdict_binding=binding)
+        except (OSError, TypeError, ValueError):
+            return None
+        return seat["smart_leg"] if model_family(seat["model"]) == family else None
+
+    def counted_at_head(self, item, head, writers, *, allow_cli_reported=False):
+        """Use the witness predicate on each citation so an old head cannot hide a valid one."""
+        from ..review.family import model_family
+
+        try:
+            runs = json.loads(item.get("run_ids") or "[]")
+        except (TypeError, ValueError):
+            return False
+        for run in dict.fromkeys(r for r in runs if isinstance(r, str)) if isinstance(runs, list) else ():
+            try:
+                seats = self.review_seats(dict(item, run_ids=json.dumps([run])), head, "",
+                                          require_diff_head=True, allow_cli_reported=allow_cli_reported)
+                writer_families = writers()
+                if writer_families and any(model_family(seat["model"]) not in writer_families for seat in seats):
+                    return True
+            except (Refused, OSError, TypeError, ValueError):
+                continue
+        return False
 
     def _record_hosts(self, run_id):
         hosts = set()

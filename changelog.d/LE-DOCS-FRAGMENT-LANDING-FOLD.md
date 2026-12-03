@@ -1,0 +1,1 @@
+- Fold newly landed item documentation fragments into the shared references in stable order, retaining fragments that exceed a reference's line budget.

@@ -18,6 +18,9 @@ from plangraph.spawner.prompt_input import checkout_env
 from plangraph.spawner.runner import JobInfo, SpawnerRunner, spawn_service
 from _spawner_git_redirect import git_redirect  # noqa: F401 shared redirect fixture
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 def git(repo, *args):
     return subprocess.check_output(['git', '-C', str(repo), *args], text=True,

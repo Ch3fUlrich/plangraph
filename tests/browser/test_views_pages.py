@@ -16,6 +16,7 @@ import json
 import re
 
 import pytest
+from playwright.sync_api import expect
 
 from browser import probes
 from browser.conftest import SIZES, SNAPSHOT_PATH, for_sizes
@@ -722,3 +723,43 @@ def test_v_set_1(page, site):
     assert after["zoom"] == before["zoom"], f"viewport zoom reset: {before['zoom']} -> {after['zoom']}"
     assert after["pan"] == before["pan"], f"viewport pan moved: {before['pan']} -> {after['pan']}"
     assert expanded_after == expanded_before, f"collapse state reset: {expanded_before} -> {expanded_after}"
+
+
+@pytest.mark.parametrize("size", [SIZES["phone"]], ids=["phone"], indirect=True)
+def test_work_mode_phone_save_reload_and_refresh(page, site, work_mode):
+    """Drive the rendered phone UI through normal navigation and JSON-RPC replies."""
+    _load(page, site)
+
+    def mcp(response):
+        return response.url == site + "mcp" and response.request.method == "POST"
+
+    panel = page.locator("#panel-settings")
+    select = panel.get_by_role("combobox", name="Work mode")
+
+    with page.expect_response(mcp, timeout=5000) as read:
+        page.locator('#tabbar button[data-screen="settings"]').click()
+    assert read.value.ok
+    assert read.value.request.post_data_json["params"]["arguments"] == {}
+    expect(select).to_be_enabled()
+    expect(select).to_have_value("batch")
+
+    with page.expect_response(mcp, timeout=5000) as save:
+        select.select_option("auto")
+    assert save.value.request.post_data_json["params"]["arguments"] == {"work_mode": "auto"}
+    expect(panel.get_by_role("status")).to_have_text("Resolved: piecewise. auto: no writer legs served")
+
+    expect(page).to_have_url(re.compile(r"[#&]pg=settings\b"))
+    with page.expect_response(mcp, timeout=5000) as reload:
+        page.reload()
+    assert reload.value.request.post_data_json["params"]["arguments"] == {}
+    expect(select).to_be_enabled()
+    expect(select).to_have_value("auto")
+    expect(panel.get_by_role("status")).to_have_text("Resolved: piecewise. auto: no writer legs served")
+
+    work_mode["value"] = "piecewise"
+    expect(select).to_have_value("auto")
+    with page.expect_response(mcp, timeout=5000) as refresh:
+        panel.get_by_role("button", name="Refresh").click()
+    assert refresh.value.request.post_data_json["params"]["arguments"] == {}
+    expect(select).to_have_value("piecewise")
+    expect(select).to_be_enabled()

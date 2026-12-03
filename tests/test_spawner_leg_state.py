@@ -78,7 +78,7 @@ def test_provider_exhaustion_counts_temporary_harness_outages(store, line, reaso
 @pytest.mark.parametrize('state', ('limited', 'down'))
 def test_role_automatically_falls_back(role, state, monkeypatch):
     monkeypatch.setattr('plangraph.routing_support.resolver.get_catalog_models', lambda: [])
-    card = {'estimate_tokens': 1000}
+    card = {'estimate_tokens': 1000, 'witness_required': True}   # pins the D-6652 order; the default is in test_route_order_d6652 test_f10_*
     kwargs = dict(role=role, writer_families=('claude',))
     clear = lambda *a, **k: {'state': 'ok', 'evidence': None}
     first = plan_spawn(card, leg_reader=clear, catalog_rows=(), **kwargs)

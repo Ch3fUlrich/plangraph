@@ -1,32 +1,78 @@
-use super::{logs, Result, Task};
+use super::{flake_artifact::Evidence, logs, Result, Task};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 const PARENT: &str = "plangraph:PH-ORCH-SETUP";
-trait Keeper {
+const LESSONS: &str = "plangraph:LESSONS-ENFORCE";
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Cancellation {
+    Closed,
+    Open,
+    ActiveDependents,
+}
+
+pub(crate) trait SliceKeeper {
+    fn show(&mut self, key: &str) -> Result<Option<Value>>;
+    fn create_items(&mut self, items: Vec<Value>) -> Result<()>;
+}
+pub(super) trait Keeper {
     fn show(&mut self, key: &str) -> Result<Option<Value>>;
     fn create(&mut self, item: Value) -> Result<()>;
-    /// Cancels an item (the fix task of a main that is green again).
-    fn cancel(&mut self, _key: &str, _reason: &str) -> Result<()> {
-        Err("cancel is not supported".into())
-    }
 }
-struct Http {
+pub(crate) struct Http {
     agent: ureq::Agent,
     base: String,
     token: String,
 }
-impl Keeper for Http {
-    fn cancel(&mut self, key: &str, reason: &str) -> Result<()> {
-        self.agent
+impl Http {
+    fn cancel(&mut self, key: &str, reason: &str) -> Result<Cancellation> {
+        let mut response = self
+            .agent
             .post(format!("{}/v1/cancel?fmt=json", self.base))
             .header("Authorization", format!("Bearer {}", self.token))
+            .config()
+            .http_status_as_error(false)
+            .build()
             .send_json(serde_json::json!({"key": key, "reason": reason}))
-            .map_err(|_| "keeper cancel refused; check token permissions".to_owned())?;
-        Ok(())
+            .map_err(|_| "keeper cancel request failed".to_owned())?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(Cancellation::Closed);
+        }
+        if matches!(status.as_u16(), 404 | 409) {
+            if let Ok(body) = response.body_mut().with_config().limit(4096).read_json() {
+                if let Some(result) = cancel_refusal(status.as_u16(), key, &body) {
+                    return Ok(result);
+                }
+            }
+        }
+        Err(format!("keeper cancel returned HTTP {status}"))
     }
+}
+
+fn cancel_refusal(status: u16, key: &str, body: &Value) -> Option<Cancellation> {
+    match (status, body["error"].as_str()) {
+        (404, Some("not_found")) => Some(Cancellation::Closed),
+        (409, Some("conflict")) => {
+            let prefix = format!("{key} has active dependents");
+            let suffix = body["msg"].as_str()?.strip_prefix(&prefix)?;
+            (suffix.is_empty() || suffix.starts_with(';')).then_some(Cancellation::ActiveDependents)
+        }
+        _ => None,
+    }
+}
+
+impl Keeper for Http {
+    fn show(&mut self, key: &str) -> Result<Option<Value>> {
+        SliceKeeper::show(self, key)
+    }
+    fn create(&mut self, item: Value) -> Result<()> {
+        self.create_items(vec![item])
+    }
+}
+impl SliceKeeper for Http {
     fn show(&mut self, key: &str) -> Result<Option<Value>> {
         match self
             .agent
@@ -43,11 +89,11 @@ impl Keeper for Http {
             Err(_) => Err("keeper lookup failed".into()),
         }
     }
-    fn create(&mut self, item: Value) -> Result<()> {
+    fn create_items(&mut self, items: Vec<Value>) -> Result<()> {
         self.agent
             .post(format!("{}/v1/create_items?fmt=json", self.base))
             .header("Authorization", format!("Bearer {}", self.token))
-            .send_json(serde_json::json!({"items":[item]}))
+            .send_json(serde_json::json!({"items":items}))
             .map_err(|_| {
                 "keeper create_items refused; check token permissions and parent state".to_owned()
             })?;
@@ -56,22 +102,33 @@ impl Keeper for Http {
 }
 /// Cancels the fix task `key` in the keeper (main is green again).
 pub fn cancel(env: &BTreeMap<String, String>, key: &str) -> Result<()> {
-    cancel_for(env, key, "main is green again")
-}
-
-/// Cancels the fix task `key` with the reason the keeper records.
-pub fn cancel_for(env: &BTreeMap<String, String>, key: &str, reason: &str) -> Result<()> {
-    let mut http = http(env)?;
-    // A task whose creation reply was lost may not exist: there is nothing to close then.
-    match http.show(key)? {
-        None => Ok(()),
-        // Already done or cancelled: nothing left to close.
-        Some(item) if terminal(&item)? => Ok(()),
-        Some(_) => http.cancel(key, reason),
+    match cancel_for(env, key, Some("main is green again"))? {
+        Cancellation::Closed => Ok(()),
+        Cancellation::ActiveDependents => Err("keeper cancel refused: active dependents".into()),
+        Cancellation::Open => Err("keeper item is still open".into()),
     }
 }
 
-fn http(env: &BTreeMap<String, String>) -> Result<Http> {
+/// Checks the fix task and cancels it when a reason is provided.
+pub(super) fn cancel_for(
+    env: &BTreeMap<String, String>,
+    key: &str,
+    reason: Option<&str>,
+) -> Result<Cancellation> {
+    let mut http = http(env)?;
+    // A task whose creation reply was lost may not exist: there is nothing to close then.
+    match Keeper::show(&mut http, key)? {
+        None => Ok(Cancellation::Closed),
+        // Already done or cancelled: nothing left to close.
+        Some(item) if terminal(&item)? => Ok(Cancellation::Closed),
+        Some(_) => match reason {
+            Some(reason) => http.cancel(key, reason),
+            None => Ok(Cancellation::Open),
+        },
+    }
+}
+
+pub(crate) fn http(env: &BTreeMap<String, String>) -> Result<Http> {
     let base = env.get("PG_URL").ok_or("PG_URL required")?;
     let token_path = env.get("PG_TOKEN_FILE").ok_or("PG_TOKEN_FILE required")?;
     let token = std::fs::read_to_string(token_path).map_err(|_| "cannot read keeper token file")?;
@@ -94,25 +151,48 @@ pub fn define(
     task: &mut Task,
     tasks: &std::path::Path,
 ) -> Result<bool> {
-    let base = env.get("PG_URL").ok_or("PG_URL required")?;
-    let token_path = env.get("PG_TOKEN_FILE").ok_or("PG_TOKEN_FILE required")?;
-    let token = std::fs::read_to_string(token_path).map_err(|_| "cannot read keeper token file")?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .into();
-    deliver_with(
-        &mut Http {
-            agent,
-            base: base.trim_end_matches('/').into(),
-            token: token.trim().into(),
-        },
-        task,
-        &mut |task| persist_row(tasks, task),
-    )
+    deliver_with(&mut http(env)?, task, &mut |task| persist_row(tasks, task))
 }
+
+pub(super) fn define_flake(env: &BTreeMap<String, String>, evidence: &Evidence) -> Result<()> {
+    ensure_flake(&mut http(env)?, evidence)
+}
+
+/// A closed lesson still owns its stable key and all later same-test sightings.
+pub(super) fn ensure_flake(keeper: &mut impl Keeper, evidence: &Evidence) -> Result<()> {
+    let key = format!("plangraph:{}", evidence.id);
+    if keeper.show(&key)?.is_some() {
+        return Ok(());
+    }
+    active_parent(keeper, LESSONS)?;
+    let title = format!("Fix flaky {} test {}", evidence.suite, evidence.test);
+    let description = format!(
+        "Why: A {} test failed and passed on a same-SHA retry. CI stayed red. \
+         Runner {}, run {} attempt {}, SHA {}.\n\
+         Logs: {} and {} in {}\n\
+         Test: {}\n\
+         How: Use both logs to reproduce the nondeterminism, fix its cause and add a regression test.",
+        evidence.suite, evidence.runner, evidence.run_id, evidence.attempt, evidence.sha,
+        evidence.first_log, evidence.second_log, evidence.artifact_url, evidence.test,
+    );
+    keeper.create(serde_json::json!({
+        "project": "plangraph", "id": evidence.id, "kind": "task", "under": LESSONS,
+        "priority": 10, "source": "ci-watch:flake-artifact", "title": contract_text(&title, 200),
+        "description": contract_text(&description, 2000),
+        "done_criteria": "The test passes five same-head runs, including one full-worker run"
+    }))
+}
+
+fn active_parent(keeper: &mut impl Keeper, key: &str) -> Result<()> {
+    let parent = keeper
+        .show(key)?
+        .ok_or_else(|| format!("keeper parent {key} is missing"))?;
+    if terminal(&parent)? {
+        return Err(format!("keeper parent {key} must be active"));
+    }
+    Ok(())
+}
+
 fn terminal(item: &Value) -> Result<bool> {
     match item["state"].as_str() {
         Some("done" | "cancelled") => Ok(true),
@@ -162,12 +242,7 @@ fn deliver_with(
             return Ok(true);
         }
     }
-    let parent = keeper
-        .show(PARENT)?
-        .ok_or("keeper parent plangraph:PH-ORCH-SETUP is missing")?;
-    if terminal(&parent)? {
-        return Err("keeper parent plangraph:PH-ORCH-SETUP must be active".into());
-    }
+    active_parent(keeper, PARENT)?;
     // The key is kept on the row before the create: a reply lost after the item exists must not lose
     // the key the sweep has to close.
     task.keeper_key = Some(key.clone());

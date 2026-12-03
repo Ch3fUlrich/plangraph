@@ -67,4 +67,45 @@ families or advertised as a second Anthropic family.
   row has no harness refuses with `override model missing registry data:
   harness` (the missing field is named).
 
+## Read a saved review
+
+Run `plangraph review inspect-run STATE RUN_ID` with the spawner state directory
+and a completed review run ID. It reads `runs/RUN_ID/record.json` and its saved
+`live.log`, then prints the chosen leg, harness, verdict, and finding lines as JSON.
+Run the reader against an archived state directory to inspect a historical seat
+without contacting its provider.
+
+The reader handles rendered Claude, AGY, OpenCode, and Codex session output.
+Broken AGY progress frames can be skipped. The final result must still parse.
+A completed record whose saved stdout tail has a verdict but whose log cannot
+supply one produces an error naming the run. Callers should surface that error
+as a reader failure. A successful read with `verdict: null` means the rendered
+answer had no verdict. The Rust spawner records the parsed value as
+`review_verdict` or records a named `review_reader_error`. Review admission
+still uses the existing head, files-read, and witness checks.
+
 Back: [SPAWNER.md](SPAWNER.md).
+
+## Post-land review queue
+
+Run `pg --json review-missing --project PROJECT --since RFC3339` before
+selecting post-land review work. Keeper reads the published merge scan and
+checks stored passing seat receipts and cited spawner evidence by repository,
+exact PR head, and item key.
+The default window matches the alert window. The queue includes recorded lane
+keys that still require review, including claimed or done lanes. Cancelled
+lanes and those with `review_tier=none` are excluded.
+
+Each entry is one merged PR head and lists the keys it carried and which of
+those keys still lack a counted review. Review the head once with all its
+keys in scope. Under D-6932(b), gate, deploy, auth, and secret paths come first
+in that order. The landing diff is against the merge's first parent. A
+request with unavailable repository evidence gives partial results and names
+those repositories. Treat that result as incomplete before dispatching.
+
+`pg alerts --project PROJECT` and `pg digest` report the most recently
+observed queue count with its window, observation time, and completeness.
+The view reads published merge evidence and runs the local Plangraph reducer.
+A cold or moved index needs the next merge scan. A missing native binary is
+reported as unavailable. The Plan-order dispatcher selects seats and applies
+the existing review admission checks.

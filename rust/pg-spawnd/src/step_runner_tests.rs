@@ -347,15 +347,33 @@ fn resume_refuses_the_steps_of_another_batch() {
 
 #[test]
 fn journal_rows_cover_the_keeper_stages_with_a_unique_attempt() {
+    struct Journal {
+        log: StepLog,
+        rows: Vec<serde_json::Value>,
+    }
+    impl StageSink for Journal {
+        fn record(&mut self, steps: &BatchSteps) -> Result<(), String> {
+            self.log.record_and_deliver(steps, |row| {
+                self.rows.push(row.clone());
+                Ok(())
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal {
+        log: StepLog {
+            path: dir.path().join("steps.json"),
+            journal_repo: Some("demo/repo".into()),
+            item_keys: vec!["demo:ITEM".into()],
+            base: BASE.into(),
+        },
+        rows: Vec::new(),
+    };
     let mut actions = Script::new(&[Verdict::RequestChanges, Verdict::Accept]);
     let mut runner = Runner::new(inputs(), Limits::default());
-    runner.run(&mut actions, &mut Rows::default(), &mut tick());
-    let rows = &runner.steps().rows;
-    let journal: Vec<_> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(at, row)| journal_row("demo/repo", "demo:ITEM", BASE, at + 1, row))
-        .collect();
+    let outcome = runner.run(&mut actions, &mut journal, &mut tick());
+    assert!(matches!(outcome, Outcome::Joined { .. }));
+    let journal = journal.rows;
     let stages: Vec<_> = journal
         .iter()
         .map(|row| row["stage"].as_str().unwrap())
@@ -363,33 +381,28 @@ fn journal_rows_cover_the_keeper_stages_with_a_unique_attempt() {
     assert_eq!(
         stages,
         [
-            "writing",
+            "claim",
+            "worktree",
+            "write",
             "fast_checks",
             "review",
-            "writing",
+            "fix",
             "fast_checks",
             "review",
             "push",
-            "ci"
+            "ci_class",
+            "train_join"
         ]
     );
-    let mut keys: Vec<_> = journal
+    assert_eq!(journal[0]["head"], BASE);
+    assert_eq!(journal[1]["head"], BASE);
+    assert_eq!(journal[10]["head"], FIXED);
+    let attempts: Vec<_> = journal
         .iter()
-        .map(|row| {
-            (
-                row["stage"].as_str().unwrap(),
-                row["attempt"].as_u64().unwrap(),
-            )
-        })
+        .map(|row| row["attempt"].as_u64().unwrap())
         .collect();
-    keys.sort();
-    keys.dedup();
-    assert_eq!(
-        keys.len(),
-        journal.len(),
-        "stage and attempt are the keeper key"
-    );
-    assert_eq!(journal[3]["head"], FIXED);
+    assert_eq!(attempts, (1..=11).collect::<Vec<_>>());
+    assert_eq!(journal[5]["head"], FIXED);
 }
 
 #[test]
@@ -433,6 +446,7 @@ impl CommandRunner for Fake {
             "git rev-parse HEAD" => Ok(format!("{}\n", self.head)),
             "git rev-parse refs/heads/lane/x" => Ok(format!("{}\n", self.branch_at)),
             "git status --porcelain" if self.dirty => Ok(" M src/lib.rs\n".into()),
+            "git remote get-url" => Ok("fixture-origin\n".into()),
             "gh pr view" if !self.pr_exists => {
                 self.pr_exists = true;
                 Err("no pull request".into())
@@ -474,13 +488,15 @@ fn stamp_of(steps: &ShellSteps<Fake>, head: &str) -> std::path::PathBuf {
 #[test]
 fn shell_steps_create_the_worktree_check_the_exact_head_and_push_a_draft_pr() {
     let dir = tempfile::tempdir().unwrap();
-    let mut steps = shell(
-        dir.path(),
-        Fake {
-            head: HEAD.into(),
-            ..Fake::default()
-        },
-    );
+    let mut steps = shell(dir.path(), Fake::default());
+    let root = &steps.config.worktree_dir;
+    let commit = pg_worker_core::git_test_support::command(root)
+        .args(["commit", "--allow-empty", "-qm", "fixture"])
+        .output()
+        .unwrap();
+    assert!(commit.status.success(), "{commit:?}");
+    let head = pg_worker_core::git::git(root, &["rev-parse", "HEAD"]).unwrap();
+    steps.runner.head = head.clone();
     let created = steps.worktree(BASE).unwrap();
     assert_eq!(created.worktree, dir.path().join("wt").to_string_lossy());
     assert!(steps
@@ -488,27 +504,30 @@ fn shell_steps_create_the_worktree_check_the_exact_head_and_push_a_draft_pr() {
         .log
         .iter()
         .any(|line| line.starts_with("git worktree add -b lane/x ")));
-    let checked = steps.fast_checks(HEAD).unwrap();
+    let checked = steps.fast_checks(&head).unwrap();
     assert_eq!(
         Path::new(&checked.stamp),
-        stamp_of(&steps, HEAD),
+        stamp_of(&steps, &head),
         "the stamp is the review gate's receipt"
     );
     assert!(Path::new(&checked.stamp).is_file());
-    let pushed = steps.push(HEAD, &checked.stamp).unwrap();
+    let pushed = steps.push(&head, &checked.stamp).unwrap();
     assert_eq!(pushed.pr, 42);
     let log = steps.runner.log.join("\n");
+    let designated = pg_worker_core::fast_check_stamp::receipt_ref_for("lane/x");
+    let receipt_ref = pg_worker_core::fast_check_stamp::local_receipt_ref(&head);
+    let oid =
+        pg_worker_core::git::git(&steps.config.worktree_dir, &["rev-parse", &receipt_ref]).unwrap();
     assert!(log.contains(&format!(
-        "git push --atomic origin {HEAD}:refs/heads/lane/x +refs/plangraph/receipts/{HEAD}:refs/notes/plangraph-fast-checks-lane%2fx"
+        "git --no-replace-objects push --atomic --no-follow-tags --force-with-lease={designated}: origin {head}:refs/heads/lane/x {oid}:{designated}"
     )));
     let receipt = std::fs::read_to_string(&checked.stamp).unwrap();
     assert!(
-        receipt.starts_with(&format!("head {HEAD}\nresult green\n"))
+        receipt.starts_with(&format!("head {head}\nresult green\n"))
             && receipt.contains("check 1-check-a rc=0 wall=")
             && receipt.contains("check 2-check-b rc=0 wall="),
         "{receipt}"
     );
-    assert!(!log.contains("--force"));
     assert!(
         log.contains("gh pr create --draft --head lane/x"),
         "view failed first, so the PR is created"
@@ -604,6 +623,6 @@ fn journal_rows_are_written_per_item_key() {
     let mut runner = Runner::new(inputs(), Limits::default());
     runner.run(&mut Script::new(&[]), &mut Rows::default(), &mut tick());
     let row = &runner.steps().rows[2];
-    let journal = journal_row("demo/repo", "demo:ITEM", BASE, 3, row).unwrap();
+    let journal = journal_row("demo/repo", "demo:ITEM", BASE, 3, row);
     assert_eq!(journal["batch_key"], "demo:ITEM");
 }

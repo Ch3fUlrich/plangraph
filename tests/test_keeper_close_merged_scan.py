@@ -682,3 +682,32 @@ def test_watch_merged_open_alert_requires_two_nonzero_passes_and_clears(env, tmp
         assert [row["key"] for row in watch(1, False)["would_close"]] == ["demo:ZZ"]
     finally:
         doors.close()
+
+
+def test_a_failed_scan_names_module_and_line(env, tmp_path, monkeypatch, caplog):
+    import logging
+    import threading
+    from door_util import Doors
+    from plangraph.keeper import context_sources
+
+    def broken_index(*args, **kwargs):
+        raise AttributeError("exception value must not be published")
+
+    monkeypatch.setattr(context_sources, "work_index", broken_index)
+    path = "/v1/close_merged_auto"
+    doors = Doors(env, tmp_path)
+    try:
+        with caplog.at_level(logging.WARNING, logger="plangraph.keeper"):
+            assert doors.http("system", "POST", path, {"refresh": "start"})[0] == 200
+            for thread in threading.enumerate():
+                if thread.name == "keeper-merge-index":
+                    thread.join(5)
+            assert doors.http("system", "POST", path, {"refresh": "status"}) == (200, {"scan": "ready"})
+            status, report = doors.http("system", "POST", path, {"apply": False, "require_seats": False})
+    finally:
+        doors.close()
+    assert status == 200
+    site = f"AttributeError at {Path(__file__).name}:{broken_index.__code__.co_firstlineno + 1}"
+    assert report["scan_errors"] == {"demo": f"merge_scan_failed: {site}"}
+    assert f"merge_scan_failed project=demo {site}" in caplog.messages
+    assert "exception value must not be published" not in caplog.text

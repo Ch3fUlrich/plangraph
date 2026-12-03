@@ -1,4 +1,4 @@
-# Plangraph Spawner & Model Routing Architecture — [disk admission](operations/spawner-disk-admission.md) · [work drives](operations/worker-disks.md) · [writer feeder](writer-feeder.md)
+# Plangraph Spawner & Model Routing Architecture — [disk admission and build mounts](operations/spawner-disk-admission.md) · [work drives](operations/worker-disks.md) · [writer feeder](writer-feeder.md)
 
 | Config key | Values | Default / details |
 | --- | --- | --- |
@@ -6,34 +6,17 @@
 
 ### QUOTA-PAUSE-GATE
 
-The usage owner creates `quota-pause` in the spawner state directory at usage >=95% and unlinks it at reset.
-Presence alone (including a dangling symlink) pauses admission: no second meter, expiry or automatic clearing. Flag read errors also pause admission.
-An empty/unset state falls back to `PLANGRAPH_SPAWN_STATE`, then `$XDG_STATE_HOME/plangraph`; an empty/unset XDG root uses `~/.local/state/plangraph`.
-Session `launch` and `relaunch` refuse with `quota pause` before invoking the
-action or stopping an existing session, without a model filter. Dry runs do not
-bypass the quota check or write audit records.
+The usage owner creates `quota-pause` in the spawner state directory at usage >=95% and unlinks it at reset. Presence alone (including a dangling symlink) pauses admission: no second meter, expiry or automatic clearing. Flag read errors also pause
+admission. An empty/unset state falls back to `PLANGRAPH_SPAWN_STATE`, then `$XDG_STATE_HOME/plangraph`; an empty/unset XDG root uses `~/.local/state/plangraph`. Session `launch` and `relaunch` refuse with `quota pause` before invoking the action or
+stopping an existing session, without a model filter. Dry runs do not bypass the quota check or write audit records.
 
-For an operator pause, place a regular UTF-8 file named `fleet-launch.pause` in the spawner state
-directory. Session launch, launch preview and relaunch refuse with the trimmed file contents as the
-reason; an empty file reports `operator pause`. Remove the file to resume accepting session launches.
-Leg-aware checks in launch-spec, pre-launch probing and seat prompt assembly
-pause legs whose `id` or `model` starts with `claude-`, accepting object or mapping
-metadata. Known other providers are unaffected; missing provider metadata is
-unknown-provider and cannot bypass a pause.
-`basic-analysis` is the sole exempt role. After stripping one trailing `-<digits>`
-counter, a role or session name must equal `basic-analysis` or end in `-basic-analysis`.
-Thus `<host>-L1-` + `basic-analysis-0412` is exempt; `basic-analysis-helper-0001`,
-`not-basic-analysisx-0001` and empty names are not.
-Seat mixins accept `state` or `_state`. Probes check runner roots (`state`,
-`_state`, `state_root`) or environment defaults before resolving the probe store,
-then check its `state_root` or database parent if no runner root was configured.
-Launch-spec retains its required `state` and `role` request fields; quota refusals
-use reason code `quota_pause`. Omitted required fields remain invalid requests,
-not environment-defaulted builds.
-The deployed ctx-watchdog skips its external router call with one alert line for
-either a flag or symlink, or a missing, invalid, unreadable or unsearchable state
-directory. Its home fallback is systemd `%h`, independent of the manager's `HOME`;
-redeploy the service template to apply the guard.
+For an operator pause, place a regular UTF-8 file named `fleet-launch.pause` in the spawner state directory. Session launch, launch preview and relaunch refuse with the trimmed file contents as the reason; an empty file reports `operator pause`.
+Remove the file to resume accepting session launches. Leg-aware checks in launch-spec, pre-launch probing and seat prompt assembly pause legs whose `id` or `model` starts with `claude-`, accepting object or mapping metadata. Known other providers are
+unaffected; missing provider metadata is unknown-provider and cannot bypass a pause. `basic-analysis` is the sole exempt role. After stripping one trailing `-<digits>` counter, a role or session name must equal `basic-analysis` or end in
+`-basic-analysis`. Thus `<host>-L1-` + `basic-analysis-0412` is exempt; `basic-analysis-helper-0001`, `not-basic-analysisx-0001` and empty names are not. Seat mixins accept `state` or `_state`. Probes check runner roots (`state`, `_state`,
+`state_root`) or environment defaults before resolving the probe store, then check its `state_root` or database parent if no runner root was configured. Launch-spec retains its required `state` and `role` request fields; quota refusals use reason
+code `quota_pause`. Omitted required fields remain invalid requests, not environment-defaulted builds. The deployed ctx-watchdog skips its external router call with one alert line for either a flag or symlink, or a missing, invalid, unreadable or
+unsearchable state directory. Its home fallback is systemd `%h`, independent of the manager's `HOME`; redeploy the service template to apply the guard.
 
 Source mode leaves only computed credential-name assignments readable (calls, subscripts, bracketed values without a string literal; literals are masked), for spawner-generated review git diffs and tracked context-file content; private-key blocks are masked in both modes, a slice or hunk inside a key block (judged on the whole file) is withheld, and token-shaped rules remain. Internal exact spans, never framing markers, keep caller text/card fields under the full scrubber at the final prompt boundary; command/stdin and prompt records use that same result. Source mode never applies to env, logs, stdout/stderr tails, run records or caller text, and has no flag, env, card, CLI or MCP switch.
 Python and Rust order: complete/truncated PEM, Bearer, then plain-mode pre-pass P (Python first masks wider names as below):
@@ -123,7 +106,10 @@ IDs (default `plangraph`). A host takes remote work only with `remote_placement:
 conservative defaults of floor 3000 MB and role 2048 MB when the registry is
 unavailable. The independent OOM guard (D-5057/D-5075) still applies.
 
-Native Codex writers and reviews with a `diff_ref` and no explicit cwd compare ready hosts.
+Native Codex writers and reviews with a `diff_ref` compare ready hosts. A review can move
+when its explicit cwd names the diff source. An enabled registry worker then checks
+freshness and launches from a disposable checkout at the reviewed head with no Git remotes.
+Native reviews that need a private freshness proof stay on the owning writer's host.
 Each candidate must meet its memory floor and role reservation. The most free RAM above
 the floor wins, with `placement_fallback` hosts considered after the ready workers.
 Spawn records carry `placement` with `host`, `reason`, and `free_mb`. Route planning accepts
@@ -133,6 +119,24 @@ Repository-required reviews that use the existing checkout apply orchestration f
 health thresholds. In-worker native reviews with a disposable checkout can run locally
 without host registration if worker placement is allowed and the host meets disk and RAM limits.
 See [placement rules](placement-rules.md).
+
+A spawn request that names a host needs a matching `host_exceptions` row when
+the fleet launch policy lists hosts. Routing records the host, a numeric
+`D-<n>` decision, and an `until` date in `YYYY-MM-DD` format. The exception
+applies through that date in UTC. Spawn admission and explicit overflow use
+the same policy as fleet sessions, including the `FLEET_HOST_POLICY` override.
+For installed spawners, set `FLEET_HOST_POLICY` to the policy file or
+`PLANGRAPH_FLEET_OPS` to the fleet ops directory. `ROUTER_HOME/ops` and an
+installed router's adjacent `ops` directory are also recognized. A missing
+default file at a known location means placement is off. Invalid or unreadable
+policy and an unresolved fleet ops location refuse caller-selected hosts.
+
+Python MCP and explicit overflow require a local `pg-spawnd` that supports
+`host check-spawn-host`. Stage the matching Rust helper with the Python
+release using the standard host-sync release bundle. Python resolves it on
+`PATH`, in `~/.local/bin`, or in the checkout's `rust/target/release`.
+Older helpers refuse explicit targets with an upgrade message. Hosts selected
+by overflow placement continue through ordinary transport on mixed versions.
 
 SSH overflow uses `overflow.remote_spawn` with per-call nonce begin/end sentinel
 lines around the remote spawn JSON. Only the single bracketed JSON receipt is
@@ -344,6 +348,15 @@ model's limit) for that run only; without it opencode answers `provider.no-route
 Leg notes ("after its Friday-evening reset") are static text: availability is the leg state (`limited` after a provider stop), not a schedule.
 Two review seats must differ in family from every writer and each other; an impossible fence returns fewer seats and an explicit plan error, not a fallback. Route slots are planned, final only after dispatch. Seat-group answers and each run's `plan.review_seats` / `plan.seat_coverage` follow `chosen_leg`, including cross-family fallthrough; exhausted slots report `distinct_family_unavailable` with attempt reasons. Whole canonical families (including alternate legs) are reserved per slot and resolved identities are checked again on save and group publication. Routes explicitly name an anthropic second family; see [seat records](spawner-seats.md). The existing `spawner/seat_artifact.py` owns resolved-slot metadata and final review-evidence publication, separately from seat dispatch; retaining its name avoids introducing a new Python module.
 
+Automatic native workspace reviews use the spawner's seat-group response. An exhausted
+seat can switch to another eligible family after timeout or stall. Its attempt stays
+in the receipt and each automatic workspace seat gets up to 20 minutes within the
+run's wall limit. A pinned review uses its one requested leg. When a smart seat
+is replaced by a pair, the native writer evaluates both completed records against
+the requested head, the assigned families and the reported served identities.
+An incomplete pair cannot approve the head. Deferred review retains the group ID
+and re-reads both records when the spawner settles them.
+
 An explicitly supplied `benchmark=` mapping (model or leg id to resolver metric
 row), or sequence of rows with `model_id`, ranks measured legs only inside their
 existing tier. Legs without rows go **last inside their tier**, retaining their
@@ -442,22 +455,9 @@ flowchart LR
     Complexity --> RiskEval
 ```
 
-### Complexity Bucketing Matrix (`measure.py`)
+### Complexity buckets and symbol fanout
 
-| Bucket | Max Files | Max Lines | Max Fanout | Description | Action |
-|---|---|---|---|---|---|
-| **S0** | 1 (or docs) | $\le 20$ | 0 | Trivial / documentation change | Direct execution, 0-1 reviewer |
-| **S1** | $\le 2$ | $\le 80$ | $\le 2$ | Small single-module change | Standard execution, 1 reviewer |
-| **S2** | $\le 5$ | $\le 250$ | $\le 5$ | Standard multi-file feature/fix | Standard execution, 1 reviewer |
-| **S3** | $\le 12$ | $\le 500$ | $\le 12$ | Multi-module feature/refactor | Enhanced model, 1-2 reviewers |
-| **S4** | $> 12$ | $> 500$ | $> 12$ | Cross-cutting architectural change | `should_decompose = True`, 2 reviewers |
-
-### Smarter Symbol Fanout & Ubiquitous Blocklist
-
-To prevent false fanout escalations from common function and method names, `measure.py` filters candidate symbols against `UBIQUITOUS_SYMBOLS_BLOCKLIST`:
-
-- **Blocked Ubiquitous Symbols**: `run`, `get`, `set`, `resolve`, `validate`, `to_dict`, `from_dict`, `__init__`, `items`, `keys`, `values`, `update`, `parse`, `close`, `setup`, `teardown`, `main`, `start`, `stop`, `execute`, `handle`, `process`, `load`, `dump`, `read`, `write`, `send`, `receive`, etc.
-- **AST Caller Scoping**: When only ubiquitous symbols or file paths are present, `ast_caller_fanout()` scans the repository using Python's `ast` parser to inspect `Import` and `ImportFrom` statements, counting only modules that legitimately import the modified files.
+See [complexity buckets](operations/spawner-complexity-buckets.md) for the S0 to S4 bucket matrix and the ubiquitous-symbol blocklist of `measure.py`.
 
 ---
 
@@ -654,7 +654,7 @@ Review hard walls default to 25 minutes and implement/fix to 90 minutes; progres
 
 Every emitted context pack includes this rule within its size cap: new code is Rust with Rust tests; no new Python or shell file; an allowlist line needs an operator D-id. The planner brief template carries the same rule (D-5912).
 
-Review route (D-6652, rule 3.66 (f)): the two required OpenCode seats first (opencode-go deepseek and glm, tools mode), two seats on every head, then Hydrogen high; Claude is admitted only for a credential, authentication or secrets review or when both required seats are out. Implement keeps Codex first; Sonnet high (xhigh for a `hard` card) is routed only while Codex is limited, run record `route_reason: codex_limited`. CLI quota responses retain the harness and card account. Antigravity quota keys use agy:<model> without effort and each model resets independently, including for account-scoped quota reports. Route JSON exposes all three agy_quota_states with reset_at evidence and the last probe attempt. Rust Git fixtures isolate inherited hook redirects, keep repositories in temp directories, and guard source config plus fixture-owned registrations. Rust review kinds `agy-cli` and `claude-cli` select admitted review legs; Python MCP rejects these native kinds. Hydrogen and Argon use agy plan mode with preallowed read tools. Hydrogen reviews start with a private AGY home containing only account state, so global MCP configuration cannot delay startup. Writer aliases (codex, gpt/openai) share review.family.writer_key across route, spawn admission and seats; registered leg/model families take precedence. Unknown writers fail with accepted names. Python seats and native initial/quota-retry launches carry the resolved gateway family (gpt for OpenAI) in X-OmniRoute-Author-Model and X-OmniRoute-Exclude-Family; missing or placeholder writers refuse launch. The resolved writer families are excluded. Every run record carries `harness`, `harness_version`, `harness_fallback` and `host` (written at launch; `unknown` when unreadable), and `spawn harness-report [--hours 24]` lists runs, failures and no-verdict reviews per harness (details: routing.md, own harness first). MiMo Pro follows Hydrogen-high for exact GPT-head diffs with the [bounded repository review tools](operations/spawner-mimo-seats.md#mimo-pro-inline-reviews).
+Review routes use rule 3.66(f10) for eligible ordinary heads and D-6652 for its protected and separate GPT-head paths. An unpinned native review starts the complete weak pair if its preferred smart reservation is full. If a smart run and its alternates return no verdict, the original run records the replacement group and its child run IDs in `seat_fallback`. The Python detached supervisor keeps its original task alive through fallback and writes both replacement run IDs to the original seat group. Waiting parents read the same finalized group receipt before reporting its effective seats. Implement keeps Codex first; Sonnet high (xhigh for a `hard` card) is routed only while Codex is limited, run record `route_reason: codex_limited`. CLI quota responses retain the harness and card account. Antigravity quota keys use agy:<model> without effort and each model resets independently, including for account-scoped quota reports. Route JSON exposes all three agy_quota_states with reset_at evidence and the last probe attempt. Rust Git fixtures isolate inherited hook redirects, keep repositories in temp directories, and guard source config plus fixture-owned registrations. Rust review kinds `agy-cli` and `claude-cli` select admitted review legs; Python MCP rejects these native kinds. Hydrogen and Argon use agy plan mode with preallowed read tools. Hydrogen reviews start with a private AGY home containing only account state, so global MCP configuration cannot delay startup. Writer aliases (codex, gpt/openai) share review.family.writer_key across route, spawn admission and seats; registered leg/model families take precedence. Unknown writers fail with accepted names. Python seats and native initial/quota-retry launches carry the resolved gateway family (gpt for OpenAI) in X-OmniRoute-Author-Model and X-OmniRoute-Exclude-Family; missing or placeholder writers refuse launch. The resolved writer families are excluded. Every run record carries `harness`, `harness_version`, `harness_fallback` and `host` (written at launch; `unknown` when unreadable), and `spawn harness-report [--hours 24]` lists runs, failures and no-verdict reviews per harness (details: routing.md, own harness first). MiMo Pro follows Hydrogen-high for exact GPT-head diffs with the [bounded repository review tools](operations/spawner-mimo-seats.md#mimo-pro-inline-reviews).
 Sonnet uses Claude restricted review tools and high effort. The seat receives the bound diff and can use Read, Grep and Glob. Sandboxed Bash allows scoped pytest, crate-level Cargo tests and fast checks in the review checkout. A counted pass needs a standalone `TESTS:` report with the command and its summary. When the host sandbox is unavailable, the run records `sandbox_unavailable` and retains file tools. CLI reviews require a clean checkout and an exact HEAD fast-checks stamp. Rust binds head_sha and records verdict/findings with cli_reported provenance: agy reports the CLI-selected model, not provider telemetry; Claude must report a single Sonnet model. Repository HEAD and tracked cleanliness are rechecked at completion. Failed/quota streams never count. When tests share a Cargo target across worktrees, verify that `CARGO_BIN_EXE_pg-spawnd` belongs to the intended revision: a stale main executable can reject branch-only CLI kinds or misinterpret checkout diff_ref. A controlled main/branch comparison reproduced stale executable and unit-test inventory reuse. Use the inherited host shared Cargo target; private diagnostic targets are forbidden. See [disk admission and cleanup](operations/spawner-disk-admission.md) for leases and target limits. The Unix keeper integration uses production modules with stdlib setup; its direct Python inputs in `tools/ci_select.py` select Rust CI. The writer-family regression imports the checkout's table through the Rust test helper. Record/provenance assertions also run on Windows. Initial launch and quota fallthrough share Rust review preparation: select transport before interpreting diff_ref. CLI checkout refs avoid the inline SHA validator; inline-only legs retain strict validation. Each native CLI retry requires the same stamped HEAD. Keeper counts the final serving attempt after quota refusals, preserving cli_reported trust for Sonnet. Native CLI reviews use card.cwd or legacy diff_ref.repo, then the daemon checkout if neither is supplied. Symbolic diff heads resolve there and must equal its stamped HEAD.
 
 Seat-pool cleanup tests create their initial commit with Git plumbing in an
@@ -665,4 +665,4 @@ stress test. Windows CI and recorded reruns provide platform evidence.
 
 Native writer progress admission: [run contract](native-writer-progress-admission.md). Review seat admission per leg: [seat admission](checkpoints/LE-SEAT-BURST-DRAINS-SMART-REVIEW-LEG.md). Disk floor guards, allocated Cargo cap accounting and cleanup-before-refusal: [disk admission](operations/spawner-disk-admission.md).
 
-[Per-item checkpoint and status notes](checkpoints/), e.g. [keeper-refused completion deliveries](checkpoints/LE-KEEPER-REFUSED-CALL-LOOPS.md). Add new notes there, one file per item, rather than appending here.
+[Per-item checkpoint and status notes](checkpoints/), e.g. [keeper-refused completion deliveries](checkpoints/LE-KEEPER-REFUSED-CALL-LOOPS.md). Add new notes there, one file per item, rather than appending here. A Codex writer of any role except review gets `--add-dir` for its cwd's git common directory and the cargo pool root (`spawner/git_guard.py::codex_writer_dirs`); the spawn is refused before launch when either is not writable. A native run supervisor holds the shared cargo lease only while it launches the writer. MiMo Pro reviews with OpenCode's read-only tools (read, glob, grep, list; shell only for plain `git diff/show/status/log/rev-parse`, `cargo test` and `pytest`, with deny rules for shell metacharacters, redirects and git output, exec and config options); implement and orchestrate stay inline-only. Tools that run cargo find it in `$CARGO_HOME/bin` or `~/.cargo/bin` when PATH lacks it.

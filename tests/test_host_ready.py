@@ -44,6 +44,10 @@ def runner(argv, **kwargs):
         output = 'a' * 40
     elif 'pg-host-readiness' in script:
         output = json.dumps(dict(errors=[], sandbox_ok=True, sandbox_error=None))
+    elif 'pg-spawnd host build-target' in script:
+        output = json.dumps(dict(schema=1, primary='/invented/cargo-target', mount=None,
+                                 device=None, inode=None, free_bytes=None, total_bytes=None,
+                                 skipped=[], samples=None))
     elif 'doctor --json' in script:
         output = json.dumps(dict(ok=True, checks=[dict(name='keeper_whoami', status='pass')]))
     elif 'cli ps' in script:
@@ -624,6 +628,23 @@ def test_local_registry_host_runs_every_probe_as_a_step_plan_without_a_shell(tmp
                for plan in spawner_plans)
     tools = next(plan for _, plan in calls if plan['steps'][0]['argv'][1:] == ['--version'])
     assert [step['argv'][0] for step in tools['steps']] == ['git', 'python3', 'codex']
+    placement = next(plan for _, plan in calls if plan['steps'][0]['argv'] == ['pg-spawnd', 'host', 'build-target'])
+    assert placement['env_file'] == '/invented/env'
+    assert result['cargo_build']['primary'] == '/invented/cargo-target'
+
+
+def test_registry_readiness_preserves_rust_build_refusal(tmp_path):
+    reason = 'disk_low: no work mount meets 5 GiB and 10% free (/mnt/offline: work mount unavailable)'
+
+    def refuse(argv, **kwargs):
+        step = json.loads(kwargs['input'])['steps'][0]['argv']
+        if step == ['pg-spawnd', 'host', 'build-target']:
+            return SimpleNamespace(returncode=2, stdout='', stderr=reason + '\n')
+        return plan_runner([])(argv, **kwargs)
+
+    result = h.check_host('fiction', dict(CONFIG, local=True, registry=True), tmp_path, refuse)
+    assert result['failures'] == ['build-target: ' + reason]
+    assert result['cargo_build'] is None
 
 
 @pytest.mark.parametrize('code,failure', [(10, 'src_missing: failed'), (11, 'src_import: failed')])

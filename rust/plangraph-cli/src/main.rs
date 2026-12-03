@@ -31,11 +31,31 @@ fn run() -> i32 {
     if args.first().map(String::as_str) == Some("router") {
         return plangraph_cli::router_batch::run(&args[1..]);
     }
+    if matches!(args.as_slice(), [batch, audit, ..] if batch == "batch" && audit == "audit") {
+        return plangraph_cli::batch_audit::run(&args[2..]);
+    }
     if args.first().map(String::as_str) == Some("batch-size") {
         return plangraph_cli::batch_size::run(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("route-shadow") {
         return plangraph_cli::route_shadow::cli(&args[1..]);
+    }
+    if args == ["review", "missing", "--input"] {
+        return plangraph_cli::land::review_missing::run();
+    }
+    if let [review, inspect, state, id] = args.as_slice() {
+        if review == "review" && inspect == "inspect-run" {
+            return match pg_worker_core::review_run::inspect(std::path::Path::new(state), id) {
+                Ok(report) => {
+                    println!("{report}");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("plangraph review: {error}");
+                    2
+                }
+            };
+        }
     }
     if args.first().map(String::as_str) == Some("review") {
         return plangraph_cli::review::run(&args[1..]);
@@ -141,6 +161,9 @@ fn run() -> i32 {
             }
         };
     }
+    if args.first().is_some_and(|s| s == "slices") {
+        return plangraph_cli::slices::run(&effective, &args[1..]);
+    }
     if args.first().is_some_and(|s| s == "state") {
         return match plangraph_cli::state_shadow::run(&home, &effective, &args[1..]) {
             Ok(()) => 0,
@@ -201,7 +224,7 @@ fn run() -> i32 {
         ["setup", "check", "--component", name] => (setup::Mode::Check, Some(*name)),
         _ => {
             eprintln!(
-                "usage: plangraph setup apply [--component NAME] [--dry-run] | setup check [--component NAME] | env check | base-fresh <repo> | batch-merge-check FACTS.json | ci-watch [--dry-run] [--keeper] | baseline --keeper-only [--since RFC3339] | keeper events [--since SEQ] [--limit N] | state wait --role ROLE [--once] | land-timeline | land-train | main-state | lane-cleanup | merge-close [--count | --repos] [--project NAME] | review --repo <path> --head <sha> [--base origin/main] [--item <key>] [--focus <file>] | runner plan|install|check | feed --once [--dry-run] | flow-snapshot [--json] [--out PATH] | throughput | keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE | quota [--db PATH] | wait-pid (--pid PID | --pid-file PATH) [--expect SUBSTR] [--check | --timeout SECS] | host-sync [--data-dir PATH] [--bin-dir PATH] | host-link-deliver | install-router-liveness TARGET CONFIG | evidence <check|index> [EVIDENCE_DIR] | --version"
+                "usage: plangraph setup apply [--component NAME] [--dry-run] | setup check [--component NAME] | env check | base-fresh <repo> | batch audit --manifest FILE | batch-merge-check FACTS.json | ci-watch [--dry-run] [--keeper] | baseline --keeper-only [--since RFC3339] | slices define FILE | keeper events [--since SEQ] [--limit N] | state wait --role ROLE [--once] | land-timeline | land-train | main-state | lane-cleanup | merge-close [--count | --repos] [--project NAME] | review inspect-run STATE RUN_ID | review --repo <path> --head <sha> [--base origin/main] [--item <key>] [--focus <file>] | runner plan|install|check | feed --once [--dry-run] | flow-snapshot [--json] [--out PATH] | throughput | keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE | quota [--db PATH] | wait-pid (--pid PID | --pid-file PATH) [--expect SUBSTR] [--check | --timeout SECS] | host-sync [--data-dir PATH] [--bin-dir PATH] | host-link-deliver | install-router-liveness TARGET CONFIG | evidence <check|index> [EVIDENCE_DIR] | --version"
             );
             return 2;
         }

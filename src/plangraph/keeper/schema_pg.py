@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass
 
 from ..projector.ddl import PG as PROJECTOR_PG
-from .schema import CLAIM_DEFINITION_INDEX_DDL, EVENT_AUDIENCE_DDL, EXIT_CLASSES, INCIDENTS_DDL, JEV_KINDS, JEV_STATUSES, LANDING_CLAIMS_DDL, LANDING_JOBS_DDL, LANDING_STAGES_DDL, LANDING_TRAINS_DDL, WINDOW_CLASSES
+from .schema import CLAIM_DEFINITION_INDEX_DDL, EVENT_AUDIENCE_DDL, EXIT_CLASSES, INCIDENTS_DDL, JEV_KINDS, JEV_STATUSES, LANDING_CLAIMS_DDL, LANDING_JOBS_DDL, LANDING_STAGE_CONSTRAINT, LANDING_STAGES_V18_DDL, LANDING_TRAINS_DDL, WINDOW_CLASSES
 from .schema import CRITERIA_AMENDMENTS_TABLE
 from .messages_schema import PG as MESSAGES_DDL
 from .schema_pg_spawner import PG as SPAWNER_DDL
@@ -373,7 +373,7 @@ MIGRATIONS = (Migration(1, "baseline: sqlite schema v9", _V1),
                         EVENT_AUDIENCE_DDL.replace("TEXT", 'TEXT COLLATE "C"')),
               Migration(17, "alerts table", _V17),
               Migration(18, "landing stages",
-                        LANDING_STAGES_DDL.replace("TEXT NOT NULL", 'TEXT COLLATE "C" NOT NULL')),
+                        LANDING_STAGES_V18_DDL.replace("TEXT NOT NULL", 'TEXT COLLATE "C" NOT NULL')),
               Migration(19, "landing train settlement",
                         LANDING_TRAINS_DDL.replace("TEXT", 'TEXT COLLATE "C"')),
               Migration(20, "landing CI jobs",
@@ -386,7 +386,10 @@ MIGRATIONS = (Migration(1, "baseline: sqlite schema v9", _V1),
               Migration(25, "claim definition event index", CLAIM_DEFINITION_INDEX_DDL),
               Migration(26, "criteria amendments", _CRITERIA_AMENDMENTS_PG),
               Migration(27, "definition design reference",
-                        'ALTER TABLE items ADD COLUMN IF NOT EXISTS design_ref TEXT COLLATE "C";'))
+                        'ALTER TABLE items ADD COLUMN IF NOT EXISTS design_ref TEXT COLLATE "C";'),
+              Migration(28, "landing step journal stage names",
+                        "ALTER TABLE landing_stages DROP CONSTRAINT IF EXISTS landing_stages_stage_check, "
+                        f"ADD {LANDING_STAGE_CONSTRAINT};"))
 LATEST = MIGRATIONS[-1].version
 
 _TABLE = re.compile(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+) \(\n(.*?)\n\)(?: PARTITION BY RANGE \([^)]*\))?;", re.S)

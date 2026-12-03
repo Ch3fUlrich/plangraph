@@ -370,7 +370,7 @@ def test_writer_order_d2683_unavailable_skipped():
 
 
 def test_writer_order_d2683_review_order_unchanged():
-    c = {"estimate_tokens": 20000, "risk_tags": []}
+    c = {"estimate_tokens": 20000, "risk_tags": [], "witness_required": True}   # pins the D-6652 order; the default is in test_route_order_d6652 test_f10_*
     plan = plan_spawn(c, role="review", writer_families=("claude",))
     assert [leg.id for leg in plan.legs[:4]] == ["opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash",
                                                  "agy-gemini-4-hydrogen-high", "gpt-6.2-sol-medium"]
@@ -378,7 +378,7 @@ def test_writer_order_d2683_review_order_unchanged():
 
 def test_writer_order_d2683_writer_family_exclusion():
     c = {"estimate_tokens": 20000, "risk_tags": []}
-    plan_rev = plan_spawn(c, role="review", writer_families=("qwen",))
+    plan_rev = plan_spawn(dict(c, witness_required=True), role="review", writer_families=("qwen",))   # pins the D-6652 order; the default is in test_route_order_d6652 test_f10_*
     assert plan_rev.first_leg.id == "opencode-go-deepseek-v4-flash"
     plan_imp = plan_spawn(c, role="implement", exclude_families=("gemini",))
     assert plan_imp.first_leg.id == "cx-gpt-6.2-sol-medium" and "gemini" not in {l.family for l in plan_imp.legs}

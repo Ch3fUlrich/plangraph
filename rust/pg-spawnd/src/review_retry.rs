@@ -1,4 +1,4 @@
-//! A review quota refusal consumes an attempt, never a second run or a reset wait.
+//! A bounded or refused review attempt may move to another eligible seat.
 use crate::{launch::LaunchAdapter, placement::Args, runs};
 use pg_worker_core::run::{
     record::{new_job_id, RunRecord, Status},
@@ -14,8 +14,9 @@ pub(crate) fn hook_with_group(
     checkout: Option<tempfile::TempDir>,
     allow_shas: BTreeSet<String>,
     group: Option<(usize, usize, Vec<String>)>,
+    mut followup: Option<crate::seat_fallback::Followup>,
 ) -> FinishHook {
-    Box::new(move |record, status| {
+    FinishHook::new(move |record, status| {
         let _checkout = checkout;
         let quota = if record.get("role") == Some(&json!("review")) {
             pg_worker_core::run::review_quota::reason(
@@ -59,27 +60,126 @@ pub(crate) fn hook_with_group(
             &allow_shas,
             args.get("card").unwrap_or(&Value::Null),
         );
-        let may_retry = (quota.is_some() || weak)
-            && !crate::cli_review::binding_completed(record)
-            && status != Status::Cancelled
-            && record.status().is_some_and(|status| !status.is_terminal())
-            && !record.path().with_file_name("cancelled").exists()
-            && record.get("survivors").is_none()
-            && args.get("no_fallthrough") != Some(&json!(true))
-            && status != Status::DryRun;
-        if may_retry {
-            match next(record, args, &leg, attempt, group) {
-                Ok(Some(next)) => return Some(next),
-                Ok(None) => {}
-                Err(error) => record.set("error", json!(error.into_error_data().message)),
+        let missing_smart_verdict = followup.is_some()
+            && ((status == Status::Completed
+                && record.get("review_result") != Some(&json!("verdict")))
+                || ordinary_no_verdict_exit(record, status));
+        if missing_smart_verdict {
+            record.set("review_status", json!("no_verdict"));
+            record.set(
+                "reason",
+                json!("no_verdict: smart review did not return a verdict"),
+            );
+            record.set("exit_code", json!(6));
+            record.set("chosen_leg", Value::Null);
+        }
+        let exhausted = bounded_review_stop(record, status);
+        if exhausted {
+            let mut attempts = record.get("attempts").cloned().unwrap_or_default();
+            if let Some(row) = attempts
+                .as_array_mut()
+                .and_then(|rows| rows.get_mut(attempt as usize - 1))
+            {
+                row["bounded_review_stop"] = json!(true);
+                record.set("attempts", attempts);
             }
         }
-        if weak && !record.path().with_file_name("cancelled").exists() {
+        let start_failed =
+            attempt > 1 && followup.is_some() && harness_start_failed(record, status);
+        let may_retry =
+            (quota.is_some() || weak || missing_smart_verdict || exhausted || start_failed)
+                && !crate::cli_review::binding_completed(record)
+                && status != Status::Cancelled
+                && record.status().is_some_and(|status| !status.is_terminal())
+                && !record.path().with_file_name("cancelled").exists()
+                && record.get("survivors").is_none()
+                && args.get("no_fallthrough") != Some(&json!(true))
+                && status != Status::DryRun;
+        if may_retry {
+            if let Some(next) = next(record, args.clone(), &leg, attempt, group, &mut followup) {
+                return Some(next);
+            }
+            if !record.path().with_file_name("cancelled").exists() {
+                if let Some(pair) = followup {
+                    match pair.start(state_of(record), &args, &record.to_value()) {
+                        Ok(group) => record.set("seat_fallback", group),
+                        Err(error) => record.set(
+                            "seat_fallback",
+                            json!({"status":"failed","error":error.into_error_data().message}),
+                        ),
+                    }
+                }
+            }
+        }
+        if (weak || missing_smart_verdict) && !record.path().with_file_name("cancelled").exists() {
             let _ = record.transition(Status::Failed, pg_worker_core::run::finalize::now());
         }
         None
     })
 }
+fn ordinary_no_verdict_exit(record: &RunRecord, status: Status) -> bool {
+    let Some(code @ 1..=123) = record.get("exit_code").and_then(Value::as_i64) else {
+        return false;
+    };
+    // The finalizer names an ordinary blank-stderr exit. Keep named safety
+    // stops, kill failures and actual dissent outside this blank-exit path.
+    status == Status::Failed
+        && record.get("reason") == Some(&json!(format!("harness exit {code}")))
+        && matches!(
+            record.get("review_result").and_then(Value::as_str),
+            Some("missing_verdict" | "empty_reply")
+        )
+        && pg_worker_core::review_text::record_answer(&record.to_value())
+            .and_then(|answer| pg_worker_core::review_split::parse_verdict_text(&answer))
+            .is_none()
+}
+
+fn bounded_review_stop(record: &RunRecord, status: Status) -> bool {
+    let value = record.to_value();
+    if value["role"] != "review"
+        || !matches!(status, Status::Failed | Status::Timeout | Status::Stalled)
+    {
+        return false;
+    }
+    let reason = value["reason"].as_str();
+    if matches!(
+        reason,
+        Some(
+            "kill_incomplete"
+                | "cancelled"
+                | "disk_run_stopped"
+                | "model_refusal"
+                | "git_config_mutated"
+                | "reasoning_output_limit"
+                | "tool_loop"
+        )
+    ) {
+        return false;
+    }
+    let exhausted = matches!(status, Status::Timeout | Status::Stalled)
+        || matches!(reason, Some("stalled" | "stuck"))
+        || crate::review_health::timeout(&value);
+    exhausted
+        && !matches!(
+            pg_worker_core::review_split::parse_verdict_text(&crate::review_health::answer(
+                state_of(record),
+                &value
+            )),
+            Some(
+                pg_worker_core::review_split::SeatVerdict::RequestChanges
+                    | pg_worker_core::review_split::SeatVerdict::Fail
+            )
+        )
+}
+
+fn harness_start_failed(record: &RunRecord, status: Status) -> bool {
+    status == Status::Failed
+        && matches!(
+            record.get("reason").and_then(Value::as_str),
+            Some("spawn failed: NotFound" | "spawn failed: PermissionDenied")
+        )
+}
+
 fn weak_acceptance(record: &RunRecord) -> bool {
     use pg_worker_core::review_split::{has_files_read, parse_verdict_text, SeatVerdict};
     let Some(state) = record
@@ -101,14 +201,31 @@ fn next(
     previous: &Value,
     attempt: u32,
     group: Option<(usize, usize, Vec<String>)>,
-) -> Result<Option<RunSpec>, crate::errors::ToolError> {
+    followup: &mut Option<crate::seat_fallback::Followup>,
+) -> Option<RunSpec> {
     let value = record.to_value();
     let legs = value["plan"]["legs"].as_array();
-    let Some(index) = legs.and_then(|legs| legs.iter().position(|leg| leg["id"] == previous["id"]))
-    else {
-        return Ok(None);
-    };
+    let index = legs.and_then(|legs| legs.iter().position(|leg| leg["id"] == previous["id"]))?;
+    let spent: BTreeSet<_> = value["attempts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["bounded_review_stop"] == true)
+        .filter_map(|row| row["leg"]["family"].as_str())
+        .collect();
     for leg in &legs.unwrap()[index + 1..] {
+        if leg["family"]
+            .as_str()
+            .is_some_and(|family| spent.contains(family))
+        {
+            continue;
+        }
+        if followup.is_some()
+            && !crate::seat_fallback::smart_alternates(&value["plan"])
+                .is_some_and(|ids| ids.contains(&leg["id"]))
+        {
+            continue;
+        }
         // The routed plan and launch admission share the Python writer resolver.
         if record
             .get("attempts")
@@ -118,7 +235,7 @@ fn next(
             continue;
         }
         if record.path().with_file_name("cancelled").exists() {
-            return Ok(None);
+            return None;
         }
         // A later leg with a seat bound takes a slot like any other seat; a full leg is skipped.
         let slot = match crate::seat_admission::reserve_now(
@@ -138,24 +255,25 @@ fn next(
             leg,
             group.as_ref().map(|(i, t, p)| (*i, *t, p.as_slice())),
         ) {
-            Ok(_) if record.path().with_file_name("cancelled").exists() => return Ok(None),
-            Ok(prepared) => {
-                return advance(
-                    record,
-                    args,
-                    previous,
-                    attempt,
-                    leg.clone(),
-                    prepared,
-                    group,
-                    slot,
-                )
-                .map(Some)
-            }
+            Ok(_) if record.path().with_file_name("cancelled").exists() => return None,
+            Ok(prepared) => match advance(
+                record,
+                args.clone(),
+                previous,
+                attempt,
+                leg.clone(),
+                prepared,
+                group.clone(),
+                slot,
+                followup,
+            ) {
+                Ok(spec) => return Some(spec),
+                Err(error) => skip(record, leg, error.into_error_data().message),
+            },
             Err(error) => skip(record, leg, error.into_error_data().message),
         }
     }
-    Ok(None)
+    None
 }
 fn skip(record: &mut RunRecord, leg: &Value, reason: impl Into<String>) {
     let mut attempts = record.get("attempts").cloned().unwrap_or(json!([]));
@@ -234,6 +352,7 @@ fn advance(
     prepared: Prepared,
     group: Option<(usize, usize, Vec<String>)>,
     slot: Option<crate::seat_admission::Reservation>,
+    followup: &mut Option<crate::seat_fallback::Followup>,
 ) -> Result<RunSpec, crate::errors::ToolError> {
     let value = record.to_value();
     let state = record
@@ -276,7 +395,8 @@ fn advance(
     let archive = record
         .path()
         .with_file_name(format!("live-attempt-{attempt}.log"));
-    if log.exists() {
+    let archived = log.exists();
+    if archived {
         std::fs::rename(&log, &archive).map_err(|_| {
             crate::errors::ToolError::Internal("could not archive review attempt log".into())
         })?;
@@ -325,13 +445,32 @@ fn advance(
         json!({"event":"review_quota_fallthrough","from":previous["id"],"to":leg["id"]}),
     );
     record.set("exit_code", Value::Null);
-    record.save().map_err(|_| {
-        crate::errors::ToolError::Internal("could not save review fallthrough".into())
-    })?;
+    if record.save().is_err() {
+        // The retry never acquired the run. Keep the prior receipt and diff binding for the pair.
+        for key in record.to_value().as_object().unwrap().keys() {
+            record.set(key, value[key].clone());
+        }
+        if archived {
+            let _ = std::fs::rename(&archive, &log);
+        }
+        return Err(crate::errors::ToolError::Internal(
+            "could not save review fallthrough".into(),
+        ));
+    }
     // The record names the slot now; a failed save above frees it instead (the guard drops).
     if let Some(slot) = slot {
         slot.keep();
     }
+    let finish = hook_with_group(
+        args,
+        leg,
+        next_attempt,
+        checkout,
+        allow_shas.clone(),
+        group,
+        followup.take(),
+    );
+    let finish = crate::review_cargo::finishing(state_of(record), run_id, &launch.env, finish);
     Ok(RunSpec {
         run_id: run_id.into(),
         job_id,
@@ -346,14 +485,7 @@ fn advance(
         stdin: launch.stdin.map(String::into_bytes),
         base: Default::default(),
         events: vec![],
-        finish: Some(hook_with_group(
-            args,
-            leg,
-            next_attempt,
-            checkout,
-            allow_shas.clone(),
-            group,
-        )),
+        finish: Some(finish),
         allow_shas,
     })
 }
@@ -460,6 +592,7 @@ mod tests {
             (new_job_id(), launch, review),
             None,
             None,
+            &mut None,
         )
         .is_ok());
         let saved = crate::records::read_record(state.path(), &json!(run_id))
@@ -501,10 +634,7 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        assert!(next(&mut record, args, &weak, 1, None)
-            .ok()
-            .unwrap()
-            .is_none());
+        assert!(next(&mut record, args, &weak, 1, None, &mut None).is_none());
         let saved = record.to_value();
         let skipped = &saved["attempts"][1];
         assert_eq!(skipped["leg"]["id"], "agy-gemini-4-hydrogen-high");
@@ -581,6 +711,7 @@ mod tests {
             (new_job_id(), launch, review),
             None,
             slot,
+            &mut None,
         )
         .is_ok();
         let held = slot_file.exists();
@@ -601,3 +732,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "review_retry_cargo_tests.rs"]
+mod cargo_tests;

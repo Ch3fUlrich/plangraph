@@ -85,3 +85,15 @@ Escaped descendants inherit a regular file rather than the runner's output pipe.
 Logs remain on the runner for diagnosis; routine timeouts finish as failed steps,
 so the workflow job log remains available. External cancellation can still lose
 GitHub logs. The remaining non-Python CI jobs need the same treatment separately.
+
+## Linux Rust archive shards
+
+The build job compiles one nextest archive. The build and test jobs use private
+bubblewrap mount namespaces to give embedded Cargo paths the same names on
+each runner. Linux self-hosted Rust runners need `bwrap` and unprivileged user
+namespaces. An archive build using sccache starts its compiler cache inside
+the namespace so the daemon resolves those paths. Each shard downloads and
+extracts into a unique runner temp
+directory and writes its JUnit report there. The Python 3.14 native-writer
+pass reuses its shard's extracted binaries. The first shard checks the unpartitioned archive for runnable tests when packages are
+selected. Any individual slice may be empty.

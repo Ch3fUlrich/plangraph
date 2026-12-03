@@ -521,6 +521,7 @@ jobs:
             python -m pytest -q -n auto --dist loadgroup --durations=30 tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py \
               tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES
 
+  # Builds every test binary once into a nextest archive (rust/.config/nextest.toml) that the job rust-test runs.
   rust:
     name: 'Rust workspace on Linux: fmt, clippy, tests'
     needs: select
@@ -549,7 +550,7 @@ jobs:
           CI_CARGO_PERSIST: ${{ (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && '1' || '0' }}
         run: |
           set -euo pipefail
-          # Only pushes to the default branch share a persistent target dir ($HOME/cargo-target/<repository>/<job>/<key>, key = hash of Cargo.lock and manifests); every other run builds into an empty per-run dir under RUNNER_TEMP, so a pull request never plants artifacts that later runs execute.
+          # Only pushes to the default branch share a persistent target dir ($HOME/cargo-target/<repository>/<job>/<key>/target, key = hash of Cargo.lock and manifests); every other run builds into an empty per-run dir under RUNNER_TEMP, so a pull request never plants artifacts that later runs execute.
           cap="${CI_CARGO_TARGET_CAP_GB:-40}"
           case "$cap" in ''|*[!0-9]*) cap=40 ;; esac
           if [ "$CI_CARGO_PERSIST" = "1" ]; then
@@ -558,9 +559,9 @@ jobs:
             mkdir -p "$root"
             find "$root" -mindepth 1 -maxdepth 1 ! -name "$key" -exec rm -rf {} +
             if [ "$(du -sk "$root" | cut -f1)" -gt $((cap * 1024 * 1024)) ]; then rm -rf "$root"; mkdir -p "$root"; fi
-            target="$root/$key"
+            target="$root/$key/target"
           else
-            target=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cargo-target.XXXXXX")
+            target="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cargo-target.XXXXXX")/target"
           fi
           echo "CARGO_BUILD_JOBS=$(nproc)" >> "$GITHUB_ENV"
           # Test threads stay capped: one thread per CPU on a large runner makes the pg-spawnd launch tests flake.
@@ -574,7 +575,9 @@ jobs:
             ~/.cargo/git
             rust/target
           # The dev profile lives in rust/Cargo.toml: a profile change must not reuse a target directory built with the old one.
-          key: rust-dev-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          # A changed lock file restores the newest cache of the same toolchain: only changed dependencies rebuild.
+          key: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: cargo fmt --check
         run: cargo fmt --check
       # RUST_PACKAGES names the changed crates and their dependents; empty runs the whole workspace.
@@ -589,19 +592,177 @@ jobs:
         run: cargo check --target x86_64-pc-windows-gnu -p pg-worker-core -p pg-spawnd --all-targets
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
+      - uses: ./.github/actions/setup-nextest
       - name: Build pg-jail helper
         run: cargo build -p pg-jail
-      - name: cargo test
+      - &rust-userns-hosted
+        name: Allow unprivileged user namespaces on hosted runners
+        if: env.CI_SELF_HOSTED_RUN != '1'
+        # The hosted Ubuntu 24.04 image restricts unprivileged user namespaces through AppArmor,
+        # so the bubblewrap probe below fails with "setting up uid map: Permission denied".
+        # Self-hosted runners keep their own policy.
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - &rust-archive-namespace
+        name: Set up Rust archive namespace
+        run: |
+          set -euo pipefail
+          if ! command -v bwrap >/dev/null && [ "$CI_SELF_HOSTED_RUN" != 1 ]; then
+            sudo apt-get -o DPkg::Lock::Timeout=600 update
+            sudo apt-get -o DPkg::Lock::Timeout=600 install -y bubblewrap
+          fi
+          if ! command -v bwrap >/dev/null || ! bwrap --unshare-user --ro-bind / / -- /usr/bin/true; then
+            echo 'Rust archive jobs require bubblewrap with unprivileged user namespaces' >&2
+            exit 1
+          fi
+          wrapper=$(mktemp "$RUNNER_TEMP/rust-archive-namespace.XXXXXX")
+          cat > "$wrapper" <<'BASH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          target="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/rust/target}"
+          case "$target" in /*/target) ;; *) echo "target dir $target must be absolute and end in /target" >&2; exit 1 ;; esac
+          mkdir -p "$(dirname "$target")"
+          shopt -s dotglob
+          mounts=()
+          # Mirror the runner's paths into an initially empty root, leaving only our alias private.
+          for path in /*; do
+            if [ "$path" = "$RUST_ARCHIVE_ROOT" ]; then continue; fi
+            if [ -L "$path" ]; then
+              mounts+=(--symlink "$(readlink -- "$path")" "$path")
+            elif [ "$path" = /dev ]; then
+              mounts+=(--dev-bind "$path" "$path")
+            else
+              mounts+=(--bind "$path" "$path")
+            fi
+          done
+          if [ -n "${RUST_ARCHIVE_CACHE:-}" ]; then
+            mounts+=(--unshare-pid --proc /proc --bind "$RUST_ARCHIVE_CACHE" "$RUST_ARCHIVE_ROOT/cache"
+              --setenv SCCACHE_DIR "$RUST_ARCHIVE_ROOT/cache/data"
+              --setenv SCCACHE_SERVER_UDS "$RUST_ARCHIVE_ROOT/cache/server.sock")
+          fi
+          # env! embeds these paths at build time. Give every job the same paths in its own mount namespace.
+          exec bwrap --unshare-user --die-with-parent "${mounts[@]}" \
+            --bind "$GITHUB_WORKSPACE" "$RUST_ARCHIVE_ROOT/workspace" \
+            --bind "$(dirname "$target")" "$RUST_ARCHIVE_ROOT/build" \
+            --chdir "$RUST_ARCHIVE_ROOT/workspace/rust" \
+            --setenv CARGO_TARGET_DIR "$RUST_ARCHIVE_ROOT/build/target" \
+            --setenv PG_JAIL_BIN "$RUST_ARCHIVE_ROOT/build/target/debug/pg-jail" -- "$@"
+          BASH
+          chmod +x "$wrapper"
+          printf '%s\n' "RUST_ARCHIVE_NAMESPACE=$wrapper" 'RUST_ARCHIVE_ROOT=/.plangraph-ci' >> "$GITHUB_ENV"
+      - name: cargo nextest archive
+        id: archive
         env:
           RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
         run: |
           packages=(); for p in $RUST_PACKAGES; do packages+=(-p "$p"); done
-          PG_JAIL_BIN="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/rust/target}/debug/pg-jail" cargo test "${packages[@]}"
+          archive=(cargo nextest archive --profile ci "${packages[@]}" --archive-file "$RUNNER_TEMP/rust-tests.tar.zst")
+          compiler_wrapper="${RUSTC_WRAPPER:-}"
+          if [ "${compiler_wrapper##*/}" = sccache ]; then
+            # The host compiler daemon cannot resolve the paths in this namespace.
+            cache_dir=$(mktemp -d "$RUNNER_TEMP/rust-archive-cache.XXXXXX")
+            export RUST_ARCHIVE_CACHE="$cache_dir"
+            trap 'rm -rf -- "$cache_dir"' EXIT
+            archive=(bash -c 'stop_cache() { "$RUSTC_WRAPPER" --stop-server || true; }; trap stop_cache EXIT; "$@"' -- "${archive[@]}")
+          fi
+          "$RUST_ARCHIVE_NAMESPACE" "${archive[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-tests
+          path: ${{ runner.temp }}/rust-tests.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      # Nextest runs no doc tests: they run here, for the selected crates that have a library.
+      - name: cargo test --doc
+        env:
+          RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
+        run: |
+          libraries=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print("\n".join(p["name"] for p in json.load(sys.stdin)["packages"] if any("lib" in t["kind"] for t in p["targets"])))')
+          packages=(); for p in $RUST_PACKAGES; do if grep -Fxq "$p" <<< "$libraries"; then packages+=(-p "$p"); fi; done
+          if [ -n "$RUST_PACKAGES" ] && [ ${#packages[@]} -eq 0 ]; then echo "no selected crate has a library"; exit 0; fi
+          cargo test --doc "${packages[@]}"
+
+  # The archive of the job rust in three slices of the whole test list; each slice is a required leg of ci-gate.
+  rust-test:
+    name: "Rust workspace tests (shard ${{ matrix.shard }} of 3)"
+    needs: [select, rust]
+    if: needs.select.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_LINUX_RUNNER_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      CI_SELF_HOSTED_RUN: ${{ (vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '0' }}
+      RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-nextest
+      - name: Test settings
+        id: shard
+        run: |
+          set -euo pipefail
+          shard_dir=$(mktemp -d "$RUNNER_TEMP/rust-test.XXXXXX")
+          printf '%s\n' "RUST_SHARD_DIR=$shard_dir" "CARGO_TARGET_DIR=$shard_dir/target" >> "$GITHUB_ENV"
+          printf 'dir=%s\n' "$shard_dir" >> "$GITHUB_OUTPUT"
+          if [ "$CI_SELF_HOSTED_RUN" = 1 ]; then
+            # Cap threads to keep the spawnd launch tests within their timing bounds.
+            echo 'NEXTEST_TEST_THREADS=8' >> "$GITHUB_ENV"
+          fi
+      - *rust-userns-hosted
+      - *rust-archive-namespace
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-tests
+          path: ${{ steps.shard.outputs.dir }}
       - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Extract Rust test archive
+        run: |
+          "$RUST_ARCHIVE_NAMESPACE" cargo nextest list --archive-file "$RUST_SHARD_DIR/rust-tests.tar.zst" \
+            --workspace-remap . --extract-to "$RUST_ARCHIVE_ROOT/build" --list-type binaries-only
+          cp .config/nextest.toml "$RUST_SHARD_DIR/nextest.toml"
+          printf '\n[store]\ndir = "%s/build/nextest-store"\n' "$RUST_ARCHIVE_ROOT" >> "$RUST_SHARD_DIR/nextest.toml"
+      - name: cargo nextest run
+        run: |
+          set -euo pipefail
+          metadata="$RUST_ARCHIVE_ROOT/build/target/nextest"
+          source_args=(--profile ci --config-file "$RUST_SHARD_DIR/nextest.toml"
+            --binaries-metadata "$metadata/binaries-metadata.json" --cargo-metadata "$metadata/cargo-metadata.json")
+          if [ -n "$RUST_PACKAGES" ] && [ "${{ matrix.shard }}" = 1 ]; then
+            "$RUST_ARCHIVE_NAMESPACE" cargo nextest list "${source_args[@]}" --message-format json |
+              python3 -c 'import json, sys
+          suites = json.load(sys.stdin)["rust-suites"].values()
+          runnable = any(not t["ignored"] and t["filter-match"]["status"] == "matches" for s in suites for t in s["testcases"].values())
+          sys.exit(0 if runnable else "selected Rust packages contain no runnable tests")'
+          fi
+          "$RUST_ARCHIVE_NAMESPACE" cargo nextest run "${source_args[@]}" --no-tests=warn --partition "slice:${{ matrix.shard }}/3"
+      - name: Upload per-test durations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-junit-shard-${{ matrix.shard }}
+          path: ${{ steps.shard.outputs.dir }}/nextest-store/ci/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/setup-python@v5
+        if: matrix.shard == 1 && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd '))
         with: {python-version: "3.14"}
       - name: Native writer lifecycle (Python 3.14)
-        if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd ')
-        run: cargo test -p pg-spawnd --test native_writer
+        if: matrix.shard == 1 && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd '))
+        run: |
+          metadata="$RUST_ARCHIVE_ROOT/build/target/nextest"
+          "$RUST_ARCHIVE_NAMESPACE" cargo nextest run --profile ci --no-tests=fail \
+            --config-file "$RUST_SHARD_DIR/nextest.toml" --binaries-metadata "$metadata/binaries-metadata.json" \
+            --cargo-metadata "$metadata/cargo-metadata.json" -E 'package(pg-spawnd) & binary(native_writer)'
 
   rust-windows:
     name: 'Rust spawner and worker core tests on Windows'
@@ -627,10 +788,11 @@ jobs:
       # Each crate runs when the selection names it or names no crates (the whole workspace).
       - name: cargo test -p pg-spawnd
         if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd ')
-        run: cargo test -p pg-spawnd
+        run: cargo test -p pg-spawnd --no-fail-fast
+      # Both steps run to the end (no-fail-fast, and the second ignores the first's failure) so one run lists every failure.
       - name: cargo test -p pg-worker-core
-        if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')
-        run: cargo test -p pg-worker-core
+        if: ${{ !cancelled() && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')) }}
+        run: cargo test -p pg-worker-core --no-fail-fast
 
   rust-worker:
     name: 'Rust worker crate: fmt, clippy, tests'
@@ -759,7 +921,7 @@ jobs:
   ci-gate:
     name: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && 'ci-pr-description' || 'ci-gate' }}
     runs-on: ubuntu-24.04
-    needs: [select, scrub, file-size, new-code-lang, changelog-docs, pytest, pytest-postgres, rust, rust-worker, rust-spike, rust-windows, browser]
+    needs: [select, scrub, file-size, new-code-lang, changelog-docs, pytest, pytest-postgres, rust, rust-test, rust-worker, rust-spike, rust-windows, browser]
     if: ${{ always() }}
     permissions:
       contents: read

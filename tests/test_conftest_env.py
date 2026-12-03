@@ -485,7 +485,9 @@ def test_quick():
 
 def _plugin_run(tmp_path, *args, **env):
     import time
-    run_env = dict(_nested_pytest_env(), PYTHONPATH=str(Path(__file__).resolve().parent), **env)
+    root = Path(__file__).resolve().parents[1]
+    run_env = dict(_nested_pytest_env(),
+                   PYTHONPATH=os.pathsep.join(str(root / part) for part in ('tests', 'src')), **env)
     start = time.monotonic()
     result = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
                              '-p', '_split_ci_environment', *args], cwd=tmp_path, env=run_env,
@@ -544,3 +546,71 @@ def test_the_committed_quarantine_ledger_applies_in_xfail_mode_by_default():
     quarantine_items([], ledger, 'xfail', datetime.now(timezone.utc))
     hook = (ledger.parent / 'conftest.py').read_text().split('def pytest_collection_modifyitems', 1)[1]
     assert "'blocking' if ledger else 'xfail'" in hook and 'ledger = ledger or _COMMITTED_QUARANTINE' in hook
+
+
+@pytest.mark.parametrize('budget', [0, 301])
+def test_timeout_exemption_needs_a_reason(tmp_path, budget):
+    (tmp_path / 'test_exempt.py').write_text(
+        'import pytest\n' f'@pytest.mark.timeout({budget}, reason="  ")\n'
+        'def test_exempt():\n    pass\n')
+    result, _ = _plugin_run(tmp_path, 'test_exempt.py')
+    assert result.returncode != 0
+    assert 'timeout exemption requires a nonempty reason' in result.stdout + result.stderr
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='uses a disposable executable on PATH')
+def test_cold_train_cli_fixture_keeps_its_own_budget_under_xdist(tmp_path):
+    pytest.importorskip('xdist')
+    marker = tmp_path / 'cargo-ran'
+    executable = tmp_path / 'plangraph'
+    executable.write_text('#!/bin/sh\nexit 0\n')
+    executable.chmod(0o700)
+    cargo = tmp_path / 'cargo'
+    cargo.write_text(f'#!{sys.executable}\n'
+                     'import json, time\nfrom pathlib import Path\n'
+                     f'with Path({str(marker)!r}).open("a") as log:\n'
+                     '    log.write("build\\n")\n'
+                     'time.sleep(1.4)\n'
+                     'print(json.dumps({"reason": "compiler-artifact", '
+                     f'"target": {{"name": "plangraph"}}, "executable": {str(executable)!r}}}))\n')
+    cargo.chmod(0o700)
+    tests = tmp_path / 'tests'
+    tests.mkdir()
+    (tests / 'conftest.py').write_text('from merge_batch_env import train_cli\n')
+    (tests / 'test_cold.py').write_text(
+        'def test_a(train_cli):\n    assert train_cli.is_file()\n\n'
+        'def test_b(train_cli):\n    assert train_cli.is_file()\n')
+    result, elapsed = _plugin_run(
+        tmp_path, '-n', '2', '--dist', 'loadgroup', 'tests',
+        PATH=os.pathsep.join((str(tmp_path), os.environ['PATH'])),
+        PYTEST_TEST_TIMEOUT='0.8', PYTEST_TIMEOUT_BACKSTOP_GRACE='0.5',
+        PLANGRAPH_TEST_CLI='')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '2 passed' in result.stdout
+    assert marker.read_text().splitlines() == ['build']
+    assert elapsed < 8
+
+
+PATCHED_CLOCK = '''
+import time
+import pytest
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch):
+    # The way tests/test_cost_context.py freezes the clock for the whole process.
+    monkeypatch.setattr(time, 'monotonic', lambda: 0)
+
+
+def test_with_a_frozen_monotonic_clock(frozen_clock):
+    time.sleep(1.5)
+'''
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='the hang watchdog is Linux only')
+def test_the_hang_watchdog_ignores_a_test_that_patches_time_monotonic(tmp_path):
+    (tmp_path / 'test_clock.py').write_text(PATCHED_CLOCK)
+    result, _ = _plugin_run(tmp_path, 'test_clock.py', PYTEST_TEST_TIMEOUT='30')
+    out = result.stdout + result.stderr
+    assert 'HUNG' not in out and 'TEST-TIMEOUT' not in out, out
+    assert result.returncode == 0 and '1 passed' in out, out

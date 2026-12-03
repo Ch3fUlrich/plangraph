@@ -30,5 +30,6 @@ same-origin JSON calls at `/mcp` to the same settings tool, binding the reposito
 to `--repo`. It exposes no other tool, file or credential interface. Opening the
 export directly remains supported; work-mode changes require this local host.
 The select shows repository overrides and auto's resolution and reason; failed
-saves retain the last confirmed selection. Refresh reloads external config changes.
+saves retain the last confirmed selection. Opening Settings loads Work mode on
+the first visit. Refresh retries a failed read or reloads external config changes.
 

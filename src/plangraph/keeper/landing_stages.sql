@@ -1,9 +1,7 @@
 CREATE TABLE IF NOT EXISTS landing_stages (
     repo          TEXT NOT NULL CHECK (length(repo) > 0),
     batch_key     TEXT NOT NULL CHECK (length(batch_key) > 0),
-    stage         TEXT NOT NULL CHECK (stage IN (
-                      'writing', 'review', 'fast_checks', 'push', 'ci',
-                      'delta_review', 'go', 'merge', 'host_sync')),
+    stage         TEXT NOT NULL {stage_constraint},
     attempt       BIGINT NOT NULL CHECK (attempt > 0),
     head          TEXT NOT NULL CHECK (length(head) IN (40, 64)),
     started_at_ms BIGINT NOT NULL,

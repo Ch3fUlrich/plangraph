@@ -1,7 +1,10 @@
 //! The stage sink of the step runner: the whole list on disk after every attempt, and the
-//! landing journal row for the steps the keeper's stage table knows.
+//! landing journal row for every step.
 
-use crate::{landing_journal, step_runner::StageSink};
+use crate::{
+    landing_journal,
+    step_runner::{step_name, StageSink},
+};
 use pg_worker_core::batch_steps::{BatchSteps, ResultOf, Step, StepAttempt};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -16,18 +19,6 @@ pub struct StepLog {
     pub item_keys: Vec<String>,
     /// Head of the rows of steps that have none yet (claim, worktree, a failed write).
     pub base: String,
-}
-
-/// The keeper stage of a step, `None` for the steps its stage table has no name for.
-fn keeper_stage(step: &Step) -> Option<&'static str> {
-    Some(match step {
-        Step::Write { .. } | Step::Fix { .. } => "writing",
-        Step::FastChecks { .. } => "fast_checks",
-        Step::Review { .. } => "review",
-        Step::Push { .. } => "push",
-        Step::CiClass { .. } => "ci",
-        Step::Claim { .. } | Step::Worktree { .. } | Step::TrainJoin { .. } => return None,
-    })
 }
 
 fn head<'a>(step: &'a Step, base: &'a str) -> &'a str {
@@ -53,23 +44,20 @@ fn head<'a>(step: &'a Step, base: &'a str) -> &'a str {
 /// The journal row of one attempt. The keeper keys a row by stage and attempt, so `attempt`
 /// is the 1-based position of the row in the list, which is unique where a fix round repeats
 /// the same stage.
-pub fn journal_row(
-    repo: &str,
-    item: &str,
-    base: &str,
-    ordinal: usize,
-    row: &StepAttempt,
-) -> Option<Value> {
-    let stage = keeper_stage(&row.step)?;
-    Some(json!({
-        "action": "stage", "repo": repo, "batch_key": item, "stage": stage,
+pub fn journal_row(repo: &str, item: &str, base: &str, ordinal: usize, row: &StepAttempt) -> Value {
+    json!({
+        "action": "stage", "repo": repo, "batch_key": item, "stage": step_name(&row.step),
         "head": head(&row.step, base), "attempt": ordinal,
         "started_at_ms": row.stage.started_at_ms, "ended_at_ms": row.stage.ended_at_ms,
-    }))
+    })
 }
 
-impl StageSink for StepLog {
-    fn record(&mut self, steps: &BatchSteps) -> Result<(), String> {
+impl StepLog {
+    pub(crate) fn record_and_deliver(
+        &mut self,
+        steps: &BatchSteps,
+        mut deliver: impl FnMut(&Value) -> Result<(), String>,
+    ) -> Result<(), String> {
         // Write beside the target and rename, so a crash never leaves half a list.
         let tmp = self.path.with_extension("tmp");
         let bytes = serde_json::to_vec_pretty(steps).map_err(|err| err.to_string())?;
@@ -80,12 +68,17 @@ impl StageSink for StepLog {
         };
         // A journal row that cannot be delivered stays pending; the saved list is the record.
         for item in &self.item_keys {
-            if let Some(row) = journal_row(repo, item, &self.base, steps.rows.len(), last) {
-                if landing_journal::deliver(&row).is_err() {
-                    eprintln!("landing stage {} pending keeper delivery", row["stage"]);
-                }
+            let row = journal_row(repo, item, &self.base, steps.rows.len(), last);
+            if deliver(&row).is_err() {
+                eprintln!("landing stage {} pending keeper delivery", row["stage"]);
             }
         }
         Ok(())
+    }
+}
+
+impl StageSink for StepLog {
+    fn record(&mut self, steps: &BatchSteps) -> Result<(), String> {
+        self.record_and_deliver(steps, landing_journal::deliver)
     }
 }

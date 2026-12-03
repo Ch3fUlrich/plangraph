@@ -1,0 +1,1 @@
+- `plangraph batch audit` reports finished writer heads missing a counted review, failed terminal seats, and findings waiting for a fix round. Resume digests include the audit when the job supplies a manifest.

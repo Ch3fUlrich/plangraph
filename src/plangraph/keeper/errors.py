@@ -1,7 +1,20 @@
 """Keeper exceptions shared by every module."""
 from __future__ import annotations
 
-__all__ = ["Refused", "KeeperLocked", "ConnectionLost"]
+from os.path import basename
+
+__all__ = ["Refused", "KeeperLocked", "ConnectionLost", "failure_site"]
+
+
+def failure_site(exc):
+    """Return the exception type and innermost source location without its message or path."""
+    name = type(exc).__name__
+    frame = exc.__traceback__
+    if frame is None:
+        return name
+    while frame.tb_next is not None:
+        frame = frame.tb_next
+    return f"{name} at {basename(frame.tb_frame.f_code.co_filename)}:{frame.tb_lineno}"
 
 
 class Refused(Exception):

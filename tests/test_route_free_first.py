@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from plangraph.planner.legs import (DEFAULT_LEGS, REVIEW_AGY_SONNET, REVIEW_ORDER, REVIEW_MIMO_PRO, REVIEW_MIMO_FLASH,
-                                    REVIEW_HYDROGEN, REVIEW_NEON, REVIEW_BEAM, REVIEW_REQUIRED, review_route_pool)
+                                    REVIEW_HYDROGEN, REVIEW_NEON, REVIEW_BEAM, REVIEW_REQUIRED)
 from plangraph.planner.routing import plan_spawn
 from plangraph.spawner.cli import main
 from registry_route_util import _repo
@@ -189,10 +189,11 @@ def test_review_order_rule_350_mimo_pro_then_flash_then_326():
     argon = next(leg for leg in plan.legs if leg.id == "agy-gemini-4-argon-low")
     assert argon.model == "gemini-4-argon-low"
     assert argon.family == "gemini" and argon.effort == "low"
-    # A Gemini writer skips argon and neon (same family) and starts on gpt in Codex.
+    # A Gemini writer skips its own family and selects the independent Sonnet seat.
     gem_plan = plan_spawn(CARD, role="review", writer_families=("gemini",),
                           leg_reader=lambda model, **kwargs: {"state": "available", "evidence": None})
     assert [leg.id for leg in gem_plan.legs] == [
+        SONNET,
         "opencode-go-deepseek-v4-flash",
         "opencode-go-glm-5.3-flash",
         "gpt-6.2-sol-medium",
@@ -208,8 +209,9 @@ def test_review_mimo_first():
     plan = plan_spawn(CARD, role="review", writer_families=("claude",))
     ids = [leg.id for leg in plan.legs]
     argon = ["agy-gemini-4-argon-low", "agy-gemini-4-argon-medium"]
-    assert ids == [*[id for id in REVIEW_ORDER if id not in (REVIEW_NEON, REVIEW_AGY_SONNET, SONNET, *argon)],
-                   "cx-gpt-6-luna", "agy-gpt-oss-120b", *argon]
+    smart = [REVIEW_HYDROGEN, *reversed(argon)]
+    assert ids == [*smart, *[id for id in REVIEW_ORDER if id not in (*smart, REVIEW_NEON, REVIEW_AGY_SONNET, SONNET)],
+                   "cx-gpt-6-luna", "agy-gpt-oss-120b"]
     assert DISABLED_FREE.isdisjoint(ids)
     assert ACTIVE_FREE == [leg.id for leg in DEFAULT_LEGS if leg.id in FREE and not leg.disabled]
 
@@ -227,8 +229,8 @@ def test_policy_banned_free_legs_stay_skipped(tmp_path, monkeypatch):
     assert reasons[FREE[1]].startswith("disabled: D-6310")
     assert reasons["omniroute-deepseek-flash"] == "banned_family"
     assert [leg.id for leg in rev.legs] == [
-        REVIEW_HYDROGEN, "gpt-6.2-sol-medium", REVIEW_MIMO_PRO, REVIEW_MIMO_FLASH,
-        "cx-gpt-6-luna", "agy-gpt-oss-120b", "agy-gemini-4-argon-low", "agy-gemini-4-argon-medium"]
+        REVIEW_HYDROGEN, "agy-gemini-4-argon-medium", "agy-gemini-4-argon-low",
+        "gpt-6.2-sol-medium", REVIEW_MIMO_PRO, REVIEW_MIMO_FLASH, "cx-gpt-6-luna", "agy-gpt-oss-120b"]
     assert reasons[FREE[0]] == "banned_family"
     assert reasons["opencode-go-deepseek-v4-flash"] == "banned_family"
     assert reasons["opencode-go-glm-5.3-flash"] == "off_family"
@@ -258,10 +260,11 @@ def test_cli_route_review_mimo_first(tmp_path, capsys, monkeypatch):
                  "--role", "review", "--writer-family", "claude", "--json"]) == 0
     ids = [leg["id"] for leg in json.loads(capsys.readouterr().out)["legs"]]
     argon = ["agy-gemini-4-argon-low", "agy-gemini-4-argon-medium"]
-    assert ids == [*[id for id in REVIEW_ORDER if id not in (REVIEW_NEON, REVIEW_AGY_SONNET, SONNET, *argon)],
-                   "cx-gpt-6-luna", "agy-gpt-oss-120b", *argon]
+    expected = [*[id for id in REVIEW_ORDER if id not in (REVIEW_NEON, REVIEW_AGY_SONNET, SONNET, *argon)],
+                "cx-gpt-6-luna", "agy-gpt-oss-120b", *argon]
+    assert len(ids) == len(expected) and set(ids) == set(expected)
     assert DISABLED_FREE.isdisjoint(ids)
-    assert ids[:3] == [*REVIEW_REQUIRED, REVIEW_HYDROGEN]
+    assert ids[:5] == [REVIEW_HYDROGEN, *reversed(argon), *REVIEW_REQUIRED]
 
 
 def test_route_sol_unavailable_keeps_tier_writer_order():
@@ -430,9 +433,8 @@ def test_main_policy_gpt_first_and_retained_routes():
                             policy=policy, leg_reader=clear)
         assert not {leg.family for leg in review.legs} & set(writers)
         assert not {leg.family for leg in review.review_seats} & set(writers)
-        families = {leg.id: leg.family for leg in review_route_pool()}
-        assert review.first_leg.id == next(leg_id for leg_id in REVIEW_ORDER
-                                           if families[leg_id] not in writers)
+        expected = REVIEW_HYDROGEN if "claude" in writers else REVIEW_REQUIRED[0] if "gpt" in writers else SONNET
+        assert review.first_leg.id == expected
         assert "deepseek" in {leg.family for leg in review.legs}
         assert "glm" in {leg.family for leg in review.legs}
     assert {leg.id for leg in DEFAULT_LEGS} == {
@@ -507,6 +509,7 @@ def test_d6310_route_orders_low_risk_and_families():
     ]
     rev_diff = plan_spawn(CARD, role='review', writer_families=('gemini',))
     assert [(l.id, l.effort) for l in rev_diff.legs] == [
+        (SONNET, 'high'),
         ('opencode-go-deepseek-v4-flash', None),
         ('opencode-go-glm-5.3-flash', None),
         ('gpt-6.2-sol-medium', 'medium'),

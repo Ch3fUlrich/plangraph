@@ -129,6 +129,7 @@ with TemporaryDirectory() as tmp:
           patch.object(build, 'add_label', return_value=True) as label,
           patch.object(landing, 'write_landing', telemetry),
           patch.object(landing, 'read_verified_merge', return_value=('d'*40, 'merged')),
+          patch.object(landing, 'git', return_value=Mock(stdout=str(path.parent))),
           patch.object(landing, 'run', effect),
           patch.object(landing, 'cleanup_landed', side_effect=sweep),
           patch.object(landing, 'drop_state', side_effect=lambda st: calls.append('drop_state'))):
@@ -137,7 +138,11 @@ with TemporaryDirectory() as tmp:
     assert part_views.call_count == 2
     label.assert_called_once_with(identity['repo'], 6, 'needs-update')
     telemetry.assert_called_once_with(st, 'train-pr-merge', 'd'*40, ['rerun'], 'go-row')
-    assert calls == [['plangraph', 'merge-close'], ['plangraph', 'landing', 'verify-hosts', 'example/repo', 'd'*40],
+    assert calls == [['plangraph', 'land-train', 'fold-docs', '--repo-dir', str(path.parent),
+                      '--train', '17', '--base', 'a'*40, '--merge', 'd'*40],
+                     ['plangraph', 'land-train', 'deploy-train', '--base', 'a'*40,
+                      '--merge', 'd'*40, '--train-head', 'b'*40],
+                     ['plangraph', 'merge-close'], ['plangraph', 'landing', 'verify-hosts', 'example/repo', 'd'*40],
                      'cleanup', 'drop_state'], calls
     recorded = store.land(principal, dict(identity, action='show'))['train']
     assert recorded['host_verification'] == proof
@@ -210,6 +215,7 @@ with TemporaryDirectory() as tmp:
               patch.object(build, 'git', return_value=Mock(returncode=0)),
               patch.object(landing, 'write_landing', Mock()),
               patch.object(landing, 'read_verified_merge', return_value=('d'*40, 'merged')),
+              patch.object(landing, 'git', return_value=Mock(stdout=str(path.parent))),
               patch.object(landing, 'run', effect),
               patch.object(plan, 'gh_json', side_effect=head_identity),
               patch.object(plan, 'run', cleanup_run),

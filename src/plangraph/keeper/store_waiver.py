@@ -135,6 +135,8 @@ class WaiverMixin:
         An item names another repository with a ``Merge-Repo: <project>`` line in
         its description or note. A note can also name the merge SHA or #PR.
         """
+        if context_sources._split(item["key"])[0] is None:
+            raise Refused("evidence_unverified", "malformed_key")
         text = f"{item.get('description') or ''}\n{item.get('note') or ''}"
         hints = [context_sources.MERGE_REPO_LINE.fullmatch(line) for line in text.splitlines()
                  if line.lstrip().startswith("Merge-Repo:")]

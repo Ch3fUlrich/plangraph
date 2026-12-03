@@ -178,6 +178,17 @@ pub fn reclaim(
     budget: &Budget<'_>,
     checks: &ReclaimChecks<'_>,
 ) -> bool {
+    reclaim_with_final_protection(report, candidates, budget, checks, checks.protection)
+}
+
+/// Reclaim using a protection probe that is refreshed at the removal boundary.
+pub fn reclaim_with_final_protection(
+    report: &mut HygieneReport,
+    candidates: Vec<Candidate>,
+    budget: &Budget<'_>,
+    checks: &ReclaimChecks<'_>,
+    final_protection: &dyn Fn(&Candidate, Instant) -> io::Result<Option<&'static str>>,
+) -> bool {
     // SAFETY: geteuid takes no arguments.
     let uid = unsafe { libc::geteuid() };
     let now = budget.clock;
@@ -188,6 +199,12 @@ pub fn reclaim(
         .stage_durations
         .insert("inventory", now().duration_since(begin).as_secs_f64());
     let mut usable = initial.is_ok();
+    // Every candidate is then kept as probe_unavailable; the report names why.
+    if let Err(error) = &initial {
+        report.summary.alarm = true;
+        let reason = format!("process inventory unavailable: {error}");
+        report.process_reader.get_or_insert(reason);
+    }
     let mut seen = BTreeSet::new();
     let mut rows: Vec<_> = candidates
         .into_iter()
@@ -197,9 +214,9 @@ pub fn reclaim(
                 match &initial {
                     Ok(inv) => item.safe(uid).err().or_else(|| {
                         match (checks.protection)(&item, ranking_end) {
-                            Ok(reason) => {
-                                reason.or_else(|| inv.blocks(&item.scope).then_some("busy"))
-                            }
+                            Ok(reason) => reason.or_else(|| {
+                                inv.blocking_reason(&item.scope, Path::new(""), &item.nested)
+                            }),
                             Err(error) => {
                                 report
                                     .summary
@@ -244,7 +261,8 @@ pub fn reclaim(
                 .filter(|(item, row)| {
                     item.cap.is_some()
                         && !item.variant
-                        && matches!(row.reason, Some("young" | "unsafe" | "unrecognized"))
+                        && (matches!(row.reason, Some("young" | "unsafe" | "unrecognized"))
+                            || (maintenance && item.review_order.is_some() && row.reason.is_none()))
                         && proof
                             .as_ref()
                             .is_none_or(|held| held.item.lease_root != item.lease_root)
@@ -257,12 +275,28 @@ pub fn reclaim(
         }
         if first {
             rank_slices(&mut rows, budget, ranking_end, false, None);
-        } else if !maintenance {
+        } else {
             refresh_with_lease(
                 &mut rows,
                 budget,
                 proof.as_ref().map(|held| held.item.lease_root.as_path()),
             );
+        }
+        if maintenance {
+            // Keep the device-pressure order and the ordinary pool order. Only the legacy
+            // review target's cap pass prefers its oldest eligible variants.
+            let order = |item: &Candidate| {
+                let device = report.devices.get(&item.identity.0)?;
+                (device.start_free_bytes? >= device.cleanup_floor_bytes)
+                    .then_some(item.review_order)
+                    .flatten()
+            };
+            rows.sort_by(|(a, _), (b, _)| match (order(a), order(b)) {
+                (Some(a_order), Some(b_order)) => a.scope.cmp(&b.scope).then(a_order.cmp(&b_order)),
+                (Some(_), None) => std::cmp::Ordering::Greater,
+                (None, Some(_)) => std::cmp::Ordering::Less,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
         }
         scanned += now().duration_since(tick);
         if let Some(held) = &proof {
@@ -346,7 +380,26 @@ pub fn reclaim(
             let result = proof.as_ref().unwrap().remove(
                 apply,
                 || {
-                    match (checks.protection)(item, end) {
+                    if now() >= end {
+                        return Ok(false);
+                    }
+                    let Ok(inventory) = (checks.inventory)(end) else {
+                        usable = false;
+                        return Ok(false);
+                    };
+                    let mut lease = item.lease_root.as_os_str().to_os_string();
+                    let suffix = [".plangraph-lock", "/.lease"];
+                    lease.push(suffix[usize::from(item.selector_scratch)]);
+                    if let Some(reason) =
+                        inventory.blocking_reason(&item.scope, Path::new(&lease), &item.nested)
+                    {
+                        row.reason = Some(reason);
+                        return Ok(false);
+                    }
+                    if now() >= end {
+                        return Ok(false);
+                    }
+                    match final_protection(item, end) {
                         Ok(None) => (),
                         Ok(reason) => {
                             row.reason = reason;
@@ -361,21 +414,7 @@ pub fn reclaim(
                             return Ok(false);
                         }
                     }
-                    if now() >= end {
-                        return Ok(false);
-                    }
-                    let Ok(inventory) = (checks.inventory)(end) else {
-                        usable = false;
-                        return Ok(false);
-                    };
-                    let mut lease = item.lease_root.as_os_str().to_os_string();
-                    let suffix = [".plangraph-lock", "/.lease"];
-                    lease.push(suffix[usize::from(item.selector_scratch)]);
-                    if inventory.blocks_except(&item.scope, Path::new(&lease)) {
-                        row.reason = Some("busy");
-                        return Ok(false);
-                    }
-                    Ok(true)
+                    Ok(now() < end)
                 },
                 || budget.before_unlink(end),
             );

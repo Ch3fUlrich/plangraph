@@ -12,7 +12,7 @@ ADMISSION_STARTED = ContextVar('admission_started', default=None)
 def _git_env():
     from .prompt_input import checkout_env
     return checkout_env()
-def _check(repo, default=None, fetch=True, timeout=60, ref='HEAD', *, conflict_base=None):
+def _check(repo, default=None, fetch=True, timeout=60, ref='HEAD', *, native_review=None):
     repo = os.fspath(repo)
     def git(*args, check=True):
         return subprocess.run(['git', '-C', repo, *args], env=_git_env(), check=check,
@@ -41,13 +41,25 @@ def _check(repo, default=None, fetch=True, timeout=60, ref='HEAD', *, conflict_b
                 git('fetch', '-q', 'origin', refspec)
             fetching = False
         origin = git('rev-parse', '--verify', 'refs/remotes/origin/' + default + '^{commit}').stdout.strip()
-        if conflict_base is not None:
-            admitted, observed = conflict_base
+        if native_review and native_review['mode'] == 'conflict':
+            admitted, observed = native_review['main'], native_review['observed_main']
             if git('merge-base', '--is-ancestor', admitted, observed, check=False).returncode:
                 return result
             if origin == observed:
                 origin = admitted
         base = git('rev-parse', '--verify', '--end-of-options', str(ref) + '^{commit}').stdout.strip()
+        if native_review and native_review['mode'] == 'clean':
+            # The owning writer proved this exact pair clean with merge-tree. A new
+            # origin tip needs a fresh proof, even if the package now contains it.
+            if origin != native_review['main']:
+                result['reason'] = 'base_stale: native review main changed'
+                return result
+            if (base != native_review['head']
+                    or git('merge-base', '--is-ancestor', native_review['base'], base, check=False).returncode
+                    or len(git('merge-base', '--all', base, origin).stdout.splitlines()) != 1):
+                return result
+            result.update(ok=True, reason=None, origin_sha=origin, base_sha=base)
+            return result
         behind = int(git('rev-list', '--count', base + '..' + origin).stdout.strip())
         result.update(origin_sha=origin, base_sha=base, behind=behind)
         merged = git('merge-base', base, origin, check=False)
@@ -142,7 +154,7 @@ def _native_review_base(service, record, card):
         writer = service.result(run_id)
     except (AttributeError, OSError, ValueError):
         return None
-    if (writer.get('run_id') != run_id or writer.get('run_kind') != 'native-codex'
+    if (not isinstance(writer, dict) or writer.get('run_id') != run_id or writer.get('run_kind') != 'native-codex'
             or writer.get('role') != 'implement' or writer.get('status') != 'running'
             or writer.get('base_admitted') is not True or writer.get('overflow_remote')
             or writer.get('origin_receipt')):
@@ -150,6 +162,8 @@ def _native_review_base(service, record, card):
     review = writer.get('review_base') or {}
     checks = writer.get('fast_checks') or {}
     previous = writer.get('review') or {}
+    if not isinstance(review, dict) or not isinstance(previous, dict):
+        return None
     head, base = diff.get('head'), review.get('base')
     if not all(isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha)
                for sha in (head, base, review.get('main'), review.get('observed_main'))):
@@ -159,7 +173,8 @@ def _native_review_base(service, record, card):
             or checks != {'head': head, 'status': 'passed'}
             or base != writer.get('base_sha')
             or diff.get('base') not in (base, delta) or not diff.get('base')
-            or review.get('mode') not in ('current', 'rebased', 'conflict')):
+            or review.get('mode') not in ('current', 'rebased', 'conflict', 'clean')
+            or (review['mode'] == 'clean' and review['main'] != review['observed_main'])):
         return None
     if not all(isinstance(path, str) and os.path.isabs(path)
                for path in (diff.get('repo'), writer.get('repo'))):
@@ -174,9 +189,8 @@ async def admit_base(service, record, card, *, launch=False):
     repo = record.get('review_source') or record.get('cwd') or getattr(service.runner, 'default_cwd', None) or os.getcwd()
     native = await asyncio.to_thread(_native_review_base, service, record, card)
     if native is not None:
-        conflict = (native['main'], native['observed_main']) if native['mode'] == 'conflict' else None
         result = await asyncio.to_thread(_check, card['diff_ref']['repo'], default='main',
-                                         ref=native['head'], conflict_base=conflict)
+                                         ref=native['head'], native_review=native)
     else:
         result = await asyncio.to_thread(base_fresh, repo)
     decision = card.get('base_decision')
@@ -278,6 +292,15 @@ async def settle_runs(service, record, wait):
 
     SpawnService.wait owns terminal waiting and the remote refresh of forwarded runs."""
     deadline = time.monotonic() + max(0, wait)
+    if record.get('pending_replacement'):
+        from .seat_artifact import refresh_seat_group
+
+        while record.get('pending_replacement'):
+            refresh_seat_group(service, record)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not record.get('pending_replacement'):
+                break
+            await asyncio.sleep(min(.02, remaining))
     for run in spawn_runs(record):
         if run_settled(run):
             continue

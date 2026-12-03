@@ -1,4 +1,5 @@
 //! The native review run can finish after its caller's wait ends.
+use crate::native_writer_host::review_group;
 use pg_worker_core::{
     review_completion::{self, GRACE_SECONDS},
     run::{
@@ -75,13 +76,24 @@ pub(crate) fn recover(state: &Path, pending: &Path, head: &str) -> Result<Option
             return Ok(None);
         }
     };
-    if live(&record) {
+    if response_live(&record) {
         return Ok(Some(pending_result(&request)));
     }
     finish_pending(state, pending, &request, &record, None)
 }
 
+fn response_live(record: &Value) -> bool {
+    if record["seat_group"].is_string() {
+        review_group::live(record)
+    } else {
+        live(record)
+    }
+}
+
 fn read_run(state: &Path, request: &Value) -> Result<Value, String> {
+    if !request["group"].is_null() {
+        return review_group::reload(state, &request["group"]);
+    }
     let record = crate::records::read_record(state, &request["run_id"])
         .map_err(|e| e.into_error_data().message.into_owned())?;
     if record["run_id"] != request["run_id"] {
@@ -105,22 +117,38 @@ fn publish(
     request: &Value,
     record: &Value,
 ) -> Result<Option<Value>, String> {
-    if request["run_id"] != record["run_id"] {
-        return Err("late review run id mismatch".into());
-    }
-    if record["status"] != "completed" {
-        return Ok(None);
-    }
     let head = request["head"].as_str().ok_or("late review head missing")?;
     let paths = serde_json::from_value::<Vec<String>>(request["changed_paths"].clone())
         .map_err(|e| e.to_string())?;
-    let mut result = crate::native_writer_host::review_record_verdict(
-        state,
-        record,
-        head,
-        &paths,
-        request["expected_leg"].as_str(),
-    )?;
+    let mut result = if !request["group"].is_null() {
+        if response_live(record) {
+            return Ok(None);
+        }
+        let writers = serde_json::from_value::<Vec<String>>(request["writer_families"].clone())
+            .map_err(|e| e.to_string())?;
+        review_group::verdict(
+            state,
+            record,
+            head,
+            &paths,
+            &writers,
+            request["python_src"].as_str().map(Path::new),
+        )?
+    } else {
+        if request["run_id"] != record["run_id"] {
+            return Err("late review run id mismatch".into());
+        }
+        if record["status"] != "completed" {
+            return Ok(None);
+        }
+        crate::native_writer_host::review_record_verdict(
+            state,
+            record,
+            head,
+            &paths,
+            request["expected_leg"].as_str(),
+        )?
+    };
     let text = result["text"].as_str().unwrap_or_default();
     let file = pending.with_extension("txt");
     let artifact = if result["verdict"] == "no_verdict" {
@@ -204,7 +232,7 @@ pub(crate) fn execute(args: Vec<String>) -> Result<(), String> {
                     return Err(error);
                 }
             };
-            if !live(&record) {
+            if !response_live(&record) {
                 let ready = pending.with_extension("ready.json");
                 return finish_pending(state, pending, &request, &record, Some(&ready)).map(|_| ());
             }
@@ -333,3 +361,7 @@ mod tests {
         assert!(!text.starts_with("HEAD: abc\n"), "{text}");
     }
 }
+
+#[cfg(test)]
+#[path = "late_review_group_tests.rs"]
+mod group_tests;

@@ -7,6 +7,7 @@ within its size budget as new doors (``close_on_decision``,
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import threading
@@ -25,7 +26,7 @@ __all__ = ["READ_VERBS", "WRITE_VERBS", "TEXT_DEFAULT", "STATUS",
            "SWEEP_READ_VERBS", "check_sweep"]
 
 READ_VERBS = {"ready", "show", "blocked", "waves", "critical_path", "percent",
-              "alerts", "digest", "snapshot", "whoami", "aliases", "needs_you",
+              "alerts", "digest", "snapshot", "whoami", "aliases", "needs_you", "review_missing",
               "answers", "progress", "changelog", "audit-meta", "metrics",
               "jev_report", "write_context", "events", "attempts", "spawn_attempt_coverage"}
 WRITE_VERBS = {"create_items", "import_items", "edit_definition",
@@ -478,6 +479,11 @@ class MergeRefresh:
                         outcome = "ready"
         finally:
             counters.emit(generation, outcome, published)
+            if outcome == "ready":
+                for project, reason in published["_merge_scan_errors"].items():
+                    if reason.startswith("merge_scan_failed: "):
+                        logging.getLogger("plangraph.keeper").warning(
+                            "merge_scan_failed project=%s %s", project, reason.removeprefix("merge_scan_failed: "))
 
 
 def _close_merged_auto(store, principal, body, need):

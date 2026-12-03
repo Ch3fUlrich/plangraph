@@ -1,0 +1,1 @@
+Validate and define writer slice files in the keeper when the native writer reports DONE for its current head. The slice command reports new and existing keys and rejects incomplete definitions before writing.

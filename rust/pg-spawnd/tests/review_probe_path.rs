@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+#[path = "common/spawnd_env.rs"]
+mod spawnd_env;
+
 use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
 
 const UNIT: &str = include_str!("../../../deploy/systemd/plangraph-review-probe.service");
@@ -88,6 +91,7 @@ fn manager_python(python: &str, home: &Path, path: &str) -> Command {
         .env("XDG_STATE_HOME", home.join("state"))
         .env("PYTHONPATH", root.join("src"))
         .env("PYTHONDONTWRITEBYTECODE", "1");
+    spawnd_env::expose_spawnd(&mut command);
     command
 }
 

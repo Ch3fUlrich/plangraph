@@ -107,7 +107,7 @@ fn overlap(a: &Task, b: &Run) -> bool {
         || b.item_keys.iter().any(|k| mine == family(k))
         || a.files
             .iter()
-            .any(|a| b.files.iter().any(|b| crate::paths::paths_overlap(a, b)))
+            .any(|a| b.files.iter().any(|b| super::scope::overlaps(a, b)))
 }
 fn signal(v: &Value) -> bool {
     match v {
@@ -232,12 +232,10 @@ pub fn pick(ready: &Value, runs: &[Run], _policy: &Policy) -> Option<Task> {
 fn related(item: &Task, batch: &[Task]) -> bool {
     batch.iter().any(|member| {
         family(&item.key) == family(&member.key)
-            || item.files.iter().any(|a| {
-                member
-                    .files
-                    .iter()
-                    .any(|b| crate::paths::paths_overlap(a, b))
-            })
+            || item
+                .files
+                .iter()
+                .any(|a| member.files.iter().any(|b| super::scope::overlaps(a, b)))
     })
 }
 /// The highest-priority eligible item and the eligible items related to it (same family or

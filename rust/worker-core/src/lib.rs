@@ -79,6 +79,8 @@ pub mod placement_rules;
 pub mod private_targets;
 pub mod probe;
 #[cfg(unix)]
+mod proc_mounts;
+#[cfg(unix)]
 mod reap_journal;
 #[cfg(unix)]
 mod reap_run_dirs;
@@ -100,6 +102,7 @@ pub mod fast_check_stamp;
 mod redact_wrapped;
 pub mod reset;
 pub mod review_completion;
+pub mod review_run;
 pub mod review_split;
 pub mod review_text;
 pub mod run;
@@ -143,6 +146,7 @@ pub mod git_test_support;
 #[cfg(target_os = "linux")]
 mod affected_scratch;
 pub mod cargo_bin;
+pub mod cargo_build_target;
 pub mod cargo_cache;
 pub mod cargo_pool;
 mod cargo_pool_telemetry;

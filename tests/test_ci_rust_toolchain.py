@@ -1,14 +1,17 @@
 """Local Rust builds and every CI installer share one release pin (D-5297)."""
 from pathlib import Path
 import re
+import json
 import subprocess
 import tomllib
 
 import pytest
 import yaml
+from test_preflight import preflight
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP = "./.github/actions/setup-rust"
+SETUP_NEXTEST = "./.github/actions/setup-nextest"
 PIN = "rust-toolchain.toml"
 
 
@@ -57,7 +60,7 @@ def test_ci_rust_installers_read_shared_pin():
         if path.suffix in {".yml", ".yaml"}:
             installers[path.name] = assert_workflow_uses_pin(yaml.safe_load(path.read_text()))
     assert installers["tests.yml"] == {
-        "new-code-lang", "pytest", "pytest-postgres", "rust", "rust-windows",
+        "new-code-lang", "pytest", "pytest-postgres", "rust", "rust-test", "rust-windows",
         "rust-worker", "rust-spike",
     }
     for path in sorted((ROOT / ".github/actions").rglob("*")):
@@ -310,12 +313,13 @@ def test_self_hosted_target_dir_is_keyed_by_repo_manifest_and_home_and_capped(tm
     first = run("r1")
     assert first["CARGO_BUILD_JOBS"].isdigit() and int(first["CARGO_BUILD_JOBS"]) >= 1
     target = Path(first["CARGO_TARGET_DIR"])
-    assert target.parent == tmp_path / "home/r1/cargo-target/owner/repo/rust"
+    # The dir is named target: the shards extract the test archive at the same path.
+    assert target.name == "target" and target.parent.parent == tmp_path / "home/r1/cargo-target/owner/repo/rust"
     assert first["RUST_TEST_THREADS"] == "8"
     assert not str(target).startswith(str(ws))
     assert run("r2")["CARGO_TARGET_DIR"] != first["CARGO_TARGET_DIR"]
     assert Path(run("r1", repo="other/repo")["CARGO_TARGET_DIR"]) != target
-    target.mkdir()
+    target.mkdir(parents=True)
     (target / "artifact").write_text("x")
     assert run("r1")["CARGO_TARGET_DIR"] == first["CARGO_TARGET_DIR"]
     assert (target / "artifact").exists()
@@ -326,12 +330,12 @@ def test_self_hosted_target_dir_is_keyed_by_repo_manifest_and_home_and_capped(tm
     (ws / "rust/Cargo.toml").write_text("[profile.dev]\ndebug = 2\n")
     changed = run("r1")
     assert changed["CARGO_TARGET_DIR"] != locked
-    Path(changed["CARGO_TARGET_DIR"]).mkdir()
+    Path(changed["CARGO_TARGET_DIR"]).mkdir(parents=True)
     (Path(changed["CARGO_TARGET_DIR"]) / "big").write_bytes(b"x" * 4096)
     assert run("r1", cap="0")["CARGO_TARGET_DIR"] == changed["CARGO_TARGET_DIR"]
     assert not (Path(changed["CARGO_TARGET_DIR"]) / "big").exists()
     # A non-numeric cap falls back to 40 GB instead of failing the step.
-    Path(changed["CARGO_TARGET_DIR"]).mkdir(exist_ok=True)
+    Path(changed["CARGO_TARGET_DIR"]).mkdir(parents=True, exist_ok=True)
     (Path(changed["CARGO_TARGET_DIR"]) / "keep").write_text("x")
     assert run("r1", cap="abc")["CARGO_TARGET_DIR"] == changed["CARGO_TARGET_DIR"]
     assert (Path(changed["CARGO_TARGET_DIR"]) / "keep").exists()
@@ -356,20 +360,165 @@ def test_self_hosted_pull_request_builds_into_ephemeral_dir_outside_persistent_r
             "CI_CARGO_TARGET_CAP_GB": "40"})
         targets.append(dict(l.split("=", 1) for l in out.read_text().splitlines())["CARGO_TARGET_DIR"])
     assert targets[0] != targets[1]
-    assert all(Path(t).parent == temp and not any(Path(t).iterdir()) for t in targets)
+    assert all(Path(t).name == "target" and Path(t).parent.parent == temp and not any(Path(t).parent.iterdir())
+               for t in targets)
     assert not (home / "cargo-target").exists()
 
 
-def test_rust_job_pg_jail_bin_follows_cargo_target_dir_with_and_without_it(tmp_path):
+def test_rust_shards_find_pg_jail_in_the_archive_target_dir_with_and_without_cargo_target_dir(tmp_path):
     jobs = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]
-    line = next(l.strip() for s in jobs["rust"]["steps"] for l in s.get("run", "").splitlines()
-                if l.strip().startswith('PG_JAIL_BIN="'))
-    expr = line.split("PG_JAIL_BIN=", 1)[1].split(" cargo ", 1)[0]
-    base = {"PATH": "/usr/bin:/bin", "GITHUB_WORKSPACE": "/w"}
+    steps = [next(s for s in jobs[job]["steps"] if s.get("name") == "Set up Rust archive namespace")
+             for job in ("rust", "rust-test")]
+    assert steps[0] == steps[1]
+    shim = tmp_path / "bwrap"
+    shim.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    shim.chmod(0o755)
+    workspace = tmp_path / "checkout"
+    output = tmp_path / "env"
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "CI_SELF_HOSTED_RUN": "1", "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_ENV": str(output), "GITHUB_WORKSPACE": str(workspace)}
+    subprocess.run(["bash", "-c", steps[0]["run"]], env=env, check=True, capture_output=True)
+    env.update(line.split("=", 1) for line in output.read_text().splitlines())
+    root = env["RUST_ARCHIVE_ROOT"]
+    for target in (None, tmp_path / "shard" / "target"):
+        run_env = {**env, **({"CARGO_TARGET_DIR": str(target)} if target else {})}
+        if target:
+            run_env["RUST_ARCHIVE_CACHE"] = str(tmp_path / "cache")
+        result = subprocess.run([env["RUST_ARCHIVE_NAMESPACE"], "cargo", "nextest"], env=run_env,
+                                check=True, text=True, capture_output=True)
+        args = result.stdout.splitlines()
+        aliases = ["--bind", str(workspace), f"{root}/workspace", "--bind",
+                   str(target.parent if target else workspace / "rust"), f"{root}/build",
+                   "--chdir", f"{root}/workspace/rust", "--setenv", "CARGO_TARGET_DIR",
+                   f"{root}/build/target", "--setenv", "PG_JAIL_BIN", f"{root}/build/target/debug/pg-jail",
+                   "--", "cargo", "nextest"]
+        assert args[:2] == ["--unshare-user", "--die-with-parent"]
+        assert args[-len(aliases):] == aliases
+        if target:
+            assert args[-len(aliases)-12:-len(aliases)] == [
+                "--unshare-pid", "--proc", "/proc", "--bind", str(tmp_path / "cache"), f"{root}/cache",
+                "--setenv", "SCCACHE_DIR", f"{root}/cache/data",
+                "--setenv", "SCCACHE_SERVER_UDS", f"{root}/cache/server.sock",
+            ]
 
-    def resolve(extra):
-        return subprocess.run(["bash", "-c", f"printf %s {expr}"], env={**base, **extra},
-                              capture_output=True, text=True, check=True).stdout
 
-    assert resolve({}) == "/w/rust/target/debug/pg-jail"
-    assert resolve({"CARGO_TARGET_DIR": "/t/x"}) == "/t/x/debug/pg-jail"
+
+def test_rust_archive_build_stops_its_private_compiler_cache(tmp_path):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]
+    script = next(step["run"] for step in jobs["rust"]["steps"] if step.get("id") == "archive")
+    shims = {
+        "cargo": 'test -d "$RUST_ARCHIVE_CACHE"; printf "%s\\n" "$RUST_ARCHIVE_CACHE" > "$CACHE_RECORD"',
+        "sccache": 'test "$1" = --stop-server; echo stopped >> "$CACHE_RECORD"',
+    }
+    for name, shell in shims.items():
+        shim = tmp_path / name
+        shim.write_text(f"#!/bin/sh\nset -eu\n{shell}\n")
+        shim.chmod(0o755)
+    record = tmp_path / "cache-record"
+    subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, check=True, env={
+        "PATH": f"{tmp_path}:/usr/bin:/bin", "RUST_ARCHIVE_NAMESPACE": "/usr/bin/env",
+        "RUSTC_WRAPPER": str(tmp_path / "sccache"), "RUNNER_TEMP": str(tmp_path),
+        "RUST_PACKAGES": "pg-spawnd", "CACHE_RECORD": str(record),
+    })
+    cache, stopped = record.read_text().splitlines()
+    assert stopped == "stopped"
+    assert Path(cache).parent == tmp_path and not Path(cache).exists()
+
+
+def test_rust_shard_settings_make_private_targets_across_checkout_paths(tmp_path):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]
+    settings = next(step for step in jobs["rust-test"]["steps"] if step.get("name") == "Test settings")
+    temp = tmp_path / "runner"
+    temp.mkdir()
+    targets = []
+    for number in (1, 2):
+        output = tmp_path / f"env-{number}"
+        output.touch()
+        subprocess.run(["bash", "-e", "-c", settings["run"]], cwd=tmp_path, check=True, env={
+            "PATH": "/usr/bin:/bin", "CI_SELF_HOSTED_RUN": "1", "RUNNER_TEMP": str(temp),
+            "GITHUB_ENV": str(output), "GITHUB_OUTPUT": str(tmp_path / f"output-{number}"),
+            "GITHUB_WORKSPACE": str(tmp_path / "shard checkout"),
+            "BUILD_WORKSPACE": str(tmp_path / "build checkout"),
+            "TARGET_DIR": str(tmp_path / "build target" / "target"),
+        })
+        env = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        target = Path(env["CARGO_TARGET_DIR"])
+        assert target.name == "target" and target.parent.parent == temp
+        assert target.parent == Path(env["RUST_SHARD_DIR"])
+        assert (tmp_path / f"output-{number}").read_text() == f"dir={target.parent}\n"
+        targets.append(target)
+    assert targets[0] != targets[1]
+
+
+def test_rust_shard_only_accepts_empty_full_workspace_slices(tmp_path):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]
+    step = next(s for s in jobs["rust-test"]["steps"] if s.get("name") == "cargo nextest run")
+    shim = tmp_path / "cargo"
+    shim.write_text(
+        "#!/bin/sh\n"
+        'if [ "$2" = list ]; then cat "$LISTING"; exit; fi\n'
+        'printf "%s\\n" "$@"\n'
+    )
+    shim.chmod(0o755)
+    listing = tmp_path / "listing.json"
+    cases = [
+        ("pg-jail", 1, {}, False),
+        ("pg-jail", 1, {"ignored": {"ignored": True, "filter-match": {"status": "matches"}}}, False),
+        ("pg-jail", 1, {"one": {"ignored": False, "filter-match": {"status": "matches"}}}, True),
+        ("pg-jail", 2, {}, True),
+        ("pg-jail", 3, {}, True),
+        ("", 1, {}, True),
+    ]
+    for packages, shard, tests, success in cases:
+        listing.write_text(json.dumps({"rust-suites": {"fixture": {"testcases": tests}}}))
+        script = step["run"].replace("${{ matrix.shard }}", str(shard))
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tmp_path, env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin", "RUST_PACKAGES": packages,
+            "RUST_ARCHIVE_NAMESPACE": "/usr/bin/env", "RUST_ARCHIVE_ROOT": "/.plangraph-ci",
+            "RUST_SHARD_DIR": str(tmp_path / "shard"), "LISTING": str(listing),
+        }, text=True, capture_output=True)
+        assert (result.returncode == 0) == success, (packages, shard, result.stderr)
+        if success:
+            assert "--no-tests=warn" in result.stdout.splitlines()
+
+
+def test_rust_tests_run_in_three_slices_of_one_archive():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())["jobs"]
+    build, shards = jobs["rust"], jobs["rust-test"]
+    upload = next(s for s in build["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact"))
+    assert upload["with"]["name"] == "rust-tests" and upload["with"]["if-no-files-found"] == "error"
+    assert "cargo nextest archive" in next(s for s in build["steps"] if s.get("id") == "archive")["run"]
+    assert shards["needs"] == ["select", "rust"] and shards["if"] == "needs.select.outputs.rust == 'true'"
+    assert shards["strategy"] == {"fail-fast": False, "matrix": {"shard": [1, 2, 3]}}
+    assert shards["name"] == "Rust workspace tests (shard ${{ matrix.shard }} of 3)"
+    download = next(s for s in shards["steps"] if str(s.get("uses", "")).startswith("actions/download-artifact"))
+    assert download["with"]["name"] == "rust-tests"
+    run = next(s for s in shards["steps"] if s.get("name") == "cargo nextest run")["run"]
+    extract = next(s for s in shards["steps"] if s.get("name") == "Extract Rust test archive")["run"]
+    assert download["with"]["path"] == "${{ steps.shard.outputs.dir }}"
+    assert '--archive-file "$RUST_SHARD_DIR/rust-tests.tar.zst"' in extract
+    assert '--extract-to "$RUST_ARCHIVE_ROOT/build"' in extract
+    for arg in ('--partition "slice:${{ matrix.shard }}/3"', "--binaries-metadata", "--cargo-metadata", "--profile ci"):
+        assert arg in run
+    native = next(s for s in shards["steps"] if s.get("name") == "Native writer lifecycle (Python 3.14)")["run"]
+    assert "--binaries-metadata" in native and "--cargo-metadata" in native
+    assert "--archive-file" not in run and "--archive-file" not in native
+    assert "rust-test" in jobs["ci-gate"]["needs"]
+    assert all(SETUP_NEXTEST in [s.get("uses") for s in job["steps"]] for job in (build, shards))
+
+
+def test_every_rust_test_has_a_hang_limit_and_each_longer_limit_a_reason():
+    text = (ROOT / "rust/.config/nextest.toml").read_text()
+    config = tomllib.loads(text)
+    limit = config["profile"]["default"]["slow-timeout"]
+    assert re.fullmatch(r"\d+s", limit["period"]) and 1 <= limit["terminate-after"] <= 5
+    assert {"path": "debug/pg-jail", "relative-to": "target", "on-missing": "error"} in (
+        config["profile"]["default"]["archive"]["include"])
+    assert preflight.nextest_policy_error(text) is None
+    exempt = "[[profile.default.overrides]]\nfilter = 'test(=slow)'\nslow-timeout = { period = \"600s\" }\n"
+    assert "nonempty # reason:" in preflight.nextest_policy_error(text + "\n" + exempt)
+    assert "nonempty # reason:" in preflight.nextest_policy_error(text + "\n# reason:   \n" + exempt)
+    assert preflight.nextest_policy_error(text + "\n# reason: builds a crate\n" + exempt) is None
+    profiled = text.replace("[profile.ci]\n", '[profile.ci]\nslow-timeout = "20m"\n')
+    assert "nonempty # reason:" in preflight.nextest_policy_error(profiled)
+    assert preflight.nextest_policy_error(profiled.replace("[profile.ci]", "# reason: builds a crate\n[profile.ci]")) is None

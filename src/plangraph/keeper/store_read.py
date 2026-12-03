@@ -324,10 +324,12 @@ class ReadMixin:
                 if since is not None and now - since.timestamp() > self.review_overdue_s:
                     review_overdue.append(item["key"])
         findings, refusals, history = self._alert_rows(now, scope)
+        review_missing = self._review_missing_counts.get(project)
         return {"lease_expiring": sorted(lease_expiring, key=lambda x: x["key"]),
                 "review_overdue": sorted(review_overdue),
                 "findings": findings, "refusals": refusals, "history": history,
-                "stalled": stalled, "warnings": views.warnings(scope)}
+                "stalled": stalled, "warnings": views.warnings(scope),
+                **({"review_missing": review_missing} if review_missing is not None else {})}
 
     def _alert_rows(self, now, scope):
         """Findings and refusals that are wrong now, plus counts of what was left out.
@@ -416,4 +418,5 @@ class ReadMixin:
                                 "state": it["state"]})
         waivers = sorted(waivers, key=lambda entry: entry["key"])
         return {"projects": counts, "done": done, "waivers": waivers,
-                "priority_levels": levels, "level10_warning": warning}
+                "priority_levels": levels, "level10_warning": warning,
+                **({"review_missing": self._review_missing_counts.copy()} if self._review_missing_counts else {})}

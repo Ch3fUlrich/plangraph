@@ -224,24 +224,55 @@ def test_supervisor_admission_timeout_fails_closed(dispatch, monkeypatch):
     assert cli.main(['--supervise']) == 1
     assert json.loads(output.getvalue())['reason'] == 'base_admission_timeout'
     assert not dispatch[1]
+@pytest.mark.timeout(30)  # Bound a broken fixture even if its loop clock stays frozen.
 @pytest.mark.parametrize('hardened', [False, True])
 def test_admission_timeout_fails_original_run_records(dispatch, monkeypatch, hardened):
+    from types import SimpleNamespace
     from plangraph.spawner import cli, base_fresh, service as service_module, runner as runner_module
     service = dispatch[0](hardened)
     admit = service_module.admit_base
-    async def hang(*args, launch=False, **kwargs):
-        if not launch: return await admit(*args, **kwargs)
+    now = 0.0
+    deadline = now + base_fresh.ADMISSION_TIMEOUT
+    original_run_id = launch_task = None
+
+    def loop_factory():
+        loop = asyncio.new_event_loop()
+        loop.time = lambda: now
+        return loop
+
+    async def hang(owner, record, card, *, launch=False):
+        nonlocal now, original_run_id, launch_task
+        if not launch:
+            return await admit(owner, record, card)
+        original_run_id = record['run_id']
+        saved = owner.result(original_run_id)
+        assert saved['run_id'] == original_run_id and saved['status'] == 'running'
+        assert saved['ended'] is None and not saved.get('base_admitted')
+        assert asyncio.get_running_loop().time() < deadline
+        launch_task = asyncio.current_task()
+        now = deadline + 0.001
         await asyncio.Event().wait()
+
     monkeypatch.setattr(service_module, 'admit_base', hang)
     monkeypatch.setattr(runner_module, 'admit_base', hang)
     monkeypatch.setattr(cli, 'SpawnService', lambda **k: service)
-    monkeypatch.setattr(base_fresh, 'ADMISSION_TIMEOUT', .3)
     monkeypatch.setattr(cli.sys, 'stdin', io.StringIO(json.dumps(dict(state=str(service.state), card={'estimate_tokens': 100}, prompt='Implement a tested change'))))
-    monkeypatch.setattr(cli.sys, 'stdout', _Out())
-    assert cli.main(['--supervise']) == 1
-    runs = service.ps()['runs']
-    assert len(runs) > 1
-    assert all(r['status'] == 'failed' and r['reason'] == 'base_admission_timeout' for r in runs)
+    output = _Out()
+    monkeypatch.setattr(cli.sys, 'stdout', output)
+    with asyncio.Runner(loop_factory=loop_factory) as runner, monkeypatch.context() as cli_patch:
+        cli_patch.setattr(cli, 'asyncio', SimpleNamespace(run=runner.run))
+        assert cli.main(['--supervise']) == 1
+        # Observe production cancellation before Runner can cancel pending tasks on exit.
+        assert launch_task is not None and launch_task.cancelled()
+
+    refusal = json.loads(output.getvalue())
+    assert refusal['status'] == 'failed' and refusal['reason'] == 'base_admission_timeout'
+    runs = {r['run_id']: r for r in service.ps()['runs']}
+    assert original_run_id != refusal['run_id']
+    assert set(runs) == {original_run_id, refusal['run_id']}
+    assert all(r['status'] == 'failed' and r['reason'] == 'base_admission_timeout' for r in runs.values())
+    assert runs[original_run_id]['ended'] is not None
+    assert not dispatch[1]
 def test_admission_wait_returns_refreshed_record_for_empty_seats(dispatch, monkeypatch):
     from plangraph.spawner.base_fresh import admitted_spawn
     service = dispatch[0](False)
@@ -1076,3 +1107,46 @@ def test_spawn_wait_timeout_does_not_report_a_provisional_native_refusal(tmp_pat
     result = capsys.readouterr()
     assert result.out == '' and run_id in result.err
     assert service.result(run_id)['ended'] is None
+
+
+def test_clean_native_review_binds_exact_head_and_observed_main(repository):
+    from types import SimpleNamespace
+    from plangraph.spawner.base_fresh import admit_base
+
+    origin, repo = repository
+    base = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'commit', '--allow-empty', '-m', 'Writer head')
+    head = git(repo, 'rev-parse', 'HEAD')
+    advance(origin, repo)
+    main = git(origin, 'rev-parse', 'refs/heads/main')
+    binding = dict(head=head, base=base, main=main, observed_main=main, mode='clean')
+    writer = dict(run_id='run-fixture', role='implement', status='running',
+                  run_kind='native-codex', base_admitted=True, repo=str(repo),
+                  base_sha=base, final_head=head, review_base=binding,
+                  fast_checks=dict(head=head, status='passed'))
+    service = SimpleNamespace(result=lambda _: writer, _save=lambda _: None)
+    card = dict(review_workspace=True, native_writer_run=writer['run_id'],
+                diff_ref=dict(repo=str(repo), base=base, head=head))
+
+    def admit(launch, **overrides):
+        record = dict(role='review', cwd=str(repo))
+        ok = asyncio.run(admit_base(service, record, dict(card, **overrides), launch=launch))
+        return ok, record
+
+    for launch in (False, True):
+        ok, record = admit(launch)
+        assert ok, record
+        assert record['checked_base_sha'] == head
+        assert record['base_sha'] == main
+        assert record['review_base'] == binding
+        assert not admit(launch, native_writer_run=None, review_base=binding)[0]
+        assert not admit(launch, diff_ref=dict(card['diff_ref'], head=base))[0]
+        assert not admit(launch, diff_ref=dict(card['diff_ref'], base=main))[0]
+        binding['main'] = base
+        assert not admit(launch)[0]
+        binding['main'] = main
+
+    upstream = repo.parent / 'upstream'
+    git(upstream, 'commit', '--allow-empty', '-m', 'Advance after admission')
+    git(upstream, 'push', 'origin', 'HEAD:main')
+    assert not admit(True)[0]

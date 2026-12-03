@@ -1,0 +1,289 @@
+//! Receipt handling for the seat group returned by an unpinned native review.
+use super::review::review_record_verdict;
+use pg_worker_core::{
+    run::record::valid_run_id,
+    writer_families::{keeper_families, python_command},
+};
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, path::Path};
+
+pub(crate) fn seats(group: &Value) -> Result<&[Value], String> {
+    group["seats"]
+        .as_array()
+        .filter(|seats| !seats.is_empty())
+        .map(Vec::as_slice)
+        .ok_or_else(|| "review seat group has no records".into())
+}
+
+pub(crate) fn live(group: &Value) -> bool {
+    group["pending_replacement"] == true
+        || seats(group).is_ok_and(|seats| seats.iter().any(crate::late_review::live))
+}
+
+fn group_id(group: &Value) -> Result<&str, String> {
+    group["seat_group"]
+        .as_str()
+        .filter(|id| {
+            id.strip_prefix("seats-").is_some_and(|suffix| {
+                suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        })
+        .ok_or_else(|| "invalid review seat group id".into())
+}
+
+pub(crate) fn run_ids(group: &Value) -> Result<Vec<String>, String> {
+    group_id(group)?;
+    let ids = seats(group)?
+        .iter()
+        .map(|record| {
+            record["run_id"]
+                .as_str()
+                .filter(|id| valid_run_id(id))
+                .map(str::to_owned)
+                .ok_or_else(|| "invalid review seat run id".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        return Err("duplicate review seat run id".into());
+    }
+    Ok(ids)
+}
+
+/// Read the group's durable run set. The only allowed change to a previously returned set is
+/// replacement of its single smart seat by two independent seats in the same group.
+pub(crate) fn reload(state: &Path, group: &Value) -> Result<Value, String> {
+    let id = group_id(group)?;
+    let receipt =
+        crate::records::read_record_file(&state.join("seat-groups").join(format!("{id}.json")))
+            .map_err(|error| error.into_error_data().message.into_owned())?;
+    if receipt["seat_group"] != id {
+        return Err("review seat group id changed".into());
+    }
+    let old_ids = run_ids(group)?;
+    let new_ids: Vec<String> = serde_json::from_value(receipt["runs"].clone())
+        .map_err(|_| "review seat group run ids unreadable")?;
+    let replacement = group["pending_replacement"] == true
+        && old_ids.len() == 1
+        && receipt["replaced_run"] == old_ids[0]
+        && new_ids.len() == 2
+        && !new_ids.contains(&old_ids[0]);
+    if new_ids != old_ids && !replacement {
+        return Err("review seat group run ids changed".into());
+    }
+    let mut group = group.clone();
+    group["seats"] = json!(read_records(state, &new_ids)?);
+    group["pending_replacement"] = receipt["pending_replacement"].clone();
+    if replacement {
+        group["replaced_run"] = receipt["replaced_run"].clone();
+    }
+    run_ids(&group)?;
+    Ok(group)
+}
+
+fn read_records(state: &Path, ids: &[String]) -> Result<Vec<Value>, String> {
+    ids.iter()
+        .map(|id| {
+            let record = crate::records::read_record(state, &json!(id))
+                .map_err(|error| error.into_error_data().message.into_owned())?;
+            if record["run_id"] != *id {
+                return Err("review seat run id changed".into());
+            }
+            Ok(record)
+        })
+        .collect()
+}
+
+pub(crate) fn attached(state: &Path, record: &Value) -> Result<Option<Value>, String> {
+    let fallback = &record["seat_fallback"];
+    if fallback.is_null() {
+        return Ok(None);
+    }
+    if fallback["incomplete"] == true
+        || fallback["status"] == "failed" && fallback["seat_group"].is_null()
+    {
+        return Err(format!(
+            "review fallback did not start both seats: {fallback}"
+        ));
+    }
+    group_id(fallback)?;
+    let ids = if let Some(ids) = fallback["runs"].as_array() {
+        serde_json::from_value::<Vec<String>>(json!(ids))
+            .map_err(|_| "review fallback did not report valid run ids")?
+    } else {
+        fallback["groups"]
+            .as_array()
+            .ok_or("review fallback did not report its seats")?
+            .iter()
+            .map(|slot| {
+                slot["run_id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or("review fallback did not report a run id")
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut group = fallback.clone();
+    group["seats"] = json!(read_records(state, &ids)?);
+    group["replaced_run"] = record["run_id"].clone();
+    Ok(Some(group))
+}
+
+pub(crate) fn verdict(
+    state: &Path,
+    group: &Value,
+    head: &str,
+    paths: &[String],
+    writers: &[String],
+    python_src: Option<&Path>,
+) -> Result<Value, String> {
+    let ids = run_ids(group)?;
+    let group_id = group_id(group)?;
+    let seats = seats(group)?;
+    let replacement = group["replaced_run"].is_string()
+        || seats.iter().any(|seat| {
+            seat["plan"]["reasons"].as_array().is_some_and(|reasons| {
+                reasons
+                    .iter()
+                    .any(|reason| reason == "smart_review_weak_pair")
+            })
+        });
+    if group["incomplete"] == true
+        || group["unstarted_groups"].as_u64().unwrap_or_default() > 0
+        || group["pending_replacement"] == true
+        || (replacement && seats.len() != 2)
+    {
+        return Err("review seat group did not return complete coverage".into());
+    }
+
+    // The automatic single uses the existing verdict and evidence contract. A pair must also
+    // prove the two resolved families independently of the envelope's aggregate verdict.
+    let multiple = seats.len() > 1;
+    let names = seats
+        .iter()
+        .flat_map(|seat| {
+            [
+                &seat["chosen_leg"]["family"],
+                &seat["served_family"],
+                &seat["served_model"],
+            ]
+        })
+        .filter_map(Value::as_str)
+        .chain(writers.iter().map(String::as_str))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let canonical = keeper_families(&names, &|| python_command(python_src))?;
+    let writers: BTreeSet<_> = writers
+        .iter()
+        .filter_map(|family| canonical.get(family))
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut verdicts = Vec::new();
+    for seat in seats {
+        if seat["status"] != "completed" || seat["role"] != "review" || seat["exit_code"] != 0 {
+            return Err(format!("review seat {} did not complete", seat["run_id"]));
+        }
+        let leg = &seat["chosen_leg"];
+        let leg_id = leg["id"].as_str().ok_or("review seat has no chosen leg")?;
+        let family = leg["family"]
+            .as_str()
+            .and_then(|family| canonical.get(family))
+            .ok_or("review seat has no family")?;
+        if writers.contains(family) || !seen.insert(family) {
+            return Err("review seat family is excluded or duplicated".into());
+        }
+        if !seat["plan"]["legs"]
+            .as_array()
+            .is_some_and(|eligible| eligible.contains(leg))
+        {
+            return Err("review seat chose a leg outside its recorded route".into());
+        }
+        let coverage = seat["plan"]["seat_coverage"]
+            .as_array()
+            .and_then(|slots| slots.iter().find(|slot| slot["seat_group"] == group_id));
+        if let Some(slot) = coverage {
+            if slot["leg"] != leg_id
+                || slot["keeper_family"] != family.as_str()
+                || !slot["eligible_families"]
+                    .as_array()
+                    .is_some_and(|eligible| eligible.contains(&json!(family)))
+            {
+                return Err("review seat is outside its assigned family reservation".into());
+            }
+        } else if seat["plan"]["seat_coverage"]
+            .as_array()
+            .is_some_and(|slots| slots.iter().any(|slot| slot["seat_group"].is_string()))
+        {
+            return Err("review seat belongs to a different group".into());
+        }
+        let served = seat["served_family"]
+            .as_str()
+            .and_then(|name| canonical.get(name));
+        let served_model = seat["served_model"]
+            .as_str()
+            .and_then(|name| canonical.get(name));
+        if (multiple || served.is_some_and(|family| family != "unwitnessed"))
+            && (served != Some(family)
+                || served_model != Some(family)
+                || seat["served_model_mismatch"] == true)
+        {
+            return Err("review seat served family does not match its assigned family".into());
+        }
+        let mut result = review_record_verdict(state, seat, head, paths, Some(leg_id))?;
+        result["served_family"] = seat["served_family"].clone();
+        result["served_model"] = seat["served_model"].clone();
+        result["witness_kind"] = seat["witness_kind"].clone();
+        verdicts.push(result);
+    }
+    let outcome = if verdicts
+        .iter()
+        .any(|result| result["verdict"] == "REQUEST_CHANGES")
+    {
+        "REQUEST_CHANGES"
+    } else if verdicts.iter().all(|result| result["verdict"] == "ACCEPT") {
+        "ACCEPT"
+    } else {
+        "no_verdict"
+    };
+    let mut text = verdicts
+        .iter()
+        .map(|result| {
+            format!(
+                "Review seat {} ({})\n{}",
+                result["run_id"],
+                result["leg"],
+                result["text"].as_str().unwrap_or_default().trim_end()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if multiple {
+        text.push_str(&format!("\n\nHEAD: {head}\nVERDICT: {outcome}\n"));
+    } else {
+        text = verdicts[0]["text"].as_str().unwrap_or_default().to_owned();
+    }
+    let mut result = verdicts[0].clone();
+    result["verdict"] = json!(outcome);
+    result["text"] = json!(text);
+    result["tested"] = json!(verdicts.iter().all(|seat| seat["tested"] == true));
+    result["seat_group"] = json!(group_id);
+    result["seat_run_ids"] = json!(ids);
+    if let Some(replaced) = group["replaced_run"].as_str() {
+        if !valid_run_id(replaced) || ids.iter().any(|id| id == replaced) {
+            return Err("invalid replaced review seat".into());
+        }
+        result["replaced_run"] = json!(replaced);
+    }
+    result["seats"] = json!(verdicts);
+    if outcome != "ACCEPT" {
+        result.as_object_mut().unwrap().remove("accepted_at");
+    }
+    if outcome == "no_verdict" {
+        result["status"] = json!("no_verdict");
+        result["reason"] = json!("review seat group did not produce enough verdicts");
+    } else {
+        let fields = result.as_object_mut().unwrap();
+        fields.remove("status");
+        fields.remove("reason");
+    }
+    Ok(result)
+}

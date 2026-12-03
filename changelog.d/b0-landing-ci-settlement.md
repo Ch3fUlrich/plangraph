@@ -1,0 +1,1 @@
+- Train settlement reports a documentation fold failure and continues advancing the journal. PostgreSQL migration 28 installs the expanded landing stage check even when the former check is already absent.

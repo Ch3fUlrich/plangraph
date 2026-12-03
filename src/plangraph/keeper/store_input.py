@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import auth
+from . import auth, context_sources
 from .credential_guard import GUARDED_FIELDS, guard
 from .errors import Refused
 from .item_fields import (MODEL_FIELDS, SMALL_FIELDS, check_choices, check_design_ref, check_host, check_kg_refs, check_kind, check_model_fields,
@@ -167,14 +167,20 @@ class InputMixin:
     def _normalise(self, raw):
         project = raw.get("project")
         identifier = raw.get("id")
-        # The item key is known before any check: name it in a credential
-        # refusal so a batch of 40 items says which one failed (PL-33).
-        key = f"{project}:{identifier}" if project and identifier else None
-        self._check_text(raw, key)
-        if not project or not identifier:
+        if project is None or identifier is None or project == "" or identifier == "":
             raise Refused("validation", "each item needs project and id")
+        for field, value in (("project", project), ("id", identifier)):
+            if not isinstance(value, str):
+                raise Refused("validation", f"{field} must be a string")
+            if "[redacted]" in value.casefold():
+                raise Refused("validation", f"{field} was replaced by a redaction marker; supply the original")
+            if ":" in value or not context_sources._KEY_RE.fullmatch(value):
+                raise Refused("validation", f"{field} must match [A-Za-z0-9_.-]+")
+        # Name the validated key in a credential refusal so a batch says which item failed.
+        key = f"{project}:{identifier}"
+        self._check_text(raw, key)
         if raw.get("key") and raw["key"] != key:
-            raise Refused("validation", f"key {raw['key']!r} != {key!r}")
+            raise Refused("validation", "key must match project and id")
         raw_deps = raw.get("depends_on") or []
         if not isinstance(raw_deps, (list, tuple)):
             raise Refused("validation", "depends_on must be a list")

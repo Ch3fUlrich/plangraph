@@ -23,6 +23,7 @@ mod gitconfig_guard;
 mod hand_run;
 mod health_cli;
 mod health_report;
+mod health_report_placement;
 mod health_report_rows;
 mod host_tools;
 mod install_check;
@@ -37,6 +38,8 @@ mod launch;
 mod leg_ref;
 mod lifecycle_cli;
 mod manage_key_alert;
+#[cfg(all(test, unix))]
+mod named_host_spawn_tests;
 mod native_steer;
 mod native_writer;
 mod native_writer_host;
@@ -46,6 +49,7 @@ mod native_writer_sandbox;
 mod native_writer_tool;
 mod native_writer_tools;
 mod placement;
+mod placement_admission;
 mod pre_review;
 mod prompt;
 mod prompt_git;
@@ -64,6 +68,7 @@ mod reconcile_time;
 mod reconcile_watch;
 mod records;
 mod review_artifacts;
+mod review_cargo;
 mod review_citation;
 mod review_health;
 mod review_retry;
@@ -99,19 +104,13 @@ use pg_worker_core::host_probe::probe;
 fn main() {
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("session")) {
-        let ops = std::env::var_os("PLANGRAPH_FLEET_OPS")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("ROUTER_HOME")
-                    .map(|router| std::path::PathBuf::from(router).join("ops"))
-            })
-            .unwrap_or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|exe| Some(exe.parent()?.parent()?.join("ops")))
-                    .filter(|ops| ops.is_dir())
-                    .unwrap_or_else(|| "ops".into())
-            });
+        let ops = match pg_spawnd::host_policy::session_ops_dir() {
+            Ok(ops) => ops,
+            Err(error) => {
+                eprintln!("fleet-launch: {error}");
+                std::process::exit(2);
+            }
+        };
         std::process::exit(pg_spawnd::session::run(
             std::env::args().skip(2).collect(),
             &ops,

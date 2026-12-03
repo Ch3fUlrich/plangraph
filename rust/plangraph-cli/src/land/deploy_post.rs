@@ -6,18 +6,8 @@
 //! [`PostState`] of finished targets lets a rerun skip them. Settlement wiring, GO binding and landed-path
 //! derivation are other items.
 pub use super::deploy_run::*;
+use super::deploy_timer_block::{blocked_by_timer, paired_timer, target_name as name};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// The timer the keeper's deploy gate wants active beside a oneshot service.
-fn paired_timer(family: &str) -> Option<String> {
-    family
-        .strip_suffix(".service")
-        .map(|b| format!("{b}.timer"))
-}
-
-fn name(t: &RunTarget) -> String {
-    format!("{}@{}", t.family, t.host)
-}
 
 /// A good oneshot run counts only with its timer active (the keeper gate). Returns the timer and the item
 /// keys that need a timer row: the service's items less those the timer target writes itself. `None` when
@@ -130,6 +120,7 @@ fn baseline(installer: &dyn Installer, t: &RunTarget) -> Result<Baseline, String
         exit,
         invocation: run.invocation,
         active,
+        oneshot: run.oneshot,
     })
 }
 
@@ -163,6 +154,21 @@ pub fn plan_id(targets: &[RunTarget], revision: &str) -> String {
     lines.sort();
     lines.insert(0, format!("revision {revision}"));
     format!("{:x}", Sha256::digest(lines.join("\n")))
+}
+
+/// Only a state with no recorded progress may be unbound.
+pub(super) fn check_state_plan(state: &PostState, pid: &str) -> Result<(), String> {
+    if state.plan.is_empty() {
+        if !state.done.is_empty() || !state.cleanup.is_empty() || state.failed.is_some() {
+            return Err("the state names no plan; fix or clear it".into());
+        }
+    } else if state.plan != pid {
+        return Err(format!(
+            "the state belongs to plan {}, this plan is {pid}; clear it for a new plan",
+            state.plan
+        ));
+    }
+    Ok(())
 }
 
 /// Cleanup after a failure once the host may have changed: switches off the timers held for their service
@@ -205,21 +211,13 @@ pub fn apply(
     checkpoint: &mut dyn FnMut(&PostState) -> Result<(), String>,
 ) -> Result<PostReport, String> {
     let mut report = PostReport::default();
-    // The state belongs to one plan: a checkpoint of another plan (or of an unknown one) decides nothing.
     if gate.revision.trim().is_empty() {
         return Err("the gate names no landed revision to bind the state to".into());
     }
     let pid = plan_id(targets, &gate.revision);
+    check_state_plan(state, &pid)?;
     if state.plan.is_empty() {
-        if !state.done.is_empty() || !state.cleanup.is_empty() || state.failed.is_some() {
-            return Err("the state names no plan; fix or clear it".into());
-        }
         state.plan = pid;
-    } else if state.plan != pid {
-        return Err(format!(
-            "the state belongs to plan {}, this plan is {pid}; clear it for a new plan",
-            state.plan
-        ));
     }
     // A unit an earlier attempt could not switch off is retried before anything else, and the step goes on
     // only when it is off. Every pending (host, unit) pair must be a target of the current plan before any
@@ -299,10 +297,26 @@ pub fn apply(
             }
             continue;
         }
+        if let Some(why) = blocked_by_timer(
+            t,
+            gate.landed_oneshots.contains(&t.family),
+            &gate.refused_timers,
+        ) {
+            report.blocked.push((id, why));
+            continue;
+        }
+        let base = baseline(installer, t);
+        if let Some(why) = blocked_by_timer(
+            t,
+            base.as_ref().is_ok_and(|b| b.oneshot),
+            &gate.refused_timers,
+        ) {
+            report.blocked.push((id, why));
+            continue;
+        }
         // `changed`: the target's install was started, so it may have changed the host.
         let mut changed = false;
-        let outcome = baseline(installer, t)
-            .and_then(|base| {
+        let outcome = base.and_then(|base| {
                 changed = true;
                 let started = installer
                     .install(&t.host, &t.family)
@@ -345,7 +359,14 @@ pub fn apply(
                         .push(format!("{id} has no item key: no deploy row written"));
                 }
                 state.done.insert(id.clone());
-                checkpoint(state)?;
+                if let Err(e) = checkpoint(state) {
+                    // The service row was emitted, but releasing a held timer still requires a saved service.
+                    if let Err(save) = abort(installer, state, &mut report, &held, None, checkpoint)
+                    {
+                        return Err(format!("{e}; could not save pending timer cleanup: {save}"));
+                    }
+                    return Err(e);
+                }
                 report.deployed.push(id.clone());
                 if let Err(e) = release(&mut held, &id, rows, state, &mut report, checkpoint) {
                     abort(installer, state, &mut report, &held, None, checkpoint)?;

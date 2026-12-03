@@ -15,6 +15,9 @@ SPEC.loader.exec_module(preflight)
 LOCK_PROST = '[[package]]\nname = "prost-wkt-types"\nversion = "0.6.0"\n'
 LOCK_PLAIN = '[[package]]\nname = "serde"\nversion = "1.0.0"\n'
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 @pytest.fixture
 def tree(tmp_path, monkeypatch):

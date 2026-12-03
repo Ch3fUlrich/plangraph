@@ -244,7 +244,7 @@ def windows_needed(paths, full=False):
 def windows_script(bundle, head, commands, cap_gb):
     """PowerShell for the disposable checkout: clone the bundle, test with its own capped target, always clean up."""
     steps = "\n".join(
-        f"  Push-Location \"$root\\src\\rust\"; {' '.join(c)} --no-fail-fast 2>&1 | Write-Output; "
+        f"  Push-Location \"$root\\src\\rust\"; {' '.join(c if '--no-fail-fast' in c else [*c, '--no-fail-fast'])} 2>&1 | Write-Output; "
         "$code = $LASTEXITCODE; Pop-Location\n"
         f"  if ($code -ne 0) {{ $failed = $code }}\n"
         "  $size = (Get-ChildItem $env:CARGO_TARGET_DIR -Recurse -File -ErrorAction SilentlyContinue | "

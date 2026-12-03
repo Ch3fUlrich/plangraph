@@ -224,6 +224,10 @@ fn attempt(
         (1, false, stop)
     });
     let held = matches!(stop, StopOutcome::Survivors(_));
+    let survivor_cleanup = spec
+        .finish
+        .as_mut()
+        .and_then(FinishHook::take_survivor_cleanup);
     // Cancellation can arrive while stopping the group or draining readers.
     let cancelled =
         cancelled || cancel.load(Ordering::SeqCst) || record_dir_cancelled(&rt, &spec.run_id);
@@ -247,6 +251,12 @@ fn attempt(
                     g.group.kill();
                 }
                 thread::sleep(rt.cfg.held_poll);
+            }
+            if let Some(cleanup) = survivor_cleanup {
+                if catch_unwind(AssertUnwindSafe(|| cleanup(record))).is_err() {
+                    let _ = record.push_event(json!({"event":"survivor_cleanup_hook_failed"}));
+                }
+                finalize::save(record);
             }
         }
     }

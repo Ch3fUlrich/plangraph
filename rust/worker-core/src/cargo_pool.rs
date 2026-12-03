@@ -44,6 +44,7 @@ pub struct SlotLease {
     /// The record of an exclusive lease; a shared lease of the primary writes none.
     lease_file: Option<PathBuf>,
     _flock: ExclusiveLease,
+    _parent: Option<fs::File>,
 }
 
 impl SlotLease {
@@ -258,7 +259,8 @@ pub(crate) fn hygiene_variants(
         .unwrap_or_default();
     variants
         .into_iter()
-        .filter_map(|(path, _)| {
+        .enumerate()
+        .filter_map(|(index, (path, _))| {
             if !path.starts_with(&item.path) {
                 return None;
             }
@@ -267,6 +269,7 @@ pub(crate) fn hygiene_variants(
                 path,
                 identity,
                 variant: true,
+                review_order: item.review_order.map(|_| index),
                 ..item.clone()
             })
         })
@@ -322,6 +325,24 @@ pub fn lease_file_path(slot: &Path) -> io::Result<PathBuf> {
     Ok(slot.with_file_name(format!("{name}.lease.json")))
 }
 
+fn read_slot_record(path: &Path) -> Option<SlotLeaseRecord> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// Read each pool slot's lease record in slot order, with missing or unreadable records as None.
+pub fn slot_holders(
+    primary: &Path,
+    count: usize,
+) -> io::Result<Vec<(usize, Option<SlotLeaseRecord>)>> {
+    pool_slots(primary, count)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, slot)| Ok((i, read_slot_record(&lease_file_path(&slot)?))))
+        .collect()
+}
+
 #[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
@@ -373,18 +394,30 @@ pub(crate) fn stale_reason(record: Option<&SlotLeaseRecord>, state: Option<&Path
 
 /// Remove un-flocked lease files whose owner pid is dead or whose run record is terminal.
 pub fn reap_stale_leases(slots: &[PathBuf], state: Option<&Path>) -> io::Result<usize> {
+    reap_stale_leases_with(slots, state, &|_| Ok(None))
+}
+
+fn reap_stale_leases_with(
+    slots: &[PathBuf],
+    state: Option<&Path>,
+    directory: &impl Fn(&Path) -> io::Result<Option<fs::File>>,
+) -> io::Result<usize> {
     let mut reaped = 0usize;
     for slot in slots {
-        let lease_path = lease_file_path(slot)?;
+        if !lease_file_path(slot)?.exists() {
+            continue;
+        }
+        let parent = slot.parent().map(directory).transpose()?.flatten();
+        let anchored = anchored_slot(parent.as_ref(), slot);
+        let locked = anchored.as_deref().unwrap_or(slot);
+        let lease_path = lease_file_path(locked)?;
         if !lease_path.exists() {
             continue;
         }
-        let Some(_flock) = try_exclusive_lease(slot)? else {
+        let Some(_flock) = try_slot_lease(slot, anchored.as_deref(), true)? else {
             continue;
         };
-        let parsed = fs::read(&lease_path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<SlotLeaseRecord>(&b).ok());
+        let parsed = read_slot_record(&lease_path);
         if stale_reason(parsed.as_ref(), state) {
             match fs::remove_file(&lease_path) {
                 Ok(()) => reaped += 1,
@@ -403,9 +436,22 @@ pub fn acquire_slot(
     run_id: &str,
     state: Option<&Path>,
 ) -> io::Result<SlotLease> {
+    acquire_slot_with(primary, count, run_id, state, |path| {
+        fs::create_dir_all(path)?;
+        Ok(None)
+    })
+}
+
+pub fn acquire_slot_with(
+    primary: &Path,
+    count: usize,
+    run_id: &str,
+    state: Option<&Path>,
+    directory: impl Fn(&Path) -> io::Result<Option<fs::File>>,
+) -> io::Result<SlotLease> {
     let slots = pool_slots(primary, count)?;
-    reap_stale_leases(&slots, state)?;
-    lease_idle_slot(&slots, 0, run_id)?.ok_or_else(|| all_busy(slots.len()))
+    reap_stale_leases_with(&slots, state, &directory)?;
+    lease_idle_slot(&slots, 0, run_id, &directory)?.ok_or_else(|| all_busy(slots.len()))
 }
 
 /// Lease a target for a check run without holding writers off the primary (slot 0, the
@@ -419,24 +465,37 @@ pub fn acquire_check_slot(
     run_id: &str,
     state: Option<&Path>,
 ) -> io::Result<SlotLease> {
+    acquire_check_slot_with(primary, count, run_id, state, |path| {
+        fs::create_dir_all(path)?;
+        Ok(None)
+    })
+}
+
+pub fn acquire_check_slot_with(
+    primary: &Path,
+    count: usize,
+    run_id: &str,
+    state: Option<&Path>,
+    directory: impl Fn(&Path) -> io::Result<Option<fs::File>>,
+) -> io::Result<SlotLease> {
     let slots = pool_slots(primary, count)?;
-    reap_stale_leases(&slots, state)?;
-    if let Some(lease) = lease_idle_slot(&slots, 1, run_id)? {
+    reap_stale_leases_with(&slots, state, &directory)?;
+    if let Some(lease) = lease_idle_slot(&slots, 1, run_id, &directory)? {
         return Ok(lease);
     }
-    if let Some(parent) = primary.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let Some(flock) = try_shared_lease(primary)? else {
+    let parent = primary.parent().map(&directory).transpose()?.flatten();
+    let anchored = anchored_slot(parent.as_ref(), primary);
+    let Some(flock) = try_slot_lease(primary, anchored.as_deref(), false)? else {
         return Err(all_busy(slots.len()));
     };
-    fs::create_dir_all(primary)?;
+    directory(primary)?;
     Ok(SlotLease {
         slot_index: 0,
         path: primary.to_path_buf(),
         run_id: run_id.to_owned(),
         lease_file: None,
         _flock: flock,
+        _parent: parent,
     })
 }
 
@@ -447,16 +506,44 @@ fn all_busy(count: usize) -> io::Error {
     )
 }
 
-fn lease_idle_slot(slots: &[PathBuf], first: usize, run_id: &str) -> io::Result<Option<SlotLease>> {
+fn anchored_slot(parent: Option<&fs::File>, slot: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return crate::disk_runtime::anchored_slot(parent, slot);
+    #[cfg(not(target_os = "linux"))]
+    return None;
+}
+
+fn try_slot_lease(
+    slot: &Path,
+    #[allow(unused_variables)] anchored: Option<&Path>,
+    exclusive: bool,
+) -> io::Result<Option<ExclusiveLease>> {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = anchored {
+        return crate::cargo_cache::try_mounted_lease(path, exclusive);
+    }
+    if exclusive {
+        try_exclusive_lease(slot)
+    } else {
+        try_shared_lease(slot)
+    }
+}
+
+fn lease_idle_slot(
+    slots: &[PathBuf],
+    first: usize,
+    run_id: &str,
+    directory: &impl Fn(&Path) -> io::Result<Option<fs::File>>,
+) -> io::Result<Option<SlotLease>> {
     for (slot_index, slot) in slots.iter().enumerate().skip(first) {
-        if let Some(parent) = slot.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let Some(flock) = try_exclusive_lease(slot)? else {
+        let parent = slot.parent().map(&directory).transpose()?.flatten();
+        let anchored = anchored_slot(parent.as_ref(), slot);
+        let locked = anchored.as_deref().unwrap_or(slot);
+        let Some(flock) = try_slot_lease(slot, anchored.as_deref(), true)? else {
             continue;
         };
-        fs::create_dir_all(slot)?;
-        let lease_file = lease_file_path(slot)?;
+        directory(slot)?;
+        let lease_file = lease_file_path(locked)?;
         let record = SlotLeaseRecord {
             run_id: run_id.to_owned(),
             pid: std::process::id(),
@@ -470,6 +557,7 @@ fn lease_idle_slot(slots: &[PathBuf], first: usize, run_id: &str) -> io::Result<
             run_id: run_id.to_owned(),
             lease_file: Some(lease_file),
             _flock: flock,
+            _parent: parent,
         }));
     }
     Ok(None)

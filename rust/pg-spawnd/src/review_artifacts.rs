@@ -1,16 +1,18 @@
 //! Private review-seat bridge; unknown or incomplete output never becomes ACCEPT.
 use crate::evidence::{regular, EvidenceError};
-use pg_worker_core::run::{record::run_dir, record_io::atomic_write_private};
+use pg_worker_core::review_run;
+use pg_worker_core::review_text::{record_answer, render_review};
+use pg_worker_core::run::{
+    record::{run_dir, RunRecord, Status},
+    record_io::atomic_write_private,
+};
 use serde_json::{json, Value};
 
 /// Text of the review artifact when no rendered review exists; `seat_verdict` recognises it.
 pub(crate) const DIAGNOSTIC_REVIEW_TEXT: &str =
     "Full rendered review unavailable or unsupported.\nVERDICT: HALT\n";
-use std::{
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 fn directory(state: &Path, record: &Value) -> Result<PathBuf, EvidenceError> {
     let dir = run_dir(
         state,
@@ -54,30 +56,54 @@ pub(crate) fn review_text(state: &Path, record: &Value) -> Result<String, Eviden
         return diagnostic("");
     }
     regular(&path, false)?;
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = match options.open(path) {
-        Ok(f) => f,
-        Err(_) => return diagnostic(""),
-    };
-    if !file.metadata()?.is_file() || file.metadata()?.len() > 8 * 1024 * 1024 {
+    let Some(text) = review_run::read_live_log(&path)? else {
         return diagnostic("");
-    }
-    let mut text = String::new();
-    file.take(8 * 1024 * 1024 + 1).read_to_string(&mut text)?;
-    if text.len() > 8 * 1024 * 1024 || !text.ends_with('\n') {
+    };
+    if !text.ends_with('\n') {
         return diagnostic(&text);
     }
-    match pg_worker_core::review_split::extract_review_text_from_live_log(&text) {
+    match render_review(record, &text) {
         Some(result) if !result.is_empty() && (!agy || !result.trim().is_empty()) => {
             Ok(with_sandbox_test_status(record, result))
         }
         _ => diagnostic(&text),
+    }
+}
+
+fn rendered(text: &str) -> Option<&str> {
+    (text != DIAGNOSTIC_REVIEW_TEXT && !text.starts_with("Agy review unavailable:")).then_some(text)
+}
+
+/// Save the completed review's reader result and existing seat artifacts.
+pub(crate) fn publish(
+    state: &Path,
+    record: &mut RunRecord,
+    status: Status,
+    allow_shas: &BTreeSet<String>,
+) {
+    let value = record.to_value();
+    let text = review_text(state, &value).unwrap_or_else(|_| DIAGNOSTIC_REVIEW_TEXT.into());
+    if !matches!(status, Status::DryRun | Status::Cancelled) {
+        let answer =
+            record_answer(&value).unwrap_or_else(|| rendered(&text).unwrap_or_default().into());
+        record.set(
+            "review_result",
+            json!(crate::review_health::classify(&value, &answer)),
+        );
+    }
+    if status == Status::Completed {
+        match review_run::report(&value, rendered(&text)) {
+            Ok(report) => record.set("review_verdict", report["verdict"].clone()),
+            Err(error) => record.set("review_reader_error", json!(error)),
+        }
+    }
+    if write_review_artifacts_with_allowlist(state, &value, &text, allow_shas).is_ok() {
+        record.set("seat_dir", json!(record.path().with_file_name("seat")));
+    } else {
+        record.set(
+            "review_artifact_error",
+            json!("review artifacts unavailable"),
+        );
     }
 }
 

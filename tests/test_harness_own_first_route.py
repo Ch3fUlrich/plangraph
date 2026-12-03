@@ -23,8 +23,11 @@ def test_all_registered_gpt_legs_use_codex_with_explicit_opencode_fallback():
             assert leg.harness == 'codex'
             assert resolve_harness(leg, ALL).harness == 'codex'
             fallback = resolve_harness(leg, lambda name: name == 'opencode')
-            assert fallback.leg.harness == 'opencode'
-            assert fallback.leg.harness_fallback == 'client_missing'
+            if leg.id == 'gpt-6.2-astra-high':
+                assert fallback.leg is None
+            else:
+                assert fallback.leg.harness == 'opencode'
+                assert fallback.leg.harness_fallback == 'client_missing'
 
 
 @pytest.mark.parametrize("leg_id,harness", [
@@ -107,9 +110,82 @@ def review_diff_ref(tmp_path):
 
 def test_service_route_review_for_claude_diff_runs_gpt_in_codex(tmp_path, review_diff_ref):
     plan = review_route(tmp_path, ALL, review_diff_ref)
-    assert [(leg.id, leg.harness) for leg in plan.legs[:4]] == [
-        ("opencode-go-deepseek-v4-flash", "opencode"), ("opencode-go-glm-5.3-flash", "opencode"),
-        ("agy-gemini-4-hydrogen-high", "agy"), ("gpt-6.2-sol-medium", "codex")]
+    # Rule 3.66 (f10): the independent smart seat leads an ordinary claude-written head; the GPT leg still runs in Codex.
+    assert [(leg.id, leg.harness) for leg in plan.legs[:2]] == [
+        ("agy-gemini-4-hydrogen-high", "agy"), ("agy-gemini-4-argon-medium", "agy")]
+    assert [leg.harness for leg in plan.legs if leg.id == "gpt-6.2-sol-medium"] == ["codex"]
+
+
+def test_astra_high_review_pin_reaches_native_launch(tmp_path, review_diff_ref, monkeypatch, capsys):
+    import json
+    import sys
+
+    from plangraph.spawner import cli, host_ready, launch_spec
+
+    seat = "gpt-6.2-astra-high"
+    state = str(tmp_path / "state")
+    repo = review_diff_ref["repo"]
+    card = {"estimate_tokens": 1000, "repository_review_required": True}
+    monkeypatch.setenv("PLANGRAPH_CODEX_BIN", sys.executable)
+    monkeypatch.setattr(host_ready, "cargo_child_env", lambda env, **kwargs: env)
+    args = ["--state", state, "spawn", "--dry-run", "--cwd", repo, "--role", "review",
+            "--exclude-family", "anthropic", "--card", json.dumps(card), "--leg", seat,
+            "--override-reason", "operator selected the exact review seat", "--no-fallthrough", "Review fixture"]
+    exit_code = cli.main(args)
+    output = capsys.readouterr()
+    record = json.loads(output.out or "{}")
+    assert exit_code == 0, record.get("error") or output.err
+    chosen, = record["plan"]["legs"]
+    assert chosen == record["chosen_leg"]
+    assert {key: chosen[key] for key in ("id", "model", "harness", "family", "roles", "effort", "tool_mode")} == {
+        "id": seat, "model": seat, "harness": "codex", "family": "gpt", "roles": ["review"],
+        "effort": "high", "tool_mode": "tools",
+    }
+
+    async def check_host(leg, *, env):
+        assert leg == {"model": seat, "harness": "codex"}
+
+    monkeypatch.setattr(launch_spec, "host_skip_reason_async", check_host)
+    launch = launch_spec.build(dict(run_id=record["run_id"], job_id="review-fixture", role="review",
+        dry_run=False, leg=dict(chosen, explicit=True), prompt="Review fixture", card=card,
+        cwd=repo, state=state, writer_families=["anthropic"]))
+    assert launch["argv"] == [sys.executable, "exec", "--model", "gpt-6.2-astra",
+                              "-c", "model_reasoning_effort=high", "-"]
+    assert launch["stdin"].endswith("Review fixture")
+
+
+def test_astra_high_stays_explicit_and_preserves_writer_defaults(tmp_path, review_diff_ref):
+    seat = "gpt-6.2-astra-high"
+    review = review_route(tmp_path, ALL, review_diff_ref)
+    assert all(leg.id != seat for leg in review.legs)
+    assert {row["leg"]: row["reason"] for row in review.skipped}.get(seat) == "explicit_only"
+    writer = routed(tmp_path, ALL)
+    assert [(leg.id, leg.effort) for leg in writer.legs[:2]] == [
+        ("cx-gpt-6.2-sol-medium", "medium"), ("cx-gpt-6.2-astra", "medium")]
+
+
+def test_astra_high_keeps_writer_family_and_witness_fences(tmp_path, review_diff_ref, monkeypatch, capsys):
+    import json
+    import sys
+
+    from plangraph.review.family import writer_key
+    from plangraph.spawner.cli import main
+    from plangraph.spawner.gateway_models import served_family
+
+    seat = "gpt-6.2-astra-high"
+    assert writer_key(seat) == writer_key("cx-gpt-6.2-sol-medium") == "openai"
+    assert served_family("codex/gpt-6.2-astra") == "gpt"
+    assert served_family("codex/gpt-6.2-astra-unknown") is None
+    monkeypatch.setenv("PLANGRAPH_CODEX_BIN", sys.executable)
+    args = ["--state", str(tmp_path / "state"), "spawn", "--dry-run", "--cwd", review_diff_ref["repo"],
+            "--leg", seat, "--override-reason", "operator selected the exact review seat", "--no-fallthrough"]
+    for role, options, card, reason in (
+            ("review", ["--exclude-family", "cx-gpt-6.2-sol-medium"], {}, "excluded writer family"),
+            ("review", ["--exclude-family", "anthropic"], {"witness_required": True}, "witness required"),
+            ("implement", [], {}, "writer disabled")):
+        assert main([*args, "--role", role, *options, "--card", json.dumps(dict(card, estimate_tokens=1000)),
+                     "Fixture task"]) == 2
+        assert reason in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('foreign_harness', [True, False], ids=['foreign', 'native'])

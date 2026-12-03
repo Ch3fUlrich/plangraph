@@ -192,9 +192,28 @@ def test_a_credential_diff_keeps_both_required_seats_and_adds_sonnet():
 def test_the_claude_seat_serves_only_when_both_required_seats_are_out():
     assert not any(leg.claude_family for leg in review(down=REQUIRED_MODELS - {BY_ID[REVIEW_REQUIRED[0]].model}).legs)
     assert [leg.id for leg in review(down=REQUIRED_MODELS).legs if leg.claude_family] == [AGY_SONNET]
-    # A deepseek-written diff fences one required seat; the other still serves and Claude stays out.
-    plan = review(writers=("deepseek",))
+    # A witness-required deepseek-written diff fences one required seat; its older route stays in force.
+    plan = review({"witness_required": True}, writers=("deepseek",))
     assert plan.legs[0].id == REVIEW_REQUIRED[1]
     assert not any(leg.claude_family for leg in plan.legs)
     # A claude-written diff never gets the Claude seat, even with both required seats out.
     assert not any(leg.claude_family for leg in review(writers=("claude",), down=REQUIRED_MODELS).legs)
+
+
+def test_f10_routes_one_independent_smart_seat_on_ordinary_heads():
+    for writer, expected in (("claude", "agy-gemini-4-hydrogen-high"),
+                             ("gemini", SUBSCRIPTION_SONNET),
+                             ("deepseek", SUBSCRIPTION_SONNET)):
+        plan = review(writers=(writer,))
+        assert plan.error is None
+        assert [leg.id for leg in plan.review_seats] == [expected]
+        assert plan.first_leg.id == expected
+        assert plan.seat_coverage[0]["covers"]
+        assert all(leg.family != writer for leg in plan.legs)
+
+
+def test_f10_limited_hydrogen_routes_the_complete_weak_pair():
+    plan = review(writers=("claude",), down={"gemini-4-hydrogen-high"})
+    assert plan.error is None
+    assert [leg.id for leg in plan.review_seats] == list(REVIEW_REQUIRED)
+    assert [leg.id for leg in plan.legs[:2]] == list(REVIEW_REQUIRED)

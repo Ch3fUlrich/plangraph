@@ -1,16 +1,20 @@
-//! Explicit health CLI bridge; the only write is an owned baseline snapshot.
+//! Health reports, optional baseline writes, and explicit placement sampling.
 use serde_json::Value;
 use std::{collections::BTreeMap, io::Write};
-const HELP: &str = "health [--state PATH] --json | health report [--state PATH] --since RFC3339 --until RFC3339 [--baseline] [--json]";
+
+#[path = "review_acceptance.rs"]
+mod review_acceptance;
+
+const HELP: &str = "health [--state PATH] --json | health report [--state PATH] --since RFC3339 --until RFC3339 [--baseline] [--json] | health sample-placement [--state PATH]";
 pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), String> {
+    let report = args.first().is_some_and(|a| a == "report");
+    let sample = args.first().is_some_and(|a| a == "sample-placement");
     if args.first().is_some_and(|a| a == "--help" || a == "-h")
-        || args.first().is_some_and(|a| a == "report")
-            && args.get(1).is_some_and(|a| a == "--help" || a == "-h")
+        || (report || sample) && args.get(1).is_some_and(|a| a == "--help" || a == "-h")
     {
         return writeln!(out, "{HELP}").map_err(|e| e.to_string());
     }
-    let report = args.first().is_some_and(|a| a == "report");
-    let mut args = args.into_iter().skip(usize::from(report));
+    let mut args = args.into_iter().skip(usize::from(report || sample));
     let mut flags = BTreeMap::new();
     while let Some(flag) = args.next() {
         if flags.contains_key(&flag) {
@@ -26,6 +30,16 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
             _ => return Err("unknown health flag".into()),
         };
         flags.insert(flag, value);
+    }
+    let resolve_state = || {
+        crate::state::resolve_state(flags.get("--state").map(String::as_str), |k| {
+            std::env::var_os(k)
+        })
+    };
+    if sample {
+        let snapshot = crate::placement_admission::execute(&resolve_state()?)?;
+        serde_json::to_writer(&mut *out, &snapshot).map_err(|error| error.to_string())?;
+        return writeln!(out).map_err(|error| error.to_string());
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -45,14 +59,21 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
     if since >= until {
         return Err(crate::health_report::ReportError::InvalidWindow.to_string());
     }
-    let state = crate::state::resolve_state(flags.get("--state").map(String::as_str), |k| {
-        std::env::var_os(k)
-    })?;
+    let state = resolve_state()?;
     let evidence = crate::health_report_rows::read_rows(&state).map_err(|e| e.to_string())?;
     let records = crate::records::list_runs(&state);
     let mut result = crate::health_report::build_report(&records, &evidence, since, until)
         .map_err(|e| e.to_string())?;
     result["review_legs"] = crate::review_health::report(&state, &records, since, until);
+    if report {
+        result["review_acceptance"] = review_acceptance::report(&records, since, until);
+    }
+    let samples = crate::placement_admission::read(&state, since, until)?;
+    let (placement, alerts) =
+        crate::health_report_placement::report(&records, &samples, since, until);
+    result["placement_hourly"] = serde_json::json!(placement);
+    result["placement_alerts"] = serde_json::json!(alerts);
+    result["placement_admission"] = serde_json::json!(samples.values().collect::<Vec<_>>());
     if flags.contains_key("--baseline") {
         baseline(&state, since, until, &result)?;
     }
@@ -64,10 +85,17 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
             result["totals"]["launches"], result["totals"]["unusable_run_hours"]
         )
         .map_err(|e| e.to_string())?;
-        for alert in result["witness_alerts"].as_array().into_iter().flatten() {
+        for alert in ["witness_alerts", "placement_alerts"]
+            .into_iter()
+            .filter_map(|key| result[key].as_array())
+            .flatten()
+        {
             if let Some(line) = alert.as_str() {
                 writeln!(out, "{line}").map_err(|e| e.to_string())?;
             }
+        }
+        for alert in review_acceptance::alert_lines(&result["review_acceptance"]) {
+            writeln!(out, "{alert}").map_err(|e| e.to_string())?;
         }
     }
     Ok(())

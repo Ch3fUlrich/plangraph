@@ -1,8 +1,7 @@
-//! Bounded local projection of CI selection; the selector remains authoritative.
-use crate::fast_check_packages::{packages, Package};
+//! Plan and run bounded local checks for the checkout.
 #[path = "fast_check_replay.rs"]
 mod replay;
-use pg_worker_core::cargo_cache;
+use pg_worker_core::cargo_build_target::PIN_ENV;
 use pg_worker_core::fast_check_stamp as stamp;
 use stamp::Check;
 use std::path::{Path, PathBuf};
@@ -11,15 +10,24 @@ use std::time::{Duration, Instant};
 
 pub(super) type Result<T> = std::result::Result<T, String>;
 const WALL_BUDGET: Duration = Duration::from_secs(300);
-const GUARD_TEST: &str = "tests/test_spawner_import_guard.py";
 
 #[path = "fast_check_fleet.rs"]
 mod fleet;
+#[path = "fast_check_gate.rs"]
+mod gate;
 #[path = "fast_check_worktree.rs"]
 mod owned;
+#[path = "fast_check_selector.rs"]
+mod selector;
 #[path = "fast_check_target.rs"]
 mod target;
-use target::{jail_binary, resolve_cargo_target, run_step};
+use target::{
+    jail_binary, resolve_cargo_target, resolve_placement, run_step, slot_wait, POOL_BUSY,
+};
+
+#[cfg(test)]
+#[path = "fast_checks_busy_tests.rs"]
+mod busy_tests;
 
 #[cfg(test)]
 #[rustfmt::skip]
@@ -36,7 +44,7 @@ mod tests {
         ];
         git_env(root, &args, &identity).unwrap()
     }
-    fn repo() -> (tempfile::TempDir, String) {
+    pub(super) fn repo() -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init"]).unwrap();
         let head = note(dir.path(), &git(dir.path(), &["write-tree"]).unwrap());
@@ -118,261 +126,30 @@ fn output(root: &Path, args: &[String]) -> Result<String> {
     }
     String::from_utf8(result.stdout).map_err(|e| e.to_string())
 }
-/// fmt and clippy over `lint`, then the tests of `test`, in the workspace of `manifest`; the
-/// worker's tests run under the Temporal wrapper. A verb with no package is left out.
-fn cargo_steps(label: &str, manifest: &str, lint: &[String], test: &[String]) -> Vec<Step> {
-    let mut steps = Vec::new();
-    for (verb, names, tail) in [
-        ("fmt", lint, &["--", "--check"][..]),
-        (
-            "clippy",
-            lint,
-            &["--all-targets", "--", "-D", "warnings"][..],
-        ),
-        ("test", test, &[][..]),
-    ] {
-        if names.is_empty() {
-            continue;
-        }
-        let mut args: Vec<String> = ["cargo", verb, "--manifest-path", manifest]
-            .map(String::from)
-            .into();
-        args.extend(names.iter().flat_map(|n| ["-p".to_string(), n.clone()]));
-        args.extend(tail.iter().map(|s| (*s).to_string()));
-        if verb == "test" && manifest.starts_with("rust/worker/") {
-            let mut wrapper: Vec<String> = [
-                "cargo",
-                "run",
-                "--manifest-path",
-                "rust/Cargo.toml",
-                "-p",
-                "pg-spawnd",
-                "--bin",
-                "ci-temporal",
-                "--",
-            ]
-            .map(String::from)
-            .into();
-            wrapper.extend(args);
-            args = wrapper;
-        }
-        steps.push(Step {
-            label: format!("{label}/{verb}"),
-            args,
-        });
-    }
-    steps
-}
-fn plan(root: &Path, base: &str, paths: &[String]) -> Result<(String, Vec<Step>)> {
-    let mut selector = vec![
-        "python3".into(),
-        "tools/ci_select.py".into(),
-        "select".into(),
-        "--files".into(),
-    ];
-    selector.extend_from_slice(paths);
-    let selection = output(root, &selector)?;
-    let enabled = |job: &str| {
-        selection
-            .lines()
-            .any(|line| line.trim() == format!("{job}=true"))
-    };
-    let mut steps = vec![
-        step(
-            "scrub",
-            &[
-                "python3",
-                "tools/split/scrub_check.py",
-                "--base",
-                base,
-                "--head",
-                "HEAD",
-                ".",
-                "--rules",
-                "tools/split/manifest.toml",
-                "--rules",
-                "tools/split/scrub_ci.toml",
-            ],
-        ),
-        step("file-size", &["python3", "tools/check_file_size.py"]),
-        step(
-            "new-code-lang",
-            &["python3", "tools/check_new_code_lang.py"],
-        ),
-        step(
-            "changelog-docs",
-            &["python3", "tools/check_changelog_docs.py"],
-        ),
-        step(
-            "commit-gate",
-            &[
-                "python3",
-                "tools/ci_commit_gate.py",
-                "check",
-                "--base",
-                base,
-                "--head",
-                "HEAD",
-            ],
-        ),
-        step("diff-check", &["git", "diff", "--check", base]),
-    ];
-    let python = enabled("pytest") || enabled("pytest-postgres") || enabled("browser");
-    let affected = python.then(|| {
-        let mut affected = step(
-            "affected-tests",
-            &[
-                "python3",
-                "tools/affected_tests.py",
-                "--base",
-                base,
-                "--local",
-                "--files-only",
-                "--run",
-            ],
-        );
-        for path in paths {
-            affected.args.extend(["--changed".into(), path.clone()]);
-        }
-        affected
-    });
-    let rust = ["rust", "rust-worker", "rust-spike"]
-        .iter()
-        .any(|job| enabled(job));
-    // The selection decides the guard run and the pg-spawnd prebuild; a checkout without the
-    // fleet test and without Rust jobs needs neither.
-    let affected_tests: Vec<String> = match &affected {
-        Some(affected) if rust || root.join("tests/test_fleet_snapshot.py").is_file() => {
-            let mut select = affected.args.clone();
-            select.retain(|arg| arg != "--run");
-            let selected = output(root, &select)?;
-            let plan: serde_json::Value = serde_json::from_str(
-                selected
-                    .lines()
-                    .next()
-                    .ok_or("missing affected test plan")?,
-            )
-            .map_err(|error| error.to_string())?;
-            plan["tests"]
-                .as_array()
-                .ok_or("invalid affected test plan")?
-                .iter()
-                .filter_map(|path| path.as_str().map(String::from))
-                .collect()
-        }
-        _ => Vec::new(),
-    };
-    if rust {
-        // Reuse the existing guard against pytest dependencies in Rust jobs, once: the
-        // affected tests run it when they select it.
-        if !affected_tests.iter().any(|t| t == GUARD_TEST) {
-            steps.insert(
-                0,
-                step(
-                    "rust-test-env",
-                    &["python3", "-m", "pytest", "-q", GUARD_TEST],
-                ),
-            );
-        }
-        let mut external_selector = selector[..4].to_vec();
-        external_selector.extend(paths.iter().filter(|p| !p.starts_with("rust/")).cloned());
-        let external_rust = external_selector.len() > 4
-            && output(root, &external_selector)?
-                .lines()
-                .any(|line| line.trim() == "rust=true");
-        let full = enabled("full");
-        let mut selected = packages(root, paths, full || external_rust, full)?;
-        if enabled("rust-worker") && !selected.iter().any(|p| p.name == "pg-worker") {
-            selected.push(Package {
-                manifest: "rust/worker/Cargo.toml".into(),
-                name: "pg-worker".into(),
-                lint: false,
-            });
-        }
-        selected.retain(|p| {
-            !(p.manifest.starts_with("rust/worker/") && !enabled("rust-worker")
-                || p.manifest.starts_with("rust/spikes/") && !enabled("rust-spike"))
-        });
-        let (main, own): (Vec<Package>, Vec<Package>) = selected.into_iter().partition(|p| {
-            !p.manifest.starts_with("rust/worker/") && !p.manifest.starts_with("rust/spikes/")
-        });
-        if !main.is_empty() {
-            steps.push(step(
-                "jail-helper",
-                &[
-                    "cargo",
-                    "build",
-                    "--manifest-path",
-                    "rust/Cargo.toml",
-                    "-p",
-                    "pg-jail",
-                ],
-            ));
-        }
-        // One cargo call per verb for the whole workspace, as CI runs it: cargo then builds
-        // the selected packages in parallel instead of one package after another.
-        let names = |lint: bool, set: &[Package]| -> Vec<String> {
-            set.iter()
-                .filter(|p| p.lint || !lint)
-                .map(|p| p.name.clone())
-                .collect()
-        };
-        steps.extend(cargo_steps(
-            "rust",
-            "rust/Cargo.toml",
-            &names(true, &main),
-            &names(false, &main),
-        ));
-        for package in own {
-            let lint = if package.lint {
-                vec![package.name.clone()]
-            } else {
-                vec![]
-            };
-            steps.extend(cargo_steps(
-                &package.name,
-                &package.manifest,
-                &lint,
-                std::slice::from_ref(&package.name),
-            ));
-        }
-    }
-    if let Some(mut affected) = affected {
-        if affected_tests
-            .iter()
-            .any(|path| path == "tests/test_fleet_snapshot.py")
+pub fn run(args: &[String]) -> i32 {
+    let result = execute(args);
+    let code = exit_code(&result);
+    if let Err(error) = result {
+        // Keep the busy summary last, after the timeout snapshot of the holders.
+        if let Some((summary, holders)) =
+            error.split_once('\n').filter(|_| code == stamp::BUSY_EXIT)
         {
-            // Cargo verifies the sources even when another checkout built the cache last.
-            steps.push(step(
-                "fleet-spawnd",
-                &[
-                    "cargo",
-                    "build",
-                    "--locked",
-                    "--manifest-path",
-                    "rust/Cargo.toml",
-                    "-p",
-                    "pg-spawnd",
-                    "--bin",
-                    "pg-spawnd",
-                ],
-            ));
-            affected.args.push("--fleet-spawnd-prebuilt".into());
+            eprintln!("{holders}\nfast-checks: {summary}");
+        } else {
+            eprintln!("fast-checks: {error}");
         }
-        steps.push(affected);
     }
-    Ok((selection, steps))
+    code
 }
 
-pub fn run(args: &[String]) -> i32 {
-    match execute(args) {
+fn exit_code(result: &Result<()>) -> i32 {
+    match result {
         Ok(()) => 0,
-        Err(error) => {
-            eprintln!("fast-checks: {error}");
-            1
-        }
+        Err(error) if error.starts_with(POOL_BUSY) => stamp::BUSY_EXIT,
+        Err(_) => 1,
     }
 }
+
 fn execute(args: &[String]) -> Result<()> {
     if args.first().map(String::as_str) == Some("--dispatch") {
         return fleet::run(&args[1..]);
@@ -383,6 +160,18 @@ fn execute(args: &[String]) -> Result<()> {
         println!("{}", stamp::receipt_ref_for(target));
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("--push-lane") {
+        let [_, head, lane] = args else {
+            return Err("--push-lane requires a full head object ID and a lane ref".into());
+        };
+        if !stamp::is_lane_target(lane) {
+            return Err(format!("expected a full lane ref, got {lane}"));
+        }
+        let repo = Path::new(".");
+        return stamp::push_with_receipt(repo, head, lane, |args| {
+            pg_worker_core::git::git(repo, args).map_err(|err| err.to_string())
+        });
+    }
     if args.first().map(String::as_str) == Some("--check-notes") {
         // The pre-push hook asks this of every receipt ref a push would publish.
         let commit = args.get(1).ok_or("--check-notes requires a commit")?;
@@ -392,9 +181,13 @@ fn execute(args: &[String]) -> Result<()> {
         // The push gate asks this of a lane head: exit 0 only for a green receipt of exactly that head.
         let head = args.get(1).ok_or("--stamp-green requires a head sha")?;
         if args.get(2).map(String::as_str) == Some("--notes-commit") {
-            // A push's receipt ref: only a tree of well-formed receipts with a green one of `head`.
+            // Validate the literal receipt commit supplied by the pre-push gate.
             let commit = args.get(3).ok_or("--notes-commit requires a commit")?;
             return stamp::notes_commit_green(Path::new("."), commit, Some(head));
+        }
+        if args.get(2).map(String::as_str) == Some("--fetch-lane") {
+            let lane = args.get(3).ok_or("--fetch-lane requires a lane ref")?;
+            return stamp::fetch_lane_receipt(Path::new("."), head, lane);
         }
         return if stamp::green(Path::new("."), head) {
             Ok(())
@@ -437,17 +230,12 @@ fn execute(args: &[String]) -> Result<()> {
         }
         return owned::run(&root, args);
     }
-    let paths = match files {
-        Some(files) if dry => files,
-        Some(_) => {
-            return Err(
-                "--files is only supported with --plan; execution always checks the real diff"
-                    .into(),
-            )
-        }
-        None => owned::diff_paths(&root, &base)?,
-    };
-    let (selection, steps) = plan(&root, &base, &paths)?;
+    let (gate, paths) = gate::inputs(&root, &base, files, dry)?;
+    let gate::Plan {
+        selection,
+        steps,
+        _scratch,
+    } = gate.plan(&root, &base, &paths)?;
     print!("{selection}");
     if dry {
         for step in steps {
@@ -468,10 +256,35 @@ fn execute(args: &[String]) -> Result<()> {
             }
         }
     }
-    let primary = cargo_cache::shared_cache_roots().map_err(|e| e.to_string())?;
-    let target = resolve_cargo_target(&root, &primary[0], "fast-checks")?;
-    // Every step, the Python ones too, finds cargo on a host whose PATH lacks rustup's bin.
-    let cargo_path = pg_worker_core::cargo_bin::child_path();
+    let cargo = if matches!(gate, gate::Gate::Selector) {
+        let pin = resolve_placement()?;
+        let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
+        #[cfg(target_os = "linux")]
+        let mount = pg_worker_core::cargo_cache::BuildMount::open(&pin)
+            .map_err(|error| error.to_string())?;
+        #[cfg(not(target_os = "linux"))]
+        let mount = None;
+        let head = pg_worker_core::git::git(&root, &["rev-parse", "HEAD"])
+            .map_err(|error| error.to_string())?;
+        let wait_value = std::env::var_os("PG_FAST_CHECK_SLOT_WAIT_S");
+        let wait = slot_wait(
+            wait_value
+                .as_deref()
+                .map(|value| value.to_str().unwrap_or("")),
+        )?;
+        let target = resolve_cargo_target(
+            &root,
+            &pin.primary,
+            &format!("fast-checks {}", &head[..12]),
+            wait,
+            &mount,
+        )?;
+        // Every step, the Python ones too, finds cargo on a host whose PATH lacks rustup's bin.
+        let cargo_path = pg_worker_core::cargo_bin::child_path();
+        Some((pin, encoded, mount, target, cargo_path))
+    } else {
+        None
+    };
     let mut failures = Vec::new();
     let mut checks = Vec::new();
     let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
@@ -483,13 +296,6 @@ fn execute(args: &[String]) -> Result<()> {
         {
             replay::scrub_test_env(&mut command);
         }
-        if let Some(path) = &cargo_path {
-            command.env("PATH", path);
-        }
-        command
-            .env("CARGO_TARGET_DIR", &target.path)
-            .env("CARGO_INCREMENTAL", "0")
-            .env("PG_JAIL_BIN", jail_binary(&target.path));
         if step.label == "pg-worker/test" {
             command
                 .env_remove("PG_JAIL_BIN")
@@ -511,7 +317,34 @@ fn execute(args: &[String]) -> Result<()> {
         if step.label == "pg-worker/test" {
             command.args(["--", "--show-output"]);
         }
-        let status = run_step(&mut command, &step.args[0], &target).map_err(|e| e.to_string())?;
+        let status = if let Some((pin, encoded, _mount, target, cargo_path)) = &cargo {
+            if let Some(path) = cargo_path {
+                command.env("PATH", path);
+            }
+            command
+                .env("CARGO_TARGET_DIR", &target.path)
+                .env("CARGO_BUILD_BUILD_DIR", &target.path)
+                .env(PIN_ENV, encoded)
+                .env("CARGO_INCREMENTAL", "0");
+            if step.label != "pg-worker/test" {
+                command.env("PG_JAIL_BIN", jail_binary(&target.path));
+            }
+            pin.revalidate().map_err(|error| error.to_string())?;
+            run_step(&mut command, &step.args[0], target)
+        } else {
+            for key in [
+                "CARGO_TARGET_DIR",
+                "CARGO_BUILD_BUILD_DIR",
+                "CARGO_INCREMENTAL",
+                "PG_JAIL_BIN",
+                "PLANGRAPH_CARGO_TARGET_DIR",
+                PIN_ENV,
+            ] {
+                command.env_remove(key);
+            }
+            pg_worker_core::stall::spawn_retrying(&mut command).and_then(|mut child| child.wait())
+        }
+        .map_err(|error| error.to_string())?;
         let seconds = tick.elapsed().as_secs_f64();
         #[rustfmt::skip]
         println!(

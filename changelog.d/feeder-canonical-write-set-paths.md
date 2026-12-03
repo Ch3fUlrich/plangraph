@@ -1,0 +1,1 @@
+- The feeder treats redundant path separators and dot components as aliases when reserving files, rejects parent components in spec write sets, and treats invalid recorded scopes as conflicts.

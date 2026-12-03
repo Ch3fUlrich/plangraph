@@ -14,6 +14,9 @@ from registry_route_util import use_projected_overflow_config
 
 from plangraph.spawner import git_guard
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 def test_configured_workdisk_controls_admission_and_worktree_creation(tmp_path, monkeypatch):
     from plangraph.routing_errors import SpawnRefused
@@ -299,7 +302,8 @@ def test_cli_overflow_forwards_worktree_flag(repository, tmp_path, monkeypatch, 
     chosen = next(leg for leg in DEFAULT_LEGS if leg.id == 'cx-gpt-6.2-sol-medium')
     monkeypatch.setattr(SpawnService, '_route', lambda *a, **k: SpawnPlan((chosen,), (), 'test', (), ()))
     received = []
-    def remote(name, host, card, prompt, flags):
+    def remote(name, host, card, prompt, flags, *, automatic):
+        assert automatic is True
         received.append(flags)
         return dict(run_id='run-remote', status='running', exit_code=0)
     monkeypatch.setattr(overflow, 'remote_spawn', remote)

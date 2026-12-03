@@ -37,13 +37,13 @@ JOB_DISPLAY = {
     "rust": "Rust workspace on Linux: fmt, clippy, tests",
     "rust-windows": "Rust spawner and worker core tests on Windows",
     "rust-worker": "Rust worker crate: fmt, clippy, tests",
-    "rust-spike": "Rust replay spike tests",
-    "ci-gate": "ci-gate",
+    "rust-spike": "Rust replay spike tests", "ci-gate": "ci-gate",
 }
 # Sharded job id -> display name prefix; the shard suffix is " (shard N of M)", N from 1.
 SHARD_DISPLAY = {
     "pytest": "Python tests, SQLite keeper",
     "pytest-postgres": "Python tests, Postgres keeper: contract and storage",
+    "rust-test": "Rust workspace tests",
 }
 
 
@@ -53,10 +53,8 @@ def job_named(seen, key: str) -> bool:
 
 def shard_named(seen, suite: str, index: int) -> bool:
     """True when shard *index* (0-based) of *suite* ran, under the old or the new name."""
-    if f"{suite} ({index})" in seen:
-        return True
     pattern = re.compile(re.escape(SHARD_DISPLAY[suite]) + rf" \(shard {index + 1} of \d+\)")
-    return any(pattern.fullmatch(name) for name in seen)
+    return f"{suite} ({index})" in seen or any(pattern.fullmatch(name) for name in seen)
 #: Every bucket gh prints; any other word is unknown, and unknown is never green.
 BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
 #: A verdict line that says fail, whatever precedes it (quote mark, bullet, bold, underscores): it refuses the approval.
@@ -214,9 +212,7 @@ def parse_checks(text):
     move the bucket (a check named ``lint<TAB>pass`` is not a green ``lint``). A line that does not fit, or
     a bucket gh does not use, is an error: unknown is never green."""
     rows = []
-    for line in text.splitlines():
-        if not line.strip():
-            continue
+    for line in filter(str.strip, text.splitlines()):
         cols = line.split("\t")
         if len(cols) < 5 or cols[-4] not in BUCKETS:
             raise MergeBatchError(f"unreadable line in the `gh pr checks` output: {line[:80]!r}")
@@ -410,10 +406,6 @@ def push_tested(st, go_row=None):
                               f"{base} is at {short(tip)}; land again")
 
 
-def keeper_config_path():
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "plangraph" / "keeper.json"
-
-
 def require_migration_go(st, go_row):
     version = keeper_migration(st)
     if version is None:
@@ -457,6 +449,13 @@ def _merge_subject(number, title, custom):
     return base if base.endswith(suffix) else f"{base} {suffix}"
 
 
+def prepare_landing_docs(number, base, merge):
+    root = git("rev-parse", "--show-toplevel").stdout.strip()
+    flags = ["--repo-dir", root, "--train", str(number), "--base", base, "--merge", merge]
+    result = run(["plangraph", "land-train", "fold-docs", *flags], timeout=120)
+    sys.stderr.write(result.stdout + result.stderr)
+
+
 def settle_train(train, lease, st=None, *, wait=0, allow_open=False):
     """Verify a pending landing, write its records, and resume the fenced settlement cursor."""
     repo, number = train["repo"], train["pr"]
@@ -475,12 +474,10 @@ def settle_train(train, lease, st=None, *, wait=0, allow_open=False):
         raise MergeBatchError("verified merge differs from the landing journal")
     if "included" not in train:
         checked = check_landed_parts(repo, number, train["parts"], merge, wait, report=False)
-        train = landing_journal(repo, "landed", pr=number, merge=merge,
-                                included=[part["pr"] for part in checked], **lease)
+        train = landing_journal(repo, "landed", pr=number, merge=merge, included=[part["pr"] for part in checked], **lease)
         if warning := train.get("dependency_warning"):
             print(f"train #{number} settled with an unmet dependency: {warning}", file=sys.stderr)
-    if st is not None and st.get("head") != train["head"]:
-        st = None
+    st = st if st is not None and st.get("head") == train["head"] else None
     attempt = frozen_landing(st) if st is not None else {}
     mode = train.get("mode") or attempt.get("mode") or "train-pr-merge"
     if "receipt_inputs" in train:
@@ -493,11 +490,19 @@ def settle_train(train, lease, st=None, *, wait=0, allow_open=False):
     for step in train["open_steps"]:
         receipt = {}
         if step == "evidence":
+            try:
+                prepare_landing_docs(number, train["base"], merge)
+            except MergeBatchError as exc:
+                print(f"train #{number} docs fold failed: {exc}", file=sys.stderr)
             for part in landed:
                 print(f"MERGED {part['pr']} {merge} {','.join(part['items']) or '-'}")
         elif step == "close_parts":
             if mode == TESTED_FF and not seats_acknowledged():
                 raise MergeBatchError(f"train #{number} settlement requires PG_MERGE_CLOSE_REQUIRE_SEATS=off (or false, 0)")
+            # What the train merged installs and gets its deploy rows before its items close (dry run unless apply).
+            result = run(["plangraph", "land-train", "deploy-train", "--base", train["base"], "--merge", merge, "--train-head",
+                          train["head"]], ok=(0,) if os.environ.get("PG_LAND_DEPLOY") == "apply" else None, timeout=3600)
+            sys.stderr.write(result.stdout + result.stderr)
             result = run(["plangraph", "merge-close"], timeout=330)
             sys.stderr.write(result.stdout + result.stderr)
         elif step == "host_sync":
@@ -513,8 +518,7 @@ def settle_train(train, lease, st=None, *, wait=0, allow_open=False):
                 drop_state(st)
             else:
                 parts = [part for part in landed if part["ref"]]
-                state = {"repo": repo, "head": train["head"], "worktree": "", "branch": "",
-                         "prs": {str(part["pr"]): part for part in parts}}
+                state = {"repo": repo, "head": train["head"], "worktree": "", "branch": "", "prs": {str(part["pr"]): part for part in parts}}
                 cleanup_landed(state, parts, strict=True, writers=stopped)
         else:
             raise MergeBatchError(f"unknown keeper landing step {step}")
@@ -523,15 +527,12 @@ def settle_train(train, lease, st=None, *, wait=0, allow_open=False):
 
 def cmd_settle(args):
     from merge_batch_util import repo_info
-
     repo, base = repo_info()
     if base != "main":
         raise MergeBatchError("settlement requires the main repository checkout")
-    states = {state.get("pr"): state for state in all_states()
-              if state.get("repo", "").lower() == repo.lower()}
-    pending = landing_journal(repo, "pending")["trains"]
+    states = {state.get("pr"): state for state in all_states() if state.get("repo", "").lower() == repo.lower()}
     failures = []
-    for train in pending:
+    for train in landing_journal(repo, "pending")["trains"]:
         try:
             with landing_lease(repo) as lease:
                 settle_train(train, lease, states.get(train["pr"]), allow_open=True)
@@ -554,22 +555,19 @@ def cmd_land(args):
 def land_with_lease(args, lease, st, mode):
     repo, number = st["repo"], args.batch_pr
     if st["status"] != "pushed" or st.get("pr") != number:
-        raise MergeBatchError(f"batch {st['name']!r} is {st['status']} with batch PR {st.get('pr')}: "
-                              f"push it first and pass its PR number (got #{number})")
+        raise MergeBatchError(f"batch {st['name']!r} is {st['status']} with batch PR {st.get('pr')}: push it first and pass its PR number (got #{number})")
     custom_subject = getattr(args, "subject", None)
     if custom_subject is not None:
         _merge_subject(number, None, custom_subject)
     check_approval(args.approval, st["head"])
     st = active_train(st, st["head"])
     if mode == "single-pr" and len(st["merged"]) != 1:
-        raise MergeBatchError(f"single-pr mode lands one pull request alone: batch {st['name']!r} has "
-                              f"{len(st['merged'])} parts (set landing.mode to tested-ff or train-pr-merge)")
+        raise MergeBatchError(f"single-pr mode lands one pull request alone: batch {st['name']!r} has {len(st['merged'])} parts (set landing.mode to tested-ff or train-pr-merge)")
     require_part_seats(st, args.approval)
     fields = "state,headRefOid,isDraft,mergeCommit,baseRefName,title"
     pr = gh_json("pr", "view", str(number), "--repo", repo, "--json", fields)
     if pr["headRefOid"] != st["head"]:
-        raise MergeBatchError(f"batch PR #{number} head moved: {short(pr['headRefOid'])} on GitHub, "
-                              f"{short(st['head'])} saved at push; review and push again")
+        raise MergeBatchError(f"batch PR #{number} head moved: {short(pr['headRefOid'])} on GitHub, {short(st['head'])} saved at push; review and push again")
     train, reruns = None, []
     already = mode == TESTED_FF and in_history(st, st["head"], main_tip(st))
     if pr["state"] == "OPEN" and not already:
@@ -606,16 +604,14 @@ def land_with_lease(args, lease, st, mode):
             require_main_green(repo, st["head"], args.go_row)
             if lease:
                 landing_journal(repo, "check_dependencies", pr=number, head=st["head"], **lease)
-            gh("pr", "merge", str(number), "--repo", repo, "--merge", "--match-head-commit", st["head"],
-               "--subject", subject, "--body", merge_trailers(st))
+            gh("pr", "merge", str(number), "--repo", repo, "--merge", "--match-head-commit", st["head"], "--subject", subject, "--body", merge_trailers(st))
         if lease:
             record_stage(repo, batch_key, "merge", st["head"], started)
     elif pr["state"] not in ("MERGED", "OPEN"):
         raise MergeBatchError(f"batch PR #{number} is {pr['state']}")
     if mode == TESTED_FF:
         if not in_history(st, st["head"], main_tip(st)):  # a MERGED pull request proves nothing: read the branch
-            raise MergeBatchError(f"batch PR #{number} is {pr['state']} but its head {short(st['head'])} is not in "
-                                  f"{st['base']}: it was merged another way, so this is no tested-ff landing")
+            raise MergeBatchError(f"batch PR #{number} is {pr['state']} but its head {short(st['head'])} is not in {st['base']}: it was merged another way, so this is no tested-ff landing")
         merge = st["head"]  # the tested commit itself is on main
         wait_marked_merged(repo, number, args.wait)
     else:
@@ -639,6 +635,9 @@ def land_with_lease(args, lease, st, mode):
     git("fetch", "--quiet", REMOTE, f"+refs/heads/{st['base']}:refs/remotes/{REMOTE}/{st['base']}", ok=None)
     landed = check_landed_parts(repo, number, st["merged"], merge, args.wait)
     write_landing(st, mode, merge, reruns, args.go_row)
+    added_docs = git("diff", "--name-only", "--diff-filter=A", "--no-renames", st["base_head"], merge, "--", ":(top,glob)docs/*/*.md").stdout
+    if added_docs:
+        prepare_landing_docs(number, st["base_head"], merge)
     drop_state(st)
     try:
         cleanup_landed(st, landed)
@@ -698,7 +697,8 @@ def part_seat(run_id, key, head):
     if not isinstance(run_id, str) or not run_id.startswith("run-") or not RunRecordAdapter(None).valid_run_id(run_id):
         raise MergeBatchError("a keeper-bound review requires a spawner run id")
     try:
-        config = load_config(keeper_config_path())
+        config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        config = load_config(config_dir / "plangraph" / "keeper.json")
         adapter = SpawnerRecordAdapter(config.spawner_records_dir)
         require_train_review(adapter, key, head, run_id)
     except (ConfigError, OSError, ValueError) as exc:

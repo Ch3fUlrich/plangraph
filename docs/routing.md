@@ -254,11 +254,13 @@ D-6652 (rule 3.66 (f), corrected 2026-11-23) changes the review order above and 
 rule. Implement keeps the Codex lead first; `claude-sonnet-5-5-high` (`claude-sonnet-5-5-xhigh`
 for a card with `hard: true`) is routed only while the Codex lead is limited (429 or quota),
 with reason `codex_limited` in the plan and `route_reason` in the run record, and the route
-returns to Codex when it serves again. Review serves the two
-required OpenCode seats (`opencode-go-deepseek-v4-flash`, `opencode-go-glm-5.3-flash`, tools
-mode with checkout reads) ahead of every other leg, each outside the diff's writer families,
-and plans two seats on every head. The Claude review seat serves only for credential,
-authentication and secrets diffs or when both required seats are out of the route.
+returns to Codex when it serves again. The D-6652 review path serves the two
+required OpenCode seats (`opencode-go-deepseek-v4-flash`, `opencode-go-glm-5.3-flash`,
+with checkout reads) outside every writer family. Rule 3.66(f10), D-6738 and D-6787,
+route ordinary Claude heads to Hydrogen-high and other eligible heads to Sonnet-high.
+When the preferred smart seat is limited or its native admission slots are full, the
+two weak seats launch as a group. A smart run with no verdict tries eligible smart
+alternates first. The protected credential, train, and separate GPT-head policies keep their own routes.
 For an exact GPT-head diff, Hydrogen-high and MiMo Pro (bounded repository tools) precede
 Sonnet. Sonnet becomes eligible when those two are unavailable and the existing
 credential or required-seat gate admits it. D-6952 selects `agy-claude-sonnet-5-5-high` for that seat. The Claude subscription
@@ -270,10 +272,14 @@ checkout and records the served model as Anthropic.
 `plangraph router go-row` accepts a part only with two seats that each ACCEPT its head with a
 `FILES READ` line naming files, and the keeper reads a required-seat record without
 `FILES READ` as no seat.
-GPT implement and review legs default to medium effort (D-6397); elevated
+GPT implement and review routes default to medium effort (D-6397). On gateway legs, elevated
 effort requires matching `card.effort` and an operator `card.effort_decision`
 of the form `D-<number>`. Native Codex package sessions pass
 `model_reasoning_effort=medium` by default. Other families keep their own effort.
+For an audited repository review, pin the explicit native Codex leg with
+`spawn --role review --leg gpt-6.2-astra-high --no-fallthrough --override-reason <reason>`.
+It launches `gpt-6.2-astra` with `model_reasoning_effort=high` and requires native Codex.
+Astra and Sol belong to the same OpenAI family. Normal writer-family and witness gates apply.
 A 1M spawn route uses the effective request bound of a leg that supports that class.
 For OpenCode, the active provider file supplies the selected model's context and output
 reserve, including any inherited effort variant and mandatory MiMo output cap. Declared
