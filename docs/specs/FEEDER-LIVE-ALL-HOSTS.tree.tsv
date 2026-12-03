@@ -1,0 +1,3 @@
+path	disposition	budget_lines	entry_points	status
+rust/plangraph-cli/tests/feeder_two_host_simulation.rs	write	220	S1 S2 S3	new
+changelog.d/FEEDER-LIVE-ALL-HOSTS-2.md	write	1	Offline acceptance	new

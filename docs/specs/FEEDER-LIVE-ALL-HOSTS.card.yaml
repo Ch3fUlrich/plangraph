@@ -1,0 +1,33 @@
+project: plangraph
+cards:
+  FEEDER-LIVE-ALL-HOSTS:
+    outcome: Verify the existing feeder on two simulated hosts before seeking a separately authorized rollout.
+    read_set:
+      - docs/specs/FEEDER-LIVE-ALL-HOSTS.md
+      - docs/throughput-telemetry.md
+      - docs/writer-feeder.md
+      - rust/plangraph-cli/src/feeder/mod.rs
+      - rust/plangraph-cli/src/feeder/runtime.rs
+      - rust/plangraph-cli/src/feeder/runtime/live_tests.rs
+      - rust/plangraph-cli/src/feeder/workflow.rs
+      - rust/plangraph-cli/tests/feeder_batches.rs
+      - rust/plangraph-cli/tests/feeder_slots.rs
+      - rust/plangraph-cli/tests/feeder_support/mod.rs
+      - rust/plangraph-cli/tests/feeder_transport.rs
+      - rust/pg-spawnd/src/native_writer_tests.rs
+      - rust/pg-spawnd/tests/native_resume_route.rs
+    write_set:
+      - rust/plangraph-cli/tests/feeder_two_host_simulation.rs
+      - changelog.d/FEEDER-LIVE-ALL-HOSTS-2.md
+    exports: []
+    forbid_paths: [deploy/, docs/, src/, tools/, rust/plangraph-cli/src/, rust/pg-spawnd/]
+    smoke_checks:
+      - cargo test --manifest-path rust/Cargo.toml --locked --offline -p plangraph-cli --test feeder --test feeder_batches --test feeder_slots
+      - cargo test --manifest-path rust/Cargo.toml --locked --offline -p plangraph-cli --lib feeder::runtime::live_tests
+      - cargo test --manifest-path rust/Cargo.toml --locked --offline -p pg-spawnd --bin pg-spawnd native_writer::tests::native_missing_final_review_resumes_same_session_and_records_host_head -- --exact
+      - cargo test --manifest-path rust/Cargo.toml --locked --offline -p pg-spawnd --test native_resume_route resumes_same_session_and_produces_new_commit -- --exact
+    check_cmd: cargo test --manifest-path rust/Cargo.toml --locked --offline -p plangraph-cli --test feeder_two_host_simulation
+    heldout_check: cargo test --manifest-path rust/Cargo.toml --locked --offline -p plangraph-cli --test feeder_transport readback_surfaces_the_live_windows_probe_and_principal_without_writes -- --exact
+    window_class: 128k
+    risk_tags: [live-step]
+    estimate_tokens: 30000
