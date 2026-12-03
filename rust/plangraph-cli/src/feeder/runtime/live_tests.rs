@@ -173,6 +173,7 @@ mod proc_fixture {
                 &self.dir.path().join("state"),
                 policy,
                 None,
+                feeder_off(self.dir.path()),
                 &self.ready,
                 running,
                 keeper,

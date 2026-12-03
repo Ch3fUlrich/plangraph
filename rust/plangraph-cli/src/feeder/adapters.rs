@@ -1,10 +1,10 @@
 use super::deadline::{
     check_work, deadlines, release_until, request_limit, work_deadline, DEADLINE,
 };
-use super::*;
+use super::{receipts, *};
 use pg_worker_core::host_command::capture_until;
 use std::fs::{self, OpenOptions};
-use std::io::{Seek, Write};
+use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -208,42 +208,10 @@ fn post(
     }
     http_response(&out.stdout)
 }
-/// Parse the receipt before interpreting exit status: queued (5) and unknown (1)
-/// are durable admissions. Missing/unparseable admission receipts are failures.
-fn receipt(raw: &[u8], exit: Option<i32>) -> Result<Value, String> {
-    let run: Value =
-        serde_json::from_slice(raw).map_err(|_| "spawner failed without a JSON run receipt")?;
-    if run["run_id"].as_str().is_some_and(|s| !s.is_empty())
-        && matches!(
-            run["status"].as_str(),
-            Some("queued" | "unknown" | "planned" | "running" | "completed" | "succeeded")
-        )
-    {
-        return Ok(run);
-    }
-    if matches!(
-        run["status"].as_str(),
-        Some(
-            "failed"
-                | "refused"
-                | "cancelled"
-                | "killed"
-                | "timeout"
-                | "timed_out"
-                | "skipped"
-                | "dry_run"
-        )
-    ) {
-        return Err("spawner rejected or ended the run".into());
-    }
-    Err(format!(
-        "spawner failed without an admitted run receipt (exit {exit:?})"
-    ))
-}
-fn pin_local(cmd: &mut Command, dir: &Path) -> Result<(), String> {
+fn pin_local(cmd: &mut Command, dir: &Path) -> io::Result<()> {
     let path = dir.join("placement.json");
     crate::atomic::write(&path, br#"{"hosts":{},"public_repos":[]}"#)
-        .map_err(|_| "cannot write local placement policy")?;
+        .map_err(|_| io::Error::other("cannot write local placement policy"))?;
     cmd.env("PLANGRAPH_OVERFLOW_HOSTS", path);
     Ok(())
 }
@@ -382,7 +350,12 @@ impl<T: Transport> Launch for Adapters<'_, T> {
                 let _ = fs::remove_file(path);
             }
         }
-        result.map_err(|error| (error, spawner_ran))
+        result.map_err(|error| {
+            let refused = error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<receipts::DefinitiveRefusal>());
+            (command_error(error), spawner_ran && !refused)
+        })
     }
 }
 impl<T: Transport> Adapters<'_, T> {
@@ -392,16 +365,17 @@ impl<T: Transport> Adapters<'_, T> {
         brief: &str,
         claims: &BTreeMap<String, u64>,
         spawner_ran: &mut bool,
-    ) -> Result<Value, String> {
-        check_work()?;
+    ) -> io::Result<Value> {
+        check_work().map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?;
         let dir = tempfile::Builder::new()
             .prefix("launch-")
             .tempdir_in(&self.state)
-            .map_err(|_| "cannot create launch directory")?;
+            .map_err(|_| io::Error::other("cannot create launch directory"))?;
         let card_path = dir.path().join("card.json");
         let prompt_path = dir.path().join("brief.md");
-        fs::write(&card_path, card.to_string()).map_err(|_| "cannot write card")?;
-        fs::write(&prompt_path, brief).map_err(|_| "cannot write brief")?;
+        fs::write(&card_path, card.to_string())
+            .map_err(|_| io::Error::other("cannot write card"))?;
+        fs::write(&prompt_path, brief).map_err(|_| io::Error::other("cannot write brief"))?;
         let mut cmd = python(self.env, &self.repo);
         pin_local(&mut cmd, dir.path())?;
         cmd.args([
@@ -418,9 +392,8 @@ impl<T: Transport> Adapters<'_, T> {
         .args(["--wait", "0"]);
         let window = deadlines().map(|d| (d.work, d.launch));
         let mut run = capture_until(cmd.stdin(Stdio::null()), window, spawner_ran, true, |out| {
-            receipt(&out.stdout, out.status.code()).map_err(std::io::Error::other)
-        })
-        .map_err(command_error)?;
+            receipts::parse_launch(&out.stdout, out.status.code())
+        })?;
         if run["host"].as_str().is_none_or(str::is_empty) {
             run["host"] = json!(self.host);
         }
@@ -432,8 +405,7 @@ impl<T: Transport> Adapters<'_, T> {
         if card["item_keys"].is_array() {
             run["item_keys"] = card["item_keys"].clone();
         }
-        if super::receipts::write_admission(&dir.path().join("receipt.json"), &run, claims).is_err()
-        {
+        if receipts::write_admission(&dir.path().join("receipt.json"), &run, claims).is_err() {
             run["feeder_warning"] = json!("receipt persistence failed; claim retained");
         }
         let _ = dir.keep();
@@ -575,16 +547,6 @@ print(json.dumps(dict(host=decide(100,2000,3000,rows,True).host)))
         assert!(!http_response(b"{\"error\":\"bad_state\"}\n500")
             .unwrap_err()
             .starts_with("item_refused:"));
-    }
-    #[test]
-    fn durable_nonzero_receipts_are_distinct_from_unadmitted_failures() {
-        for (status, code) in [("queued", 5), ("unknown", 1), ("running", 0)] {
-            let v = json!({"run_id":"run-a","status":status});
-            assert_eq!(receipt(v.to_string().as_bytes(), Some(code)).unwrap(), v);
-        }
-        assert!(receipt(b"not JSON", Some(1)).is_err());
-        assert!(receipt(b"parameter refusal", Some(2)).is_err());
-        assert!(receipt(b"{\"run_id\":\"run-a\",\"status\":\"refused\"}", Some(2)).is_err());
     }
     struct Fake(RefCell<Vec<(String, Option<Value>)>>);
     impl Transport for Fake {

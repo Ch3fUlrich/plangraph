@@ -6,11 +6,13 @@ use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
 use std::{fs, path::PathBuf, process::Command};
 
+const CONFIG: &str = ".config/plangraph";
 const MARKER: &str = ".config/plangraph/feeder.off";
 const STATE: &str = ".local/state/plangraph/feeder";
 const RECEIPT: &str = ".local/state/plangraph/feeder/launch-old/receipt.json";
 const JOURNAL: &str = ".local/state/plangraph/feeder/events.jsonl";
 const REVIEWS: &str = ".local/share/plangraph/handoffs/plan-order/reviews";
+const FIXED_FACTS: &[&str] = &["--facts", "facts.json"];
 
 struct Feeder {
     home: tempfile::TempDir,
@@ -23,12 +25,17 @@ impl Feeder {
             home: tempfile::tempdir().unwrap(),
             now: chrono::Utc::now().timestamp(),
         };
-        for dir in ["bin", "docs/specs", ".config/plangraph", STATE] {
+        for dir in ["bin", "docs/specs", CONFIG, STATE] {
             fs::create_dir_all(f.at(dir)).unwrap();
         }
         f.write("token", "fixture-token");
+        f.write("fixture.env", "");
         f.write("rules.md", "fixture rules");
-        f.write("policy.toml", "[max_writers]\natlas = 1\n");
+        f.write(
+            "policy.toml",
+            "ram_per_run_bytes = 1\nram_floor_bytes = 0\nwindows_ram_floor_bytes = 0\n\
+             disk_floor_bytes = 1\ncpu_pressure_max_percent = 100\n[max_writers]\natlas = 1\n",
+        );
         f.write(
             "facts.json",
             json!({"host":"atlas","observed_at":f.now,"free_ram_bytes":16000000000u64,
@@ -69,9 +76,9 @@ case "$verb" in
     release\?*)
         printf '%s\n' "$data" >> "$HOME/releases"
         case "$data" in
-            '{"epoch":11,"key":"plangraph:AAA-1"}') epoch=11 ;;
-            '{"epoch":22,"key":"plangraph:AAA-2"}') epoch=22 ;;
-            '{"epoch":41,"key":"plangraph:OLD-1"}') epoch=41 ;;
+            '{"epoch":11,"key":"plangraph:AAA-1"}'|'{"key":"plangraph:AAA-1","epoch":11}') epoch=11 ;;
+            '{"epoch":22,"key":"plangraph:AAA-2"}'|'{"key":"plangraph:AAA-2","epoch":22}') epoch=22 ;;
+            '{"epoch":41,"key":"plangraph:OLD-1"}'|'{"key":"plangraph:OLD-1","epoch":41}') epoch=41 ;;
             *) exit 1 ;;
         esac
         IFS= read -r current < "$HOME/held-$epoch" || exit 1
@@ -98,6 +105,7 @@ case "$*" in
 esac
 "#,
         );
+        f.script("powershell.exe", "printf '1048576\\n'");
         f
     }
 
@@ -116,7 +124,7 @@ esac
         );
     }
 
-    fn feed(&self, receipt: &str, readback: bool) -> (i32, Value) {
+    fn feed(&self, receipt: &str, options: &[&str]) -> (i32, Value) {
         let out = Command::new(env!("CARGO_BIN_EXE_plangraph"))
             .current_dir(self.home.path())
             .env_clear()
@@ -124,6 +132,7 @@ esac
             .env("TMPDIR", self.home.path())
             .env("PATH", self.at("bin"))
             .env("PLANGRAPH_HOST_NAME", "atlas")
+            .env("PLANGRAPH_ENV_FILE", self.at("fixture.env"))
             .env("PG_URL", "http://fixture.invalid")
             .env("PG_TOKEN_FILE", self.at("token"))
             .env("FIXTURE_TIME", self.now.to_string())
@@ -133,12 +142,10 @@ esac
                 "--once",
                 "--policy",
                 "policy.toml",
-                "--facts",
-                "facts.json",
                 "--house-rules",
                 "rules.md",
             ])
-            .args(readback.then_some("--readback"))
+            .args(options)
             .output()
             .unwrap();
         assert!(!self.at("unexpected").exists());
@@ -158,16 +165,20 @@ esac
 
 #[test]
 fn pending_receipt_is_unchanged_while_marker_is_present_or_unreadable() {
-    for unreadable in [false, true] {
+    for marker in ["file", "dangling link", "stat error"] {
         let f = Feeder::new();
-        if unreadable {
-            symlink("feeder.off", f.at(MARKER)).unwrap();
-            assert_ne!(
-                fs::metadata(f.at(MARKER)).unwrap_err().kind(),
-                ErrorKind::NotFound
-            );
-        } else {
-            f.write(MARKER, "");
+        match marker {
+            "file" => f.write(MARKER, ""),
+            "dangling link" => symlink("fixture-target", f.at(MARKER)).unwrap(),
+            "stat error" => {
+                fs::remove_dir(f.at(CONFIG)).unwrap();
+                symlink("plangraph", f.at(CONFIG)).unwrap();
+                assert_ne!(
+                    fs::symlink_metadata(f.at(MARKER)).unwrap_err().kind(),
+                    ErrorKind::NotFound
+                );
+            }
+            _ => unreachable!(),
         }
         fs::create_dir_all(f.at(RECEIPT).parent().unwrap()).unwrap();
         let original =
@@ -179,10 +190,10 @@ fn pending_receipt_is_unchanged_while_marker_is_present_or_unreadable() {
             r#"{"runs":[{"run_id":"run-old","role":"implement","status":"failed","ended":2.0,"exit_code":7,"reason":"no_commit: fixture"}]}"#,
         );
 
-        let (exit, held) = f.feed("", false);
+        let (exit, held) = f.feed("", &["--live-facts"]);
         assert!(
             f.at(RECEIPT).is_file(),
-            "marker stat error={unreadable}: terminal receipt was pruned; event={held}"
+            "{marker}: terminal receipt was pruned; event={held}"
         );
         assert_eq!(exit, 0, "{held}");
         assert_eq!(held["decision"], "refused");
@@ -191,7 +202,7 @@ fn pending_receipt_is_unchanged_while_marker_is_present_or_unreadable() {
         assert_eq!(held["dry_run"], false);
         assert_eq!(f.rows(JOURNAL), [held.clone()]);
 
-        let (exit, preview) = f.feed("", true);
+        let (exit, preview) = f.feed("", &["--live-facts", "--readback"]);
         assert_eq!(exit, 0, "{preview}");
         assert_eq!(preview["decision"], "would_spawn");
         assert_eq!(preview["kill_switch_ignored"], true);
@@ -203,8 +214,13 @@ fn pending_receipt_is_unchanged_while_marker_is_present_or_unreadable() {
             assert!(!f.at(file).exists(), "unexpected held tick effect: {file}");
         }
 
-        fs::remove_file(f.at(MARKER)).unwrap();
-        let (_, open) = f.feed(r#"{"status":"queued","run_id":"run-next"}"#, false);
+        if marker == "stat error" {
+            fs::remove_file(f.at(CONFIG)).unwrap();
+            fs::create_dir(f.at(CONFIG)).unwrap();
+        } else {
+            fs::remove_file(f.at(MARKER)).unwrap();
+        }
+        let (_, open) = f.feed(r#"{"status":"queued","run_id":"run-next"}"#, FIXED_FACTS);
         assert_eq!(open["decision"], "pending");
         assert!(!f.at(RECEIPT).exists());
         assert!(!f.at("held-41").exists());
@@ -234,11 +250,15 @@ fn spawn_release_requires_definitive_outcome_and_uses_owned_batch_epochs() {
             r#"{"status":"failed","run_id":"run-survivors","reason":"kill_incomplete","survivors":[42]}"#,
             false,
         ),
+        (
+            r#"{"status":"failed","run_id":"run-unsettled","exit_code":2}"#,
+            false,
+        ),
         (r#"{"status":"unknown"}"#, false),
         ("truncated receipt", false),
     ] {
         let f = Feeder::new();
-        let (exit, row) = f.feed(receipt, false);
+        let (exit, row) = f.feed(receipt, FIXED_FACTS);
         assert_eq!(exit, 2, "{row}");
         assert_eq!(row["decision"], "refused");
         assert_eq!(row["error"], true);
@@ -272,10 +292,7 @@ fn spawn_release_requires_definitive_outcome_and_uses_owned_batch_epochs() {
             assert_eq!(f.at(&format!("held-{epoch}")).exists(), !definitive);
         }
         assert_eq!(fs::read_to_string(f.at("held-other")).unwrap(), "99\n");
-        assert_eq!(
-            fs::read_dir(f.at(REVIEWS)).unwrap().count(),
-            usize::from(!definitive)
-        );
+        assert_eq!(fs::read_dir(f.at(REVIEWS)).unwrap().count(), 1);
         assert!(fs::read_dir(f.at(STATE)).unwrap().all(|e| !e
             .unwrap()
             .file_name()

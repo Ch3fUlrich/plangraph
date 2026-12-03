@@ -1,0 +1,2 @@
+- Check the feeder off marker before reconciliation. A present marker or a failed lookup preserves terminal receipts and their claim epochs.
+- Release only this attempt's claim epochs after a definitive spawner refusal or final failure. Retain the epochs when admission is uncertain.

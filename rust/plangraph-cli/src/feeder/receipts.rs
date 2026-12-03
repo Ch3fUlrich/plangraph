@@ -2,8 +2,51 @@ use super::adapters::{release_claim, Transport};
 use super::sources::read_json;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
+use std::{fmt, fs, io};
+
+/// A complete refusal authorizes release of the attempt's claims.
+#[derive(Debug)]
+pub(super) struct DefinitiveRefusal;
+
+impl fmt::Display for DefinitiveRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("spawner rejected or ended the run")
+    }
+}
+
+impl std::error::Error for DefinitiveRefusal {}
+
+/// A durable admission can have a nonzero exit code. The receipt controls ownership.
+pub(super) fn parse_launch(raw: &[u8], exit: Option<i32>) -> io::Result<Value> {
+    let run: Value = serde_json::from_slice(raw)
+        .map_err(|_| io::Error::other("spawner failed without a JSON run receipt"))?;
+    let has_id = run["run_id"].as_str().is_some_and(|id| !id.is_empty());
+    let status = run["status"].as_str();
+    if has_id
+        && matches!(
+            status,
+            Some("queued" | "unknown" | "planned" | "running" | "completed" | "succeeded")
+        )
+    {
+        return Ok(run);
+    }
+
+    // A native writer can publish terminal status before its end record. A refusal is an
+    // admission result and may already be definitive without an end time.
+    if has_id
+        && (status == Some("refused") || run["ended"].is_number())
+        && run["reason"] != "kill_incomplete"
+        && run["error"] != "refusal_record_unreadable"
+        && pg_worker_core::run_finished(&run).unwrap_or_default()
+    {
+        return Err(io::Error::other(DefinitiveRefusal));
+    }
+
+    Err(io::Error::other(format!(
+        "spawner failed without an admitted run receipt (exit {exit:?})"
+    )))
+}
 
 pub(super) fn write_admission(
     path: &Path,
@@ -71,7 +114,7 @@ fn terminal_settled(path: &Path, receipt: &Value, run: &Value, keeper: &impl Tra
 pub(super) fn associations(
     state: &Path,
     runs: &[Value],
-    dry: bool,
+    read_only: bool,
     keeper: &impl Transport,
 ) -> Result<Vec<Value>, String> {
     let mut found = vec![];
@@ -101,7 +144,7 @@ pub(super) fn associations(
                 })
             });
         if let Some(run) = terminal {
-            if !dry && terminal_settled(&path, &receipt, run, keeper) {
+            if !read_only && terminal_settled(&path, &receipt, run, keeper) {
                 let _ = fs::remove_file(&path);
             }
         } else {
@@ -141,6 +184,31 @@ mod tests {
     fn failed(run_id: &str) -> Value {
         json!({"run_id":run_id,"role":"implement","status":"failed","ended":2.0,
             "exit_code":7,"reason":"no_commit: no new commit"})
+    }
+
+    #[test]
+    fn durable_nonzero_receipts_are_distinct_from_refusals_and_unknown_results() {
+        for (status, code) in [("queued", 5), ("unknown", 1), ("running", 0)] {
+            let v = json!({"run_id":"run-a","status":status});
+            assert_eq!(
+                parse_launch(v.to_string().as_bytes(), Some(code)).unwrap(),
+                v
+            );
+        }
+        let refused =
+            parse_launch(br#"{"run_id":"run-a","status":"refused"}"#, Some(2)).unwrap_err();
+        assert!(refused.get_ref().unwrap().is::<DefinitiveRefusal>());
+        for raw in [
+            "not JSON",
+            "parameter refusal",
+            r#"{"status":"refused"}"#,
+            r#"{"run_id":"run-a","status":"failed","ended":2.0,"error":"refusal_record_unreadable"}"#,
+            r#"{"run_id":"run-a","status":"failed","ended":2.0,"survivors":"unreadable"}"#,
+            r#"{"run_id":"run-a","status":"failed","ended":2.0,"survivors":[42]}"#,
+        ] {
+            let err = parse_launch(raw.as_bytes(), Some(2)).unwrap_err();
+            assert!(!err.get_ref().unwrap().is::<DefinitiveRefusal>(), "{raw}");
+        }
     }
 
     #[test]
