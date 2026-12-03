@@ -98,8 +98,9 @@ These are performance goals, not assertions to weaken when a host is overloaded.
 ## Preflight Rust target and sccache
 
 Install the repository-pinned cargo-nextest release (see `.github/actions/setup-nextest/action.yml`)
-for Rust preflight. Both ordinary preflight and `preflight --lane` run the selected
-Rust cases using `rust/.config/nextest.toml`, including offline worker unit tests
+for Rust preflight. Ordinary preflight runs the selected Rust cases using
+`rust/.config/nextest.toml` (`preflight --lane`, the push gate, runs formatting and
+lints only and still checks that file), including offline worker unit tests
 and the spike's replay test when selected. Ordinary preflight also runs workspace
 doctests through Cargo. Preflight prints `HUNG <binary>::<test>` for a nextest
 `TIMEOUT` and fails the Rust check. The repository and preflight require a

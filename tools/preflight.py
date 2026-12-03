@@ -146,6 +146,8 @@ def rust_execution_commands(commands, config, lane):
             raise FailFamily(error)
     except tomllib.TOMLDecodeError as exc:
         raise FailFamily(f"invalid nextest config: {exc}") from exc
+    if lane:  # a push runs formatting and lints; Rust tests run on a build host or in CI
+        return [c for c in commands if c[1] in ("fmt", "clippy")]
     nextest = ["cargo", "nextest", "run", "--config-file", str(config), "--profile", "default",
                "--no-fail-fast", "--no-tests=warn", "--color", "never"]
     return [nextest + c[2:] if c[:2] == ["cargo", "test"] and "--doc" not in c else c for c in commands]

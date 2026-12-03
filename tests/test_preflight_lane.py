@@ -40,7 +40,7 @@ def test_lane_runs_scrub_policy_skill_lint_and_cargo_fmt_only(repo, monkeypatch,
     assert "SKIP tests" in capsys.readouterr().out
 
 
-def test_lane_runs_scrub_policy_skill_lint_and_rust_tests(repo, monkeypatch, capsys):
+def test_lane_runs_scrub_policy_skill_lint_and_rust_lints_without_tests(repo, monkeypatch, capsys):
     calls = fake_runner(monkeypatch)
     config = nextest_config(repo)
     monkeypatch.setattr(preflight, "rust_commands", lambda *a: [list(c) for c in CARGO])
@@ -48,13 +48,8 @@ def test_lane_runs_scrub_policy_skill_lint_and_rust_tests(repo, monkeypatch, cap
     ran = names(calls)
     assert "scrub_check.py" in ran and "check_file_size.py" in ran and "check_new_code_lang.py" in ran
     assert "check_changelog_docs.py" in ran and "ci_commit_gate.py" in ran and "skill-rules.py" in ran
-    assert "fmt" in ran and "clippy" in ran and "nextest" in ran
-    assert "test" not in ran and "affected_tests.py" not in ran
-    test_command = next(command for command, _, _ in calls if command[:2] == ["cargo", "nextest"])
-    assert test_command == [
-        "cargo", "nextest", "run", "--config-file", str(config), "--profile", "default",
-        "--no-fail-fast", "--no-tests=warn", "--color", "never", "-p", "x",
-    ]
+    assert config.is_file() and "fmt" in ran and "clippy" in ran
+    assert "nextest" not in ran and "test" not in ran and "affected_tests.py" not in ran
     assert "SKIP tests" in capsys.readouterr().out
 
 
@@ -71,7 +66,7 @@ slow-timeout = {{ period = "2s", on-timeout = "pass" }}
     monkeypatch.setattr(preflight, "rust_commands", lambda *a: [list(CARGO[2])])
     assert preflight.main(["--base", "HEAD", "--fast", *lane], repo) == int(not accepted)
     assert ("timeout override requires a nonempty # reason:" in capsys.readouterr().out) is not accepted
-    assert any(cmd[:3] == ["cargo", "nextest", "run"] for cmd, _, _ in calls) is accepted
+    assert any(cmd[:3] == ["cargo", "nextest", "run"] for cmd, _, _ in calls) is (accepted and not lane)
 
 
 @pytest.mark.parametrize("mode", ["--fast", "--lane"])
