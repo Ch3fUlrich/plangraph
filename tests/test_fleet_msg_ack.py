@@ -12,7 +12,6 @@ import os
 import subprocess
 import sys
 import threading
-import time
 import urllib.request
 from contextlib import closing
 from dataclasses import replace
@@ -23,6 +22,7 @@ import pytest
 from keeper_util import World
 from merge_batch_env import train_cli  # noqa: F401  (fixture)
 from plangraph.fleet_bus.client import HttpTransport, Refused, build_client, load_config
+from plangraph.fleet_bus.contract import SKEW_S
 from plangraph.keeper import api, auth, db, store_messages
 from plangraph.keeper.errors import Refused as KeeperRefused
 from plangraph.keeper.store import Store
@@ -45,6 +45,13 @@ def _post(fleet, to, text="hi"):
     """An unsigned row from the router at the fake clock's time."""
     return fleet.w.store.post_message(
         fleet.w.p("router"), fields={"from": "router", "to": to, "body": {"text": text}})
+
+
+def _sender(fleet):
+    client = build_client(fleet.env("router"))
+    # Signed sends must use the same clock as the keeper's skew check.
+    client.clock = fleet.w.clock
+    return client
 
 
 def _request(fleet, who, path, **kwargs):
@@ -80,7 +87,7 @@ def test_receipt_cli_selection(direct, staged, expected, monkeypatch):
 
 
 def test_addressee_acknowledges_and_sender_sees_delivered(fleet):
-    sender = build_client(fleet.env("router"))
+    sender = _sender(fleet)
     sent = sender.send("worker", "wake up")
     assert _state(fleet, sent["msg_id"]) == _state(fleet, sent["seq"]) == "unconfirmed"
     assert _ack(fleet, "worker", sent["seq"]) == {
@@ -93,7 +100,7 @@ def test_addressee_acknowledges_and_sender_sees_delivered(fleet):
 
 
 def test_acknowledging_twice_is_harmless(fleet):
-    sender = build_client(fleet.env("router"))
+    sender = _sender(fleet)
     seq = sender.send("worker", "once")["seq"]
     first, second = _ack(fleet, "worker", seq), _ack(fleet, "worker", seq)
     assert first == second
@@ -103,7 +110,7 @@ def test_acknowledging_twice_is_harmless(fleet):
 
 
 def test_only_the_addressee_may_acknowledge(fleet):
-    sender = build_client(fleet.env("router"))
+    sender = _sender(fleet)
     seq = sender.send("worker", "private")["seq"]
     for impostor in ("a", "router"):
         with pytest.raises(Refused, match="forbidden"):
@@ -133,7 +140,7 @@ def test_unanswered_lists_old_pending_rows_by_addressee(fleet):
 
 
 def test_send_and_read_are_unchanged_without_an_ack(fleet):
-    client = build_client(fleet.env("router"))
+    client = _sender(fleet)
     sent = client.send("worker", "plain")
     rows = client.read()
     assert [(r["seq"], r["to"], r["ack_state"]) for r in rows] == [(sent["seq"], "worker", "pending")]
@@ -157,7 +164,9 @@ def test_cli_ack_status_and_unanswered(fleet, monkeypatch, request):
         assert result.returncode == code, result.stderr
         return json.loads(result.stdout) if code == 0 else result.stderr
 
-    sent = build_client(fleet.env("router")).send("worker", "cli")
+    fleet.w.clock.advance(-2 * SKEW_S)  # Model a fixture that waited for the CLI build.
+    sent = _sender(fleet).send("worker", "cli")
+    assert not sent["queued"], sent
     later = _post(fleet, "a")
     assert run("router", "status", sent["msg_id"], "--to", "worker")["row"]["delivery"] == "unconfirmed"
     fleet.w.clock.advance(601)
@@ -333,7 +342,7 @@ def test_sender_status_reads_the_addressees_keeper(fleet, tmp_path):
     """Two isolated stores: the row lives on the addressee's keeper, not the sender's."""
     (tmp_path / "keeper-b").mkdir()
     other = World(tmp_path / "keeper-b")
-    other.clock.t = time.time()
+    other.clock.t = fleet.w.clock()
     native = _receipt_cli() if sys.platform.startswith("linux") else None
     fixture_host = "127.0.0.2" if native else "127.0.0.1"
     port = fleet.registry.port if native else 0
@@ -348,7 +357,7 @@ def test_sender_status_reads_the_addressees_keeper(fleet, tmp_path):
         (fleet.root / "token-b-router.txt").write_text(other.tok("router"), encoding="utf-8")
         a, b = fleet.url, f"http://{fixture_host}:{srv.server_address[1]}"
 
-        sender = build_client(fleet.env("router"))
+        sender = _sender(fleet)
         sender.registry = Routed({"router": a, "worker": b})
         direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         sender.transport = HttpTransport(
