@@ -217,14 +217,19 @@ def dump_tables(w):
 #: every hash after it is only the old chain seen through one wider payload.
 #: ``LEGACY_PREFIX`` pins the last head *before* it, which all the other event
 #: kinds still hash to byte for byte.
+#:
+#: ``B17`` (premise clock): a title or description edit now records its before/after
+#: audit values like a ``done_criteria`` edit, so the premise clock can replay which
+#: decisions the edit cited.  Seq 12 (the title edit) therefore carries a wider payload and
+#: the hashes from it on move; ``LEGACY_PREFIX`` and every older chain still verify.
 LEGACY_PREFIX = (11, "58618aa115472f589e7ee07531c557e36f5257f926792887f16401aa3458185d")
-LEGACY_HEAD = (14, "16badb7cba6b9e76f147a98c0a1aea17eefbfbd12f27eb0e71d6480b2d08845f")
+LEGACY_HEAD = (14, "00dfd9c16be699bf9a07599a2d51aacab4d364429ead24ecebb0fa6f2cab4f0b")
 #: ``LE-KEEPER-GATE-CANCELLED-DEP-BLOCKS-CHILDREN``: the final ``cancel`` now also
 #: appends one ``item_defined`` on the goal that depended on the cancelled item (the
 #: dropped edge).  It is a new event *after* ``LEGACY_HEAD``, so every earlier hash,
 #: including the cancel's own, is unchanged and existing chains replay and verify as
 #: before; only the head of this replay moves, to ``LEGACY_TAIL``.
-LEGACY_TAIL = (15, "932662153bfea18f37f1233a906cae942b4d1a33c0783a45405d65101b682047")
+LEGACY_TAIL = (15, "7ed407b056670f8bb12168f794ae7baf8c5effa5ce4c04e7a459977a3ae270c7")
 
 
 def test_replay_chain_verifies_on_sqlite(tmp_path):

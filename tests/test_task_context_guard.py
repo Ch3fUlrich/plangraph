@@ -480,7 +480,8 @@ def test_a_changed_audit_value_publishes_the_citations_it_keeps(w, decisions):
 
 
 def test_a_later_scope_decision_stays_listed_as_newer_in_show(w, decisions):
-    w.store.create_items(w.p("router"), [defn("A", description="built on D-41")])
+    w.store.create_items(w.p("router"), [
+        defn("A", description="built on D-41"), defn("GOAL", ["A"], kind="goal")])
     _decide(decisions, 50, "demo:A scope changed")
     assert w.store.show(w.p("reader"), "demo:A")["newer_decisions"] == ["D-50"]
 

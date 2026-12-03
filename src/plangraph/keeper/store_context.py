@@ -1,7 +1,5 @@
 """Full task context on reads, stale-claim refusal on ``claim`` (TASK-CONTEXT-GUARD, D-3215).
 
-Sessions started work that was already merged, cancelled or overtaken by a
-later decision because ``ready``/``show``/``claim`` handed them a thin record.
 This mixin adds, per item:
 
 * ``dep_states`` / ``dependents``: every dependency and dependent with its
@@ -153,12 +151,11 @@ class _ClockReader:
         before, after = payload.get("before"), payload.get("after")
         pair = isinstance(before, dict) and isinstance(after, dict)
         out = {}
-        for name in CLOCK_PREMISE_FIELDS:
-            if pair and name in before and name in after:
-                old, new = before[name] or "", after[name] or ""
-                if isinstance(old, str) and isinstance(new, str) and old != new:
-                    out[name] = new
-        covered = {name for name in CLOCK_PREMISE_FIELDS if pair and name in before and name in after}
+        covered = [n for n in CLOCK_PREMISE_FIELDS if pair and n in before and n in after]
+        for name in covered:
+            old, new = before[name] or "", after[name] or ""
+            if isinstance(old, str) and isinstance(new, str) and old != new:
+                out[name] = new
         if "description" in payload and "description" not in covered:
             text = payload["description"] or ""
             if isinstance(text, str):
@@ -207,8 +204,7 @@ class ContextMixin:
             return out
         marks = ",".join("?" * len(keys))
         for row in self.conn.execute(      # one query; ascending, so newest wins
-                f"SELECT key, payload FROM events WHERE type='cancelled'"
-                f" AND key IN ({marks}) ORDER BY seq", keys):
+                f"SELECT key, payload FROM events WHERE type='cancelled' AND key IN ({marks}) ORDER BY seq", keys):
             out[row["key"]] = _payload(row["payload"]).get("reason") or "cancelled"
         return out
 
@@ -217,10 +213,8 @@ class ContextMixin:
 
         ``marks[i]`` is the highest D-id a recorded premise value introduced up to
         ``seqs[i]`` (see :class:`_ClockReader`); ``last`` maps a key to the seq of its
-        creation or last recorded premise change, inherited on a rehome.  Kept on
-        the store and rebuilt whenever the (count, max, sum of seq) of definition
-        events changes, so a rollback or an out-of-order commit never leaves
-        it behind.
+        creation or last recorded premise change, inherited on a rehome.  Rebuilt
+        whenever the (count, max, sum of seq) of definition events changes.
         """
         row = self.conn.execute(
             "SELECT COUNT(*) AS n, MAX(seq) AS m, COALESCE(SUM(seq), 0) AS s"
@@ -276,17 +270,15 @@ class ContextMixin:
         direct.update(did for did in src.decision_ids(item.get("source")) if did in naming)
         cited = sorted(direct, key=_num)
         mark = self._watermark(item, clock, cited)
-        superseded = book["superseded"]
         ctx = {
             "linked_decisions": sorted(set(textual) | set(naming)
                                        | set(src.decision_ids(item.get("note"))), key=_num),
-            "superseded_premises": {d: superseded[d] for d in cited
-                                    if d in superseded and superseded[d] not in direct},
+            "superseded_premises": {d: book["superseded"][d] for d in cited
+                                    if book["superseded"].get(d) not in (None, *direct)},
             "newer_decisions": [d for d in premise_names if mark is not None and _num(d) > mark],
         }
         retired_by = book["retired_items"].get(key)
-        contract = f"item superseded by {retired_by}" if retired_by else superseded_contract(item)
-        if contract:
+        if contract := (f"item superseded by {retired_by}" if retired_by else superseded_contract(item)):
             ctx["superseded_contract"] = contract
         return ctx
 
@@ -338,8 +330,7 @@ class ContextMixin:
             days = int((self.now() - at.timestamp()) // 86400)
             if days > STALE_DAYS:
                 why.append(f"untouched {days}d")
-        for old, new in sorted(ctx["superseded_premises"].items()):
-            why.append(f"premise {old} superseded by {new}")
+        why += [f"premise {old} superseded by {new}" for old, new in sorted(ctx["superseded_premises"].items())]
         if ctx["newer_decisions"]:
             why.append("newer decision " + ",".join(ctx["newer_decisions"])
                        + " names it; re-confirm the premise")
@@ -368,10 +359,8 @@ class ContextMixin:
         """Work indexes of every scanned repository.
 
         A fresh read (the claim guard) refreshes *projects* from origin, plus any other
-        repository whose last built index is expired (older than the ready read's TTL, or
-        never built): a recent one is served as built. The refreshes run in parallel under
-        the claim deadline; the keys of a batch and claims running at the same time share
-        them.
+        repository whose index is expired or never built; a recent one is served as built.
+        The refreshes run in parallel under the claim deadline and are shared by concurrent claims.
         """
         git = self._adapter("git")
         scan = getattr(git, "scan_projects", None)
@@ -607,10 +596,9 @@ class ContextMixin:
         timing.check_io_deadline("task context")
         ctx["work_exists"] = self._indexed_delivery(indexes, item["key"], project, shared["book"])
         if not stale_checks:
-            facts = self._claim_premise_facts(ctx)
-            if ctx["work_exists"]["commits"]:
-                head = ctx["work_exists"]["commits"][0]
-                facts.append(f"already merged: {head.get('source', 'Plan-Item commit')} {head['sha'][:8]}")
+            facts, commits = self._claim_premise_facts(ctx), ctx["work_exists"]["commits"]
+            if commits:
+                facts.append(f"already merged: {commits[0].get('source', 'Plan-Item commit')} {commits[0]['sha'][:8]}")
             override = self._stale_override(item["key"], reason, facts)
             if unknown:
                 raise Refused("bad_state", "open PR inventory unavailable: " + ", ".join(unknown))
@@ -775,8 +763,7 @@ class ContextMixin:
     def _claim_staleness(ctx):
         """Shared refusal facts for claim and ready; informational age is separate."""
         facts = ContextMixin._claim_premise_facts(ctx)
-        commits = ctx["work_exists"]["commits"]
-        lanes = ctx["work_exists"]["lanes"]
+        commits, lanes = ctx["work_exists"]["commits"], ctx["work_exists"]["lanes"]
         if commits and (not lanes or commits[0].get("source")):
             head = commits[0]
             merge = head.get("merge") or {}
@@ -789,8 +776,7 @@ class ContextMixin:
     @staticmethod
     def _claim_premise_facts(ctx):
         facts = [ctx["superseded_contract"]] if ctx.get("superseded_contract") else []
-        facts.extend(f"premise {old} superseded by {new}"
-                     for old, new in ctx["superseded_premises"].items())
+        facts += [f"premise {old} superseded by {new}" for old, new in ctx["superseded_premises"].items()]
         if ctx["newer_decisions"]:
             facts.append("premise outdated: " + ",".join(ctx["newer_decisions"])
                          + " names this item after its definition; re-confirm"
