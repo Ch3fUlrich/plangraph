@@ -450,7 +450,9 @@ index is older than ten seconds (or was never built); a recent one is served as
 built. The keys of one `claim-batch` and claims running at the same time share
 those refreshes, so a batch costs one origin refresh per repository; a later
 claim refreshes repository authority again, even when a previous work index is
-recent. `GET /v1/health` reports
+recent. Only the item's own repository can refuse its claim or mark its `ready` row unknown for an
+unverified open-PR inventory; a failed fetch in another repository is ignored.
+`GET /v1/health` reports
 `claim_preflight_s`; the CLI bounds `claim` and `claim-batch` by that budget plus
 15 seconds instead of a fixed 15 seconds.
 

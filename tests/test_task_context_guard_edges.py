@@ -357,15 +357,16 @@ def test_open_pull_trailers_block_ready_and_all_claims_until_close(
 
 
 @pytest.mark.parametrize("failure", ["pr-list", "origin-fetch"])
-def test_unverified_pr_inventory_in_another_repo_blocks_ready_and_claims(
+def test_unverified_pr_inventory_blocks_only_its_own_project(
         w, repo, tmp_path, monkeypatch, failure):
     import subprocess
 
     from plangraph.keeper.auth import add_principal, authenticate
     from plangraph.keeper.evidence_git import GitAdapter
 
-    key, = seed(w, [("A", [])])
-    phase = authenticate(w.conn, add_principal(w.conn, "phase", "phase-worker", ["demo"]))
+    mine, = seed(w, [("A", [])])
+    phase = authenticate(w.conn, add_principal(w.conn, "phase", "phase-worker", ["data"]))
+    theirs, = seed(w, [("A", [])], project="data")
     data = tmp_path / "data"
     _git(tmp_path, "clone", "-q", str(repo), str(data))
     _git(data, "remote", "set-url", "origin", "https://github.com/example/data")
@@ -389,15 +390,16 @@ def test_unverified_pr_inventory_in_another_repo_blocks_ready_and_claims(
     monkeypatch.setattr(subprocess, "run", run)
     assert not getattr(adapter, "_context_work_index", {})
     message = "open PR inventory unavailable: data"
+    # The unverified repository refuses its own items, exactly as before ...
     with pytest.raises(Refused, match=f"^bad_state: {message}$"):
-        w.store.claim(phase, key, force_stale="checked")
+        w.store.claim(phase, theirs, force_stale="checked")
+    row, = w.store.ready_data(w.p("reader"), project="data")["unknown"]
+    assert (row["key"], row["ready_status"], row["work_index"]["status"]) == (theirs, "unknown", "stale")
+    assert w.store._item(theirs)["epoch"] == 0
+    # ... and leaves every other project's ready list and claims alone.
     ready = w.store.ready_data(w.p("reader"), project="demo")
-    assert ready["items"] == []
-    row, = ready["unknown"]
-    assert (row["key"], row["ready_status"], row["work_index"]["reason"]) == (key, "unknown", message)
-    with pytest.raises(Refused, match=message):
-        w.store.claim(w.p("l1main"), key)
-    assert w.store._item(key)["epoch"] == 0
+    assert [r["key"] for r in ready["items"]] == [mine] and ready["unknown"] == []
+    assert w.store.claim(w.p("l1main"), mine)["epoch"] == 1
 
 
 @pytest.mark.parametrize("source", ["trailer", "merge-body", "foreign-bare"])

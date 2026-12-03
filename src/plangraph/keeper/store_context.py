@@ -509,11 +509,11 @@ class ContextMixin:
             elif facts:
                 row["reason"] = " | ".join(facts)
                 row["ready_status"] = "needs_reconcile"
-            elif row.get("work_index") or unknown_pr_sources:
+            elif row.get("work_index") or row["project"] in unknown_pr_sources:
                 if not row.get("work_index"):
                     row["work_index"] = {
                         "project": row["project"], "status": "stale", "age_seconds": None,
-                        "reason": "open PR inventory unavailable: " + ", ".join(unknown_pr_sources)}
+                        "reason": "open PR inventory unavailable: " + row["project"]}
                 row["ready_status"] = "unknown"
             else:
                 row["ready_status"] = "ready"
@@ -574,7 +574,7 @@ class ContextMixin:
             raise Refused("bad_state", f"{item['key']} carried by "
                           + ", ".join(f"#{number}" for number in prs))
         unknown = [name for name, entry in indexes.items()
-                   if entry and entry.get("prs_unverified")]
+                   if name == project and entry and entry.get("prs_unverified")]  # own repo only
         if not stale_checks:
             adapter = self._adapter("decisions")
             with timing.outside_request_lock():
