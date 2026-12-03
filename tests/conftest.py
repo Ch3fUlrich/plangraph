@@ -534,3 +534,11 @@ def fixed_build_placement(request, monkeypatch, tmp_path_factory):
     probe = types.ModuleType('subprocess')
     probe.__dict__.update(vars(subprocess), run=run)
     monkeypatch.setattr(source, 'subprocess', probe)
+    real_binary = source.build_target_binary
+    def binary():
+        # A host without an installed pg-spawnd still gets the fixed placement; the name is only argv[0].
+        try:
+            return real_binary()
+        except (OSError, RuntimeError):
+            return 'pg-spawnd'
+    monkeypatch.setattr(source, 'build_target_binary', binary)
