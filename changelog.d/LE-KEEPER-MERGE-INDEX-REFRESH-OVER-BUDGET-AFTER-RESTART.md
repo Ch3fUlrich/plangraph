@@ -1,1 +1,1 @@
-- Keeper retains reusable landing and deploy reads for retries after an over-budget merge refresh and names failed or incomplete repositories in its bounded failure log.
+- Keeper reuses landing reads and completed deploy diffs for current candidates after an over-budget merge refresh and names failed or incomplete repositories even when WARNING logging is disabled.

@@ -4,6 +4,7 @@ The claim of such an item is refused as stale, so the claimant door of
 ``add_evidence`` accepts kind ``deploy`` on an open item whose Plan-Item commit is on
 the default branch, from a principal that could claim it, and audits the commit.
 """
+import logging
 import subprocess
 from types import SimpleNamespace
 
@@ -20,7 +21,6 @@ from test_keeper_run_tokens import FakeRuns
 from test_keeper_deploy_gate_paths import _land_with_unit
 from test_task_context_guard import _commit, _decide, _git, decisions, repo, w  # noqa: F401 - fixtures
 from test_keeper_merge_close_auto import auto, env, git  # noqa: F401 - env is a fixture
-
 from test_keeper_merge_refresh_budget import scan_clock  # noqa: F401
 
 KEY = "demo:A"
@@ -277,12 +277,11 @@ def test_merged_open_deploy_refuses_a_definition_edited_during_verification(env,
 @pytest.fixture
 def synthetic_merge_refresh(env, scan_clock, monkeypatch, caplog):
     """Five ordered candidates precede the malformed row and 63 follow it."""
-    import logging
     from collections import Counter
     from threading import Lock, enumerate as threads
     from keeper_util import defn
     from plangraph.keeper import api, api_routes, context_sources, timing
-    from test_keeper_merge_refresh_budget import _fields, _records, _REFRESH_PATH
+    from test_keeper_merge_refresh_budget import _REFRESH_PATH
 
     caplog.set_level(logging.INFO, "plangraph.keeper")
     monkeypatch.setattr(timing, "time", SimpleNamespace(monotonic=scan_clock.seconds))
@@ -298,8 +297,8 @@ def synthetic_merge_refresh(env, scan_clock, monkeypatch, caplog):
 
     def ordered(store):
         rows = dict(candidates(store))
-        return [(key, rows[key]) for key in keys[:5]] + [("malformed key", "demo")] + [
-            (key, rows[key]) for key in keys[5:]]
+        return [(key, rows[key]) for key in keys[:5] if key in rows] + [("malformed key", "demo")] + [
+            (key, rows[key]) for key in keys[5:] if key in rows]
 
     def read(operation, result, ms=0):
         with lock:
@@ -340,25 +339,62 @@ def synthetic_merge_refresh(env, scan_clock, monkeypatch, caplog):
 
     def scan(action):
         counts.clear()
+        started = scan_clock.seconds()
         assert post(refresh=action) == (200, {"scan": "running"})
         for thread in threads():
             if thread.name == "keeper-merge-index":
                 thread.join(10)
         status, body = post(refresh="status")
-        fields = _fields(_records(caplog)[-1])
-        print(f"synthetic {action}: {body['scan']} elapsed_ms={fields['elapsed_ms']} "
+        elapsed_ms = round((scan_clock.seconds() - started) * 1000)
+        print(f"synthetic {action}: {body['scan']} elapsed_ms={elapsed_ms} "
               f"check_runs={counts['check_runs']} deploy_snapshot={counts['deploy_snapshot']}")
         assert status == 200
         return body["scan"], counts["check_runs"], counts["deploy_snapshot"]
 
-    return post, scan
+    return post, scan, server.merge_refresh
 
 
 def test_synthetic_budget_retry_reuses_completed_reads(synthetic_merge_refresh, caplog):
-    post, scan = synthetic_merge_refresh
+    post, scan, _ = synthetic_merge_refresh
     assert scan("start") == ("failed", 68, 68)
     assert post(apply=False)[1]["error"] == "merge_index_failed"
     assert scan("resume") == ("ready", 0, 0)
     status, report = post(apply=False)
     assert status == 200 and report["scan_errors"] == {}
     assert "merge_index_refresh_repos generation=1 failed_repos=pending omitted=0" in caplog.messages
+
+
+def test_synthetic_budget_retries_prune_departed_candidates(env, synthetic_merge_refresh, monkeypatch):
+    post, scan, refresh = synthetic_merge_refresh
+    assert scan("start") == ("failed", 68, 68)
+    retained = {("demo", f"demo:REPLAY-{n:02}") for n in range(1, 69)}
+    assert refresh._retry_cache[1].keys() == retained
+    monkeypatch.setattr(refresh, "SCAN_BUDGET_SECONDS", 1)
+    for key in ("demo:REPLAY-01", "demo:REPLAY-06"):
+        env.conn.execute("UPDATE items SET state='done' WHERE key=?", (key,))
+        assert scan("resume") == ("failed", 0, 0)
+        assert post(apply=False)[1]["error"] == "merge_index_failed"
+        retained.remove(("demo", key))
+        assert refresh._retry_cache[1].keys() == retained
+
+
+def test_synthetic_budget_logs_unreadable_deploy_on_diagnostic_stream(
+        env, synthetic_merge_refresh, monkeypatch, caplog, capsys):
+    _, scan, refresh = synthetic_merge_refresh
+    adapter = env.store.ctx["git"]
+    read = adapter.deploy_changes
+    unreadable = "demo:REPLAY-01"
+
+    def deploy(repo, sha, target, key):
+        changes = read(repo, sha, target, key)
+        if key == unreadable:
+            raise RuntimeError("unreadable diff")
+        return changes
+
+    monkeypatch.setattr(adapter, "deploy_changes", deploy)
+    caplog.set_level(logging.ERROR, "plangraph.keeper")
+    assert scan("start") == ("failed", 68, 68)
+    assert len(refresh._retry_cache[1]) == 67
+    assert ("demo", unreadable) not in refresh._retry_cache[1]
+    assert "keeper: merge_index_refresh_repos generation=1 failed_repos=demo,pending omitted=0" in (
+        capsys.readouterr().err.splitlines())
