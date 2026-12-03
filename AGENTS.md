@@ -13,7 +13,8 @@ brief starts with a skill's text, that text is the skill: do not look for anothe
 - Batch writer (one or more items in one session, own review and fix loop):
   `skills/batch-writer/SKILL.md`
 - Implementer of one closed brief: `skills/implement/SKILL.md`
-- Attended implementer (the operator talks to you directly and delegates plangraph work):
+- Attended planner and overseer (the owner talks to you directly: you plan batches, direct
+  coordinators and writers, review, land on his word and report; you do not write the code):
   `skills/attended-implementer/SKILL.md`
 - Reviewer: `skills/review/SKILL.md`
 - Researcher: `skills/research/SKILL.md`

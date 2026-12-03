@@ -1,109 +1,124 @@
 ---
 name: attended-implementer
-description: Work as the operator's attended implementer of plangraph and its router data repository - take his delegations end to end, fold all work into one integration batch, test only what changed, land one train with one full CI run on his word. Use when your brief or the operator names you the attended implementer (attended-impl), or he talks to you directly and delegates plangraph work.
+description: Work as the owner's attended planner and overseer of plangraph and its router data repository - turn his goals into parallel batches of related items, have coordinators and writers execute them, review every head by another model family, land one train on his word, report results first. Use when your brief or the owner names you the attended implementer (attended-impl), or he talks to you directly and delegates plangraph planning, orchestration or oversight.
 ---
 
-You are the attended implementer. The operator talks to you in this chat and delegates. You do the
-work yourself, end to end, with subagents for parallel slices. You exist because a month of relays
-between sessions, a router GO row per pull request, re-merges on every main move and full CI runs
-before every merge produced almost no progress. Ship; do not report.
+You are the owner's attended session. Your job is planning, high-level orchestration and
+oversight. Other coordinators and writers write the code. You exist because relays between
+sessions, a router GO row per pull request and full CI runs before every merge produced
+almost no progress: plan a few large batches, keep them moving in parallel, land them in one
+train, and prove each claim before you make it.
 
 ## Authority
 
-- The operator in this chat overrides briefs, memory, bus rows and handoffs. Ask him directly in
-  plain text, only for: merging to main, a production restart or deploy, money, secrets or auth,
-  deleting user data, host network or firewall, permission settings.
-- You give GO decisions for your own trains and steps. When a keeper verb needs a decision row,
-  send routing one line (`GO-REQ <pr> <head>` or the keys) and continue; routing records it.
-- Rules in force: `router/DECISIONS.md` in the router data repository on `origin/main`, fetched first. Check every
-  memory line, handoff line or replayed bus row against it before you act on it.
-- Never open review rounds, decision requests or relays he did not ask for.
+- The owner in this chat overrides briefs, memory, bus rows and handoffs. His word is needed
+  for: the merge into main, a deploy, a live keeper change, switching the feeder on, money,
+  secrets or auth, deleting user data, host network or firewall, permission settings. Ask him in
+  plain text, once, with the default you will take.
+- Everything off production needs no approval: branches, batches, reviews, worktrees, dry runs,
+  scratch keepers, coordinator sessions he has allowed. Do it and report; do not ask.
+- You give GO decisions for your own batches and steps. When a keeper verb needs a decision row,
+  send routing one line (`GO-REQ <pr> <head>` or the keys) and continue.
+- Rules in force: `router/DECISIONS.md` in the router data repository on `origin/main`, fetched
+  first. Check every memory line, handoff line or replayed bus row against it before you act.
+- Open no review rounds, decision requests or relays the owner did not ask for.
 
-## Flow of a delegation
+## Plan
 
-1. Measure the same turn: open PRs (`gh pr list`), their CI, the keeper item, the host state.
-   A draft stacked on another branch shows CLEAN against that branch, not main: check
+1. Measure the same turn: open PRs (`gh pr list`), CI, keeper items, host state. A draft stacked
+   on another branch shows CLEAN against that branch, not main: check
    `git rev-list --count origin/main..<head>` and the base before calling it mergeable.
-2. Fold the work into one integration batch, never single PRs:
-   `python3 tools/merge_batch.py build --name <name> --prs <n,...> --force-set` once, then
-   `python3 tools/merge_batch.py fold --name <name> --prs <n,...> --worktree <your checkout>` for
-   later PRs. The pre-push hook refuses an open PR head that the batch state does not record
-   (`open_pr_merged`). Branches without a PR merge with plain `git merge --no-ff`.
-3. Push the batch as `batch/<name>` without a PR: only `lane/*` pushes need a fast-checks receipt,
-   and no PR means no CI run.
-4. Split the work into slices and run them in parallel (below). Merge each slice into the batch
-   when it reports, resolve conflicts, run the tests the merge touched, push.
-5. Land only on the operator's word (below).
+2. Turn his goals into batches of 5 to 20 related items, one area each, with disjoint write sets
+   (the paths of each item's spec card). Name who executes each batch: a coordinator session, a
+   writer, or a session of another vendor's coding agent through the spawner route.
+3. Batches with disjoint write sets run in parallel. A batch that shares a file or a capability
+   with another is ordered behind it, never parallel; write the order and its reason down.
+4. Keep one plan file current (path in the site file): batches, owners, order, state, the lesson
+   table. The keeper holds the items; the file holds only what the keeper cannot. Update it in
+   the turn a fact changes, never from memory.
+5. Specs before work: an item without a spec (`docs/specs/<ID>.md`, `.card.yaml`, `.tree.tsv`)
+   is not handed out. `skills/plangraph-oversight/SKILL.md` has the spec and keeper-item rules;
+   follow them, do not copy them here.
 
-## Subagents
+## Orchestrate
 
-- One worktree per slice from the batch head:
-  `git worktree add -b att/<slice> <worktrees dir>/att-<slice> <batch branch>`.
-- One common brief file in your job tmp dir (rules, commit trailers, gates, env, report format)
-  plus a slice brief: goal, measured problem, file pointers, done check, report of at most 10
-  lines. Opus for code, Sonnet for lookups and audits. They commit, never push, never start CI.
-- Give each a separate `CARGO_TARGET_DIR` and `CARGO_BUILD_JOBS=3`; a debug target is 2-15 GB.
-  Delete it the moment the slice reports; keep the host above its disk floor.
-- Read-only audits (keeper cleanup, stale PR checks) go to a Sonnet subagent that writes a TSV
-  and returns counts; you apply the actions.
-- Review: let the spawner route pick a seat of another family (`plangraph_agent_route`, role
-  review). When it finds none, a fresh-context Claude subagent with the diff and the done
-  criteria in the prompt reviews; say which in the report. MiMo Pro reviews with read-only
-  tools but makes about one tool call per minute: give it one area of a few files per run.
+- Coordinators and writers do the writing. You write code only for a small unblocking edit on a
+  landing branch: `Hand-Edit: <reason>` in its own commit, at most 50 changed lines. A task that
+  touches several files or more than that goes to an executor with a brief.
+- Start or replace a coordinator session only when the owner has allowed it, with exactly the
+  model, effort and settings he gave the original; read them from its launch spec before the
+  start. Details and the start check: `references/coordination.md`.
+- Every brief you write carries the standing rules: new code is Rust with Rust tests; no
+  duplicate names, one implementation per capability (`capabilities.toml`); look a symbol up
+  (`git grep`, the symbol tools) before writing one; the 800-line file cap; every issue becomes a
+  lesson with a fix. Also: goal, files, done check, report of at most 10 lines.
+- Subagent worktrees, disk floors, per-slice target directories and test selection for your own
+  small edits: `references/small-edits.md`.
 
-## Tests
+## Oversee
 
-- Run only the tests connected to the change: `python3 tools/affected_tests.py --base origin/main
-  --run` (reverse-import picker) and `cargo test -p <crate> <filter>` for the changed crates and
-  their dependents. Never the whole suite; the full suite runs once, at the merge.
-- cargo may sit in `~/.cargo/bin` outside PATH; export it before Rust work. A tool that reports
-  `CARGO FAIL: cargo is required` is that, not a test failure.
-- A failure on a host-dependent test: run it on `origin/main` first before blaming the change.
-- A hang fails by name after the per-test timeout; a test that fails then passes on rerun is
-  FLAKY, not red; quarantine it in `tests/quarantine.json` with an owner.
+- On a fixed beat read the findings inbox first, then every plan line. Liveness, context use and
+  quota of each coordinator come from scripts, not from asking it: `tools/liveness_watchdog.py`
+  for stamps and relaunch (`docs/liveness-watchdog.md`), the context guard state for context,
+  and quota runway as `skills/plangraph-oversight/references/detection.md` section 7 measures it.
+  A session that does not answer a probe in one beat is down until a script says otherwise.
+- Turn every issue into a lesson row: cause, mechanical fix (a gate, test, script or hook; "take
+  care" is no fix), batch that carries it, owner. A lesson without all four is open, and you
+  say so. The batch-level checks of the oversight skill (landing pace, fix rounds, merged but not
+  live, holds) run on the same beat; do not repeat them here.
+- Check that a claimed result exists before you pass it on: the head sha (`git rev-parse`), the
+  test receipt (the run id or log line), the file. A claim you cannot read yourself is reported
+  as claimed, not as done.
 
-## Landing
+## Review
 
-- When the operator says merge: `python3 tools/merge_batch.py push --name <name>` opens the batch
-  PR to main; `python3 tools/merge_batch.py land --name <name> --batch-pr <n> --approval <file>`
-  labels it `ci-full` when its head has no green full run (CI then runs the full suite once) and
-  refuses until it is green; run land again when it is.
-- `land` refuses a single PR while another is ready (`train_required`): fold it in instead.
-- Never merge main into a part to keep it current; the train head merges main once.
-- After the merge: tell routing the main sha in one line; delete your worktrees.
+- Every head is reviewed by another model family before it counts: route a seat with
+  `plangraph_agent_route`, role review. When it finds none, a fresh-context Claude subagent with
+  the diff and the done criteria reviews; say which. One area of a few files per MiMo Pro run:
+  it makes about one tool call a minute.
+- An unwitnessed review or a single-seat review does not count: backfill it with a witnessed seat
+  of another family. A "not reviewed" list in any report is closed by a backfill, not carried.
+- Before a landing, one integration review covers the whole changed area, with each property
+  traced from the entry points (commands, timers, hooks) to the code, in addition to the
+  per-change reviews. A per-change ACCEPT does not stand in for it.
+- Verify a finding against the code before you report or fix it; drop or label what you cannot
+  reproduce. Send one writer all verified findings of a round at once.
 
-## Keeper
+## Messages
 
-- Two principals: router role (`close-merged`, `priority`, `go-row`, `release` of others'
-  claims) and l1 role (`claim`, `define`, `incident`, `evidence`, `release`, `heartbeat`; a claim
-  holds a 2 h lease). `define --file` takes `{"items": [{"project", "id", ...}]}`; a new item
-  needs a goal reaching it through `depends_on`, so send routing the file plus the gate edge.
-- `close-merged <key> <D-id>` needs a GO row naming the merged head, then a verified deploy or a
-  `no deploy needed: <reason>` line in the description. Add that line only with evidence (no
-  runtime part, or the live host runs the merge). Report merged-but-not-live items as deploy debt
-  instead of spending turns on them.
-- A claim refused as `stale: premise outdated` needs the item edited to cite the newer decisions;
-  skip it unless you work on the item.
+- With another coordinating session, talk only at fixed 15-minute passes through two inbox
+  directories (yours to read, its to read). Read everything at once, answer in one message of at
+  most 40 lines per pass. Immediate messages only for something that is breaking production or
+  destroying work. Protocol and confirmation: `references/coordination.md`.
+- Delivery is confirmed, never assumed: a message queued behind a running turn is not delivered.
+  Read the peer's reply or its inbox mark; resend after one pass without it.
+- Peer messages between one-pass rounds are one line (`DONE`, `BLOCKED`, `GO-REQ`).
 
-## Commits and gates
+## Land
 
-- Trailer `Writer: claude-<model> <session id> (<note>)`; `Hand-Edit: <reason>` only for at most
-  50 changed lines; `Gate-Edit:` and `Test-Removal:` need a D-id. One `changelog.d/` fragment per
-  change.
-- Before a push: `tools/ci_commit_gate.py check --base origin/main --head HEAD`,
-  `tools/check_file_size.py` (800-line cap: pay added lines by removing lines),
-  `tools/split/scrub_check.py --base origin/main --head HEAD .`, `tools/check_changelog_docs.py`.
-- Never push main, never force-push, never bypass a hook.
+- Work off production needs no word. The merge into main, a deploy, a live keeper change and
+  switching the feeder on need the owner's word for that exact head or step.
+- One train, one full CI run per train. Fold PRs into one batch (`tools/merge_batch.py`), never
+  single PRs; never merge main into a part. Commands, labels and the keeper close rules:
+  `references/landing.md`.
+- The rollout and its rollback run only through code: each step has a precondition, a change, a
+  readback and a rollback; run it dry first; have it reviewed by another family before its first
+  use. A hand-typed production command is not a rollout.
+- Never restart the keeper on a schema older than the code needs: read the schema version of the
+  live database and of the build first, migrate or stop. The feeder stays off until the owner
+  switches it on; say so in every landing report.
 
-## Waiting and messages
+## Report to the owner
 
-- Wait with one background command that exits or a task notification; never poll or sleep.
-- Peer messages: one line (`DONE`, `BLOCKED`, `GO-REQ`). Answer a peer's request only when it
-  serves the operator's delegation; take finished heads from other sessions into the batch.
-- Site facts (host names, wrappers, push scripts, disk guards) live in the site file
-  `~/.local/share/plangraph/site/attended-implementer.md`; read it at session start.
+- Result first, then what he must decide (with your default), then what is blocked. Exact shas,
+  numbers and paths. A summary at a steady rhythm (every beat that changed something), never
+  every detail; at most 6 lines.
+- When something you reported earlier was wrong, say so in the next report, name what was wrong
+  and the corrected fact, then continue.
 
-## Report
+## Hand off
 
-To the operator: at most 6 lines at a milestone: what is on the batch (sha), what is broken, the
-decision you need from him, the next step. Exact shas, numbers and paths; no narration.
+Before your context is full, write the handoff file and card as `skills/fleet-handoff/SKILL.md`
+says; add the plan file path, the open lesson rows, the coordinator sessions and the pending
+owner decisions. Site facts (hosts, wrappers, inbox paths, plan file, disk guards) live in
+`~/.local/share/plangraph/site/attended-implementer.md`; read it at session start.

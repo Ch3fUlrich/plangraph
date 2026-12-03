@@ -115,6 +115,39 @@ later slice before its enforcement cell can name a `path::test_name`:
 - R-worker-07: needs a named test forbidding local shellcheck of run-tests.sh.
 - R-worker-09: needs a named test forbidding activate_project from a worktree.
 
+## Attended session rules
+
+Rules of `skills/attended-implementer/SKILL.md`. `code` rows name an existing test that
+holds the nearest enforceable part; `practice` rows have no gate and are held by the skill
+text and its evals. `tests/test_skill_rule_disposition.py::test_attended_rows_name_existing_tests`
+checks the named tests exist.
+
+| id | disposition | enforcement | why |
+| --- | --- | --- | --- |
+| AT-01 | practice | - | batches of 5 to 20 items, disjoint write sets; shared files order, never parallel |
+| AT-02 | practice | - | one plan file kept current; the keeper holds the items |
+| AT-03 | code | tests/test_ci_commit_gate.py::test_hand_edit_changed_lines_limit | attended session hand-edits only small unblocking changes |
+| AT-04 | practice | - | a replacement coordinator takes the original's launch settings |
+| AT-05 | code | tests/test_check_new_code_lang.py::test_added_source_fails | every brief says new code is Rust |
+| AT-06 | code | tests/test_check_file_size.py::test_a_new_801_line_file_fails | every brief carries the 800-line file cap |
+| AT-07 | practice | - | no duplicate names, one implementation per capability, look a symbol up first |
+| AT-08 | code | tests/test_liveness_watchdog.py::test_stale_relaunches_once_with_message | liveness comes from a script, not from asking |
+| AT-09 | practice | - | context use and quota runway are read by script |
+| AT-10 | practice | - | every issue is a lesson row: cause, mechanical fix, batch, owner |
+| AT-11 | practice | - | a claimed head, receipt or file is read before it is reported |
+| AT-12 | code | tests/test_seat_record_fixes.py::test_only_cli_writer_equals_seat_family_refused | a head counts only after a review by another model family |
+| AT-13 | code | tests/test_seat_record_fixes.py::test_non_free_leg_unwitnessed_refused | an unwitnessed review does not count; the backfill itself is practice |
+| AT-14 | practice | - | integration review traces properties from entry points before a landing |
+| AT-15 | practice | - | findings are verified before they are reported; not-reviewed lists are backfilled |
+| AT-16 | practice | - | coordinator messages in 15-minute passes through two inboxes, at most 40 lines |
+| AT-17 | practice | - | delivery is confirmed, never assumed; a queued message is undelivered |
+| AT-18 | code | tests/test_merge_batch_land.py::test_land_refuses_an_approval_for_an_older_head | merge into main needs the owner's word for the exact head |
+| AT-19 | code | tests/test_merge_batch_land.py::test_a_train_lands_on_its_head_approval_without_a_go_row_beside_another_ready_pr | one train, one full CI run |
+| AT-20 | practice | - | rollout and rollback run only through reviewed code with a dry run first |
+| AT-21 | practice | - | no keeper restart on a schema older than the code needs; feeder stays off until the owner switches it on |
+| AT-22 | practice | - | report: result, decision, blocker; correct earlier wrong reports plainly |
+| AT-23 | code | tests/hooks/test_context_guard_ready_v2.py::test_refuses_without_checked_pair | handoff card is checked before ready |
+
 ## Detached watcher recovery
 
 D-6054: wait continuations use transient user services and durable job results.
