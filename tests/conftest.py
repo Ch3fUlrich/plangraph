@@ -273,6 +273,7 @@ def pytest_configure(config):
         atexit.register(_remove_windows_basetemp, root)
     config.addinivalue_line('markers', 'real_probe: exercise the real served-model probe, not the host stub')
     config.addinivalue_line('markers', 'writer_change_check: keep the D-3236 writer no-change check live')
+    config.addinivalue_line('markers', 'real_build_probe: run the real `pg-spawnd host build-target` probe, not the fixed placement')
     config.addinivalue_line('markers', 'real_base_fresh: use real admission against a local origin')
     config.addinivalue_line('markers', 'pinned_base: stub admission even inside a real_base_fresh module')
     config.addinivalue_line('markers', 'timeout(seconds, reason=None): per-phase budget; exemptions require a reason')
@@ -504,15 +505,20 @@ def admission_memory(monkeypatch):
         return megabytes
     return pin
 
-@pytest.fixture
-def fixed_build_placement(monkeypatch, tmp_path_factory):
+@pytest.fixture(autouse=True)
+def fixed_build_placement(request, monkeypatch, tmp_path_factory):
     """Answer `pg-spawnd host build-target` with a fixed placement on no mount.
 
     Preflight and spawner launches ask the installed Rust projection where to build; a test that
     does not exercise that probe must not depend on which pg-spawnd a host has installed, nor trip
     over its own subprocess patches. host_ready_source gets its own copy of the subprocess module
     whose run answers that one command, so tests that patch the shared subprocess.run see only
-    their own calls."""
+    their own calls.
+
+    Autouse, so no test answers it from the host's installed binary; a test that exercises the real
+    probe carries the `real_build_probe` marker."""
+    if request.node.get_closest_marker('real_build_probe') is not None:
+        return
     import json, types
     from plangraph.spawner import host_ready_source as source
     default_target = str(tmp_path_factory.mktemp('probe') / 'cargo-target')
