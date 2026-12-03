@@ -280,8 +280,9 @@ fn size_cap_keeps_overflow_and_retry_only_removes_the_exact_block() {
         git(repo, &["status", "--porcelain"]),
         " D docs/spawner/ALPHA.md"
     );
+    // The fixture repo's file, joined in parts so tools/ci_select.py does not read it as an input of the real checkout.
     assert_eq!(
-        fs::read_to_string(repo.join("docs/SPAWNER.md")).unwrap(),
+        fs::read_to_string(repo.join("docs").join("SPAWNER.md")).unwrap(),
         existing
     );
 }
