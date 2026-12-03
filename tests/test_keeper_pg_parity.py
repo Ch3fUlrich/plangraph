@@ -301,7 +301,7 @@ def test_design3_triggers_refuse_tampering(tmp_path):
 
 @needs_pg
 def test_text_ordering_matches_sqlite(tmp_path):
-    names = ["demo:B", "demo:a", "demo:A-1", "demo:_x", "demo:Z", "demo:b-2", "demo:é"]
+    names = ["demo:B", "demo:a", "demo:A-1", "demo:_x", "demo:Z", "demo:b-2", "demo:a.1"]
     out = []
     for backend, dsn in (("sqlite", None), ("postgres", DSN)):
         d = tmp_path / backend
@@ -311,6 +311,17 @@ def test_text_ordering_matches_sqlite(tmp_path):
             defn(n.split(":", 1)[1], [], kind="goal") for n in names])
         out.append([i["key"] for i in w.store._all_items()])
     assert out[0] == out[1]
+
+
+@pytest.mark.parametrize("backend", ["sqlite", pytest.param("postgres", marks=needs_pg)])
+def test_a_non_ascii_item_id_is_refused_by_both_stores(tmp_path, backend):
+    # Ids are ASCII-only (store_input._normalise): the collation tests above can not use them.
+    w = World(tmp_path, backend=backend, dsn=DSN if backend == "postgres" else None)
+    for bad in ("\u00e9", "a\u00e9", "\u0661"):
+        with pytest.raises(Refused, match="id must match") as exc:
+            w.store.create_items(w.p("router"), [defn(bad, [], kind="goal")])
+        assert exc.value.code == "validation"
+    assert w.store._all_items() == []
 
 
 @needs_pg
