@@ -110,9 +110,10 @@ def review_diff_ref(tmp_path):
 
 def test_service_route_review_for_claude_diff_runs_gpt_in_codex(tmp_path, review_diff_ref):
     plan = review_route(tmp_path, ALL, review_diff_ref)
-    assert [(leg.id, leg.harness) for leg in plan.legs[:4]] == [
-        ("opencode-go-deepseek-v4-flash", "opencode"), ("opencode-go-glm-5.3-flash", "opencode"),
-        ("agy-gemini-4-hydrogen-high", "agy"), ("gpt-6.2-sol-medium", "codex")]
+    # Rule 3.66 (f10): the independent smart seat leads an ordinary claude-written head; the GPT leg still runs in Codex.
+    assert [(leg.id, leg.harness) for leg in plan.legs[:2]] == [
+        ("agy-gemini-4-hydrogen-high", "agy"), ("agy-gemini-4-argon-medium", "agy")]
+    assert [leg.harness for leg in plan.legs if leg.id == "gpt-6.2-sol-medium"] == ["codex"]
 
 
 def test_astra_high_review_pin_reaches_native_launch(tmp_path, review_diff_ref, monkeypatch, capsys):

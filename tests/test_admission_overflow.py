@@ -12,6 +12,9 @@ from registry_route_util import use_projected_overflow_config
 from plangraph.spawner import seat_spawn as a, overflow
 from plangraph.spawner.seat_spawn import SeatSpawnMixin
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
@@ -188,7 +191,7 @@ def test_a_later_generic_failure_of_the_same_host_does_not_replace_its_lane_refu
     service.result = Mock(side_effect=OSError('record not saved by this fixture'))  # the record stays queued
     held = 'lane_collision: demo:HELD is held by live lane run-held (run)'
     seen = set()
-    def refuse(name, *args):
+    def refuse(name, *args, **kwargs):
         # The target refuses as a lane once; every retry of that host fails before admission.
         first, seen_name = name not in seen, seen.add(name)
         raise overflow.RemoteRefusal(held if first else 'remote preparation failed before launch')

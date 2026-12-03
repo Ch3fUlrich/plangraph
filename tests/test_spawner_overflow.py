@@ -15,6 +15,9 @@ from registry_route_util import use_projected_overflow_config
 
 from plangraph.spawner import overflow as o, seat_spawn
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 def healthy(**changes):
     return dict(ssh='invented-alias', ok=True, fresh=True, live_runs=0,

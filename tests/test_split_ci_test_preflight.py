@@ -4,6 +4,10 @@ import subprocess
 import pytest
 from test_preflight import preflight, repo, fake_runner
 
+
+# No test in this file may depend on the pg-spawnd a host has installed.
+pytestmark = pytest.mark.usefixtures("fixed_build_placement")
+
 @pytest.mark.parametrize("command,family", [
     (["cargo", "clippy"], "rust"), (["cargo", "test"], "rust"),
     (["python3", "affected_tests.py"], "tests")])

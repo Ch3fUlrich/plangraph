@@ -9,6 +9,9 @@ from plangraph.spawner.runner import SpawnerRunner, _resolve_launch
 from plangraph.routing_support.clients import build_standalone_fallback_command, launch_stdin_payload
 from plangraph.routing_support.opencode_render import REFUSAL_TOO_LARGE, REFUSAL_UNRESOLVED, render_gateway_providers
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 @pytest.mark.parametrize('exe,size', [('agy.exe', 40000), ('agy.cmd', 9000), ('agy.bat', 9000)])
 def test_agy_long_stream_payload(exe, size):

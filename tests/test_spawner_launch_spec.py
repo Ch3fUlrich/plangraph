@@ -12,6 +12,9 @@ from plangraph.spawner.prompt_input import header
 from plangraph.spawner import launch_spec as spec
 from go_credential_fake import go_credential  # noqa: F401
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 @pytest.fixture
 def request_data(tmp_path, monkeypatch):

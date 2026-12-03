@@ -33,7 +33,7 @@ def test_policy_main_baseline_covers_inherited_stack(tmp_path):
     subprocess.run(['git', '-C', str(tmp_path), '-c', 'user.name=Test', '-c',
                     'user.email=test@example.invalid', 'commit', '-qm', 'base', '--allow-empty'], check=True)
     subprocess.run(['git', '-C', str(tmp_path), 'update-ref', 'refs/remotes/origin/main', 'HEAD'], check=True)
-    assert module.policy_baseline(tmp_path, 'HEAD') == 'origin/main'
+    assert module.test_baseline(tmp_path, 'HEAD') == 'origin/main'   # the policy checks use the test baseline
 
 
 @pytest.fixture

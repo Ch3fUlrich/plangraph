@@ -49,8 +49,13 @@ def state(root, base, head, branch="batch/t"):
 
 
 def test_the_windows_selection_is_the_one_the_ci_windows_job_runs():
-    assert land.windows_commands(WORKFLOW) == [["cargo", "test", "-p", "pg-spawnd"],
-                                               ["cargo", "test", "-p", "pg-worker-core"]]
+    assert land.windows_commands(WORKFLOW) == [["cargo", "test", "-p", "pg-spawnd", "--no-fail-fast"],
+                                               ["cargo", "test", "-p", "pg-worker-core", "--no-fail-fast"]]
+
+
+def test_the_windows_script_does_not_repeat_the_flag_the_workflow_already_carries():
+    script = land.windows_script("train.bundle", HEAD, [["cargo", "test", "-p", "a", "--no-fail-fast"]], 20)
+    assert script.count("--no-fail-fast") == 1
 
 
 def test_a_workflow_without_the_windows_job_is_an_error():

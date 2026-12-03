@@ -2820,6 +2820,7 @@ body.sb-resizing { cursor: col-resize; user-select: none; }
   function renderSettings(load) {
     var box = $("sb-panel-settings");
     if (!box) return;
+    if (load && !wm && !wmBusy && !wmErr) requestWorkMode();
     clear(box);
     var s = UI.get("settings");
     box.appendChild(el("h3", "sb-h", "Settings"));
@@ -2840,7 +2841,6 @@ body.sb-resizing { cursor: col-resize; user-select: none; }
       var refresh = box.appendChild(el("button", null, "Refresh"));
       refresh.addEventListener("click", function () { requestWorkMode(); renderSettings(); });
     }
-    if (load && !wm && !wmBusy && !wmErr) requestWorkMode();
     box.appendChild(block("Text size (root px)", seg([["S", "S"], ["M", "M"], ["L", "L"]],
       s.textSize, function (v) { pick("textSize", v); }, "Text size")));
     box.appendChild(block("Theme", seg([["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]],
@@ -2948,7 +2948,7 @@ body.sb-resizing { cursor: col-resize; user-select: none; }
     setQa: function (v) { qaStatus = v; },
     renderPanel: renderPanel
   };
-  PlanUI.Sidebar = { mount: mount, sync: syncSettings, render: renderAll, renderProjects: renderProjects };
+  PlanUI.Sidebar = { mount: mount, sync: syncSettings, render: renderAll, renderProjects: renderProjects, settings: renderSettings };
   if (typeof module !== "undefined" && module.exports) module.exports = PlanUI;
 })(typeof window !== "undefined" ? window : globalThis);
 ;
@@ -7627,6 +7627,7 @@ body.sb-resizing { cursor: col-resize; user-select: none; }
     if (name === "agents" && PlanUI.AgentsPage) PlanUI.AgentsPage.render();
     if (name === "hosts" && PlanUI.HostsPage) PlanUI.HostsPage.render();
     if (name === "knowledge" && PlanUI.KnowledgePage) PlanUI.KnowledgePage.render();
+    if (name === "settings" && PlanUI.Sidebar) PlanUI.Sidebar.settings(true);
     if (PlanUI.Pages.onChange) PlanUI.Pages.onChange(name);
   }
   function storedWidth() {

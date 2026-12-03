@@ -15,6 +15,12 @@ from pathlib import Path
 from contextlib import contextmanager, nullcontext
 import pytest
 
+# Tests patch time.monotonic and time.sleep process-wide; a deadline is shared with the watchdog
+# process, which reads the real clock, so every deadline here uses the clock bound at import.
+_MONOTONIC = time.monotonic
+_SLEEP = time.sleep
+
+
 def python_test_env(env=None):
     """Return the repo interpreter and environment for a Python test subprocess."""
     root = Path(__file__).resolve().parents[1]
@@ -339,7 +345,7 @@ def _clean_children(worker, started, token, watchdog):
     from plangraph.spawner import proc_kill
 
     stopped = {}
-    deadline = time.monotonic() + 0.5
+    deadline = _MONOTONIC() + 0.5
     try:
         while True:
             members = _owned_children(proc_kill, worker, started, token, {worker, watchdog})
@@ -351,16 +357,16 @@ def _clean_children(worker, started, token, watchdog):
                 for pid, born in stopped.items()
             ):
                 break
-            if time.monotonic() >= deadline:
+            if _MONOTONIC() >= deadline:
                 break
-            time.sleep(0.01)
+            _SLEEP(0.01)
     finally:
         proc_kill.kill_identities(stopped)
-    deadline = time.monotonic() + 0.5
+    deadline = _MONOTONIC() + 0.5
     while alive := {pid for pid, born in stopped.items() if proc_kill.alive(pid, born)}:
-        if time.monotonic() >= deadline:
+        if _MONOTONIC() >= deadline:
             raise proc_kill.KillIncomplete(alive)
-        time.sleep(0.01)
+        _SLEEP(0.01)
 
 
 def _deadline_watchdog(worker):
@@ -376,7 +382,7 @@ def _deadline_watchdog(worker):
     with selectors.DefaultSelector() as selector:
         selector.register(sys.stdin, selectors.EVENT_READ)
         while True:
-            wait = None if event is None else max(0, event[0] - time.monotonic())
+            wait = None if event is None else max(0, event[0] - _MONOTONIC())
             if not selector.select(wait):
                 break
             chunk = os.read(sys.stdin.fileno(), 65536)
@@ -476,7 +482,7 @@ def _signal_timer():
 def _on_timeout(signum, frame):
     deadline = _ARMED.get('deadline')
     # A SIGALRM the test sends itself before the deadline is not this timer's.
-    if deadline is None or time.monotonic() < deadline - 0.05:
+    if deadline is None or _MONOTONIC() < deadline - 0.05:
         return
     if record := _timeout_record('timeouts'):
         with open(record, 'a', encoding='utf-8') as stream:
@@ -495,7 +501,7 @@ def _on_timeout(signum, frame):
 
 
 def _arm(seconds):
-    _ARMED['deadline'] = time.monotonic() + seconds
+    _ARMED['deadline'] = _MONOTONIC() + seconds
     if armed := _timeout_record('armed'):
         armed.write_text(_ARMED['nodeid'], encoding='utf-8')
     grace = float(os.environ.get('PYTEST_TIMEOUT_BACKSTOP_GRACE', TIMEOUT_BACKSTOP_GRACE))
@@ -510,7 +516,7 @@ def _arm(seconds):
     faulthandler.dump_traceback_later(seconds + grace, exit=not child, file=stream)
     if _signal_timer():
         signal.signal(signal.SIGALRM, _on_timeout)
-        signal.setitimer(signal.ITIMER_REAL, max(0.001, _ARMED['deadline'] - time.monotonic()))
+        signal.setitimer(signal.ITIMER_REAL, max(0.001, _ARMED['deadline'] - _MONOTONIC()))
 
 
 def _cancel_backstop():
@@ -551,7 +557,7 @@ def timeout_extended(seconds):
     if deadline is None:
         yield
         return
-    remaining = max(deadline - time.monotonic(), 1.0)
+    remaining = max(deadline - _MONOTONIC(), 1.0)
     _ARMED['seconds'] = max(seconds, remaining)
     _arm(_ARMED['seconds'])
     try:

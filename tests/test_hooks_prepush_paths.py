@@ -71,7 +71,7 @@ def test_preflight_builds_train_cli_once_before_affected_tests(repo, monkeypatch
                                   "target": {"name": "plangraph", "kind": ["bin"]}})
         if preflight.is_affected_step(command):
             calls.append("tests")
-            assert preflight.check_timeout(command, cwd, env) == 240
+            assert preflight.check_timeout(command, cwd, env) == preflight.TEST_TIMEOUT
             assert Path(env["PLANGRAPH_TEST_CLI"]).is_file()
         return 0, ""
 

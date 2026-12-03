@@ -39,6 +39,9 @@ for step in (['git', 'add', 'ok.txt'], ['git', 'commit', '-qm', 'probe']):
         sys.exit(0)
 '''
 
+pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
+
+
 
 def _leg():
     return SimpleNamespace(id='cx', model='gpt-6.2-sol-medium', harness='codex', roles=('implement',))
