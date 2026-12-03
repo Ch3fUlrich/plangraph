@@ -364,7 +364,7 @@ def test_unverified_pr_inventory_blocks_only_its_own_project(
     from plangraph.keeper.auth import add_principal, authenticate
     from plangraph.keeper.evidence_git import GitAdapter
 
-    mine, = seed(w, [("A", [])])
+    mine, leased = seed(w, [("A", []), ("B", [])])
     phase = authenticate(w.conn, add_principal(w.conn, "phase", "phase-worker", ["data"]))
     theirs, = seed(w, [("A", [])], project="data")
     data = tmp_path / "data"
@@ -390,16 +390,20 @@ def test_unverified_pr_inventory_blocks_only_its_own_project(
     monkeypatch.setattr(subprocess, "run", run)
     assert not getattr(adapter, "_context_work_index", {})
     message = "open PR inventory unavailable: data"
-    # The unverified repository refuses its own items, exactly as before ...
     with pytest.raises(Refused, match=f"^bad_state: {message}$"):
         w.store.claim(phase, theirs, force_stale="checked")
-    row, = w.store.ready_data(w.p("reader"), project="data")["unknown"]
-    assert (row["key"], row["ready_status"], row["work_index"]["status"]) == (theirs, "unknown", "stale")
+    system = w.p("system")
+    with pytest.raises(Refused, match=f"^bad_state: {message}$"):
+        w.store.worker_claim_lease(system, theirs)
     assert w.store._item(theirs)["epoch"] == 0
-    # ... and leaves every other project's ready list and claims alone.
-    ready = w.store.ready_data(w.p("reader"), project="demo")
-    assert [r["key"] for r in ready["items"]] == [mine] and ready["unknown"] == []
+
+    ready = w.store.ready_data(w.p("reader"))
+    row, = ready["unknown"]
+    assert (row["key"], row["ready_status"], row["work_index"]["status"]) == (theirs, "unknown", "stale")
+    assert ready["warnings"] == [row["work_index"]]
+    assert {r["key"] for r in ready["items"]} == {mine, leased}
     assert w.store.claim(w.p("l1main"), mine)["epoch"] == 1
+    assert w.store.worker_claim_lease(system, leased)["epoch"] == 1
 
 
 @pytest.mark.parametrize("source", ["trailer", "merge-body", "foreign-bare"])
