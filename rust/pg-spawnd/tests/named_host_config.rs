@@ -101,9 +101,10 @@ fn named_host_policy_install_location_and_session() {
     let bin = root.join("install/bin");
     fs::create_dir_all(&bin).unwrap();
     let installed = bin.join("pg-spawnd");
-    if fs::hard_link(binary::spawnd(), &installed).is_err() {
-        fs::copy(binary::spawnd(), &installed).unwrap();
-    }
+    pg_worker_core::executable_test_support::write_executable(
+        &installed,
+        fs::read(binary::spawnd()).unwrap(),
+    );
     let ops = root.join("install/ops");
     fs::create_dir(root.join("ops")).unwrap();
     fs::write(root.join("ops/fleet-launch-policy.json"), r#"{"hosts":[]}"#).unwrap();
