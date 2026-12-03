@@ -524,7 +524,7 @@ def fixed_build_placement(request, monkeypatch, tmp_path_factory):
     default_target = str(tmp_path_factory.mktemp('probe') / 'cargo-target')
     real_run = subprocess.run
     def run(argv, *args, **kwargs):
-        if list(argv[1:3]) == ['host', 'build-target']:
+        if list(argv[1:3]) == ['host', 'build-target'] and '--inventory' not in argv:
             # Like the probe, an explicit PLANGRAPH_CARGO_TARGET_DIR names the primary target.
             primary = (kwargs.get('env') or os.environ).get('PLANGRAPH_CARGO_TARGET_DIR') or default_target
             reply = json.dumps({'schema': 1, 'primary': primary, 'skipped': [], 'mount': None, 'device': 1,
