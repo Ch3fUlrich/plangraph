@@ -177,5 +177,7 @@ Before your context is full, write the handoff file and card as `skills/fleet-ha
 says; add the plan file path, the open lesson rows, the coordinator sessions and the pending
 owner decisions. The handoff's first section links `references/operating-model.md` and lists only
 the owner's orders that are newer than it; first add each new standing order to that file, and tell
-the successor's brief to read it before the handoff. Site facts (hosts, wrappers, inbox paths, plan file, disk guards) live in
+the successor's brief to read it before the handoff. Point the launch spec at the new brief and
+handoff, run the guard's ready step, and stop only after the successor session runs (session
+list); if it has not started within 10 minutes, launch it yourself and file the cause. Site facts (hosts, wrappers, inbox paths, plan file, disk guards) live in
 `~/.local/share/plangraph/site/attended-implementer.md`; read it at session start.
