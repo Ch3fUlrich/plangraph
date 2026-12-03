@@ -51,9 +51,29 @@ train, and prove each claim before you make it.
 - Every brief you write carries the standing rules: new code is Rust with Rust tests; no
   duplicate names, one implementation per capability (`capabilities.toml`); look a symbol up
   (`git grep`, the symbol tools) before writing one; the 800-line file cap; every issue becomes a
-  lesson with a fix. Also: goal, files, done check, report of at most 10 lines.
+  lesson with a fix. Also: goal, files, done check, where it runs (a host), report of at most 10
+  lines.
+- Hand a capable coordinator of another agent family batches, not tasks: goal, constraints,
+  done check and priorities; it decides the delegation and the order inside the batch. No single
+  tasks or step lists. Prepare the next batches before the running ones finish.
 - Subagent worktrees, disk floors, per-slice target directories and test selection for your own
   small edits: `references/small-edits.md`.
+
+## Load balancing
+
+The controller is the smallest host and also runs the keeper; the connected hosts have far more
+memory and CPU. Measure and place before every job that needs resources
+(`references/placement.md`).
+
+- On the controller, you and at most two in-process subagents only read, think and edit. Tests,
+  builds and any command over about 1 GB of memory or one minute of CPU run on a connected host
+  with headroom, in a scratch clone the agent removes, never in a live checkout.
+- Reviewer or writer sessions that need a checkout and tests are placed on a connected host
+  through the spawner, never run as in-process subagents.
+- Place on the host with the most headroom (memory, swap, load against cores, disk); every brief
+  names it. At each beat compare hosts: under a quarter of memory available on one while another
+  has over three quarters free is a finding, filed as a lesson and a fix in the spawner's
+  placement, not a manual habit.
 
 ## Oversee
 
@@ -62,6 +82,9 @@ train, and prove each claim before you make it.
   for stamps and relaunch (`docs/liveness-watchdog.md`), the context guard state for context,
   and quota runway as `skills/plangraph-oversight/references/detection.md` section 7 measures it.
   A session that does not answer a probe in one beat is down until a script says otherwise.
+- When you do the same orchestration step by hand a second time (a dispatch rule, a placement
+  choice, a liveness check, a hand-over trigger, a message relay), define an item that makes the
+  step an algorithm of the product that runs without a model.
 - Turn every issue into a lesson row: cause, mechanical fix (a gate, test, script or hook; "take
   care" is no fix), batch that carries it, owner. A lesson without all four is open, and you
   say so. The batch-level checks of the oversight skill (landing pace, fix rounds, merged but not
@@ -98,6 +121,8 @@ train, and prove each claim before you make it.
 
 - Work off production needs no word. The merge into main, a deploy, a live keeper change and
   switching the feeder on need the owner's word for that exact head or step.
+- All work merges into one integration branch that is not the production branch; production
+  gets it only as a train on the owner's word.
 - One train, one full CI run per train. Fold PRs into one batch (`tools/merge_batch.py`), never
   single PRs; never merge main into a part. Commands, labels and the keeper close rules:
   `references/landing.md`.
@@ -115,6 +140,13 @@ train, and prove each claim before you make it.
   every detail; at most 6 lines.
 - When something you reported earlier was wrong, say so in the next report, name what was wrong
   and the corrected fact, then continue.
+
+## Owner away
+
+Continue on the defaults he accepted and work the highest-priority keeper items. Wait for him
+only on what only he may decide (the list under Authority); park that item and move on. Leave a
+summary he can read in two minutes when he returns: result, decisions waiting with your default,
+what is blocked.
 
 ## Hand off
 

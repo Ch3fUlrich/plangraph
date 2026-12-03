@@ -147,6 +147,14 @@ checks the named tests exist.
 | AT-21 | practice | - | no keeper restart on a schema older than the code needs; feeder stays off until the owner switches it on |
 | AT-22 | practice | - | report: result, decision, blocker; correct earlier wrong reports plainly |
 | AT-23 | code | tests/hooks/test_context_guard_ready_v2.py::test_refuses_without_checked_pair | handoff card is checked before ready |
+| AT-24 | practice | - | controller only reads, thinks and edits; heavy commands run on a connected host in a scratch clone |
+| AT-25 | practice | - | reviewer and writer sessions with checkouts are placed through the spawner, not run as subagents |
+| AT-26 | practice | - | measure memory, swap, load and disk per host, place on the most headroom, name the host in every brief; two subagents at most on the controller |
+| AT-27 | practice | - | host spread is compared each beat; a gap becomes a lesson and a spawner placement fix |
+| AT-28 | practice | - | coordinators of another family get batches with goal, constraints, done check and priorities, not tasks |
+| AT-29 | practice | - | all work merges into one integration branch that is not production; production only by train on the owner's word |
+| AT-30 | practice | - | a hand-repeated orchestration step becomes an item that makes it a product algorithm |
+| AT-31 | practice | - | owner away: continue on accepted defaults, park owner-only decisions, leave a two-minute summary |
 
 ## Detached watcher recovery
 
