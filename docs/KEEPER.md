@@ -419,11 +419,14 @@ To preview a particular close, include the item's `key` and `decision_id` with
 The shadow collector also reads `GET /v1/messages?since=SEQ` for bus messages and
 `GET /v1/hosts` for current host levels.
 Delivery confirmation: `messages` rows are append-only, so `POST /v1/ack_message {"seq": N}` appends a row to
-`bus-ack` (`trace_id` `ack:N`) and leaves the original row as stored. Only the row's addressee may post it: the
-principal named in `to`, or the host the registry maps that alias to; anyone else gets `forbidden`, an unknown seq
-`not_found`, and a repeat returns the first ack and appends nothing. `GET /v1/messages` then shows `ack_state`
-`delivered` on that row. Filters `seq=N` and `unanswered_s=S` (pending rows older than S seconds on the keeper
-clock, no ack row) feed `fleet-msg ack <seq>...`, `status <msg_id|seq>` and `unanswered [--older-than 600]`.
+`bus-ack` (`trace_id` `ack:N`) and leaves the original row as stored. `bus-ack` is reserved: `post_message`
+refuses it, so only this verb writes it. Only the row's addressee may post it: the principal named in `to`, or
+the host the registry maps that alias to; anyone else gets `forbidden`, an unknown seq `not_found`, and a repeat
+returns the first ack and appends nothing. `GET /v1/messages` returns each row as hashed (`ack_state` is what
+the poster stored) plus `delivery`: `confirmed` when an ack row exists, else `unconfirmed`. Responses hold at most
+1000 rows, oldest first; follow `since`. Filters `seq=N` and `unanswered_s=S` (rows older than S seconds on the
+keeper clock with no ack row) feed `fleet-msg ack <seq>...`, `status <msg_id|seq> (--to AGENT | --local)` (the
+addressee's keeper for a sender, this host's keeper for a receiver) and `unanswered [--older-than 600]` (all pages).
 The spawner's `record_run` call can include `native_launch_refusal` for a finished run with a nonzero exit. Keeper publishes a `native_launch_refused` finding when it records that run for the first time.
 An automatic merge close records the terminal verdict for the claimant and
 delegate whose claim it released.

@@ -60,7 +60,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import discovery
-from .client_endpoints import UNANSWERED_S, ack_rows, row_state, unanswered
+from .client_endpoints import UNANSWERED_S, Refused, TransportError, ack_rows, row_state, unanswered
 from .client_endpoints import peer_endpoints as _peer_endpoints
 from .contract import BODY_MAX, TEXT_MAX, canonical_post, sign
 from .wake import SessionTarget, WakeHook, WakeState
@@ -74,14 +74,6 @@ PROBE_TIMEOUT_S = 2.0
 RETRYABLE_CODES = frozenset({"skew", "msg_rate_limited", "replay_window_full"})
 #: The msg_id doubles as a spool file name, so only uuid4 hex may pass.
 MSG_ID_RE = re.compile(r"[0-9a-f]{32}")
-
-
-class Refused(Exception):
-    """A clear, user-facing refusal: nothing was sent, nothing was queued."""
-
-
-class TransportError(Exception):
-    """The peer could not be reached or is unavailable; the spool keeps it."""
 
 
 def _log(message):
@@ -606,9 +598,18 @@ class BusClient:
         """Mark rows delivered; call it once the text really reached the session."""
         return ack_rows(self.transport, self.resolve(self.cfg.host), seqs)
 
-    def state(self, ref):
-        """The row (with its ``ack_state``) for a ``msg_id`` or a sequence number."""
-        return row_state(self.transport, self.resolve(self.cfg.host), ref)
+    def state(self, ref, *, to=None, local=False):
+        """The row (with its ``delivery``) for a ``msg_id`` or a sequence number.
+
+        A sequence number is only meaningful on one keeper: name it with *to* (the
+        addressee a sender wrote to) or ``local=True`` (this host's own keeper).
+        """
+        if bool(to) == bool(local):
+            raise Refused("name the keeper: to=<addressee> or local=True")
+        ref = str(ref)
+        if not re.fullmatch(r"[0-9a-f]{32}|[0-9]{1,18}", ref):
+            raise Refused("ref must be a 32-hex msg_id or a sequence number")
+        return row_state(self.transport, self.resolve(to or self.cfg.host), ref, to=to)
 
     def unanswered(self, older_than_s=UNANSWERED_S):
         return unanswered(self.transport, self.resolve(self.cfg.host), older_than_s)
@@ -725,7 +726,11 @@ def _parser():
                       help="sequence number, ISO timestamp or epoch seconds")
     ack = commands.add_parser("ack", help="fleet-msg ack <seq>... (after delivering to the session)")
     ack.add_argument("seqs", nargs="+", type=int)
-    commands.add_parser("status", help="fleet-msg status <msg_id|seq>").add_argument("ref")
+    status = commands.add_parser("status", help="fleet-msg status <msg_id|seq> (--to <agent> | --local)")
+    status.add_argument("ref")
+    scope = status.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--to", default=None, help="the addressee whose keeper holds the row (the sender's view)")
+    scope.add_argument("--local", action="store_true", help="this host's own keeper (the addressee's view)")
     late = commands.add_parser("unanswered", help="fleet-msg unanswered [--older-than SECONDS]")
     late.add_argument("--older-than", type=int, default=UNANSWERED_S, dest="older_than")
     return parser
@@ -774,7 +779,7 @@ def main(argv=None, *, client=None):
             active = client if client is not None else build_client()
             out = {"read": lambda: {"rows": active.read(args.since)},
                    "ack": lambda: {"acked": active.ack(args.seqs)},
-                   "status": lambda: {"row": active.state(args.ref)},
+                   "status": lambda: {"row": active.state(args.ref, to=args.to, local=args.local)},
                    "unanswered": lambda: {"unanswered": active.unanswered(args.older_than)}}
             print(json.dumps(out[args.command](), sort_keys=True, ensure_ascii=False))
     except Refused as exc:

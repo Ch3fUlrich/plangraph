@@ -11,6 +11,8 @@ _AGENT_TO_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,62}[A-Za-z0-9])?$')
 #: Recipient of acknowledgement rows. ``messages`` is append-only, so a delivery is a new
 #: row ``trace_id = "ack:<seq>"`` that the addressee posts, never an update of the original.
 ACK_TO = "bus-ack"
+#: Rows one ``messages`` response holds (oldest first); a reader follows ``since`` for the rest.
+MESSAGES_PAGE = 1000
 _WORKER_HOST_FIELDS = {'host', 'status', 'observed_at', 'down_since',
                        'unknown_run_ids', 'maintenance_until'}
 
@@ -39,7 +41,9 @@ def _worker_host_event(body):
     return event
 
 
-UNANSWERED = ('m."to" <> ? AND m.ack_state = ? AND NOT EXISTS ('
+#: A row is unanswered while no acknowledgement row exists for it. The stored ``ack_state`` is
+#: whatever the poster wrote (legacy), so it never counts as a confirmation.
+UNANSWERED = ('m."to" <> ? AND NOT EXISTS ('
               'SELECT 1 FROM messages a WHERE a."to" = ? AND a.trace_id = \'ack:\' || CAST(m.seq AS TEXT))')
 
 
@@ -61,6 +65,8 @@ class MessagesMixin:
                     raise Refused("validation", "missing message field")
             if not isinstance(row["to"], str) or not _AGENT_TO_RE.fullmatch(row["to"]):
                 raise Refused("validation", "unknown recipient")
+            if row["to"] == ACK_TO:
+                raise Refused("forbidden", f"{ACK_TO} is written only by ack_message")
             for name in ("from", "to", "trace_id", "key", "run_id"):
                 row.setdefault(name, "")
                 if not isinstance(row[name], str):
@@ -261,7 +267,7 @@ class MessagesMixin:
                         "from": principal.name, "to": ACK_TO, "trace_id": f"ack:{seq}", "key": "",
                         "run_id": "", "attempt_n": 0, "ts": int(now * 1000), "ack_state": "delivered",
                         "posted_by": principal.name, "body": {"ack": seq}})
-            return {"seq": seq, "ack_state": "delivered", "ack_seq": done["seq"]}
+            return {"seq": seq, "ack_state": "delivered", "delivery": "confirmed", "ack_seq": done["seq"]}
 
         return self._run(principal, "ack_message", None, work)
 
@@ -316,18 +322,24 @@ class MessagesMixin:
         self.conn.execute(f'INSERT INTO messages ({columns}) VALUES ({",".join("?" for _ in names)})', values)
         return row
 
-    def _derive_ack_state(self, rows):
-        """Show ``delivered`` on a pending row its addressee acknowledged (the stored row never changes)."""
-        pending = [row for row in rows if row["ack_state"] == "pending" and row["to"] != ACK_TO]
-        for start in range(0, len(pending), 500):
-            chunk = pending[start:start + 500]
+    def _project_delivery(self, rows):
+        """Add ``delivery`` (``confirmed`` or ``unconfirmed``) beside the stored fields.
+
+        ``confirmed`` means the addressee appended an ack row (only ``ack_message`` writes
+        ``bus-ack``). The stored fields, ``ack_state`` among them, are returned as hashed.
+        """
+        rows = [row for row in rows if row["to"] != ACK_TO]
+        for row in rows:
+            row["delivery"] = "unconfirmed"
+        for start in range(0, len(rows), 500):
+            chunk = rows[start:start + 500]
             marks = ",".join("?" for _ in chunk)
             done = {r["trace_id"] for r in self.conn.execute(
                 f'SELECT trace_id FROM messages WHERE "to" = ? AND trace_id IN ({marks})',
                 [ACK_TO, *(f"ack:{row['seq']}" for row in chunk)]).fetchall()}
             for row in chunk:
                 if f"ack:{row['seq']}" in done:
-                    row["ack_state"] = "delivered"
+                    row["delivery"] = "confirmed"
 
     def messages(self, principal, **filters):
         """Read ordered rows using parameterized cursor and linkage filters."""
@@ -351,9 +363,9 @@ class MessagesMixin:
                     if value < 0 or value > 2**63 - 1:
                         raise Refused("validation", "invalid message cursor")
                 if name == "unanswered_s":
-                    # Pending rows older than *value* seconds that no ack row answers.
+                    # Rows older than *value* seconds that no ack row answers.
                     clauses.append(UNANSWERED)
-                    params += [ACK_TO, "pending", ACK_TO]
+                    params += [ACK_TO, ACK_TO]
                     value = int(now * 1000) - value * 1000
                 clauses.append(f'm."{column}" {op} ?')
                 params.append(value)
@@ -363,13 +375,13 @@ class MessagesMixin:
                 LEFT JOIN message_envelopes e ON m.seq = e.seq
             """ + (" WHERE " + " AND ".join(clauses) if clauses else "")
             rows = []
-            for record in self.conn.execute(sql + " ORDER BY m.seq LIMIT 1000", params).fetchall():
+            for record in self.conn.execute(sql + f" ORDER BY m.seq LIMIT {MESSAGES_PAGE}", params).fetchall():
                 row = dict(record)
                 row["body"] = json.loads(row["body"])
                 if row.get("msg_id") is None:
                     row.pop("msg_id", None)
                 rows.append(row)
-            self._derive_ack_state(rows)
+            self._project_delivery(rows)
             return rows
 
         audit_key = filters.get("key") if isinstance(filters.get("key"), str) else None

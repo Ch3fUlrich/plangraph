@@ -2,6 +2,15 @@
 keeper endpoint for the delivery state of rows."""
 import re
 
+
+class Refused(Exception):
+    """A clear, user-facing refusal: nothing was sent, nothing was queued."""
+
+
+class TransportError(Exception):
+    """The peer could not be reached or is unavailable; the spool keeps it."""
+
+
 #: A row still ``pending`` after this many seconds is unanswered (the alarm's default).
 UNANSWERED_S = 600
 
@@ -12,23 +21,40 @@ def ack_rows(transport, endpoint, seqs):
                               payload={"seq": seq}) for seq in seqs]
 
 
-def row_state(transport, endpoint, ref):
-    """The row named by a 32-hex ``msg_id`` or a sequence number, or ``None``."""
+def row_state(transport, endpoint, ref, to=None):
+    """The row named by a 32-hex ``msg_id`` or a sequence number on *endpoint*'s keeper.
+
+    A sequence number is scoped to that keeper; with *to*, a row addressed to anyone
+    else is not the answer and ``None`` comes back. The row's ``delivery`` is the
+    verified projection; its stored ``ack_state`` is returned as hashed.
+    """
     query = {"msg_id": ref} if re.fullmatch(r"[0-9a-f]{32}", ref) else {"seq": int(ref)}
     data = transport.request(endpoint.rstrip("/") + "/v1/messages", query=query)
     rows = data.get("rows") if isinstance(data, dict) else None
-    return rows[0] if rows else None
+    row = rows[0] if rows else None
+    return row if row is not None and to in (None, row.get("to")) else None
 
 
 def unanswered(transport, endpoint, older_than_s=UNANSWERED_S):
-    """Pending rows older than *older_than_s* seconds on the keeper's clock, by addressee."""
-    data = transport.request(endpoint.rstrip("/") + "/v1/messages",
-                             query={"unanswered_s": int(older_than_s)})
-    by_addressee = {}
-    for row in data.get("rows") or []:
-        by_addressee.setdefault(row["to"], []).append(
-            {k: row[k] for k in ("seq", "from", "ts", "msg_id") if k in row})
-    return by_addressee
+    """Rows older than *older_than_s* seconds (keeper clock) with no ack row, by addressee.
+
+    Follows the keeper's oldest-first pages by sequence until one comes back empty, so an
+    old backlog never hides a later addressee; a cursor that does not advance fails loudly.
+    """
+    url, by_addressee, since = endpoint.rstrip("/") + "/v1/messages", {}, 0
+    while True:
+        data = transport.request(url, query={"unanswered_s": int(older_than_s), "since": since})
+        rows = data.get("rows") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise TransportError("keeper returned no message rows")
+        if not rows:
+            return by_addressee
+        if rows[-1]["seq"] <= since:
+            raise TransportError("keeper message cursor did not advance")
+        for row in rows:
+            by_addressee.setdefault(row["to"], []).append(
+                {k: row[k] for k in ("seq", "from", "ts", "msg_id") if k in row})
+        since = rows[-1]["seq"]
 
 
 def peer_endpoints(registry, status):
