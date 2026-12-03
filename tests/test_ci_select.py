@@ -680,4 +680,6 @@ def test_rust_jobs_test_the_selected_crates_and_the_whole_workspace_without_a_li
     windows = {s.get("name"): s for s in jobs["rust-windows"]["steps"]}
     for crate in ("pg-spawnd", "pg-worker-core"):
         cond = windows[f"cargo test -p {crate}"]["if"]
-        assert cond.startswith("needs.select.outputs.rust-packages == '' ||") and f"' {crate} '" in cond
+        # The second crate also runs after the first one failed (no-fail-fast across steps), so its condition carries !cancelled().
+        assert "needs.select.outputs.rust-packages == '' ||" in cond and f"' {crate} '" in cond
+        assert cond.startswith("needs.") or cond.startswith("${{ !cancelled() && (needs.")

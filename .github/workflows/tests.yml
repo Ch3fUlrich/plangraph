@@ -788,10 +788,11 @@ jobs:
       # Each crate runs when the selection names it or names no crates (the whole workspace).
       - name: cargo test -p pg-spawnd
         if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd ')
-        run: cargo test -p pg-spawnd
+        run: cargo test -p pg-spawnd --no-fail-fast
+      # Both steps run to the end (no-fail-fast, and the second ignores the first's failure) so one run lists every failure.
       - name: cargo test -p pg-worker-core
-        if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')
-        run: cargo test -p pg-worker-core
+        if: ${{ !cancelled() && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')) }}
+        run: cargo test -p pg-worker-core --no-fail-fast
 
   rust-worker:
     name: 'Rust worker crate: fmt, clippy, tests'
