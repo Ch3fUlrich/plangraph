@@ -1,4 +1,4 @@
-//! A review quota refusal consumes an attempt, never a second run or a reset wait.
+//! A bounded or refused review attempt may move to another eligible seat.
 use crate::{launch::LaunchAdapter, placement::Args, runs};
 use pg_worker_core::run::{
     record::{new_job_id, RunRecord, Status},
@@ -73,7 +73,8 @@ pub(crate) fn hook_with_group(
             record.set("exit_code", json!(6));
             record.set("chosen_leg", Value::Null);
         }
-        let may_retry = (quota.is_some() || weak || missing_smart_verdict)
+        let exhausted = bounded_review_stop(record, status);
+        let may_retry = (quota.is_some() || weak || missing_smart_verdict || exhausted)
             && !crate::cli_review::binding_completed(record)
             && status != Status::Cancelled
             && record.status().is_some_and(|status| !status.is_terminal())
@@ -82,23 +83,27 @@ pub(crate) fn hook_with_group(
             && args.get("no_fallthrough") != Some(&json!(true))
             && status != Status::DryRun;
         if may_retry {
-            match next(record, args.clone(), &leg, attempt, group, &mut followup) {
-                Ok(Some(next)) => return Some(next),
-                Ok(None) if !record.path().with_file_name("cancelled").exists() => {
-                    if let Some(pair) = followup {
-                        match pair.start(state_of(record), &args, &record.to_value()) {
-                            Ok(group) => record.set("seat_fallback", group),
-                            Err(error) => record.set(
-                                "seat_fallback",
-                                json!({
-                                    "status": "failed", "error": error.into_error_data().message
-                                }),
-                            ),
-                        }
+            if let Some(next) = next(
+                record,
+                args.clone(),
+                &leg,
+                attempt,
+                group,
+                &mut followup,
+                exhausted,
+            ) {
+                return Some(next);
+            }
+            if !record.path().with_file_name("cancelled").exists() {
+                if let Some(pair) = followup {
+                    match pair.start(state_of(record), &args, &record.to_value()) {
+                        Ok(group) => record.set("seat_fallback", group),
+                        Err(error) => record.set(
+                            "seat_fallback",
+                            json!({"status":"failed","error":error.into_error_data().message}),
+                        ),
                     }
                 }
-                Ok(None) => {}
-                Err(error) => record.set("error", json!(error.into_error_data().message)),
             }
         }
         if (weak || missing_smart_verdict) && !record.path().with_file_name("cancelled").exists() {
@@ -112,7 +117,7 @@ fn ordinary_no_verdict_exit(record: &RunRecord, status: Status) -> bool {
         return false;
     };
     // The finalizer names an ordinary blank-stderr exit. Keep named safety
-    // stops, kill failures, timeouts and actual dissent outside fallback.
+    // stops, kill failures and actual dissent outside this blank-exit path.
     status == Status::Failed
         && record.get("reason") == Some(&json!(format!("harness exit {code}")))
         && matches!(
@@ -122,6 +127,44 @@ fn ordinary_no_verdict_exit(record: &RunRecord, status: Status) -> bool {
         && pg_worker_core::review_text::record_answer(&record.to_value())
             .and_then(|answer| pg_worker_core::review_split::parse_verdict_text(&answer))
             .is_none()
+}
+
+fn bounded_review_stop(record: &RunRecord, status: Status) -> bool {
+    let value = record.to_value();
+    if value["role"] != "review"
+        || !matches!(status, Status::Failed | Status::Timeout | Status::Stalled)
+    {
+        return false;
+    }
+    let reason = value["reason"].as_str();
+    if matches!(
+        reason,
+        Some(
+            "kill_incomplete"
+                | "cancelled"
+                | "disk_run_stopped"
+                | "model_refusal"
+                | "git_config_mutated"
+                | "reasoning_output_limit"
+                | "tool_loop"
+        )
+    ) {
+        return false;
+    }
+    let exhausted = matches!(status, Status::Timeout | Status::Stalled)
+        || matches!(reason, Some("stalled" | "stuck"))
+        || crate::review_health::timeout(&value);
+    exhausted
+        && !matches!(
+            pg_worker_core::review_split::parse_verdict_text(&crate::review_health::answer(
+                state_of(record),
+                &value
+            )),
+            Some(
+                pg_worker_core::review_split::SeatVerdict::RequestChanges
+                    | pg_worker_core::review_split::SeatVerdict::Fail
+            )
+        )
 }
 
 fn weak_acceptance(record: &RunRecord) -> bool {
@@ -146,14 +189,18 @@ fn next(
     attempt: u32,
     group: Option<(usize, usize, Vec<String>)>,
     followup: &mut Option<crate::seat_fallback::Followup>,
-) -> Result<Option<RunSpec>, crate::errors::ToolError> {
+    exhausted: bool,
+) -> Option<RunSpec> {
     let value = record.to_value();
     let legs = value["plan"]["legs"].as_array();
     let Some(index) = legs.and_then(|legs| legs.iter().position(|leg| leg["id"] == previous["id"]))
     else {
-        return Ok(None);
+        return None;
     };
     for leg in &legs.unwrap()[index + 1..] {
+        if exhausted && leg["family"] == previous["family"] {
+            continue;
+        }
         if followup.is_some()
             && !crate::seat_fallback::smart_alternates(&value["plan"])
                 .is_some_and(|ids| ids.contains(&leg["id"]))
@@ -169,7 +216,7 @@ fn next(
             continue;
         }
         if record.path().with_file_name("cancelled").exists() {
-            return Ok(None);
+            return None;
         }
         // A later leg with a seat bound takes a slot like any other seat; a full leg is skipped.
         let slot = match crate::seat_admission::reserve_now(
@@ -189,25 +236,25 @@ fn next(
             leg,
             group.as_ref().map(|(i, t, p)| (*i, *t, p.as_slice())),
         ) {
-            Ok(_) if record.path().with_file_name("cancelled").exists() => return Ok(None),
-            Ok(prepared) => {
-                return advance(
-                    record,
-                    args,
-                    previous,
-                    attempt,
-                    leg.clone(),
-                    prepared,
-                    group,
-                    slot,
-                    followup.take(),
-                )
-                .map(Some)
-            }
+            Ok(_) if record.path().with_file_name("cancelled").exists() => return None,
+            Ok(prepared) => match advance(
+                record,
+                args.clone(),
+                previous,
+                attempt,
+                leg.clone(),
+                prepared,
+                group.clone(),
+                slot,
+                followup,
+            ) {
+                Ok(spec) => return Some(spec),
+                Err(error) => skip(record, leg, error.into_error_data().message),
+            },
             Err(error) => skip(record, leg, error.into_error_data().message),
         }
     }
-    Ok(None)
+    None
 }
 fn skip(record: &mut RunRecord, leg: &Value, reason: impl Into<String>) {
     let mut attempts = record.get("attempts").cloned().unwrap_or(json!([]));
@@ -286,7 +333,7 @@ fn advance(
     prepared: Prepared,
     group: Option<(usize, usize, Vec<String>)>,
     slot: Option<crate::seat_admission::Reservation>,
-    followup: Option<crate::seat_fallback::Followup>,
+    followup: &mut Option<crate::seat_fallback::Followup>,
 ) -> Result<RunSpec, crate::errors::ToolError> {
     let value = record.to_value();
     let state = record
@@ -329,7 +376,8 @@ fn advance(
     let archive = record
         .path()
         .with_file_name(format!("live-attempt-{attempt}.log"));
-    if log.exists() {
+    let archived = log.exists();
+    if archived {
         std::fs::rename(&log, &archive).map_err(|_| {
             crate::errors::ToolError::Internal("could not archive review attempt log".into())
         })?;
@@ -378,9 +426,18 @@ fn advance(
         json!({"event":"review_quota_fallthrough","from":previous["id"],"to":leg["id"]}),
     );
     record.set("exit_code", Value::Null);
-    record.save().map_err(|_| {
-        crate::errors::ToolError::Internal("could not save review fallthrough".into())
-    })?;
+    if record.save().is_err() {
+        // The retry never acquired the run. Keep the prior receipt and diff binding for the pair.
+        for key in record.to_value().as_object().unwrap().keys() {
+            record.set(key, value[key].clone());
+        }
+        if archived {
+            let _ = std::fs::rename(&archive, &log);
+        }
+        return Err(crate::errors::ToolError::Internal(
+            "could not save review fallthrough".into(),
+        ));
+    }
     // The record names the slot now; a failed save above frees it instead (the guard drops).
     if let Some(slot) = slot {
         slot.keep();
@@ -392,7 +449,7 @@ fn advance(
         checkout,
         allow_shas.clone(),
         group,
-        followup,
+        followup.take(),
     );
     let finish = crate::review_cargo::finishing(state_of(record), run_id, &launch.env, finish);
     Ok(RunSpec {
@@ -516,7 +573,7 @@ mod tests {
             (new_job_id(), launch, review),
             None,
             None,
-            None,
+            &mut None,
         )
         .is_ok());
         let saved = crate::records::read_record(state.path(), &json!(run_id))
@@ -558,10 +615,7 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        assert!(next(&mut record, args, &weak, 1, None, &mut None)
-            .ok()
-            .unwrap()
-            .is_none());
+        assert!(next(&mut record, args, &weak, 1, None, &mut None, false).is_none());
         let saved = record.to_value();
         let skipped = &saved["attempts"][1];
         assert_eq!(skipped["leg"]["id"], "agy-gemini-4-hydrogen-high");
@@ -638,7 +692,7 @@ mod tests {
             (new_job_id(), launch, review),
             None,
             slot,
-            None,
+            &mut None,
         )
         .is_ok();
         let held = slot_file.exists();

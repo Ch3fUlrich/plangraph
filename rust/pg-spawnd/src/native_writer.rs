@@ -637,9 +637,13 @@ fn writer_attempt(
             return Ok(0);
         }
         record["review_rounds"] = json!(record["review_rounds"].as_u64().unwrap_or(0) + 1);
-        let summary = json!({"head":head, "run_id":review["run_id"], "verdict":review["verdict"],
+        let mut summary = json!({"head":head, "run_id":review["run_id"], "verdict":review["verdict"],
             "host":review["host"], "leg":review["leg"], "harness":review["harness"],
             "review_base":record["review_base"]});
+        if let Some(group) = review.get("seat_group") {
+            summary["seat_group"] = group.clone();
+            summary["seat_run_ids"] = review["seat_run_ids"].clone();
+        }
         record["review"] = review;
         if record["reviews"].as_array().is_none() {
             record["reviews"] = json!([]);

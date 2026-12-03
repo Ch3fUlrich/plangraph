@@ -331,5 +331,5 @@ printf '%s' "$spec" | sed "s|__scratch__|$scratch|g"
     assert_eq!(actual, [deepseek["id"].clone(), glm["id"].clone()]);
 }
 
-#[path = "review_quota_b0.rs"]
+#[path = "review_quota/bounded.rs"]
 mod bounded_failover;

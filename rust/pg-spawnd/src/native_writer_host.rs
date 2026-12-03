@@ -572,6 +572,8 @@ mod context;
 mod drops;
 #[path = "native_writer_review.rs"]
 mod review;
+#[path = "native_writer_review_group.rs"]
+pub(crate) mod review_group;
 #[path = "native_writer_review_route.rs"]
 mod review_route;
 #[path = "native_writer_session.rs"]

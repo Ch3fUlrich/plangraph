@@ -310,6 +310,48 @@ def test_route_card_danger_full_access_is_refused():
         route_card({"estimate_tokens": 1000, "sandbox": "danger-full-access"}, role="implement")
 
 
+@pytest.mark.parametrize("bounded_stop", ["timeout", "stalled"])
+def test_f10_native_workspace_uses_the_weak_pair_after_a_bounded_stop(
+        tmp_path, monkeypatch, bounded_stop):
+    import asyncio
+
+    from plangraph.spawner.runner import spawn_service
+    from plangraph.spawner.service import SpawnService
+    from registry_route_util import _Runner, _repo
+
+    class Runner(_Runner):
+        async def spawn(self, **kwargs):
+            job = await super().spawn(**kwargs)
+            model = kwargs["model_or_combo"]
+            if "gemini-4" in model:
+                stopped = "timeout" if bounded_stop == "timeout" else "stalled"
+                job.status, job.exit_code = stopped, 124 if stopped == "timeout" else 6
+                job.stdout = ""
+                job.events = [dict(event=f"watchdog_{stopped}", rule="max" if stopped == "timeout" else "stuck")]
+            else:
+                job.exit_code = 0
+                job.response_finish_reason = "stop"
+                job.stdout = "FILES READ: src/example.rs\nVERDICT: REQUEST_CHANGES\nTEST-GAMING: no\n"
+            return job
+
+    repo, base, head = _repo(tmp_path)
+    monkeypatch.setattr(SpawnService, "_leg_prompt", lambda *args, **kwargs: "review")
+    monkeypatch.setattr("plangraph.spawner.prompt_input.checkout_review", lambda *_: head)
+    runner = Runner()
+    service = spawn_service(runner, state=tmp_path / "state",
+                            leg_reader=lambda *_args, **_kwargs: {"state": "available", "evidence": None})
+    card = {"estimate_tokens": 1000, "review_workspace": True, "max_min": 60,
+            "diff_ref": {"repo": str(repo), "base": base, "head": head}}
+
+    answer = asyncio.run(service._spawn(card=card, prompt="review this change", role="review",
+                                        writer_families=["claude"], seats=True, wait_seconds=None))
+    assert {row["chosen_leg"]["id"] for row in answer["seats"]} == set(REVIEW_REQUIRED)
+    first = service.result(answer["replaced_run"])
+    assert first["attempts"][0]["status"] == bounded_stop
+    assert len([call for call in runner.calls if "gemini-4" in call["model_or_combo"]]) == 1
+    assert all(row["head_sha"] == head for row in answer["seats"])
+
+
 def test_f10_group_launch_uses_smart_alternates_then_both_weak_seats(tmp_path, monkeypatch):
     import asyncio
     import json
