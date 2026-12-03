@@ -589,3 +589,28 @@ def test_cold_train_cli_fixture_keeps_its_own_budget_under_xdist(tmp_path):
     assert '2 passed' in result.stdout
     assert marker.read_text().splitlines() == ['build']
     assert elapsed < 8
+
+
+PATCHED_CLOCK = '''
+import time
+import pytest
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch):
+    # The way tests/test_cost_context.py freezes the clock for the whole process.
+    monkeypatch.setattr(time, 'monotonic', lambda: 0)
+
+
+def test_with_a_frozen_monotonic_clock(frozen_clock):
+    time.sleep(1.5)
+'''
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='the hang watchdog is Linux only')
+def test_the_hang_watchdog_ignores_a_test_that_patches_time_monotonic(tmp_path):
+    (tmp_path / 'test_clock.py').write_text(PATCHED_CLOCK)
+    result, _ = _plugin_run(tmp_path, 'test_clock.py', PYTEST_TEST_TIMEOUT='30')
+    out = result.stdout + result.stderr
+    assert 'HUNG' not in out and 'TEST-TIMEOUT' not in out, out
+    assert result.returncode == 0 and '1 passed' in out, out
