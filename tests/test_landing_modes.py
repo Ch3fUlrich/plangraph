@@ -99,6 +99,8 @@ elif args[:1] == ['lane-cleanup']:
     with open(os.environ['JOURNAL_LANE_LOG'], 'a') as log:
         print(json.dumps(args), file=log)
 elif args[:2] == ['land-train', 'fold-docs']:
+    if os.environ.get('FOLD_DOCS_FAIL'):
+        sys.exit('fixture docs fold refused')
     print('folded 0 fragment(s)')
 elif args[:2] == ['land-train', 'deploy-train'] or args == ['merge-close']:
     with open(os.environ['JOURNAL_ORDER_LOG'], 'a') as log:
@@ -263,6 +265,21 @@ def test_tested_ff_settlement_waits_for_seat_acknowledgement(env, journal):
     resumed = env.run("settle")
     assert resumed.returncode == 0, resumed.stderr
     assert journal()["train"]["open_steps"] == []
+
+
+def test_failed_docs_fold_warns_and_settlement_completes(env, journal):
+    approval = pushed(env, prs=(1, 2))
+    mode(env, "tested-ff")
+    env.env.update(INTERRUPT_LANDING="1", FOLD_DOCS_FAIL="1")
+    assert "interrupted before saving" in land(env, approval).stderr
+    del env.env["INTERRUPT_LANDING"]
+
+    resumed = env.run("settle")
+    assert resumed.returncode == 0, resumed.stderr
+    assert "fixture docs fold refused" in resumed.stderr
+    assert resumed.stdout.count("MERGED ") == 2
+    assert journal()["train"]["open_steps"] == []
+    assert not env.state_file("l1").exists()
 
 
 def test_settlement_deploys_before_merge_close_and_an_applied_failed_first_run_stops_it(env, journal):

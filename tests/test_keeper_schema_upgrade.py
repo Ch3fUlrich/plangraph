@@ -743,3 +743,31 @@ def test_v25_sqlite_upgrade_installs_criteria_amendments(tmp_path):
         ).fetchone()) == ("criteria", "revised criteria")
     finally:
         conn.close()
+
+
+@needs_pg
+def test_pg_migration_28_replaces_an_optional_legacy_stage_constraint(monkeypatch):
+    import uuid
+
+    import psycopg
+
+    from plangraph.keeper import db_pg, schema_pg
+
+    name = "t_schemaup_" + uuid.uuid4().hex[:12]
+    with psycopg.connect(PG_DSN, autocommit=True) as raw:
+        try:
+            with monkeypatch.context() as old:
+                old.setattr(schema_pg, "MIGRATIONS", tuple(
+                    step for step in schema_pg.MIGRATIONS if step.version < 28))
+                assert db_pg.migrate(raw, name) == list(range(1, 28))
+            raw.execute("ALTER TABLE landing_stages DROP CONSTRAINT landing_stages_stage_check")
+            assert db_pg.migrate(raw, name)[0] == 28
+            assert db_pg.migrate(raw, name) == []
+            definition, = raw.execute(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                "WHERE conrelid = 'landing_stages'::regclass AND contype = 'c' "
+                "AND conname = 'landing_stages_kind_check'"
+            ).fetchone()
+            assert all(f"'{stage}'" in definition for stage in schema.LANDING_STAGE_NAMES)
+        finally:
+            raw.execute(f'DROP SCHEMA IF EXISTS "{name}" CASCADE')

@@ -406,10 +406,6 @@ def push_tested(st, go_row=None):
                               f"{base} is at {short(tip)}; land again")
 
 
-def keeper_config_path():
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "plangraph" / "keeper.json"
-
-
 def require_migration_go(st, go_row):
     version = keeper_migration(st)
     if version is None:
@@ -494,7 +490,10 @@ def settle_train(train, lease, st=None, *, wait=0, allow_open=False):
     for step in train["open_steps"]:
         receipt = {}
         if step == "evidence":
-            prepare_landing_docs(number, train["base"], merge)
+            try:
+                prepare_landing_docs(number, train["base"], merge)
+            except MergeBatchError as exc:
+                print(f"train #{number} docs fold failed: {exc}", file=sys.stderr)
             for part in landed:
                 print(f"MERGED {part['pr']} {merge} {','.join(part['items']) or '-'}")
         elif step == "close_parts":
@@ -698,7 +697,8 @@ def part_seat(run_id, key, head):
     if not isinstance(run_id, str) or not run_id.startswith("run-") or not RunRecordAdapter(None).valid_run_id(run_id):
         raise MergeBatchError("a keeper-bound review requires a spawner run id")
     try:
-        config = load_config(keeper_config_path())
+        config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        config = load_config(config_dir / "plangraph" / "keeper.json")
         adapter = SpawnerRecordAdapter(config.spawner_records_dir)
         require_train_review(adapter, key, head, run_id)
     except (ConfigError, OSError, ValueError) as exc:
