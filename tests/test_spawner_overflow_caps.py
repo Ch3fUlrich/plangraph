@@ -370,6 +370,7 @@ def test_remote_low_disk_uses_next_host():
     assert decision.host is None and 'disk_low: free 4 GB' in decision.reason
 
 
+@pytest.mark.real_build_probe   # asserts the real probe's default target, so the fixed placement must not answer
 def test_shared_target_defaults_to_host_cache(tmp_path, monkeypatch):
     from plangraph.spawner.host_ready import cargo_child_env
     monkeypatch.delenv('PLANGRAPH_CARGO_TARGET_DIR')
