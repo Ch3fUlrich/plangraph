@@ -1,11 +1,13 @@
 //! Two fixed-facts feeders sharing one fake claim registry.
+#[cfg(target_os = "linux")]
+mod feeder_safety_support;
 mod feeder_support;
 
 use feeder_support::{assert_disjoint, facts, item, ready, Host, Registry};
 use plangraph_cli::feeder::{tick, with_spec_write_sets, HostFacts, Policy, Run};
 use serde_json::{json, Value};
-use std::path::Path;
 use std::sync::Arc;
+use std::{fs, path::Path};
 
 const HOSTS: [&str; 2] = ["worker-a", "worker-b"];
 
@@ -45,11 +47,16 @@ fn assert_no_effects(registry: &Registry) {
 #[test]
 fn stock_feeder_loader_reads_the_committed_write_set() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let expected = json!({"key": "plangraph:FEEDER-LIVE-ALL-HOSTS", "state": "open", "files": [
-        "rust/plangraph-cli/tests/feeder_two_host_simulation.rs", "changelog.d/FEEDER-LIVE-ALL-HOSTS-2.md"
-    ]});
+    let key = "FEEDER-LIVE-ALL-HOSTS";
+    let card = fs::read_to_string(repo.join(format!("docs/specs/{key}.card.yaml"))).unwrap();
+    let card: Value = serde_json::from_str(&card).unwrap();
+    let write_set: Vec<String> = serde_json::from_value(card["cards"][key]["write_set"].clone())
+        .expect("committed JSON card has an ordered write set");
+    assert!(!write_set.is_empty());
+    let expected = json!({"key": format!("plangraph:{key}"), "state": "open", "files": write_set});
     let mut candidate = expected.clone();
     candidate["files"] = json!(["src/incoming.rs"]);
+    assert_ne!(candidate["files"], expected["files"]);
     let (admitted, skipped) = with_spec_write_sets(&ready(vec![candidate]), &repo);
     assert!(skipped.is_empty(), "{skipped:?}");
     assert_eq!(admitted, ready(vec![expected]));
@@ -216,5 +223,102 @@ fn two_hosts_keep_the_hold_and_dry_run_side_effect_free() {
             }
             assert_no_effects(&registry.lock().unwrap());
         }
+    }
+}
+
+#[test]
+fn two_hosts_release_only_the_refused_batch_and_keep_uncertain_claims() {
+    let own = ["plangraph:ALPHA-1", "plangraph:ALPHA-2"];
+    let peer = "plangraph:BETA-1";
+    let items = [
+        item("ALPHA-1", 9, &["src/a.rs"]),
+        item("ALPHA-2", 8, &["src/b.rs"]),
+        item("BETA-1", 7, &["src/c.rs"]),
+    ];
+    let p = policy(2);
+    let own_ready = ready(items[..2].to_vec());
+    let peer_ready = ready(vec![items[2].clone()]);
+    for uncertain in [false, true] {
+        let registry = Arc::default();
+        let [mut left, mut right] = HOSTS.map(|_| Host::new(&registry, &items));
+        right.queued = true;
+        let queued = simulate(&peer_ready, &[], &facts(HOSTS[1]), &p, false, &mut right);
+        assert_eq!(queued["decision"], "pending", "{queued}");
+        let peer_epoch = registry.lock().unwrap().epochs[peer];
+
+        left.fail_start = !uncertain;
+        left.start_uncertain = uncertain;
+        let failed = simulate(&own_ready, &[], &facts(HOSTS[0]), &p, false, &mut left);
+        assert_eq!(failed["decision"], "refused", "{failed}");
+        assert_eq!(failed["item_key"], own[0], "{failed}");
+        assert_eq!(failed["error"], true, "{failed}");
+
+        let state = registry.lock().unwrap();
+        assert_eq!(state.epochs.len(), 3);
+        assert_eq!(state.epochs[peer], peer_epoch);
+        assert_eq!(state.claimed[peer], ["src/c.rs"]);
+        assert_eq!(state.started, [[peer]]);
+        if uncertain {
+            assert_eq!(
+                failed["reason"],
+                "spawn outcome uncertain; claims retained: admission reply missing"
+            );
+            assert!(state.releases.is_empty());
+            assert!(own.into_iter().all(|key| state.claimed.contains_key(key)));
+        } else {
+            assert_eq!(
+                failed["reason"],
+                "spawn failed; claim released: spawner denied"
+            );
+            assert_eq!(
+                state.releases,
+                own.map(|key| (key.to_owned(), state.epochs[key]))
+            );
+            assert_eq!(state.claimed.len(), 1);
+        }
+        assert_disjoint(&state);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn held_host_preserves_terminal_receipt_while_peer_settles() {
+    use feeder_safety_support::{Feeder, FIXED_FACTS, JOURNAL, MARKER, RECEIPT};
+
+    let [held, peer] = HOSTS.map(Feeder::new);
+    let old_receipt = held.seed_terminal_no_commit();
+    peer.seed_terminal_no_commit();
+    held.write(MARKER, "");
+    peer.write("ready.json", r#"{"items":[]}"#);
+
+    let (exit, held_row) = held.feed("", FIXED_FACTS);
+    assert_eq!(exit, 0, "{held_row}");
+    assert_refusal(&held_row, "kill_switch");
+
+    let (exit, peer_row) = peer.feed("", FIXED_FACTS);
+    assert_eq!(exit, 0, "{peer_row}");
+    assert_eq!(peer_row["decision"], "idle", "{peer_row}");
+    assert_eq!(peer.rows(JOURNAL), [peer_row]);
+    assert_eq!(
+        peer.rows("releases"),
+        [json!({"key":"plangraph:OLD-1","epoch":41})]
+    );
+    assert!(!peer.at(RECEIPT).exists());
+    assert!(!peer.at("held-41").exists());
+    assert!(!peer.at("spawns").exists());
+
+    let preview_args = [FIXED_FACTS, &["--readback"]].concat();
+    let (exit, preview) = held.feed("", &preview_args);
+    assert_eq!(exit, 0, "{preview}");
+    assert_eq!(preview["decision"], "would_spawn");
+    assert_eq!(preview["kill_switch_ignored"], true);
+    assert_eq!(held.rows(JOURNAL), [held_row]);
+    assert_eq!(fs::read_to_string(held.at(RECEIPT)).unwrap(), old_receipt);
+    assert_eq!(fs::read_to_string(held.at("held-41")).unwrap(), "41\n");
+    for file in ["claims", "releases", "spawns"] {
+        assert!(
+            !held.at(file).exists(),
+            "unexpected held-host effect: {file}"
+        );
     }
 }
