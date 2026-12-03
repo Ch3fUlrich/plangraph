@@ -1,4 +1,4 @@
-use super::{logs, read, save, Evidence, Result};
+use super::{logs, read, save, Evidence, Result, MAX_NEW_LESSONS_PER_SCAN};
 use crate::ci_watch::atomic;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +8,8 @@ use std::path::Path;
 pub(super) struct FirstSighting {
     pub evidence: Evidence,
     delivered: bool,
+    #[serde(default)]
+    verified_repo: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -27,6 +29,7 @@ pub(super) const STATE: &str = "flake-sightings.json";
 /// Pending lessons survive a newer run or a lost create response.
 pub(in crate::ci_watch) fn deliver(
     dir: &Path,
+    repo: &str,
     mut define: impl FnMut(&Evidence) -> Result<bool>,
 ) -> Result<Vec<String>> {
     let path = dir.join(STATE);
@@ -37,7 +40,8 @@ pub(in crate::ci_watch) fn deliver(
     for sighting in ledger
         .lessons
         .values_mut()
-        .filter(|sighting| !sighting.delivered)
+        .filter(|sighting| !sighting.delivered && sighting.verified_for(repo))
+        .take(MAX_NEW_LESSONS_PER_SCAN)
     {
         match define(&sighting.evidence) {
             Ok(true) => {
@@ -59,10 +63,17 @@ pub(in crate::ci_watch) fn deliver(
 }
 
 impl FirstSighting {
-    pub(super) fn new(evidence: Evidence) -> Self {
+    pub(super) fn new(evidence: Evidence, repo: &str) -> Self {
         Self {
             evidence,
             delivered: false,
+            verified_repo: Some(repo.into()),
         }
+    }
+
+    pub(super) fn verified_for(&self, repo: &str) -> bool {
+        self.verified_repo
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(repo))
     }
 }

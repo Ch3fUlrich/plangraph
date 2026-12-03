@@ -235,7 +235,7 @@ fn watch_scan(
 ) -> Result<Vec<String>> {
     let mut rows = scan_and_sweep(gh, repo, dir, flakes, dry, define, owner, cancel)?;
     if !dry {
-        rows.extend(flake_artifact::deliver(dir, deliver_flake)?);
+        rows.extend(flake_artifact::deliver(dir, repo, deliver_flake)?);
     }
     Ok(rows)
 }
