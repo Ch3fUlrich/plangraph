@@ -57,7 +57,9 @@ esac
                 "runs.json",
                 json!({"workflow_runs":[{
                     "id":run, "run_attempt":attempt, "head_sha":SHA, "event":"push",
-                    "head_branch":"main", "conclusion":"failure", "status":"completed"
+                    "head_branch":"main", "conclusion":"failure", "status":"completed",
+                    "repository":{"id":42,"full_name":"example/plangraph"},
+                    "head_repository":{"id":42,"full_name":"example/plangraph"}
                 }]}),
             ),
             (
@@ -74,7 +76,7 @@ esac
                 json!({"artifacts":[{
                     "id":500,"name":format!("flake-sqlite-0-{artifact_attempt}"),
                     "expired":false,"created_at":"2026-02-01T10:05:00Z","size_in_bytes":1024,
-                    "workflow_run":{"id":run,"head_sha":SHA}
+                    "workflow_run":{"id":run,"head_sha":SHA,"repository_id":42,"head_repository_id":42}
                 }]}),
             ),
         ] {

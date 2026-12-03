@@ -3,6 +3,9 @@
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
+#[path = "common/spawnd_env.rs"]
+mod spawnd_env;
+
 use serde_json::{json, Value};
 use std::io::Write;
 use std::process::Stdio;
@@ -29,6 +32,7 @@ fn python(body: &str, input: Value) -> Value {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    spawnd_env::expose_spawnd(&mut command);
     // Retain only Windows process essentials, never caller provider settings.
     for name in ["SystemRoot", "COMSPEC", "PATHEXT"] {
         if let Some(value) = std::env::var_os(name) {
