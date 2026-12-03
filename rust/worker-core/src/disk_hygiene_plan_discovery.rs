@@ -8,6 +8,9 @@ use crate::{
     idle_targets,
 };
 use std::{os::unix::fs::MetadataExt, time::SystemTime};
+#[path = "disk_hygiene_shm.rs"]
+mod shm;
+use shm::pytest_run;
 pub(super) fn rank_candidate(
     row: &mut Ranked,
     item: &Candidate,
@@ -51,7 +54,7 @@ pub(super) fn rank_candidate(
             row.work += 1;
             *left -= 1;
             row.walk
-                .step(&item.path, item.cutoff, item.identity.0, uid)?;
+                .step(&item.path, item.cutoff, item.identity.0, uid, item.fixtures)?;
         }
         Ok(())
     })();
@@ -65,6 +68,8 @@ pub struct Layout<'a> {
     pub shared: &'a [PathBuf],
     pub home: &'a Path,
     pub cache: Option<&'a Path>,
+    /// Where pytest makes `pg<pid>-*` run dirs (`/dev/shm`).
+    pub shm: Option<&'a Path>,
     pub cap: u64,
 }
 
@@ -77,6 +82,31 @@ impl Layout<'_> {
         sample: impl Fn(&Path) -> io::Result<crate::disk_runtime::DiskSpace>,
         initial: Option<&super::super::HygieneInventory>,
     ) -> io::Result<Vec<Candidate>> {
+        self.discover_with_build_mounts(
+            report,
+            budget,
+            thresholds,
+            sample,
+            initial,
+            (&[], &[]),
+            self.shared.first().map(PathBuf::as_path),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn discover_with_build_mounts(
+        &self,
+        report: &mut HygieneReport,
+        budget: &Budget<'_>,
+        thresholds: crate::disk_hygiene::Thresholds,
+        sample: impl Fn(&Path) -> io::Result<crate::disk_runtime::DiskSpace>,
+        initial: Option<&super::super::HygieneInventory>,
+        build_inventory: (
+            &[crate::cargo_build_target::BuildRoot],
+            &[crate::cargo_build_target::Sample],
+        ),
+        legacy_primary: Option<&Path>,
+    ) -> io::Result<Vec<Candidate>> {
         let clock = budget.clock;
         let tick = clock();
         let end = budget.start + budget.rank_for;
@@ -87,10 +117,12 @@ impl Layout<'_> {
             room
         };
         let now = SystemTime::now();
-        let idle = now - Duration::from_secs(1800);
+        let idle = now - IDLE_SCRATCH;
         let main_idle = now - crate::main_target::IDLE_AFTER;
         let legacy = now - idle_targets::IDLE_AFTER;
         let mut found = vec![];
+        let mut sweep = vec![];
+        let mut review_targets = Vec::new();
         for (tree, locked, detached) in super::super::fast_worktrees::registered(
             self.repo,
             end.saturating_duration_since(clock()),
@@ -138,7 +170,21 @@ impl Layout<'_> {
                 }
             }
         }
-        let excluded = crate::cargo_pool::hygiene_exclusions(self.shared, self.home);
+        let (builds, skipped) = build_inventory;
+        let build_paths = builds.iter().map(|row| row.primary.clone());
+        let all_shared: Vec<_> = self.shared.iter().cloned().chain(build_paths).collect();
+        let mut excluded = crate::cargo_pool::hygiene_exclusions(&all_shared, self.home);
+        let unavailable = skipped.iter().map(|row| &row.mount).chain(
+            builds
+                .iter()
+                .filter(|row| !row.writable)
+                .map(|row| &row.mount),
+        );
+        excluded.extend(
+            unavailable
+                .filter(|path| path.is_absolute() && path.parent().is_some())
+                .cloned(),
+        );
         let cache = self
             .cache
             .map(Path::to_path_buf)
@@ -167,6 +213,7 @@ impl Layout<'_> {
                     report.keep_boundary(path.to_path_buf(), reason);
                 }
             };
+            let first = found.len();
             if scratch {
                 found.extend(affected_scratch::discover(
                     &boundary,
@@ -197,6 +244,26 @@ impl Layout<'_> {
                 report.keep_boundary(boundary.clone(), "discovery_budget");
             }
             for target in targets {
+                if scratch && target == boundary.join(LEGACY_REVIEW_TARGET) {
+                    let start = found.len();
+                    let group = vec![target.clone()].into();
+                    let cap = crate::shared_target::PoolCap(self.cap, self.cap, group);
+                    let nested = Some(nested_dirs(&target).into());
+                    capped_artifacts(
+                        &target,
+                        &boundary,
+                        cap,
+                        nested,
+                        now,
+                        &mut found,
+                        &mut permit,
+                    )?;
+                    for item in &mut found[start..] {
+                        item.review_order = Some(usize::MAX);
+                    }
+                    review_targets.push(target);
+                    continue;
+                }
                 let historical = legacy_roots.clone().any(|root| target.starts_with(root));
                 let age = if historical { legacy } else { idle };
                 let parent = boundary
@@ -207,9 +274,22 @@ impl Layout<'_> {
                 item.maintenance = historical;
                 found.push(item);
             }
+            if scratch {
+                sweep.extend((first..found.len()).filter(|&index| found[index].cap.is_none()));
+            }
         }
-        let parent = self.shared.first().and_then(|root| root.parent());
-        if let Some(path) = parent.and_then(|root| root.canonicalize().ok()) {
+        let writable = builds.iter().filter(|row| row.writable);
+        let mounted = writable.map(|row| &row.primary);
+        let parent = self
+            .shared
+            .iter()
+            .find(|root| Some(root.as_path()) == legacy_primary)
+            .and_then(|root| root.parent());
+        let mounted_parents = mounted.clone().filter_map(|root| root.parent());
+        let parents = parent.into_iter().chain(mounted_parents);
+        let mut visited = std::collections::HashSet::new();
+        let paths = parents.filter_map(|root| root.canonicalize().ok());
+        for path in paths.filter(|path| visited.insert(path.clone())) {
             let marked = crate::private_targets::is_preflight_target;
             let keep = |path: &Path, reason| report.keep_boundary(path.to_path_buf(), reason);
             found.extend(affected_scratch::discover(
@@ -221,14 +301,35 @@ impl Layout<'_> {
                 keep,
             )?);
         }
-        self.pool_candidates(&mut found, &mut report.summary, now, &mut permit)?;
-        for path in self
-            .roots
+        self.pool_candidates(
+            &mut found,
+            &mut report.summary,
+            now,
+            &mut permit,
+            mounted.clone(),
+            legacy_primary,
+        )?;
+        self.nested_targets(
+            review_targets.iter().chain(mounted),
+            &mut found,
+            &mut sweep,
+            now,
+            &mut permit,
+        )?;
+        self.shm_runs(&mut found, &mut sweep, now, &mut permit)?;
+        for row in builds.iter().filter(|row| !row.writable) {
+            report.keep_boundary(row.mount.clone(), "read_only");
+        }
+        let shm = self.shm.and_then(|root| root.canonicalize().ok());
+        for path in builds
             .iter()
-            .chain([&self.repo.to_path_buf()])
-            .chain(self.scratch)
-            .chain(self.shared)
-            .chain(found.iter().map(|item| &item.path))
+            .map(|row| row.mount.as_path())
+            .chain(self.roots.iter().map(PathBuf::as_path))
+            .chain([self.repo])
+            .chain(self.scratch.iter().map(PathBuf::as_path))
+            .chain(self.shared.iter().map(PathBuf::as_path))
+            .chain(shm.as_deref())
+            .chain(found.iter().map(|item| item.boundary.as_path()))
         {
             let Ok(root) = path.canonicalize() else {
                 continue;
@@ -236,6 +337,8 @@ impl Layout<'_> {
             let Ok(id) = root.metadata().map(|meta| meta.dev()) else {
                 continue;
             };
+            let build = builds.iter().find(|row| row.mount == path);
+            let id = build.map_or(id, |row| row.device);
             if report.devices.contains_key(&id) {
                 continue;
             }
@@ -243,11 +346,20 @@ impl Layout<'_> {
                 report.keep_boundary(root, "root_unavailable");
                 continue;
             };
-            let limits = thresholds.for_filesystem(space.total);
+            // A RAM-backed shm root is far smaller than the work disk: its floors are shares.
+            let limits = match &shm {
+                Some(shm) if root.starts_with(shm) => crate::disk_hygiene::Thresholds {
+                    alarm_free_bytes: 0,
+                    cleanup_free_bytes: 0,
+                },
+                _ => thresholds,
+            };
+            let limits = limits.for_filesystem(space.total);
             report
                 .devices
                 .insert(id, Device::new(id, root, Some(space.free), limits));
         }
+        sweep_idle(&mut found, &sweep, &report.devices, now);
         report
             .stage_durations
             .insert("discovery", clock().duration_since(tick).as_secs_f64());
@@ -260,6 +372,12 @@ impl Layout<'_> {
         state: &Path,
         end: Instant,
     ) -> io::Result<Option<&'static str>> {
+        if item.fixtures
+            && !item.selector_scratch
+            && !pytest_run(&item.path, || Instant::now() < end)
+        {
+            return Ok(Some("unrecognized"));
+        }
         if item.cap.is_some() {
             if crate::cargo_pool_trim::hygiene_slot_leased(&item.scope, state)? {
                 return Ok(Some("leased"));
@@ -301,30 +419,51 @@ impl Layout<'_> {
         Ok(None)
     }
 
-    fn pool_candidates(
+    fn pool_candidates<'a>(
         &self,
         found: &mut Vec<Candidate>,
         summary: &mut super::super::Report,
         now: SystemTime,
         permit: &mut impl FnMut() -> bool,
+        mounted: impl Iterator<Item = &'a PathBuf>,
+        legacy_primary: Option<&Path>,
     ) -> io::Result<()> {
         use crate::{
             cargo_pool::{pool_slot_sets, DEFAULT_POOL_SLOTS},
             cargo_pool_trim::trusted_slot,
-            shared_target::{debug_artifacts, PoolCap, STALE_AFTER},
+            shared_target::PoolCap,
         };
-        let fallback = self
-            .shared
-            .first()
+        let fallback = legacy_primary
             .and_then(|path| crate::cargo_cache::review_fallback_primary(path, self.home));
-        for (index, primary) in self.shared.iter().chain(fallback.iter()).enumerate() {
-            let (mut ordinary, review) = if index == 0 || index >= self.shared.len() {
+        let shared = self.shared.iter().map(|path| {
+            (
+                path,
+                if Some(path.as_path()) == legacy_primary {
+                    2
+                } else {
+                    0
+                },
+            )
+        });
+        let review = fallback.iter().map(|path| (path, 1));
+        let sources = shared.chain(review).chain(mounted.map(|path| (path, 2)));
+        let mut pools: Vec<(PathBuf, u8)> = Vec::new();
+        for (path, role) in sources {
+            let path = crate::workspace_launch::resolved(path).unwrap_or(path.to_path_buf());
+            if let Some((_, stored)) = pools.iter_mut().find(|(known, _)| known == &path) {
+                *stored = (*stored).max(role);
+            } else {
+                pools.push((path, role));
+            }
+        }
+        for (primary, role) in &pools {
+            let (mut ordinary, review) = if *role != 0 {
                 pool_slot_sets(primary, summary)
             } else {
                 (vec![primary.clone()], vec![])
             };
             let count = ordinary.len() as u64;
-            if index >= self.shared.len() {
+            if *role == 1 {
                 ordinary.clear();
             }
             for (slots, count) in [(ordinary, count), (review, DEFAULT_POOL_SLOTS as u64)] {
@@ -337,28 +476,133 @@ impl Layout<'_> {
                     let Some(root) = trusted_slot(primary, slot)? else {
                         continue;
                     };
-                    let mut paths = debug_artifacts(&root)?;
-                    for name in ["debug", "release"] {
-                        let path = root.join(name);
-                        if path.is_dir() && !paths.contains(&path) {
-                            paths.push(path);
-                        }
-                    }
-                    for path in paths {
-                        if !permit() {
-                            return Ok(());
-                        }
-                        let mut item = Candidate::new(path, root.clone(), now - STALE_AFTER)?;
-                        item.scope = root.clone();
-                        item.lease_root = root.clone();
-                        item.maintenance = true;
-                        item.cap = Some(PoolCap(self.cap, total_limit, group.clone()));
-                        found.push(item);
+                    let cap = PoolCap(self.cap, total_limit, group.clone());
+                    // A build in a target nested in this root does not use the root's own
+                    // profiles.
+                    let nested = Some(nested_dirs(&root).into());
+                    if !capped_artifacts(&root, &root, cap, nested, now, found, permit)? {
+                        return Ok(());
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Cargo targets nested in a shared root (`<shared>/<name>`, an agent's own
+    /// CARGO_TARGET_DIR): each is capped like a pool slot, and removed whole when idle. The
+    /// indices of the whole-target candidates go to `sweep`.
+    fn nested_targets<'a>(
+        &'a self,
+        other_targets: impl Iterator<Item = &'a PathBuf>,
+        found: &mut Vec<Candidate>,
+        sweep: &mut Vec<usize>,
+        now: SystemTime,
+        permit: &mut impl FnMut() -> bool,
+    ) -> io::Result<()> {
+        for primary in self
+            .shared
+            .iter()
+            .chain(other_targets)
+            .filter_map(|root| root.canonicalize().ok())
+        {
+            for path in nested_dirs(&primary) {
+                if !permit() {
+                    return Ok(());
+                }
+                let mut whole = Candidate::new(path.clone(), primary.clone(), now - IDLE_SCRATCH)?;
+                whole.maintenance = true;
+                sweep.push(found.len());
+                found.push(whole);
+                let group: std::sync::Arc<[PathBuf]> = vec![path.clone()].into();
+                let cap = crate::shared_target::PoolCap(self.cap, self.cap, group);
+                if !capped_artifacts(&path, &primary, cap, None, now, found, permit)? {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Profile and output directories of a Cargo target root, never a nested target.
+const PROFILES: [&str; 5] = ["debug", "release", "tmp", "doc", "package"];
+const LEGACY_REVIEW_TARGET: &str = "plangraph-review-shared-cargo-target";
+
+/// Cargo targets nested in a target root: real directories with their own target markers.
+fn nested_dirs(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return vec![];
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| !PROFILES.iter().any(|name| entry.file_name() == *name))
+        .map(|entry| entry.path())
+        .filter(|path| crate::private_targets::cargo_target(path))
+        .collect()
+}
+/// Scratch younger than this stays, also under disk pressure.
+const IDLE_SCRATCH: Duration = Duration::from_secs(1800);
+/// Scratch and nested targets idle this long go also without disk pressure.
+pub const SWEEP_AFTER: Duration = Duration::from_secs(6 * 3600);
+
+/// The profile and build-unit candidates of one capped target root (a pool slot or a nested
+/// target). False when the discovery budget ran out.
+fn capped_artifacts(
+    root: &Path,
+    boundary: &Path,
+    cap: crate::shared_target::PoolCap,
+    nested: Option<std::sync::Arc<[PathBuf]>>,
+    now: SystemTime,
+    found: &mut Vec<Candidate>,
+    permit: &mut impl FnMut() -> bool,
+) -> io::Result<bool> {
+    use crate::shared_target::{debug_artifacts, STALE_AFTER};
+    let mut paths = debug_artifacts(root)?;
+    for name in ["debug", "release"] {
+        let path = root.join(name);
+        if path.is_dir() && !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    for path in paths {
+        if !permit() {
+            return Ok(false);
+        }
+        let mut item = Candidate::new(path, boundary.to_path_buf(), now - STALE_AFTER)?;
+        item.scope = root.to_path_buf();
+        item.lease_root = root.to_path_buf();
+        item.maintenance = true;
+        item.cap = Some(cap.clone());
+        if let Some(nested) = &nested {
+            item.nested = nested.clone();
+        }
+        found.push(item);
+    }
+    Ok(true)
+}
+
+/// Above the cleanup floor a sweepable candidate goes once idle for [`SWEEP_AFTER`]; under
+/// pressure it keeps its shorter cutoff and goes as rebuildable scratch.
+fn sweep_idle(
+    found: &mut [Candidate],
+    sweep: &[usize],
+    devices: &std::collections::BTreeMap<u64, Device>,
+    now: SystemTime,
+) {
+    for &index in sweep {
+        let Some(item) = found.get_mut(index) else {
+            continue;
+        };
+        let device = devices.get(&item.identity.0);
+        let calm = device.and_then(|row| Some(row.start_free_bytes? >= row.cleanup_floor_bytes));
+        if calm == Some(true) {
+            item.cutoff = now - SWEEP_AFTER;
+            item.maintenance = true;
+        } else {
+            item.maintenance = false;
+        }
     }
 }
 
@@ -444,6 +688,7 @@ impl FinalProof {
                 self.item.cutoff,
                 self.item.identity.0,
                 self.uid,
+                self.item.fixtures,
             )?;
         }
         Ok(self.walk.complete)
@@ -472,3 +717,7 @@ impl FinalProof {
         Ok(removed.then_some(self.walk.credit))
     }
 }
+
+#[cfg(test)]
+#[path = "disk_hygiene_discovery_tests.rs"]
+mod tests;

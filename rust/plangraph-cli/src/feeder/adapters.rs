@@ -1,8 +1,24 @@
-use super::*;
+use super::deadline::{
+    check_work, deadlines, release_until, request_limit, work_deadline, DEADLINE,
+};
+use super::{receipts, *};
+use pg_worker_core::host_command::capture_until;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
+
+fn command_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::TimedOut {
+        DEADLINE.into()
+    } else {
+        e.to_string()
+    }
+}
+fn capture_output(cmd: &mut Command, end: Option<Instant>) -> Result<std::process::Output, String> {
+    capture_until(cmd, end.map(|end| (end, end)), &mut false, false, Ok).map_err(command_error)
+}
 pub type Env = BTreeMap<String, String>;
 pub(super) fn python(env: &Env, repo: &Path) -> Command {
     let mut cmd = Command::new("python3");
@@ -21,7 +37,8 @@ pub(super) fn python(env: &Env, repo: &Path) -> Command {
     cmd
 }
 pub(super) fn output(mut cmd: Command) -> Result<Value, String> {
-    let out = cmd.output().map_err(|_| "cannot execute adapter")?;
+    cmd.stdin(Stdio::null()).env("PYTHONDONTWRITEBYTECODE", "1");
+    let out = capture_output(&mut cmd, work_deadline())?;
     if !out.status.success() {
         return Err("adapter returned failure".into());
     }
@@ -42,6 +59,31 @@ fn snapshot_rows(env: &Env, repo: &Path, latest: &str) -> Result<Value, String> 
 }
 pub trait Transport {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String>;
+    fn call_before(
+        &self,
+        verb: &str,
+        body: Option<Value>,
+        _end: Option<Instant>,
+    ) -> Result<Value, String> {
+        self.call(verb, body)
+    }
+}
+pub(super) fn release_claim(keeper: &impl Transport, key: &str, epoch: u64) -> Result<(), String> {
+    release_before(keeper, key, epoch, work_deadline())
+}
+fn release_before(
+    keeper: &impl Transport,
+    key: &str,
+    epoch: u64,
+    end: Option<Instant>,
+) -> Result<(), String> {
+    keeper
+        .call_before(
+            "release?fmt=json",
+            Some(json!({"key":key,"epoch":epoch})),
+            end,
+        )
+        .map(|_| ())
 }
 pub(super) struct Keeper<'a> {
     pub env: &'a Env,
@@ -91,15 +133,34 @@ fn http_response(raw: &[u8]) -> Result<Value, String> {
 }
 impl Transport for Keeper<'_> {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String> {
-        post(self.env, verb, body, 20)
+        self.call_before(verb, body, work_deadline())
+    }
+    fn call_before(
+        &self,
+        verb: &str,
+        body: Option<Value>,
+        end: Option<Instant>,
+    ) -> Result<Value, String> {
+        post(self.env, verb, body, 20, end)
     }
 }
 impl Transport for SlowKeeper<'_> {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String> {
-        post(self.env, verb, body, self.max_time_secs)
+        post(self.env, verb, body, self.max_time_secs, None)
     }
 }
-fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Result<Value, String> {
+fn post(
+    env: &Env,
+    verb: &str,
+    body: Option<Value>,
+    max_time_secs: u32,
+    end: Option<Instant>,
+) -> Result<Value, String> {
+    let now = Instant::now();
+    let max_time_secs = match end {
+        Some(end) => request_limit(end, now, max_time_secs).ok_or(DEADLINE)?,
+        None => max_time_secs,
+    };
     let url = env.get("PG_URL").ok_or("PG_URL missing")?;
     let path = env.get("PG_TOKEN_FILE").ok_or("PG_TOKEN_FILE missing")?;
     let token = fs::read_to_string(path).map_err(|_| "keeper token file unreadable")?;
@@ -112,8 +173,15 @@ fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Resul
         return Err("invalid keeper token".into());
     }
     let config = format!("header = \"Authorization: Bearer {token}\"\n");
+    let mut input = tempfile::tempfile().map_err(|_| "keeper request failed")?;
+    input
+        .write_all(config.as_bytes())
+        .and_then(|_| input.rewind())
+        .map_err(|_| "keeper request failed")?;
     let mut cmd = Command::new("curl");
+    cmd.envs(env);
     cmd.args([
+        "--disable",
         "--silent",
         "--max-time",
         &max_time_secs.to_string(),
@@ -125,9 +193,7 @@ fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Resul
         "\n%{http_code}",
     ])
     .arg(format!("{}/v1/{verb}", url.trim_end_matches('/')))
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    .stdin(input);
     if let Some(body) = body {
         cmd.args([
             "--header",
@@ -136,76 +202,18 @@ fn post(env: &Env, verb: &str, body: Option<Value>, max_time_secs: u32) -> Resul
             &body.to_string(),
         ]);
     }
-    let mut child = cmd.spawn().map_err(|_| "cannot execute curl")?;
-    child
-        .stdin
-        .take()
-        .ok_or("curl stdin unavailable")?
-        .write_all(config.as_bytes())
-        .map_err(|_| "keeper request failed")?;
-    let out = child
-        .wait_with_output()
-        .map_err(|_| "keeper request failed")?;
+    let out = capture_output(&mut cmd, end)?;
     if !out.status.success() {
         return Err("keeper request refused or unreachable".into());
     }
     http_response(&out.stdout)
 }
-/// Parse the receipt before interpreting exit status: queued (5) and unknown (1)
-/// are durable admissions. Missing/unparseable admission receipts are failures.
-fn receipt(raw: &[u8], exit: Option<i32>) -> Result<Value, String> {
-    let run: Value =
-        serde_json::from_slice(raw).map_err(|_| "spawner failed without a JSON run receipt")?;
-    if run["run_id"].as_str().is_some_and(|s| !s.is_empty())
-        && matches!(
-            run["status"].as_str(),
-            Some("queued" | "unknown" | "planned" | "running" | "completed" | "succeeded")
-        )
-    {
-        return Ok(run);
-    }
-    if matches!(
-        run["status"].as_str(),
-        Some(
-            "failed"
-                | "refused"
-                | "cancelled"
-                | "killed"
-                | "timeout"
-                | "timed_out"
-                | "skipped"
-                | "dry_run"
-        )
-    ) {
-        return Err("spawner rejected or ended the run".into());
-    }
-    Err(format!(
-        "spawner failed without an admitted run receipt (exit {exit:?})"
-    ))
-}
-fn pin_local(cmd: &mut Command, dir: &Path) -> Result<(), String> {
+fn pin_local(cmd: &mut Command, dir: &Path) -> io::Result<()> {
     let path = dir.join("placement.json");
     crate::atomic::write(&path, br#"{"hosts":{},"public_repos":[]}"#)
-        .map_err(|_| "cannot write local placement policy")?;
+        .map_err(|_| io::Error::other("cannot write local placement policy"))?;
     cmd.env("PLANGRAPH_OVERFLOW_HOSTS", path);
     Ok(())
-}
-
-/// Start the spawner and collect its output. `ran` turns true the moment the process exists:
-/// from then on a failure to read its output does not prove that no writer started.
-fn run_spawner(
-    cmd: &mut Command,
-    ran: &mut bool,
-    collect: impl FnOnce(std::process::Child) -> std::io::Result<std::process::Output>,
-) -> Result<std::process::Output, String> {
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "cannot execute spawner")?;
-    *ran = true;
-    collect(child).map_err(|_| "spawner output unreadable".into())
 }
 
 pub(super) struct Adapters<'a, T> {
@@ -216,6 +224,9 @@ pub(super) struct Adapters<'a, T> {
     pub host: String,
 }
 impl<T: Transport> Launch for Adapters<'_, T> {
+    fn time_left(&self) -> bool {
+        check_work().is_ok()
+    }
     fn claim(&mut self, key: &str) -> Result<u64, ClaimError> {
         let result = self
             .keeper
@@ -232,9 +243,11 @@ impl<T: Transport> Launch for Adapters<'_, T> {
         })
     }
     fn release(&mut self, key: &str, epoch: u64) -> Result<(), String> {
-        self.keeper
-            .call("release?fmt=json", Some(json!({"key":key,"epoch":epoch})))
-            .map(|_| ())
+        self.release_pending(key, epoch, 1)
+    }
+    fn release_pending(&mut self, key: &str, epoch: u64, pending: u32) -> Result<(), String> {
+        let end = deadlines().map(|d| release_until(d.hard, Instant::now(), pending));
+        release_before(&self.keeper, key, epoch, end)
     }
     /// Create the status file with `create_new`, so no two launches (of any feeder host on this
     /// filesystem) ever hold the same file; a taken name gets a numeric suffix.
@@ -294,41 +307,75 @@ impl<T: Transport> Launch for Adapters<'_, T> {
                 continue;
             }
             // A claim whose scope cannot be read is a rival: unknown files may overlap.
-            let overlaps = decode_task(other).is_ok_and(|task| {
-                task.files
+            let overlap = |paths: &[String]| {
+                paths
                     .iter()
-                    .any(|a| files.iter().any(|b| crate::paths::paths_overlap(a, b)))
-            });
-            if overlaps || decode_task(other).is_err() {
+                    .any(|a| files.iter().any(|b| super::scope::overlaps(a, b)))
+            };
+            let note_conflict = decode_task(other).map_or(true, |task| overlap(&task.files));
+            // A writer launched from a spec holds its entire write set, even if the keeper note predates it.
+            let spec_conflict = match super::specs::write_set(&self.repo, name) {
+                Ok(Some(paths)) => overlap(&paths),
+                Ok(None) => false,
+                Err(_) => true,
+            };
+            if note_conflict || spec_conflict {
                 return Ok(Some(name.to_owned()));
             }
         }
         Ok(None)
     }
-    fn start(&mut self, card: &Value, brief: &str) -> Result<Value, String> {
+    fn start(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, String> {
+        self.start_with_ownership(card, brief, claims)
+            .map_err(|(error, _)| error)
+    }
+    fn start_with_ownership(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, (String, bool)> {
         // The reserved status file is given back only while no writer can have started: when
         // the spawner never ran. Once it ran, a lost or malformed receipt does not prove that
         // no writer started, and a freed name could be reserved again while that writer appends.
         let mut spawner_ran = false;
-        let result = self.launch(card, brief, &mut spawner_ran);
+        let result = self.launch(card, brief, claims, &mut spawner_ran);
         if result.is_err() && !spawner_ran {
             if let Some(path) = card["writer_status_path"].as_str() {
                 let _ = fs::remove_file(path);
             }
         }
-        result
+        result.map_err(|error| {
+            let refused = error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<receipts::DefinitiveRefusal>());
+            (command_error(error), spawner_ran && !refused)
+        })
     }
 }
 impl<T: Transport> Adapters<'_, T> {
-    fn launch(&self, card: &Value, brief: &str, spawner_ran: &mut bool) -> Result<Value, String> {
+    fn launch(
+        &self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+        spawner_ran: &mut bool,
+    ) -> io::Result<Value> {
+        check_work().map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?;
         let dir = tempfile::Builder::new()
             .prefix("launch-")
             .tempdir_in(&self.state)
-            .map_err(|_| "cannot create launch directory")?;
+            .map_err(|_| io::Error::other("cannot create launch directory"))?;
         let card_path = dir.path().join("card.json");
         let prompt_path = dir.path().join("brief.md");
-        fs::write(&card_path, card.to_string()).map_err(|_| "cannot write card")?;
-        fs::write(&prompt_path, brief).map_err(|_| "cannot write brief")?;
+        fs::write(&card_path, card.to_string())
+            .map_err(|_| io::Error::other("cannot write card"))?;
+        fs::write(&prompt_path, brief).map_err(|_| io::Error::other("cannot write brief"))?;
         let mut cmd = python(self.env, &self.repo);
         pin_local(&mut cmd, dir.path())?;
         cmd.args([
@@ -343,8 +390,10 @@ impl<T: Transport> Adapters<'_, T> {
         .arg("--prompt-file")
         .arg(prompt_path)
         .args(["--wait", "0"]);
-        let out = run_spawner(&mut cmd, spawner_ran, |child| child.wait_with_output())?;
-        let mut run = receipt(&out.stdout, out.status.code())?;
+        let window = deadlines().map(|d| (d.work, d.launch));
+        let mut run = capture_until(cmd.stdin(Stdio::null()), window, spawner_ran, true, |out| {
+            receipts::parse_launch(&out.stdout, out.status.code())
+        })?;
         if run["host"].as_str().is_none_or(str::is_empty) {
             run["host"] = json!(self.host);
         }
@@ -356,9 +405,7 @@ impl<T: Transport> Adapters<'_, T> {
         if card["item_keys"].is_array() {
             run["item_keys"] = card["item_keys"].clone();
         }
-        if crate::atomic::write(&dir.path().join("receipt.json"), run.to_string().as_bytes())
-            .is_err()
-        {
+        if receipts::write_admission(&dir.path().join("receipt.json"), &run, claims).is_err() {
             run["feeder_warning"] = json!("receipt persistence failed; claim retained");
         }
         let _ = dir.keep();
@@ -368,8 +415,49 @@ impl<T: Transport> Adapters<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::deadline::Deadlines;
     use super::*;
     use std::cell::RefCell;
+    use std::time::Duration;
+
+    #[test]
+    fn each_release_gets_a_share_of_the_remaining_hard_window() {
+        let start = Instant::now();
+        let hard = start + Duration::from_secs(30);
+        assert_eq!(
+            release_until(hard, start, 3),
+            start + Duration::from_secs(10)
+        );
+        assert_eq!(
+            release_until(hard, start, 1),
+            start + Duration::from_secs(20)
+        );
+        assert_eq!(release_until(hard, hard, 2), hard);
+    }
+
+    #[test]
+    fn request_limit_rounds_up_and_refuses_after_the_deadline() {
+        let now = Instant::now();
+        assert_eq!(
+            request_limit(now + Duration::from_millis(3200), now, 20),
+            Some(4)
+        );
+        assert_eq!(
+            request_limit(now + Duration::from_secs(60), now, 20),
+            Some(20)
+        );
+        let _guard = Deadlines {
+            work: now,
+            launch: now,
+            hard: now,
+        }
+        .install();
+        assert_eq!(
+            Keeper { env: &Env::new() }.call("ready", None).unwrap_err(),
+            "tick_deadline"
+        );
+    }
+
     #[test]
     fn status_files_are_reserved_exclusively() {
         let dir = tempfile::tempdir().unwrap();
@@ -460,16 +548,6 @@ print(json.dumps(dict(host=decide(100,2000,3000,rows,True).host)))
             .unwrap_err()
             .starts_with("item_refused:"));
     }
-    #[test]
-    fn durable_nonzero_receipts_are_distinct_from_unadmitted_failures() {
-        for (status, code) in [("queued", 5), ("unknown", 1), ("running", 0)] {
-            let v = json!({"run_id":"run-a","status":status});
-            assert_eq!(receipt(v.to_string().as_bytes(), Some(code)).unwrap(), v);
-        }
-        assert!(receipt(b"not JSON", Some(1)).is_err());
-        assert!(receipt(b"parameter refusal", Some(2)).is_err());
-        assert!(receipt(b"{\"run_id\":\"run-a\",\"status\":\"refused\"}", Some(2)).is_err());
-    }
     struct Fake(RefCell<Vec<(String, Option<Value>)>>);
     impl Transport for Fake {
         fn call(&self, v: &str, b: Option<Value>) -> Result<Value, String> {
@@ -541,6 +619,95 @@ print(json.dumps(dict(host=decide(100,2000,3000,rows,True).host)))
             Some("plangraph:MATE")
         );
     }
+    #[test]
+    fn rival_keeps_the_files_assigned_by_its_spec_even_if_its_note_names_older_files() {
+        let env = Env::new();
+        let temp = tempfile::tempdir().unwrap();
+        let specs = temp.path().join("docs/specs");
+        std::fs::create_dir_all(&specs).unwrap();
+        std::fs::write(
+            specs.join("THEIRS.card.yaml"),
+            r#"{"cards":{"THEIRS":{"write_set":["src/shared.rs"]}}}"#,
+        )
+        .unwrap();
+        let snapshot =
+            json!({"items":[{"key":"plangraph:THEIRS","state":"claimed","files":["src/old.rs"]}]});
+        let mut a = Adapters {
+            keeper: Snapshot(snapshot),
+            env: &env,
+            repo: temp.path().into(),
+            state: temp.path().into(),
+            host: "test".into(),
+        };
+        assert_eq!(
+            a.rival("plangraph:MINE", &["src/shared.rs".into()], &[])
+                .unwrap()
+                .as_deref(),
+            Some("plangraph:THEIRS")
+        );
+    }
+    #[test]
+    fn rival_reserves_a_file_aliased_in_either_spec_or_keeper_note() {
+        let env = Env::new();
+        let repo = tempfile::tempdir().unwrap();
+        let specs = repo.path().join("docs/specs");
+        std::fs::create_dir_all(&specs).unwrap();
+        std::fs::write(
+            specs.join("SPEC.card.yaml"),
+            r#"{"cards":{"SPEC":{"write_set":["src//./shared.rs"]}}}"#,
+        )
+        .unwrap();
+        for (key, note) in [
+            ("plangraph:SPEC", r#"files: ["src/old.rs"]"#),
+            ("plangraph:NOTE", r#"files: ["src//./shared.rs"]"#),
+            ("plangraph:PARENT", r#"files: ["src/sub/../shared.rs"]"#),
+        ] {
+            let snapshot = json!({"items":[{"key":key,"state":"claimed","note":note}]});
+            let mut adapter = Adapters {
+                keeper: Snapshot(snapshot),
+                env: &env,
+                repo: repo.path().into(),
+                state: repo.path().into(),
+                host: "test".into(),
+            };
+            assert_eq!(
+                adapter
+                    .rival("plangraph:MINE", &["src/shared.rs".into()], &[])
+                    .unwrap()
+                    .as_deref(),
+                Some(key)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_or_unreadable_spec_claim_is_a_rival_even_with_a_disjoint_note() {
+        let env = Env::new();
+        let repo = tempfile::tempdir().unwrap();
+        let specs = repo.path().join("docs/specs");
+        std::fs::create_dir_all(&specs).unwrap();
+        let spec = specs.join("BROKEN.card.yaml");
+        let snapshot = json!({"items":[{"key":"plangraph:BROKEN","state":"claimed",
+            "note":r#"files: ["src/elsewhere.rs"]"#}]});
+        let mut adapter = Adapters {
+            keeper: Snapshot(snapshot),
+            env: &env,
+            repo: repo.path().into(),
+            state: repo.path().into(),
+            host: "test".into(),
+        };
+        for invalid in [b"{".as_slice(), b"\xff"] {
+            std::fs::write(&spec, invalid).unwrap();
+            assert_eq!(
+                adapter
+                    .rival("plangraph:MINE", &["src/shared.rs".into()], &[])
+                    .unwrap()
+                    .as_deref(),
+                Some("plangraph:BROKEN")
+            );
+        }
+    }
+
     #[test]
     fn a_claim_with_unreadable_files_is_a_rival() {
         let env = Env::new();

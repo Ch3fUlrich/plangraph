@@ -288,3 +288,64 @@ def test_check_text_and_strict_report_model_pin(world, tmp_path, monkeypatch, ca
     ])
     assert run_main(world, tmp_path, monkeypatch, args) == code
     assert "NAMED-REVIEW-MODEL demo:A done_criteria gpt-6.2-sol" in capsys.readouterr().out.splitlines()
+
+
+def test_one_directory_registered_under_two_names_is_listed_once(world, tmp_path, capsys):
+    create(world, defn("A", []))
+    repo, _ = _repo(tmp_path, ["demo:A"])
+    repos = {"demo": str(repo), "alias": f"{repo}/.", "invalid": {"path": str(repo), "ref": "bad ref"},
+             "other-ref": {"path": str(repo), "ref": "release"}}
+    assert run_check(world, repos) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"DUPLICATE-REPO {repo.resolve()} alias, demo, invalid" in lines
+    assert sum(line.startswith("MERGED-OPEN demo:A ") for line in lines) == 1
+
+    assert run_check(world, repos, strict=True, json_mode=True) == 1
+    findings = json.loads(capsys.readouterr().out)
+    assert findings["duplicate_repos"] == [
+        {"path": str(repo.resolve()), "names": ["alias", "demo", "invalid"]},
+    ]
+    assert len(findings["merged_open"]) == 1
+
+
+def test_duplicate_registration_is_informational_in_strict_mode(world, tmp_path, capsys):
+    create(world, defn("A", []))
+    repo, _ = _repo(tmp_path, ["demo:A"])
+    repos = {"demo": {"path": str(repo), "ref": "bad ref"},
+             "alias": {"path": str(repo), "ref": "-bad-ref"}}
+    assert run_check(world, repos, strict=True, json_mode=True) == 0
+    findings = json.loads(capsys.readouterr().out)
+    assert findings["merged_open"] == []
+    assert findings["duplicate_repos"] == [
+        {"path": str(repo.resolve()), "names": ["alias", "demo"]},
+    ]
+
+
+def test_check_does_not_resolve_an_unusable_path_into_merge_evidence(world, tmp_path, capsys):
+    create(world, defn("A", []))
+    repo, _ = _repo(tmp_path, ["demo:A"])
+    missing = str(tmp_path / "missing" / ".." / repo.name)
+    assert run_check(world, {"unusable": missing}, strict=True, json_mode=True) == 0
+    findings = json.loads(capsys.readouterr().out)
+    assert findings["merged_open"] == []
+
+    assert run_check(world, {"demo": str(repo), "unusable": missing}, json_mode=True) == 0
+    findings = json.loads(capsys.readouterr().out)
+    assert findings["duplicate_repos"] == []
+    assert len(findings["merged_open"]) == 1
+
+
+def test_check_cli_reports_aliases_from_local_snapshot_without_keeper_io(world, tmp_path, monkeypatch, capsys):
+    repo, _ = _repo(tmp_path, ["demo:A"])
+    monkeypatch.setattr(cli.Session, "config", property(lambda self: SimpleNamespace(
+        snapshot=config.default_snapshot(), repos={"demo": str(repo), "alias": f"{repo}/."},
+    )))
+
+    def no_keeper_call(*args, **kwargs):
+        pytest.fail("check must read the local snapshot without a Keeper call")
+
+    monkeypatch.setattr(cli.Session, "call", no_keeper_call)
+    assert run_main(world, tmp_path, monkeypatch, ["--strict", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["duplicate_repos"] == [
+        {"path": str(repo.resolve()), "names": ["alias", "demo"]},
+    ]

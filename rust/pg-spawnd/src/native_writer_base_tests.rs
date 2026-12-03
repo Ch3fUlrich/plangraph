@@ -300,5 +300,8 @@ for launch in (False, True):
 #[path = "native_writer_moving_main_tests.rs"]
 mod moving_main;
 
+#[path = "native_writer_ledger_base_tests.rs"]
+mod ledger_base;
+
 #[path = "native_writer_rebase_tests.rs"]
 mod rebase;

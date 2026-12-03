@@ -52,7 +52,7 @@ fn watch(world: &mut Listed, dir: &Path) -> (Vec<Option<u64>>, Vec<String>) {
             Ok(true)
         },
         |task| route_owned(dir, task, 100),
-        |_, _| Ok(()),
+        |_, _| Ok(super::keeper::Cancellation::Closed),
     )
     .unwrap();
     (defined, rows)

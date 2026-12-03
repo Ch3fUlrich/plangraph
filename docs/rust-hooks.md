@@ -225,5 +225,7 @@ settings and exercises the Bash and context outage alerts. The fixture execution
 runs in the Unix hook test suite.
 [Fail-closed registration](guard-hooks.md)
 
-The hook test suite publishes fake executables with the shared Rust fixture
-writer so parallel process launches cannot race a direct script write.
+The hook test suite publishes fake executables, the fixture `commit-msg` binary
+and the fixture pre-push hook through the shared Rust writer. The workspace
+guard checks literal and computed modes and direct file copies. Its exemptions
+identify existing production publishers and fixtures that copy data for reading.

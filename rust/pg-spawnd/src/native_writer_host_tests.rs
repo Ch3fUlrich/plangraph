@@ -422,19 +422,24 @@ fn host_stamps_fast_checks_and_reads_the_verdict_from_the_review_run_record() {
     let cli = dir.path().join("review-cli.py");
     fs::write(
         &cli,
-        r#"import json, pathlib, subprocess, sys
+        r#"import json, os, pathlib, subprocess, sys
 sys.path.insert(0, sys.argv[1])
 from plangraph.spawner.prompt_input import compose, resolve_prompt
 argv = sys.argv[2:]
 value = lambda flag: argv[argv.index(flag) + 1]
 state, card = pathlib.Path(value('--state')), json.loads(value('--card'))
 assert value('--role') == 'review' and card['repository_review_required']
+assert os.environ['PLANGRAPH_HOST_NAME'] == os.environ['PLANGRAPH_HOST'] == 'fixture-origin'
+assert 'PLANGRAPH_PLACED_HOST' not in os.environ
 verb = argv[argv.index('--state') + 2]
 if verb == 'route':
     if (state / 'no-review-seat').exists():
-        print(json.dumps({'legs': [], 'skipped': [
+        plan = {'legs': [], 'skipped': [
             {'leg': 'agy-gemini-4-hydrogen-high', 'reason': 'limited'},
-            {'leg': 'mimo-v2.6-pro', 'reason': 'repository_review_tools_unavailable'}]}))
+            {'leg': 'mimo-v2.6-pro', 'reason': 'repository_review_tools_unavailable'}]}
+        if (state / 'review-worker-ready').exists():
+            plan['placement'] = {'host': 'fixture-worker', 'overflow_remote': True}
+        print(json.dumps(plan))
     else:
         print(json.dumps({'legs': [{'id':'agy-gemini-4-hydrogen-high'}], 'skipped': []}))
     sys.exit(0)
@@ -549,6 +554,11 @@ print(json.dumps({'run_id': 'run-rv1', 'status': 'completed', 'host': 'fixture-w
     let expected = format!("check --base refs/plangraph/native/run-host/base --head HEAD {head}");
     assert_eq!(runs.lines().filter(|l| *l == expected).count(), 4, "{runs}");
     super::review_tests::save_writer_without_artifacts(&mut host);
+    let mut writer = crate::records::read_record_file(&host.record_path)
+        .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
+    writer["host"] = json!("fixture-origin");
+    writer["review_base"] = json!({"head": head, "mode": "current"});
+    host.save(&writer).unwrap();
     let review = host.review(&head, None).unwrap();
     assert_eq!(review["verdict"], "ACCEPT", "{review}");
     assert_eq!(review["head"], head.as_str());
@@ -591,10 +601,13 @@ print(json.dumps({'run_id': 'run-rv1', 'status': 'completed', 'host': 'fixture-w
     assert_eq!(deferred["status"], "deferred_to_batch_seat");
     assert_eq!(deferred["causes"][0]["reason"], "limited");
     assert_eq!(deferred["causes"][1]["leg"], "mimo-v2.6-pro");
+    fs::write(state.join("review-worker-ready"), "").unwrap();
+    assert_eq!(host.review(&head, None).unwrap()["verdict"], "ACCEPT");
     fs::remove_file(state.join("no-review-seat")).unwrap();
     check_review_resume_after_missing_client(&mut host, &base, &head, &cli);
     check_late_review_reuses_completed_run(&mut host, &head, &cli);
     check_review_replaces_unreadable_run(&mut host, &head, &cli);
+    check_review_reads_fallback_seat_results(&mut host, &head, &cli);
     write_review_transport_fixture(
         &cli,
         "import sys\nprint('wrapper failure', file=sys.stderr)\nsys.exit(10)\n",

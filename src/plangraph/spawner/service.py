@@ -6,7 +6,7 @@ from .exit_outcome import failure_reason, fallthrough_reason, refusal_record, re
 from .git_guard import annotate_tree, prepare_worktree, selected_checkout, writer_launch, run_tree
 from .stderr_capture import clean_attempts, write_stderr_log
 from plangraph.routing_errors import ParameterRefused
-from plangraph.planner.seats import with_head_writers
+from plangraph.planner.seats import seat_family, with_head_writers
 from plangraph.planner.routing import CODEX_LIMITED
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -15,6 +15,7 @@ from .runner import SpawnerRunner
 from .cancel_recorded import cancel_recorded
 from .remote_ps import native_receipt, publish_run_record
 from .seat_spawn import SeatSpawnMixin
+from .seat_artifact import bounded_review_stop
 from .private_io import SAVE_READ_ATTEMPTS, read_text_retry
 from .output_keep import OUTPUT_KEEP, keep_output
 from .item_key import annotate_item, batch_members, valid_item
@@ -57,6 +58,8 @@ def remote_native_running(record):
 
 def claim_first_dispatch(prompt_record):
     """Commit the handoff before process creation so the watchdog can fence it."""
+    from .host_ready_source import CARGO_BUILD, check_build_pin
+    check_build_pin(CARGO_BUILD.get())
     if prompt_record is None:
         return
     path, record, save = prompt_record
@@ -346,9 +349,14 @@ class SpawnService(SeatSpawnMixin):
             if not record.get('run_worktree') and not await admit_base(self, child, card): return
             worktree = await prepare_worktree(self, child, {'lane_branch': (record.get('run_worktree') or {}).get('branch')}, bool(record.get('run_worktree')), continuation=True, repo=child['selected_cwd'])
             if not await admit_base(self, child, card, launch=True): return
-            job = await self.runner.spawn(prompt=render_fixer_brief([{'text': g} for g in gaps]),
-                model_or_combo=chosen['model'], client=chosen['harness'], role=child['role'], cwd=worktree.get('cwd', child['cwd']), wake_variant='fixer',  # REMOVE-AT-R10
-                prompt_record=(self._path(child['run_id']).with_name('prompt.txt'), child, self._save))  # REMOVE-AT-R10
+            from .host_ready_source import CARGO_BUILD, build_target
+            token = CARGO_BUILD.set(await asyncio.to_thread(build_target, inherit=False))
+            try:
+                job = await self.runner.spawn(prompt=render_fixer_brief([{'text': g} for g in gaps]),
+                    model_or_combo=chosen['model'], client=chosen['harness'], role=child['role'], cwd=worktree.get('cwd', child['cwd']), wake_variant='fixer',  # REMOVE-AT-R10
+                    prompt_record=(self._path(child['run_id']).with_name('prompt.txt'), child, self._save))  # REMOVE-AT-R10
+            finally:
+                CARGO_BUILD.reset(token)
             child['job_id'] = job.job_id
             self._save(child)
             task = self.runner._tasks.get(job.job_id)
@@ -394,6 +402,8 @@ class SpawnService(SeatSpawnMixin):
         from plangraph.planner.routing import hand_picked, SpawnRefused, SpawnPlan
         from plangraph.planner.legs import mimo_pro_review, spawnable_legs
         if not card: raise ParameterRefused('spawn by card; card required')
+        from .prompt_input import workspace_review
+        disposable = workspace_review(card, role)
         if seats:
             return await self._spawn_seats(card=card, prompt=prompt, role=role,
                 writer_families=writer_families, review_of=review_of, model=model, leg=leg,
@@ -405,7 +415,7 @@ class SpawnService(SeatSpawnMixin):
         elif model is not None or leg is not None or not card:
             # Overrides change the selected model, not the card safety contract.
             from plangraph.planner.routing import plan_spawn
-            from plangraph.planner.seats import head_writer_families, seat_family, writer_parts
+            from plangraph.planner.seats import head_writer_families, writer_parts
             reviewed = ((source.get('given_writer_families') or [f for f in [source.get('writer_family')] if f]) if (source := self.result(review_of, attempts=SAVE_READ_ATTEMPTS)) else []) if review_of else []
             if role == 'review':
                 from plangraph.planner.seats import head_writer_families
@@ -503,7 +513,7 @@ class SpawnService(SeatSpawnMixin):
             # The spawn wrapper owns refusal persistence; route() owns it only
             # for standalone route requests, otherwise one error is saved twice.
             plan = self._route(card, role, writer_families, review_of, benchmark=benchmark, require_bench=require_bench)
-            if role == 'review' and card.get('review_workspace') is True:
+            if disposable:
                 from .resolver import plan_for_launch_async
                 plan = await plan_for_launch_async(replace(plan, placement=_placement or plan.placement), dry_run=dry_run)
         if plan.error or not plan.first_leg:
@@ -519,14 +529,14 @@ class SpawnService(SeatSpawnMixin):
             cwd=cwd or getattr(self.runner, 'default_cwd', os.getcwd()), **({'placement': _placement} if _placement else {}),
             **({'route_reason': CODEX_LIMITED} if CODEX_LIMITED in plan.reasons else {}))   # D-6652: a Sonnet writer served while Codex is limited
         if not (run_worktree and not dry_run) and not await admit_base(self, record, card): return self.result(record['run_id'])
-        if role == 'review' and card.get('review_workspace') is True and _placement and _placement.get('host'):
+        if disposable and _placement and _placement.get('host'):
             record['host'] = _placement['host']
         pack = await asyncio.to_thread(self._annotate_spawn, record, prompt, card, record['cwd'], plan, model is not None or leg is not None); annotate_item(record, card); self._save(record)  # D-3622, D-3649: one pack per spawn, off the loop
         async def execute():
             lease = None
             review_launch = {}
             try:
-                if role == 'review' and card.get('review_workspace') is True and not dry_run:
+                if disposable and not dry_run:
                     import tempfile
                     from .prompt_input import checkout_review
                     lease = tempfile.TemporaryDirectory(prefix='review-', dir=self._path(record['run_id']).parent)
@@ -544,10 +554,17 @@ class SpawnService(SeatSpawnMixin):
                                   review_target=str(target), head_sha=head)
                     self._save(record)
                     review_launch['cwd'] = str(checkout)
-                from .run_watchdog import leg_limits, prepare_run, terminal_record
+                from .run_watchdog import leg_limits, prepare_run, terminal_record, watchdog_reason
+                from .run_watchdog_limits import review_seat_limits
                 limits, live_log = prepare_run(self, record, card)
+                bounded_seat = disposable and not no_fallthrough and not dry_run and any(
+                    slot.get('seat_group') for slot in plan.seat_coverage or ())
+                spent = set()
                 launched = False
-                for chosen in plan.legs:
+                for index, chosen in enumerate(plan.legs):
+                    family = seat_family(chosen.family) if bounded_seat else None
+                    if family in spent:
+                        continue
                     if (watchdog := leg_limits(record, limits)) is None: self._save(record); break
                     from .inline_diff import InlineDiffError, review_sonnet_diff_prompt
                     try:
@@ -572,6 +589,8 @@ class SpawnService(SeatSpawnMixin):
                     if lease is not None:
                         worktree = review_launch
                         writer_env = dict(writer_env, CARGO_TARGET_DIR=record['review_target'])
+                    if bounded_seat:
+                        watchdog = review_seat_limits(watchdog, time.time())
                     job = await self._launch_leg(record, chosen, prompt=leg_prompt, model_or_combo=chosen.model,
                         role=role, dry_run=dry_run, client=chosen.harness, watchdog=watchdog, live_log=live_log, extra_env=writer_env, **worktree,
                         **({'missing_review_diff': True} if missing_diff else {}),
@@ -580,11 +599,35 @@ class SpawnService(SeatSpawnMixin):
                     if record.get('reason') == 'reasoning_output_limit':
                         break
                     stop = redact(self.runner.provider_responses.get(job.job_id))
-                    if terminal_record(record, job) or refusal_record(record, job):
+                    reason = (watchdog_reason(job) if job.status in ('stalled', 'timeout')
+                              else failure_reason(job, harness=chosen.harness) if bounded_seat and job.status == 'failed'
+                              else None)
+                    bounded_stop = bounded_seat and bounded_review_stop(
+                        job.status, job.exit_code, reason, job.events, getattr(job, 'survivors', ()), job.stdout)
+                    refused = refusal_record(record, job)
+                    terminal = refused or terminal_record(record, job)
+                    if terminal or bounded_stop:
+                        if not terminal:
+                            record.update(status=job.status, exit_code=job.exit_code, reason=reason,
+                                          events=record['events'] + job.events)
+                        if getattr(job, 'survivors', ()):
+                            record.update(reason='kill_incomplete', survivors=job.survivors)
                         record['attempts'].append(dict(leg=asdict(chosen), status=job.status if job.status in ('stalled', 'timeout') else 'failed', skip_reason=record['reason'],
                             served_model=job.served_model, served_family=job.served_family,
                             served_witness_reason=job.served_witness_reason,
                             stdout_tail=job.stdout, stderr_tail=job.stderr, events=job.events, provider_response=stop))
+                        if bounded_stop and not refused:
+                            if self._path(record['run_id']).with_name('cancelled').exists():
+                                record.update(status='cancelled', exit_code=1, reason='cancelled')
+                                break
+                            spent.add(family)
+                            if any(seat_family(left.family) not in spent for left in plan.legs[index + 1:]):
+                                record.update(status='running', exit_code=None, chosen_leg=None,
+                                              stdout_tail='', stderr_tail='')
+                                record.pop('reason', None)
+                                record.pop('watchdog', None)
+                                self._save(record)
+                                continue
                         break
                     unavailable = fallthrough_reason(self, chosen, job, record, card=card)
                     if unavailable: job.status, job.exit_code = 'failed', job.exit_code or 1

@@ -1,0 +1,1 @@
+- `plangraph check` reports repository registrations that share a resolved directory and target ref, and reads their merged-open work once per directory and ref.

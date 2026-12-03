@@ -1,6 +1,8 @@
 """Resolved review-slot metadata and fail-closed response-side evidence publication."""
+import asyncio
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from plangraph.review.verdict import has_files_read, judge
@@ -72,6 +74,15 @@ def reserve_seat_families(plan, writers):
     if seat_families & writers:
         raise SpawnRefused('distinct_family_unavailable: review seat is a writer family')
     owners = {seat_family(seat.family): i for i, seat in enumerate(plan.review_seats)}
+    if "smart_review_weak_pair" in plan.reasons:
+        return [[] for _ in plan.review_seats], owners
+    if "smart_review_seat" in plan.reasons:
+        from plangraph.planner.seats import smart_review_legs
+
+        chosen, = plan.review_seats
+        spares = [leg for leg in plan.legs if leg.id != chosen.id and leg.id in smart_review_legs()
+                  and seat_family(leg.family) not in writers]
+        return [spares], {**owners, **{seat_family(leg.family): 0 for leg in spares}}
     spares, next_slot = [[] for _ in plan.review_seats], 0
     for spare in plan.legs:
         family = seat_family(spare.family)
@@ -83,6 +94,135 @@ def reserve_seat_families(plan, writers):
         spares[owners[family]].append(spare)
     return spares, owners
 
+
+async def launch_seat_slots(service, plan, writers, group, options):
+    """Run each assigned seat using only its owned families."""
+    from plangraph.planner.seats import seat_family
+
+    spares, owners = reserve_seat_families(plan, writers)
+    coverage = {c['leg']: c for c in plan.seat_coverage}
+    slots = [dict(coverage.get(seat.id, {'leg': seat.id}), seat_group=group,
+                  family=seat.family, keeper_family=seat_family(seat.family),
+                  eligible_families=[family for family, owner in owners.items() if owner == i])
+             for i, seat in enumerate(plan.review_seats)]
+    runs = await asyncio.gather(*(
+        service._spawn(_plan=replace(plan, legs=(seat, *spares[i]), review_seats=(seat,),
+                                     seat_coverage=(slots[i],)), **options)
+        for i, seat in enumerate(plan.review_seats)), return_exceptions=True)
+    return [service.save_refusal(run, options['role'], card=options['card'], seat_leg=seat.id,
+                                 plan={'seat_coverage': [slots[i]]})
+            if isinstance(run, Exception) else run
+            for i, (seat, run) in enumerate(zip(plan.review_seats, runs))]
+
+
+def bounded_review_stop(status, exit_code, reason, events, survivors, answer):
+    """A spent seat may switch families after its process group has exited."""
+    from plangraph.review.verdict import parse_verdict
+    from .exit_outcome import LOCAL_FAULTS, TERMINAL_REASONS
+
+    protected = (set(TERMINAL_REASONS) - {'stuck'}) | set(LOCAL_FAULTS) | {'kill_incomplete', 'model_refusal'}
+    return (not survivors and reason not in protected
+            and not any(event.get('event') in protected for event in events)
+            and parse_verdict(answer) not in ('fix', 'halt')
+            and (status in ('timeout', 'timed_out', 'stalled')
+                 or status == 'failed' and (exit_code == 124 or reason in ('max_time', 'max_s', 'timeout', 'stalled'))))
+
+
+def weak_pair_after_smart(plan, run):
+    """Reuse the weak route only after all permitted smart attempts end without a verdict."""
+    from plangraph.planner.seats import complete_weak_review_pair
+    from plangraph.review.verdict import parse_verdict
+    from .exit_outcome import LOCAL_FAULTS, TERMINAL_REASONS
+
+    if "smart_review_seat" not in plan.reasons or not isinstance(run, dict) or run.get('survivors'):
+        return None
+    status, reason = run.get('status'), run.get('reason')
+    last = next((a for a in reversed(run.get('attempts', ())) if a.get('status') != 'skipped'), {})
+    answer = last.get('stdout_tail', '')
+    if parse_verdict(answer) in ('fix', 'halt'):
+        return None
+    if not bounded_review_stop(status, run.get('exit_code'), reason, run.get('events', ()),
+                               run.get('survivors'), answer):
+        if status not in ('failed', 'refused') or reason in (
+                *TERMINAL_REASONS, *LOCAL_FAULTS, 'kill_incomplete', 'model_refusal'):
+            return None
+    if pair := complete_weak_review_pair(plan.legs):
+        covers = plan.seat_coverage[0]['covers']
+        return replace(plan, review_seats=pair, legs=pair,
+                       reasons=tuple("smart_review_weak_pair" if r == "smart_review_seat" else r
+                                     for r in plan.reasons),
+                       seat_coverage=tuple(dict(leg=leg.id, covers=covers) for leg in pair))
+    return None
+
+
+def publish_seat_group(service, group, runs, *, replaced_run=None, pending_replacement=False):
+    records = [run for run in runs if not isinstance(run, BaseException)]
+    sync_seat_group(records, service._save)
+    resolved = [run['plan']['seat_coverage'][0] for run in records]
+    families = [coverage.get('family') for coverage in resolved]
+    reasons = service._seat_reasons(families, [row['reason'] for row in resolved if row.get('reason')])
+    envelope = dict(seat_group=group, seats=records, seat_coverage=resolved, reasons=list(reasons))
+    if replaced_run:
+        envelope['replaced_run'] = replaced_run
+    if pending_replacement:
+        envelope['pending_replacement'] = True
+    service._save_seat_group(envelope)
+    for run in runs:
+        if isinstance(run, BaseException):
+            raise run
+    return envelope
+
+
+def refresh_seat_group(service, envelope):
+    """Replace a detached handshake with the same group's finalized receipt."""
+    group = envelope.get('seat_group', '')
+    if (not envelope.get('pending_replacement') or not isinstance(group, str)
+            or not re.fullmatch(r'seats-[0-9a-f]{32}', group)):
+        return
+    try:
+        path = service.state / 'seat-groups' / (group + '.json')
+        receipt = json.loads(path.read_text(encoding='utf-8'))
+        if receipt['seat_group'] != group or receipt.get('pending_replacement'):
+            return
+        primary = envelope['seats'][0]['run_id']
+        replaced = receipt.get('replaced_run')
+        runs = receipt['runs']
+        if (replaced is None and runs != [primary]) or (replaced is not None
+                and (replaced != primary or len(runs) != 2 or len(set(runs)) != 2 or primary in runs)):
+            return
+        seats = [service.result(run_id) for run_id in runs]
+        if any(seat.get('run_id') != run_id or seat['plan']['seat_coverage'][0]['seat_group'] != group
+               for run_id, seat in zip(runs, seats)):
+            return
+        envelope.update(seats=seats, seat_coverage=receipt['seat_coverage'], reasons=receipt['reasons'])
+        if replaced:
+            envelope['replaced_run'] = replaced
+    except (OSError, KeyError, TypeError, ValueError, IndexError):
+        return
+    envelope.pop('pending_replacement', None)
+
+
+async def finish_smart_group(service, plan, writers, envelope, options, task=None):
+    """Keep fallback owned by the task the detached supervisor already waits for."""
+    first, = envelope['seats']
+    if task is not None:
+        await asyncio.shield(task)
+        first = service.result(first['run_id'])
+    if fallback := weak_pair_after_smart(plan, first):
+        from .base_fresh import ADMISSION_STARTED
+
+        group = envelope['seat_group']
+        token = ADMISSION_STARTED.set(None)
+        try:
+            runs = await launch_seat_slots(service, fallback, writers, group, dict(options, wait_seconds=None))
+        finally:
+            ADMISSION_STARTED.reset(token)
+        envelope.update(publish_seat_group(service, group, runs, replaced_run=first['run_id']))
+        first['seat_fallback'] = dict(seat_group=group, runs=[run['run_id'] for run in envelope['seats']])
+        service._save(first)
+    elif task is not None:
+        envelope.update(publish_seat_group(service, envelope['seat_group'], [first]))
+    envelope.pop('pending_replacement', None)
 
 def restrict_seat_plan(plan, slot, tried):
     """Re-route only within this slot's reservation; name its next actual leg."""

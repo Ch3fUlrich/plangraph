@@ -51,6 +51,12 @@ def leg_limits(record, limits):
     return None
 
 
+def review_seat_limits(limits, started):
+    """Bound one automatic workspace seat within the existing run deadline."""
+    return dict(limits, deadline=min(limits.get('deadline', float('inf')), started + 20 * 60),
+                hard_max=True)
+
+
 def thresholds(card=None, *, role=None):
     """Implement defaults are 25/90 minutes; reviews default to a 25-minute hard wall.
 

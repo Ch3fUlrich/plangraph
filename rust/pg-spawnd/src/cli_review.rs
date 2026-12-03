@@ -106,29 +106,42 @@ pub(crate) fn prepare(
     {
         return Err(parameter("CLI review head does not match worktree"));
     }
-    if let Some(reference) = reference.get("head") {
-        let reference = reference
-            .as_str()
-            .ok_or_else(|| parameter("invalid review head"))?;
-        let resolved = git(
-            &launch.cwd,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{reference}^{{commit}}"),
-            ],
-        )?;
-        if resolved != head {
-            return Err(parameter("CLI review diff head does not match worktree"));
+    use pg_worker_core::fast_check_stamp as stamp;
+    let reference_head = reference
+        .get("head")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| parameter("invalid review head"))
+        })
+        .transpose()?;
+    if let Some(lane) = reference_head.filter(|target| stamp::is_lane_target(target)) {
+        stamp::fetch_lane_receipt(&launch.cwd, &head, lane).map_err(|err| {
+            parameter(format!(
+                "CLI review requires a green receipt for {lane}: {err}"
+            ))
+        })?;
+    } else {
+        if let Some(reference) = reference_head {
+            let resolved = git(
+                &launch.cwd,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("{reference}^{{commit}}"),
+                ],
+            )?;
+            if resolved != head {
+                return Err(parameter("CLI review diff head does not match worktree"));
+            }
         }
-    }
-    let gitdir = git(&launch.cwd, &["rev-parse", "--absolute-git-dir"])?;
-    // A missing or red receipt refuses the review: only a green one of exactly this head passes.
-    let own = std::fs::read_to_string(Path::new(&gitdir).join("fast-checks").join(&head))
-        .is_ok_and(|text| pg_worker_core::fast_check_stamp::text_is_green(&text, &head));
-    if !own && !pg_worker_core::fast_check_stamp::green(&launch.cwd, &head) {
-        return Err(parameter("CLI review requires fast-checks stamp for HEAD"));
+        let gitdir = git(&launch.cwd, &["rev-parse", "--absolute-git-dir"])?;
+        let own = std::fs::read_to_string(Path::new(&gitdir).join("fast-checks").join(&head))
+            .is_ok_and(|text| stamp::text_is_green(&text, &head));
+        if !own && !stamp::green(&launch.cwd, &head) {
+            return Err(parameter("CLI review requires fast-checks stamp for HEAD"));
+        }
     }
     let dispatch = Dispatch::new(&launch.cwd, head, reference)?;
     let old = launch

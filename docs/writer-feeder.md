@@ -18,12 +18,21 @@ additional caller module paths are preserved.
 creates feeder state, or appends an event. Normal ticks append one JSON line to
 `~/.local/state/plangraph/feeder/events.jsonl`, including refusals and adapter
 errors. Decisions are `idle`, `refused`, `would_spawn`, `pending` or `spawned`.
+Each row lists admission refusals in check order in `refusals`. A tick that
+starts a writer and then hits a capacity limit reports the final refusal list.
 Routine admission refusals exit 0 so the timer stays healthy; adapter/envelope/
 start errors before the first launch carry `error: true` and exit 2.
+A ready item needs a spec card with a nonempty write set. If any entry is blank or is not a string, the feeder reports the item as `no_spec` before claiming it.
+When the feeder checks another live claim for overlap, it checks both its recorded files and its spec write set.
+Write sets use repository-relative paths. The feeder collapses redundant slash and dot components, rejects parent components in specs, and treats invalid recorded paths as conflicting.
 Each batch consumes one slot and one run's RAM. The next batch avoids all files
 held by earlier batches in the tick. A dry run lists each batch, card and brief
 under `would_start`. A live tick lists accepted launches under `started`.
-Both lists report `slots` and the `stopped` reason. A later refusal preserves the
+Both lists report `slots` and the `stopped` reason. The feeder stops claiming
+and starting launches after 60 seconds from service entry. A launch already
+started can return a receipt through second 80. Compensation shares the time
+through second 100 among held claims. If the spawner may have started, the feeder
+keeps the claims. A later refusal preserves the
 successful decision and its earlier launches.
 There is no LLM in scheduling. Claims never update priority.
 
@@ -186,9 +195,11 @@ host measurements through your host facts collector at least every two minutes
 Replace `observed_at` with the current Unix seconds, not the example timestamp.
 Facts older than 300 seconds, future timestamps, missing measurements, or malformed
 JSON refuse. Runtime overwrites `now`, `running_writers` and `kill_switch` from
-the actual clock, live runs and `~/.config/plangraph/feeder.off` existence. Touching
-that file stops admission; removing it permits subsequent ticks. Capacity uses
-active writers on the facts host; overlap and duplicate detection use all runs.
+the actual clock, live runs and `~/.config/plangraph/feeder.off`. The feeder checks
+the marker before reconciling receipts. A present marker or a filesystem error
+checking it stops admission and preserves pending receipts and their claim epochs.
+Removing the marker permits subsequent ticks. Capacity uses active writers on
+the facts host. Overlap and duplicate detection use all runs.
 
 Quota prefers the existing read-only
 `plangraph.routing_support.quota_snapshots.fetch_snapshot_rows` reader, including
@@ -231,18 +242,19 @@ files and notes/PR/CI metadata, rendering string done criteria as plain text and
 `run_kind` to `native-codex` and `base_ref` to `refs/heads/main`; it also includes
 repo, item key, review directory, files and the policy token estimate. Successful prompts
 and cards remain in private `launch-*` directories beside the event log for the
-asynchronous spawner. Definitively failed launches remove their artifacts and
-release the claim; failed compensation is reported explicitly for operator repair.
-Receipts are parsed before exit codes: valid queued (exit 5) and unknown (exit 1)
-receipts with a run ID retain the claim and produce `pending`. Empty, non-JSON,
-unadmitted or definitively failed outputs release the claim. Accepted receipts
-are atomically saved beside the card so
-anonymous queued PS records can recover their item/files/host after a restart.
-Unknown/queued `run.status` in a handoff event requires reconciliation; it does not
-mean execution was witnessed. Unreadable receipt files are ignored rather than
-halting the host; known terminal receipts are pruned only during live ticks.
-Dry-run never prunes or writes receipts. Retain launch directories while their
-runs are active.
+asynchronous spawner. If the launcher never starts, or returns a definitive
+refusal or final failure, the feeder releases only the epochs this attempt
+claimed. Failed compensation is recorded in the event.
+Receipts are parsed before exit codes. Valid queued (exit 5) and unknown (exit 1)
+receipts with a run ID retain their claims and produce `pending`. Missing or
+malformed receipts after the launcher starts leave ownership uncertain, so the
+feeder retains the claims. Accepted receipts are atomically saved beside the
+card so anonymous queued PS records can recover their item, files and host
+after a restart.
+Unknown or queued `run.status` in a handoff event requires reconciliation before
+execution can be confirmed. The feeder skips unreadable receipt files and prunes
+known terminal receipts only during live ticks with the switch open. Retain
+launch directories while their runs are active.
 
 Dry-run against the live keeper is read-only. After the scoped rollout GO,
 deploy the CLI, policy, and feeder credentials to each approved Linux or WSL
@@ -250,13 +262,22 @@ checkout. In that checkout, install the user units with
 `install -Dm644 deploy/systemd/pg-feeder.service ~/.config/systemd/user/pg-feeder.service`
 and
 `install -Dm644 deploy/systemd/pg-feeder.timer ~/.config/systemd/user/pg-feeder.timer`,
-then run `systemctl --user daemon-reload` and
-`systemctl --user enable --now pg-feeder.timer`.
+then run `systemctl --user daemon-reload`. After a healthy readback and rollout
+approval, run `systemctl --user enable --now pg-feeder.timer`.
+After installing the units and before enabling the timer or removing
+`feeder.off`, run `plangraph feed --once --live-facts --readback`. Readback
+ignores that switch, makes no claims, checks the Keeper principal for role
+`l1` or `worker`, and reports live Windows RAM probe failures even when cached
+RAM is usable. A healthy eligible tick prints `would_spawn`.
+
+The feeder reads one day of ended writer attempts from Keeper. By default it
+pauses a host after four non-successes among its last six attempts. The pause
+ends when enough unsuccessful attempts leave that window.
+
 Before the WSL workstation's feeder rollout is approved, keep the timer
 disabled or set `feeder.off`. The host must show positive evidence of one of two states:
 `systemctl --user is-enabled pg-feeder.timer` prints exactly `disabled` and
 `systemctl --user is-active pg-feeder.timer` prints exactly `inactive` (any other
 output, such as `enabled`, `enabled-runtime`, `active` or `activating`, does not count;
 `systemctl --user disable --now pg-feeder.timer` reaches the state), or
-`~/.config/plangraph/feeder.off` exists. Before enabling the timer, verify that
-the deployed binary reports the Windows RAM sample in a dry run.
+`~/.config/plangraph/feeder.off` exists.

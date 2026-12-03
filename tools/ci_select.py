@@ -24,6 +24,8 @@ SUITES: tuple[str, ...] = (
     "rust-spike",
     "browser",
 )
+#: Jobs the selection of another suite starts: the Windows job and every slice of the Rust test archive (rust-test).
+FOLLOWERS: dict[str, str] = {"rust-windows": "rust", "rust-test": "rust"}
 
 KNOWN_PREFIXES: tuple[str, ...] = (
     "src/",
@@ -375,8 +377,8 @@ def gate(needs: dict, require_full: bool = False) -> list[str]:
     # A push run of a commit with landing evidence ran only the fast jobs on purpose (landing_evidence).
     if require_full and outputs.get("full") != "true" and outputs.get("tested") != "true":
         problems.append("select: merge candidate ran the affected selection, not the full suite")
-    for suite in ALWAYS + SUITES + ("rust-windows",):
-        selection = "rust" if suite == "rust-windows" else suite
+    for suite in ALWAYS + SUITES + tuple(FOLLOWERS):
+        selection = FOLLOWERS.get(suite, suite)
         selected = outputs.get("full") == "true" or suite in ALWAYS or outputs.get(selection) != "false"
         if not selected:
             continue
@@ -770,7 +772,7 @@ def planned_test_binaries(commands, root):
         owners[str(manifest.resolve())] = manifest.parent
     total = 0
     for command in commands:
-        if command[:2] != ["cargo", "test"]:
+        if command[:2] != ["cargo", "test"] and command[:3] != ["cargo", "nextest", "run"]:
             continue
         crates = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == "-p"]
         crates += [str(Path(command[i + 1]).resolve()) for i, arg in enumerate(command[:-1])
@@ -789,6 +791,10 @@ def running_test_binary(partial):
     found = re.findall(r"^\s*Running (\S+(?: \S+)?) \(", partial or "", re.M)
     return found[-1] if found else None
 
+
+def nextest_hangs(output):
+    return dict.fromkeys(re.findall(r"^ *TIMEOUT +\[ *[\d.]+s\] +(?:\( *\d+/ *\d+\) +)?(\S+) +(\S+) *$",
+                                    output, re.M))
 
 if __name__ == "__main__":
     raise SystemExit(main())

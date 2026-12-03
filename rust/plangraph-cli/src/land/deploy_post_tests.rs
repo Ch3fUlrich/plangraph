@@ -146,6 +146,8 @@ pub(super) fn gate() -> Gate {
         revision: REV.into(),
         fresh_after: 1_000_000_000_000_000,
         clock,
+        refused_timers: BTreeSet::new(),
+        landed_oneshots: BTreeSet::new(),
     }
 }
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Blocking local CI policy, Rust and affected-test preflight."""
 import argparse
+from contextlib import ExitStack, suppress
 import importlib.util
 import json
 import math
@@ -16,19 +17,21 @@ import time
 import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_select import MAX_RUST_TIMEOUT, RUST_TIMEOUT, host_busy_reason, host_load, planned_test_binaries, running_test_binary, rust_bound
-from pgtest import cargo_path, run_test_process as run_bounded_test, selected_count, test_environment
+from ci_select import MAX_RUST_TIMEOUT, RUST_TIMEOUT, host_busy_reason, host_load, nextest_hangs, planned_test_binaries, running_test_binary, rust_bound
+from pgtest import (cargo_path, nextest_policy_error,
+                    run_test_process as run_bounded_test, selected_count, test_environment)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from plangraph.spawner.host_ready import (cargo_child_env, cargo_lease, cargo_target_cap_gb,
-                                          disk_free_gb, reclaim_cargo_target,
+from plangraph.spawner.host_ready import (_cargo_lease_for, cargo_build, cargo_child_env, cargo_lease, cargo_target_cap_gb,
+                                          disk_free_gb, prune_stale_private_targets, reclaim_cargo_target,
                                           running_disk_refusal, shared_cargo_target)
+from plangraph.spawner.host_ready_source import CARGO_BUILD, build_parent, cargo_artifact, check_build_pin, policy_artifact
 from plangraph.spawner.overflow import available_memory_mb
 
 CHECK_TIMEOUT = 60
 MIN_BUILD_JOBS = 4
-# A normal affected run takes around 50 s, with a larger bound for hundreds of test paths.
-TEST_TIMEOUT = 240
+# Leave room for pytest to report a 300 s phase timeout, its 60 s backstop, and cleanup.
+TEST_TIMEOUT = 420
 # Callers without file-only selection can scale the bound for larger test sets.
 TEST_PER_PATH_TIMEOUT = 2
 MAX_TEST_TIMEOUT = 1200
@@ -86,7 +89,7 @@ def build_jobs(env, cores, load):
 
 
 def check_timeout(command, cwd=None, env=None):
-    if command[:2] in (["cargo", "clippy"], ["cargo", "test"], ["cargo", "build"]):
+    if command[:2] in (["cargo", "clippy"], ["cargo", "test"], ["cargo", "build"], ["cargo", "nextest"]):
         load, cores = host_load()
         return rust_bound(planned_test_binaries([command], cwd or Path.cwd()), load, cores, floor=RUST_TIMEOUT)
     if is_affected_step(command):
@@ -112,11 +115,13 @@ def run_test_process(command, **kwargs):
 def run(command, cwd, env):
     timeout = check_timeout(command, cwd, env)
     try:
-        runner = run_test_process if is_affected_step(command) else subprocess.run
+        nextest = command[:3] == ["cargo", "nextest", "run"]
+        runner = run_test_process if nextest or is_affected_step(command) else subprocess.run
         result = runner(command, cwd=cwd, env=env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 timeout=timeout)
-        return result.returncode, result.stdout
+        hangs = "".join(f"HUNG {binary}::{test}\n" for binary, test in nextest_hangs(result.stdout)) if nextest else ""
+        return result.returncode, hangs + result.stdout
     except subprocess.TimeoutExpired as exc:
         if is_affected_step(command):
             # A timeout on a loaded host is no verdict on the tests: the reason line lets the
@@ -132,9 +137,20 @@ def run(command, cwd, env):
         return 1, f"unable to start check: {type(exc).__name__}\n"
 
 
-def lane_rust_commands(commands):
-    """Check formatting and lints on a lane push; CI runs the Rust tests."""
-    return [command for command in commands if command[0] == "cargo" and command[1] in ("fmt", "clippy")]
+def rust_execution_commands(commands, config, lane):
+    """Run selected libtest cases with the repository's nextest deadline."""
+    if not config.is_file():
+        return [c for c in commands if not lane or c[1] in ("fmt", "clippy")]
+    try:
+        if error := nextest_policy_error(config.read_text()):
+            raise FailFamily(error)
+    except tomllib.TOMLDecodeError as exc:
+        raise FailFamily(f"invalid nextest config: {exc}") from exc
+    if lane:  # a push runs formatting and lints; Rust tests run on a build host or in CI
+        return [c for c in commands if c[1] in ("fmt", "clippy")]
+    nextest = ["cargo", "nextest", "run", "--config-file", str(config), "--profile", "default",
+               "--no-fail-fast", "--no-tests=warn", "--color", "never"]
+    return [nextest + c[2:] if c[:2] == ["cargo", "test"] and "--doc" not in c else c for c in commands]
 
 
 def with_no_fail_fast(command):
@@ -185,38 +201,40 @@ def changed_rust_paths(root, base, head):
     return [p for p in changed if p.startswith("rust/") or p == "rust-toolchain.toml"]
 
 
-def rust_commands(root, base, head, env=None):
+def rust_commands(root, base, head, env=None, doctests=False):
     root = root.resolve()
     changed = changed_rust_paths(root, base, head)
     if not changed:
         raise SkipFamily("no rust changes")
+    if "rust/.config/nextest.toml" in changed and not (root / "rust/.config/nextest.toml").is_file():
+        raise FailFamily("cannot remove the shared nextest deadline config")
     available = shutil.which("cargo") if env is None else shutil.which("cargo", path=env.get('PATH', ''))
     if not available:
         raise FailFamily("CARGO FAIL: cargo is required for Rust checks")
     workspace_file = root / 'rust/Cargo.toml'
-    workspace = tomllib.loads(workspace_file.read_text()).get('workspace') if workspace_file.is_file() else None
-    members = None
+    workspace_data = tomllib.loads(workspace_file.read_text()) if workspace_file.is_file() else {}
+    workspace = workspace_data.get('workspace')
+    members = {workspace_file.parent.resolve()} if 'package' in workspace_data else set()
     if workspace is not None:
-        members = {path.resolve() for pattern in workspace.get('members', [])
+        members.update(path.resolve() for pattern in workspace.get('members', [])
                    for path in (root / 'rust').glob(pattern)
                    if not any(path.relative_to(root / 'rust').match(excluded)
-                              for excluded in workspace.get('exclude', []))}
-        if 'package' in tomllib.loads(workspace_file.read_text()):
-            members.add(workspace_file.parent.resolve())
-    manifests, standalone, crates = {}, {}, {}
+                              for excluded in workspace.get('exclude', [])))
+    manifests, standalone, crates, libraries = {}, {}, {}, set()
     for manifest in (root / "rust").rglob("Cargo.toml"):
         if "target" in manifest.parts:
             continue
         data = tomllib.loads(manifest.read_text())
         owner = manifest.parent.relative_to(root).as_posix()
-        if members is not None and manifest.parent not in members:
+        if workspace is not None and manifest.parent not in members:
             # Excluded packages can stand alone without a [workspace] table.
-            # Address their owning manifest, never a package in rust/.
             if "package" not in data:
                 continue
             standalone[owner] = manifest
         elif "package" in data:
             manifests[owner] = data["package"]["name"]
+            if "lib" in data or (data["package"].get("autolib", True) and (manifest.parent / "src/lib.rs").is_file()):
+                libraries.add(owner)
         else:
             continue
         crates[owner] = rust_path_dependencies(
@@ -237,10 +255,11 @@ def rust_commands(root, base, head, env=None):
     commands = ([["cargo", "fmt", "--check"],
                  ["cargo", "clippy", *packages, "--all-targets", "--", "-D", "warnings"],
                  ["cargo", "test", *packages]] if packages else [])
+    if doctests and (docs := [arg for p in sorted(selected & libraries) for arg in ("-p", manifests[p])]):
+        commands.append(["cargo", "test", "--doc", *docs])
     for owner in sorted(selected & standalone.keys()):
         target = ["--manifest-path", str(standalone[owner])]
         if owner == 'rust/spikes/temporal-spike':
-            # This experiment's CI contract is replay only (tests.yml rust-spike).
             commands.append(["cargo", "test", *target, "--test", "replay"])
         else:
             # Worker integration tests require a real Temporal server/CLI. CI
@@ -318,38 +337,26 @@ def test_baseline(root, fallback):
     return 'origin/main'
 
 
-def policy_baseline(root, fallback):
-    """Policy checks include inherited stack changes against origin/main."""
-    return test_baseline(root, fallback)
-
-
-# Per-run Rust target: no shared cargo lock between concurrent pushes.
-# The private target is used only when the effective RUSTC_WRAPPER is sccache (a fresh target without it is always cold
-# and exceeds RUST_TIMEOUT); otherwise the shared target (PLANGRAPH_CARGO_TARGET_DIR) is kept.
-# PLANGRAPH_PREFLIGHT_MIN_FREE_GB (default 20): free GB needed for a private target.
-# PLANGRAPH_PREFLIGHT_RUN_DIR: parent of the private target (default: parent of the shared target).
-# PLANGRAPH_SCCACHE: sccache binary (default: sccache on PATH); PLANGRAPH_SCCACHE_CACHE_SIZE (default 20G).
+# A private build target needs sccache to avoid a cold build past RUST_TIMEOUT.
 MIN_FREE_GB_DEFAULT = "20"
 PRIVATE_TARGET_PREFIX = "preflight-cargo-"
 STALE_TARGET_SECONDS = 12 * 3600
 
 
 def prune_stale_targets(parent, now=None):
-    """Remove preflight-cargo-* directories older than STALE_TARGET_SECONDS (orphans of killed runs)."""
-    now = time.time() if now is None else now
-    try:
-        entries = list(parent.glob(PRIVATE_TARGET_PREFIX + "*"))
-    except OSError:
-        return
-    for entry in entries:
-        try:
-            if entry.is_dir() and not entry.is_symlink() and now - entry.stat().st_mtime > STALE_TARGET_SECONDS:
-                shutil.rmtree(entry, ignore_errors=True)
-        except OSError:
-            continue
+    prune_stale_private_targets(parent, PRIVATE_TARGET_PREFIX, STALE_TARGET_SECONDS, now)
 
 
 def private_rust_target(parent, cleanup):
+    pin = CARGO_BUILD.get()
+    if pin and pin["mount"]:
+        check_build_pin(pin)
+        if cleanup.parent_fd is None:
+            cleanup.parent_fd = cleanup.resources.enter_context(build_parent(pin, parent))
+        anchored = Path("/proc/self/fd") / str(cleanup.parent_fd)
+        name = Path(tempfile.mkdtemp(prefix=PRIVATE_TARGET_PREFIX, dir=anchored)).name
+        cleanup.resources.callback(remove_private_target, cleanup.parent_fd, name, pin)
+        return str(parent / name)
     parent.mkdir(parents=True, exist_ok=True)
     private = tempfile.mkdtemp(prefix=PRIVATE_TARGET_PREFIX, dir=parent)
     cleanup.append(private)
@@ -359,7 +366,7 @@ def private_rust_target(parent, cleanup):
 def rust_compile_failure(command, output):
     if command[0] != "cargo":
         return False
-    if command[1] == "test":
+    if command[1] in {"test", "nextest"}:
         return bool(re.search(r"^error: could not compile\b", output, re.M))
     return command[1] in {"build", "check", "clippy"} and bool(
         re.search(r"^error(?:\[E\d+\])?: ", output, re.M))
@@ -389,7 +396,12 @@ def rust_target_env(env, cleanup):
             need = float("nan")
         if not math.isfinite(need) or need < 0:
             raise ValueError(f"invalid PLANGRAPH_PREFLIGHT_MIN_FREE_GB={raw!r}")
-        parent = Path(env.get("PLANGRAPH_PREFLIGHT_RUN_DIR") or shared_cargo_target().parent).expanduser()
+        primary_parent = shared_cargo_target().parent
+        parent = Path(env.get("PLANGRAPH_PREFLIGHT_RUN_DIR") or primary_parent).expanduser()
+        pin = CARGO_BUILD.get()
+        mounted = pin and pin["mount"]
+        if mounted and parent.resolve() != primary_parent:
+            raise ValueError("preflight directory is outside the admitted work mount")
         probe = parent
         while not probe.exists() and probe.parent != probe:
             probe = probe.parent
@@ -399,8 +411,10 @@ def rust_target_env(env, cleanup):
         elif free < need:
             print(f"rust: shared CARGO_TARGET_DIR (free {free:.1f} GB < {need:g} GB)", flush=True)
         else:
-            prune_stale_targets(parent)
-            out["CARGO_TARGET_DIR"] = private_rust_target(parent, cleanup)
+            if not mounted:
+                prune_stale_targets(parent)
+            out["CARGO_TARGET_DIR"] = private_rust_target(primary_parent if mounted else parent, cleanup)
+            out["CARGO_BUILD_BUILD_DIR"] = out["CARGO_TARGET_DIR"]
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         print(f"rust: shared CARGO_TARGET_DIR ({exc})", flush=True)
     return out
@@ -413,29 +427,6 @@ def policy_build_command(root):
         return None
     return ['cargo', 'build', '--quiet', '--locked', '--message-format=json',
             '--manifest-path', str(manifest), '-p', 'pg-policy']
-
-
-def cargo_artifact(output, name):
-    """The named executable Cargo reports, and the human-readable rest."""
-    executable, text = None, []
-    for line in output.splitlines():
-        try:
-            message = json.loads(line) if line.startswith('{') else None
-        except ValueError:
-            message = None
-        if message is None:
-            text.append(line)
-        elif message.get('reason') == 'compiler-message':
-            text.append(message.get('message', {}).get('rendered', ''))
-        elif (message.get('reason') == 'compiler-artifact' and message.get('executable')
-              and message.get('target', {}).get('name') == name
-              and 'bin' in message['target'].get('kind', [])):
-            executable = message['executable']
-    return executable, ''.join(line + '\n' for line in text if line)
-
-
-def policy_artifact(output):
-    return cargo_artifact(output, 'pg-policy')
 
 
 def policy_target(root, target=None):
@@ -471,15 +462,13 @@ def compile_policy(root, env, keydir):
     return code, text, executable
 
 
-def stage_binary(executable, cleanup, prefix):
+def stage_binary(executable, cleanup, prefix='preflight-policy-'):
     private = tempfile.mkdtemp(prefix=prefix)
     cleanup.append(private)
     return shutil.copy2(executable, Path(private) / Path(executable).name)
 
 
-def stage_policy_binary(executable, cleanup):
-    """Private copy of the built pg-policy, taken under the build lease."""
-    return stage_binary(executable, cleanup, 'preflight-policy-')
+stage_policy_binary = stage_binary
 
 
 def reuse_policy(root, cleanup):
@@ -543,13 +532,28 @@ def trim_shared_target(root):
         print(f"cargo target trim skipped: {exc}", flush=True)
 
 
+class CleanupPaths(list):
+    def __init__(self, resources):
+        super().__init__()
+        self.resources, self.parent_fd = resources, None
+
+
+def remove_private_target(fd, name, pin):
+    with suppress(OSError):
+        check_build_pin(pin)
+        shutil.rmtree(name, dir_fd=fd, ignore_errors=True)
+
+
 def main(argv=None, root=None):
-    cleanup = []
-    try:
-        return _main(argv, root, cleanup)
-    finally:
-        for path in cleanup:
-            shutil.rmtree(path, ignore_errors=True)
+    token = CARGO_BUILD.set(CARGO_BUILD.get())
+    with ExitStack() as resources:
+        cleanup = CleanupPaths(resources)
+        try:
+            return _main(argv, root, cleanup)
+        finally:
+            for path in cleanup:
+                shutil.rmtree(path, ignore_errors=True)
+            CARGO_BUILD.reset(token)
 
 
 def _main(argv, root, cleanup):
@@ -559,16 +563,23 @@ def _main(argv, root, cleanup):
     parser.add_argument("--scrub-base", help="scrub range start when affected tests use a nearer base")
     parser.add_argument("--fast", action="store_true")
     parser.add_argument("--lane", action="store_true",
-                        help="push-gate mode: scrub, policy, skill lint, cargo fmt and clippy; skip affected tests")
+                        help="push-gate mode: scrub, policy, skill lint and selected Rust checks; skip affected pytest")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--keep-going", action="store_true", help="default behaviour")
     mode.add_argument("--fail-fast", action="store_true")
     args = parser.parse_args(argv)
+    try:
+        pin = cargo_build()
+        CARGO_BUILD.set(pin)
+        check_build_pin(pin)
+    except OSError as error:
+        print(error, flush=True)
+        return 1
     root = Path(root or Path(__file__).resolve().parent.parent)
     interpreter = python_interpreter(root)
     print(f"preflight Python: {interpreter}", flush=True)
     tools = Path(os.environ.get("PREFLIGHT_TOOLS_DIR", Path(__file__).resolve().parent))
-    policy_base = policy_baseline(root, args.base)
+    policy_base = test_baseline(root, args.base)
     policy_bases = dict(FILESIZE_REQUIRE_BASE=policy_base, NEWCODE_BASE=policy_base,
                         CHANGELOG_BASE=policy_base)
     load, cores = host_load()
@@ -596,7 +607,9 @@ def _main(argv, root, cleanup):
             return run(command, cwd, command_env)
         # Share the spawner's target, cap checks and cleanup lease.
         try:
-            lease = cargo_lease()
+            target = Path(command_env["CARGO_TARGET_DIR"])
+            lease = (_cargo_lease_for(target, placement=pin)
+                     if pin["mount"] and target != Path(pin["primary"]) else cargo_lease())
         except OSError as exc:
             return 1, f'cargo lease unavailable: {type(exc).__name__}: {exc}\n'
         with lease:
@@ -659,9 +672,9 @@ def _main(argv, root, cleanup):
             try:
                 if commands is None:
                     rust_base = (args.scrub_base or args.base) if args.lane else args.base
-                    commands = rust_commands(root, rust_base, args.head, env)
-                    if args.lane:
-                        commands = lane_rust_commands(commands)
+                    config = root / "rust/.config/nextest.toml"
+                    commands = rust_commands(root, rust_base, args.head, env, not args.lane and config.is_file())
+                    commands = rust_execution_commands(commands, config, args.lane)
                 family_env = policy_env if family == "policy" else env
                 if family == 'rust':
                     rust_env = env if args.lane else rust_target_env(env, cleanup)
@@ -697,7 +710,7 @@ def _main(argv, root, cleanup):
                 for command in commands:
                     cwd = root / "rust" if family == "rust" else root
                     command_env = family_env
-                    if (family == "rust" and command[:2] == ["cargo", "test"]
+                    if (family == "rust" and command[1] in {"test", "nextest"}
                             and "--manifest-path" in command
                             and command[command.index("--manifest-path") + 1]
                             == str((root / "rust/worker/Cargo.toml").resolve())
@@ -721,8 +734,8 @@ def _main(argv, root, cleanup):
                         else:
                             print(f"rust: {command[1]} failed in the shared target; "
                                   f"verifying in CARGO_TARGET_DIR={private}", flush=True)
-                            family_env = dict(family_env, CARGO_TARGET_DIR=private)
-                            command_env = dict(command_env, CARGO_TARGET_DIR=private)
+                            family_env = dict(family_env, CARGO_TARGET_DIR=private, CARGO_BUILD_BUILD_DIR=private)
+                            command_env = dict(command_env, CARGO_TARGET_DIR=private, CARGO_BUILD_BUILD_DIR=private)
                             code, output = invoke(command, cwd, command_env)
                     print(output, end="", flush=True)
                     infra = bool(code and re.search(r"\bHTTP(?:/\d(?:\.\d)?)?\s+5\d\d\b", output, re.I))

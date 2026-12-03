@@ -25,23 +25,27 @@ pub fn scrub(text: &str) -> String {
 pub fn failures(log: &str) -> BTreeMap<String, String> {
     let sanitized = scrub(log);
     let lines: Vec<_> = sanitized.lines().collect();
-    let pytest = Regex::new(r"\bFAILED\s+([^\s]+::[^\s]+)").unwrap();
+    let pytest = Regex::new(r"\b(?:FAILED|ERROR)\s+(.+)$").unwrap();
     let rust = Regex::new(r"\btest\s+(\S+)\s+\.\.\.\s+FAILED\b").unwrap();
     let panic = Regex::new(r"thread '([^']+)' panicked").unwrap();
     let mut found = BTreeMap::new();
     for (i, line) in lines.iter().enumerate() {
-        for re in [&pytest, &rust, &panic] {
-            if let Some(capture) = re.captures(line) {
-                let id = capture[1].to_owned();
-                if id == "main" {
-                    continue;
-                }
-                let start = i.saturating_sub(19);
-                let end = (start + 40).min(lines.len());
-                found
-                    .entry(id)
-                    .or_insert_with(|| scrub(&lines[start..end].join("\n")));
+        let pytest = capture_id(&pytest, line)
+            .map(pytest_id)
+            .filter(|id| id.contains("::") || id.ends_with(".py"));
+        for id in pytest.into_iter().chain(
+            [&rust, &panic]
+                .into_iter()
+                .filter_map(|re| capture_id(re, line)),
+        ) {
+            if id == "main" {
+                continue;
             }
+            let start = i.saturating_sub(19);
+            let end = (start + 40).min(lines.len());
+            found
+                .entry(id.to_owned())
+                .or_insert_with(|| scrub(&lines[start..end].join("\n")));
         }
     }
     if found.is_empty() {
@@ -49,4 +53,31 @@ pub fn failures(log: &str) -> BTreeMap<String, String> {
         found.insert("<job-failure>".into(), scrub(&lines[start..].join("\n")));
     }
     found
+}
+
+fn capture_id<'a>(regex: &Regex, line: &'a str) -> Option<&'a str> {
+    Some(regex.captures(line)?.get(1)?.as_str())
+}
+
+/// Read a pytest short-summary ID, keeping parameters and dropping the xdist group suffix.
+pub(super) fn pytest_id(rest: &str) -> &str {
+    let mut depth = 0usize;
+    let end = rest
+        .char_indices()
+        .find_map(|(index, ch)| {
+            match ch {
+                '[' => depth += 1,
+                ']' => depth = depth.saturating_sub(1),
+                ' ' if depth == 0 => return Some(index),
+                _ => (),
+            }
+            None
+        })
+        .unwrap_or(rest.len());
+    let id = &rest[..end];
+    let floor = id.rfind(']').max(id.rfind("::")).map_or(0, |at| at + 1);
+    match id.rfind('@') {
+        Some(at) if at >= floor => &id[..at],
+        _ => id,
+    }
 }

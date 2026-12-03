@@ -146,7 +146,7 @@ impl Driver for MovingMain {
         if self.absorbed && session.is_some() {
             return Ok("fixture".into());
         }
-        assert!(session.is_none(), "the worker owns the rebase");
+        assert!(session.is_none(), "clean advances need no writer turn");
         fs::write(self.host.cwd.join("writer.txt"), "from writer\n").unwrap();
         git_in(&self.host.cwd, &["add", "writer.txt"]);
         git_in(&self.host.cwd, &["commit", "-qm", "writer"]);
@@ -164,7 +164,8 @@ impl Driver for MovingMain {
     }
     fn fast_checks(&mut self, head: &str) -> Result<(), String> {
         self.host.fast_checks(head)?;
-        if self.race && head == self.original_head {
+        if self.race {
+            self.race = false;
             self.advance_main();
         }
         Ok(())
@@ -221,7 +222,7 @@ fn native_writer_reviews_and_publishes_when_main_moves() {
                 .into_owned(),
             "-c".into(),
             r#"
-import asyncio, json, pathlib, sys, tempfile
+import asyncio, json, os, pathlib, sys, tempfile
 from types import SimpleNamespace
 sys.path.insert(0, sys.argv[1])
 from plangraph.spawner.base_fresh import admit_base
@@ -247,6 +248,10 @@ with tempfile.TemporaryDirectory() as checkout:
     record['review_source'] = card['diff_ref']['repo']
     admit(launch=True)
     assert record['checked_base_sha'] == head, record
+    binding = service.result(card['native_writer_run'])['review_base']
+    assert record['review_base'] == binding, record
+    assert os.environ['PLANGRAPH_PLACED_HOST'] == os.environ['PLANGRAPH_HOST_NAME'] == 'fixture'
+    assert record['base_sha'] == binding['main'], record
     with (state / 'counted-seats').open('a') as log:
         print(head, file=log)
     record.update(status='completed', host='fixture', head_sha=head,
@@ -271,12 +276,13 @@ print(json.dumps(record))
             original_head: String::new(),
         };
         let record = json!({"run_id": driver.host.run_id, "run_kind": "native-codex", "role": "implement",
-                            "status": "running", "repo": driver.host.repo});
+                            "status": "running", "repo": driver.host.repo, "host": "fixture"});
         let record = native_writer::run(&mut driver, record, "fixture brief");
         if absorbed {
             assert_eq!(record["exit_code"], 7, "{record}");
             assert!(record["reason"].as_str().unwrap().starts_with("no_commit:"));
-            assert_eq!(record["base_sha"], driver.original_head);
+            assert_eq!(record["base_sha"], record["admitted_base_sha"]);
+            assert_eq!(record["final_head"], driver.original_head);
             assert!(record["fast_checks"].is_null());
             assert!(!dir.path().join("counted-seats").exists());
             continue;
@@ -309,32 +315,70 @@ print(json.dumps(record))
             assert_eq!(head, driver.original_head);
             assert!(git_in(&driver.host.cwd, &["status", "--porcelain"]).is_empty());
         } else {
-            assert_eq!(record["review_base"]["mode"], "rebased");
+            assert_eq!(record["review_base"]["mode"], "clean");
             assert_eq!(record["review_base"]["main"], main);
-            assert_ne!(head, driver.original_head);
-            assert_eq!(
-                git_in(&driver.host.cwd, &["rev-parse", "HEAD^"]),
-                record["base_sha"]
-            );
-            if lane_base {
-                let base = record["base_sha"].as_str().unwrap();
-                git_in(
-                    &driver.host.cwd,
-                    &["merge-base", "--is-ancestor", &main, base],
-                );
-                git_in(
-                    &driver.host.cwd,
-                    &[
-                        "merge-base",
-                        "--is-ancestor",
-                        record["admitted_base_sha"].as_str().unwrap(),
-                        base,
-                    ],
-                );
-            } else {
-                assert_eq!(record["base_sha"], main);
-            }
         }
+        assert_eq!(head, driver.original_head);
+        assert_eq!(record["base_sha"], record["admitted_base_sha"]);
+        assert_eq!(record["review_base"]["base"], record["admitted_base_sha"]);
+        assert_eq!(
+            git_in(&driver.host.cwd, &["rev-parse", &driver.host.base_pin()]),
+            record["admitted_base_sha"]
+        );
         assert_eq!(record["review_base_retry"].is_object(), race);
     }
+}
+
+#[test]
+fn review_base_refuses_main_divergence_after_a_clean_advance() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = local_base_fixture(dir.path());
+    host.base_ref = "refs/heads/main".into();
+    let base = host.prepare().unwrap();
+    git_in(&host.cwd, &["commit", "--allow-empty", "-qm", "writer"]);
+    let head = host.head().unwrap();
+    git_in(&host.repo, &["commit", "--allow-empty", "-qm", "train"]);
+    git_in(&host.repo, &["push", "-q", "origin", "HEAD:main"]);
+    let first = host.prepare_review_base(&head).unwrap();
+    assert_eq!(first.mode, "clean");
+    let repeated = host.prepare_review_base(&head).unwrap();
+    assert_eq!(repeated.mode, "clean");
+    assert_eq!(repeated.main, first.main);
+
+    git_in(&host.repo, &["switch", "--detach", &base]);
+    git_in(
+        &host.repo,
+        &["commit", "--allow-empty", "-qm", "different train"],
+    );
+    git_in(&host.repo, &["push", "-qf", "origin", "HEAD:main"]);
+    let error = host.prepare_review_base(&head).err().unwrap();
+    assert!(error.contains("origin/main diverged"), "{error}");
+    assert_eq!(host.head().unwrap(), head);
+}
+
+#[test]
+fn review_base_refuses_multiple_merge_bases() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = local_base_fixture(dir.path());
+    host.base_ref = "refs/heads/main".into();
+    let base = host.prepare().unwrap();
+    let tree = git_in(&host.cwd, &["rev-parse", "HEAD^{tree}"]);
+    let commit = |args: &[&str]| {
+        let mut command = vec!["commit-tree", &tree];
+        command.extend_from_slice(args);
+        git_in(&host.cwd, &command)
+    };
+    let left = commit(&["-p", &base, "-m", "left"]);
+    let right = commit(&["-p", &base, "-m", "right"]);
+    let head = commit(&["-p", &left, "-p", &right, "-m", "writer"]);
+    let main = commit(&["-p", &right, "-p", &left, "-m", "train"]);
+    git_in(&host.cwd, &["update-ref", "HEAD", &head]);
+    git_in(
+        &host.cwd,
+        &["push", "-q", "origin", &format!("{main}:main")],
+    );
+
+    let error = host.prepare_review_base(&head).err().unwrap();
+    assert!(error.contains("ambiguous merge base"), "{error}");
+    assert_eq!(host.head().unwrap(), head);
 }

@@ -406,9 +406,9 @@ def indexed_open_pulls(indexes, key, project, *, cached=False):
 
 def indexed_parts(index, key):
     """The distinct PR merges that brought in a partial item trailer."""
-    if index is None:
-        return []
     _, bare = _split(key)
+    if index is None or bare is None:
+        return []
     parts = index.get("parts", {})
     return list({part["sha"]: part for name in (key, bare) for part in parts.get(name, ())}.values())
 
@@ -422,6 +422,8 @@ def indexed_work(index, key, *, limit=COMMIT_LIMIT, trailers_only=False):
     if index is None or index.get("origin_stale"):
         return {"commits": None, "lanes": None, "prs": None}
     _, bare = _split(key)
+    if bare is None:
+        return {"commits": [], "lanes": [], "prs": []}
     names = (key, bare) if key != bare else (key,)
     commits = {c["sha"]: c for name in names
                for c in index["commits"].get(name, [])}

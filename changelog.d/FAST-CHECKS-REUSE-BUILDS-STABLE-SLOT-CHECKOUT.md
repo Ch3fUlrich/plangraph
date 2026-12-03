@@ -1,0 +1,1 @@
+- Add the stock X0 checkout reuse measurement and record its four-sample D1 decision.

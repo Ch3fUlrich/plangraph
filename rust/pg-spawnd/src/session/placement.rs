@@ -94,11 +94,7 @@ impl Placement {
         local: String,
         hostname: String,
     ) -> Self {
-        let hosts = policy
-            .and_then(|p| p["hosts"].as_array())
-            .into_iter()
-            .flatten()
-            .filter(|v| v["name"].is_string())
+        let hosts = crate::host_policy::hosts(policy)
             .cloned()
             .map(Host)
             .collect();
@@ -316,8 +312,7 @@ impl Placement {
 }
 
 pub(super) fn legacy_host(policy_path: &Path, explicit: Option<&str>) -> Result<String, String> {
-    let path = std::env::var_os("FLEET_HOST_POLICY").map(std::path::PathBuf::from);
-    let policy = super::policy::load(path.as_deref().unwrap_or(policy_path));
+    let policy = crate::host_policy::load(Some(policy_path))?;
     let placement = Placement::detect(policy.as_ref(), None);
     let (host, messages) = placement.fallback(explicit, |remote| {
         let text = if let Some(host) = remote.filter(|host| !placement.local(host)) {

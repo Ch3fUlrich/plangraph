@@ -1,4 +1,5 @@
 use super::Result;
+use pg_worker_core::cargo_build_target::{self, Placement};
 use pg_worker_core::cargo_pool;
 use pg_worker_core::cargo_pool::{LockWaitSample, LockWaitTracker};
 #[cfg(all(test, unix))]
@@ -9,8 +10,46 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const SLOT_WAIT_LIMIT: Duration = Duration::from_secs(30);
+pub(super) const POOL_BUSY: &str = "cargo pool busy";
+const SLOT_WAIT_ERROR: &str = "PG_FAST_CHECK_SLOT_WAIT_S must be whole seconds from 0 to 7200";
 const SLOT_RETRY_INTERVAL: Duration = Duration::from_millis(200);
+
+#[cfg(target_os = "linux")]
+#[test]
+fn build_target_refusal_precedes_slot_acquisition() {
+    const ROOT: &str = "PG_TEST_FAST_CHECK_BUILD_REFUSAL";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = PathBuf::from(root);
+        let expected = format!(
+            "disk_low: no work mount meets 5 GiB and 10% free ({}: work mount unavailable)",
+            root.join("missing").display()
+        );
+        assert_eq!(super::owned::run(&root, &[]).unwrap_err(), expected);
+        assert!(!root.join("cache").exists() && !root.join("missing").exists());
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "fast_checks::target::build_target_refusal_precedes_slot_acquisition",
+        ])
+        .env(ROOT, temp.path())
+        .env("PLANGRAPH_BUILD_MOUNTS", temp.path().join("missing"))
+        .env_remove("PLANGRAPH_DISK_MIN_FREE_PERCENT")
+        .env_remove("PLANGRAPH_ADMITTED_CARGO_TARGET")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+pub(super) fn resolve_placement() -> Result<Placement> {
+    cargo_build_target::resolve_child().map_err(|error| error.to_string())
+}
+#[cfg(target_os = "linux")]
+pub(super) type MountGuard = Option<pg_worker_core::cargo_cache::BuildMount>;
+#[cfg(not(target_os = "linux"))]
+pub(super) type MountGuard = Option<()>;
 
 pub(super) fn jail_binary(target: &Path) -> PathBuf {
     target
@@ -89,19 +128,42 @@ fn observe_stderr(mut reader: impl BufRead, mut now_ms: impl FnMut() -> u64) -> 
     tracker
 }
 
+pub(super) fn slot_wait(value: Option<&str>) -> Result<Duration> {
+    let Some(value) = value else {
+        return Ok(Duration::from_secs(900));
+    };
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|&seconds| seconds <= 7200 && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .map(Duration::from_secs)
+        .ok_or_else(|| SLOT_WAIT_ERROR.into())
+}
+
 pub(super) fn resolve_cargo_target(
     root: &Path,
     primary: &Path,
     run: &str,
+    wait: Duration,
+    guard: &MountGuard,
 ) -> Result<cargo_pool::SlotLease> {
-    resolve_with_cap(root, primary, run, cargo_pool::configured_cap_bytes())
+    resolve_with_cap(
+        root,
+        primary,
+        run,
+        wait,
+        cargo_pool::configured_cap_bytes(),
+        guard,
+    )
 }
 
-fn resolve_with_cap(
+pub(super) fn resolve_with_cap(
     root: &Path,
     primary: &Path,
     run: &str,
+    wait: Duration,
     cap_bytes: u64,
+    #[allow(unused_variables)] guard: &MountGuard,
 ) -> Result<cargo_pool::SlotLease> {
     let worktree = root.canonicalize().map_err(|e| e.to_string())?;
     let count = cargo_pool::configured_slot_count(primary);
@@ -120,9 +182,13 @@ fn resolve_with_cap(
             return Err("cargo pool must be outside the checkout and must not be a symlink".into());
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Some(mount) = guard {
+        mount.revalidate().map_err(|error| error.to_string())?;
+    }
     let mut report = pg_worker_core::disk_hygiene::Report::default();
     let _ = cargo_pool::enforce_pool(primary, cap_bytes, true, &mut report);
-    acquire_slot_with_wait(primary, slots.len(), run, SLOT_WAIT_LIMIT)
+    acquire_slot_with_wait(primary, slots.len(), run, wait, guard)
 }
 
 /// Wait for a pool lease: an own slot, else the writers' primary shared; only reclaim of the
@@ -132,31 +198,79 @@ fn acquire_slot_with_wait(
     count: usize,
     run: &str,
     timeout: Duration,
+    #[allow(unused_variables)] guard: &MountGuard,
 ) -> Result<cargo_pool::SlotLease> {
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     let mut announced = false;
-    loop {
-        let busy = match cargo_pool::acquire_check_slot(primary, count, run, None) {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => error,
-            result => return result.map_err(|error| format!("cargo pool: {error}")),
+    let result = loop {
+        #[cfg(target_os = "linux")]
+        let attempt = if let Some(mount) = guard {
+            mount.revalidate().map_err(|error| error.to_string())?;
+            cargo_pool::acquire_check_slot_with(primary, count, run, None, |path| {
+                mount.directory(path).map(Some)
+            })
+        } else {
+            cargo_pool::acquire_check_slot(primary, count, run, None)
         };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(format!(
-                "cargo pool: {busy}; timed out after {}s waiting for a slot",
-                timeout.as_secs_f32()
-            ));
-        }
+        #[cfg(not(target_os = "linux"))]
+        let attempt = cargo_pool::acquire_check_slot(primary, count, run, None);
+        let busy = match attempt {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => error,
+            result => break result.map_err(|error| format!("cargo pool: {error}")),
+        };
         if !announced {
             eprintln!(
-                "fast-checks: {busy}; waiting up to {}s for a slot",
-                timeout.as_secs_f32()
+                "fast-checks: {busy}; waiting up to {}s for a slot\n{}",
+                timeout.as_secs_f64(),
+                holder_lines(primary, count)
             );
             announced = true;
         }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            break Err(format!(
+                "{POOL_BUSY}: {busy}; timed out after {}s waiting for a slot\n{}",
+                timeout.as_secs_f64(),
+                holder_lines(primary, count)
+            ));
+        }
         std::thread::sleep(remaining.min(SLOT_RETRY_INTERVAL));
+    };
+    let waited = started.elapsed().as_secs_f64();
+    println!("fast-checks slot wait seconds: {waited:.3}");
+    if let (true, Ok(lease)) = (announced, &result) {
+        eprintln!(
+            "fast-checks: slot {} after {waited:.3} s wait",
+            lease.slot_index
+        );
     }
+    result
 }
+
+fn holder_lines(primary: &Path, count: usize) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let records = cargo_pool::slot_holders(primary, count).unwrap_or_default();
+    (0..count)
+        .map(
+            |i| match records.get(i).and_then(|(_, record)| record.as_ref()) {
+                Some(record) => format!(
+                    "fast-checks: slot {i} held by {} pid={} for {} s",
+                    record.run_id,
+                    record.pid,
+                    now.saturating_sub(record.acquired_at)
+                ),
+                None => format!("fast-checks: slot {i} lease unreadable"),
+            },
+        )
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+const TEST_WAIT: Duration = Duration::from_secs(30);
 
 #[cfg(unix)]
 #[test]
@@ -166,15 +280,15 @@ fn resolve_cargo_target_uses_shared_pool_instead_of_worktree_target() {
     std::fs::create_dir_all(&worktree).unwrap();
     let primary = tmp.path().join("shared/cargo-target");
 
-    let lease = resolve_cargo_target(&worktree, &primary, "fc-test").unwrap();
+    let lease = resolve_cargo_target(&worktree, &primary, "fc-test", TEST_WAIT, &None).unwrap();
     assert!(lease
         .path
         .starts_with(cargo_pool::pool_root(&primary).unwrap()));
-    let second = resolve_cargo_target(&worktree, &primary, "fc-test-2").unwrap();
+    let second = resolve_cargo_target(&worktree, &primary, "fc-test-2", TEST_WAIT, &None).unwrap();
     assert_ne!(second.path, lease.path);
     // Once the pool slots are taken, checks share the writers' primary instead of waiting.
-    let third = resolve_cargo_target(&worktree, &primary, "fc-test-3").unwrap();
-    let fourth = resolve_cargo_target(&worktree, &primary, "fc-test-4").unwrap();
+    let third = resolve_cargo_target(&worktree, &primary, "fc-test-3", TEST_WAIT, &None).unwrap();
+    let fourth = resolve_cargo_target(&worktree, &primary, "fc-test-4", TEST_WAIT, &None).unwrap();
     assert_eq!(
         (third.path.as_path(), fourth.path.as_path()),
         (primary.as_path(), primary.as_path())
@@ -187,48 +301,9 @@ fn resolve_cargo_target_uses_shared_pool_instead_of_worktree_target() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn resolve_cargo_target_waits_when_all_pool_slots_are_busy() {
-    use std::{sync::mpsc, thread};
-
-    let tmp = tempfile::tempdir().unwrap();
-    let worktree = tmp.path().join("wt");
-    std::fs::create_dir_all(&worktree).unwrap();
-    let primary = tmp.path().join("cache/cargo-target");
-    let count = cargo_pool::configured_slot_count(&primary);
-    let mut leases: Vec<_> = (0..count)
-        .map(|i| cargo_pool::acquire_slot(&primary, count, &format!("busy-{i}"), None).unwrap())
-        .collect();
-    let released = leases.last().unwrap().path.clone();
-    let (tx, rx) = mpsc::channel();
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let _ = tx.send(resolve_cargo_target(&worktree, &primary, "waiting-run"));
-        });
-        let early = rx.recv_timeout(Duration::from_millis(150));
-        drop(leases.pop());
-        assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
-        let lease = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-        assert_eq!(lease.path, released);
-    });
-}
-
-#[cfg(unix)]
-#[test]
-fn wait_for_pool_slot_times_out_if_every_lease_stays_busy() {
-    let tmp = tempfile::tempdir().unwrap();
-    let primary = tmp.path().join("cargo-target");
-    let _lease = cargo_pool::acquire_slot(&primary, 1, "busy", None).unwrap();
-    let timeout = Duration::from_millis(25);
-    let start = Instant::now();
-
-    let error = acquire_slot_with_wait(&primary, 1, "waiting-run", timeout).unwrap_err();
-
-    assert!(start.elapsed() >= timeout);
-    assert!(error.contains("all 1 cargo pool slots are busy"), "{error}");
-    assert!(error.contains("timed out"), "{error}");
-}
+#[cfg(test)]
+#[path = "fast_check_target_tests.rs"]
+mod tests;
 
 #[cfg(unix)]
 #[test]
@@ -240,14 +315,21 @@ fn symlinked_ancestor_of_the_cache_is_allowed_but_a_symlinked_slot_is_not() {
     std::fs::create_dir_all(&real).unwrap();
     let linked = tmp.path().join("cache-link");
     std::os::unix::fs::symlink(&real, &linked).unwrap();
-    let lease = resolve_cargo_target(&worktree, &linked.join("cargo-target"), "fc-link").unwrap();
+    let lease = resolve_cargo_target(
+        &worktree,
+        &linked.join("cargo-target"),
+        "fc-link",
+        TEST_WAIT,
+        &None,
+    )
+    .unwrap();
     assert_eq!(lease.slot_index, 1);
     drop(lease);
 
     let primary = tmp.path().join("other/cargo-target");
     std::fs::create_dir_all(tmp.path().join("other")).unwrap();
     std::os::unix::fs::symlink(&real, &primary).unwrap();
-    let err = resolve_cargo_target(&worktree, &primary, "fc-slot").unwrap_err();
+    let err = resolve_cargo_target(&worktree, &primary, "fc-slot", TEST_WAIT, &None).unwrap_err();
     assert!(err.contains("symlink"), "{err}");
 }
 
@@ -257,8 +339,14 @@ fn run_step_records_lock_wait_sample_only_for_cargo_steps() {
     let tmp = tempfile::tempdir().unwrap();
     let worktree = tmp.path().join("wt");
     std::fs::create_dir_all(&worktree).unwrap();
-    let lease =
-        resolve_cargo_target(&worktree, &tmp.path().join("c/cargo-target"), "fc-rec").unwrap();
+    let lease = resolve_cargo_target(
+        &worktree,
+        &tmp.path().join("c/cargo-target"),
+        "fc-rec",
+        TEST_WAIT,
+        &None,
+    )
+    .unwrap();
     let state = tmp.path().join("state");
     let stderr = b"Blocking waiting for file lock on build directory\n   Compiling x\n";
     let mut timestamps = [20, 180].into_iter();
@@ -301,7 +389,7 @@ fn resolve_cargo_target_trims_an_over_cap_idle_slot_before_leasing() {
     std::fs::create_dir_all(idle.join("debug")).unwrap();
     std::fs::write(idle.join("debug/blob"), vec![0u8; 16384]).unwrap();
 
-    let lease = resolve_with_cap(&worktree, &primary, "fc-trim", 2048).unwrap();
+    let lease = resolve_with_cap(&worktree, &primary, "fc-trim", TEST_WAIT, 2048, &None).unwrap();
     assert!(!idle.join("debug/blob").exists());
     assert_eq!(lease.path, idle);
 }

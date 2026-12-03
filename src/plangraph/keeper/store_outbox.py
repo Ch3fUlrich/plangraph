@@ -236,6 +236,22 @@ class OutboxMixin:
         if not heads or heads[-1] != binding["head"]:
             raise Refused("conflict", "seat admission head is no longer current")
 
+    def _counted_seat_heads(self, project):
+        """The accepted seat receipts that already carry a key and an exact head."""
+        counted = set()
+        for row in self.conn.execute(
+                "SELECT a.key, a.result AS binding, o.result AS outcome FROM op_receipts a"
+                " JOIN items i ON i.key=a.key AND i.project=?"
+                " JOIN op_receipts o ON o.key=a.key AND o.verb='seat_outcome'"
+                " AND o.entry_id=substr(a.entry_id,1,length(a.entry_id)-length(':admission')) || ':outcome'"
+                " WHERE a.verb='seat_admission'", (project,)):
+            binding, outcome = json.loads(row["binding"]), json.loads(row["outcome"])
+            if (binding.get("key") == outcome.get("key") == row["key"]
+                    and type(outcome.get("reviews_passed")) is int and outcome["reviews_passed"] > 0
+                    and re.fullmatch(r"[0-9a-f]{40}", str(binding.get("head")))):
+                counted.add((row["key"], binding["head"]))
+        return counted
+
     def _seat_row(self, run, phase):
         row = self.conn.execute("SELECT result FROM op_receipts WHERE entry_id=?",
                                 (f"seat:{run}:{phase}",)).fetchone()

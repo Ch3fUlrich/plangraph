@@ -1,5 +1,60 @@
 # Disk admission and Cargo cache limits
 
+## Build mounts
+
+Set `PLANGRAPH_BUILD_MOUNTS=/mnt/work-extra` on a worker with one additional
+filesystem. List separate work mounts in preference order, for example
+`PLANGRAPH_BUILD_MOUNTS=/mnt/work-a:/mnt/work-b`. Each entry must be an absolute,
+canonical Linux mount point on a different device from its parent. Spaces in
+names are preserved. The launcher skips missing, read-only and unsafe mounts.
+It never creates the mount directory.
+
+Admission chooses the verified filesystem with the most free bytes. The first
+listed mount wins a tie. An eligible filesystem must have at least 5 GiB free
+and meet `PLANGRAPH_DISK_MIN_FREE_PERCENT`, which defaults to 10 and accepts
+percentages from 1 through 99. A nonempty list with no eligible mounts refuses
+with `disk_low` and lists the bytes or rejection reason for each configured
+path. Unset or empty lists use `PLANGRAPH_CARGO_TARGET_DIR` or the conventional
+`~/.cache/plangraph/cargo-target` cache. Worktree placement is independent.
+
+Each run keeps its admitted primary at `<mount>/plangraph/cargo-target`. Ordinary
+and review slots use the sibling `cargo-target-pool`. A later run may choose a
+different disk and use the idle or empty cache already there. Disk hygiene
+discovers all configured, present build pools, including disks below the build
+admission floor. It reports offline or read-only roots and keeps paths protected
+by leases. At 32 GiB per slot, two full three-slot ordinary pools can retain
+about 192 GiB, plus private outputs, review caches and transient overshoot.
+
+Writers record `cargo_build` with the chosen mount, primary and admission
+samples. A resume retains its placement and rechecks the filesystem identity
+and admission floor. A running build rechecks identity at managed operations.
+If that identity is lost, it reports `disk_low: pinned work mount unavailable:`
+with the mount path. Keep retired mounts configured until their caches are
+reclaimed or removed during decommissioning.
+
+### Per-worker rollout
+
+Install matching worker tools before setting the mount list. Add the assignment
+to the per-worker `plangraph.env` read by receiving readiness, the feeder and
+disk hygiene. Give the long-lived worker the same setting through its existing
+environment file or user-unit drop-in. In that effective environment, run
+`pg-spawnd host build-target` before exporting its `primary` as `CARGO_TARGET_DIR`
+for `host-sync --install-release`.
+
+After rollout, retain an accepted run record with `cargo_build` and compare its
+admission samples with the selected mount. Confirm the filesystem with
+`df -PB1 -- "$CARGO_PRIMARY"`. After an operator-observed restart with a mount
+unavailable, run the bridge again and confirm it names the missing mount and
+leaves its placeholder untouched. Retain the `pg-disk-hygiene --dry-run` output
+from the service environment and verify that both present build pools appear
+when they contain Cargo artifacts.
+
+Pre-push uses the placement or configuration in its invocation environment.
+Without a pin, build mounts or a target override, its shared target and
+`policy-bin` use the conventional cache, and eligible private preflight output
+goes beside it. Bare Cargo without target or build-directory configuration still
+writes `rust/target` on the checkout filesystem.
+
 Disk admission uses the production Python CLI/MCP path (`seat_spawn.admit` and
 `overflow`), alongside RAM admission. `PLANGRAPH_DISK_FLOOR_GB` defaults to 5
 (GiB). With `work_drives` configured, an unnamed local run launches from the
@@ -17,8 +72,8 @@ A refusal reports `disk_low` and measured GB and uses RAM's overflow
 or queue mechanism. Remote readiness uses `disk_floor_gb` (default 5) and
 optional `work_drives`; the receiving spawner also checks live disk before launching.
 
-Writers, fixers, and reviews without a worker lease receive `CARGO_TARGET_DIR`
-from `PLANGRAPH_CARGO_TARGET_DIR` (default `~/.cache/plangraph/cargo-target`).
+Writers, fixers, and reviews without a worker lease receive the admitted Cargo
+placement in `CARGO_TARGET_DIR`.
 Spawned builds also use host-configured cache variables. See the sccache
 settings in [Worker disk rollout](worker-disks.md).
 Caller and per-worktree target overrides are replaced; children also receive
@@ -72,24 +127,38 @@ two hours without writes, including on disks above the cleanup threshold.
 It checks process references again before removing a tree and requires its
 commit to remain reachable from a Git ref.
 
-When every Cargo pool slot is leased, `plangraph fast-checks` waits up to 30 seconds
-for a slot. It reports exhaustion if every slot stays busy.
+### Fast-checks Cargo pool admission
 
-### Fast-checks wall time and the slot 0 lease (measured 2026-11-27/28)
+`plangraph fast-checks` first tries to lease an idle secondary slot exclusively.
+If every secondary slot is leased, it takes a shared lease on the primary
+target (slot 0). That lease lets writers share the primary and prevents
+reclamation while the check uses it. Cargo's own build-directory lock
+serializes builds against the primary. A check waits for a slot when the
+secondary slots are all busy and an exclusive lease prevents shared access to
+the primary.
 
-Pool slot 0 is the primary target, which is also the shared writer target
-(`pool_slots`, `cargo_pool.rs`). `acquire_slot` takes the first slot whose
-`<slot>.plangraph-lock` it can lock `LOCK_EX`, so every `fast-checks` run on an idle pool
-holds slot 0 exclusively from its first to its last cargo step
-(`fast_check_target.rs::resolve_cargo_target`, lease json `run_id: fast-checks`,
-`slot 0`). `writer_lease` (`cargo_cache.rs`) takes `LOCK_SH` on the same file, so a writer
-launch or resume fails with `CARGO_TARGET_DIR: shared cache is being reclaimed` for the
-whole run. The exclusive hold is needed for the target's artifacts only while a cargo
-command runs; it is not needed between steps, and a pool slot above 0 would not collide
-with writers. A `fast-checks` that is stopped keeps the lock: on the workstation a run
-with a stopped (`T`) cargo child held slot 0 for 2 h 55 min.
-The 30 s slot wait is never the cost: `cargo-pool-lock-waits.jsonl` shows 0 s of
-Cargo lock wait on every build, and no run log shows a slot wait.
+The default slot wait is 900 seconds. Set `PG_FAST_CHECK_SLOT_WAIT_S` to a
+whole number from 0 to 7200 seconds inclusive. A value of 0 tries once.
+Contention and timeout logs show each recorded holder's run ID, PID and lease
+age, or report an unreadable lease. The check also reports elapsed slot wait
+time. On timeout it exits 75 before running checks and publishes no receipt.
+See [Fast-checks Cargo pool waits](../contributing/LE-FAST-CHECKS-POOL-SLOT-WAIT-REFUSES-THE-STAMP.md).
+
+The native writer records the busy result and retries the same head with
+backoff, without a writer turn in between. Three busy attempts leave the
+writer with `result=BLOCKED`. An actual check failure follows the existing
+fix path.
+
+### Historical slot 0 incident and wall time (2026-11-27/28)
+
+At the time, the pool leased the first idle slot exclusively, including slot 0
+when the pool was idle. Slot 0 was also the writers' shared target. A fast-checks
+run held slot 0 from its first to its last Cargo step, so writer launch and
+resume could fail with `CARGO_TARGET_DIR: shared cache is being reclaimed`.
+On the workstation, a run with a stopped (`T`) Cargo child held slot 0 for
+2 h 55 min. The slot wait then had a 30 s limit.
+`cargo-pool-lock-waits.jsonl` recorded 0 s of Cargo lock wait on every measured
+build, and no measured run log showed a slot wait.
 
 Wall time per run (workstation, 32 cores, no sccache; selector output decides the size):
 
@@ -100,16 +169,19 @@ Wall time per run (workstation, 32 cores, no sccache; selector output decides th
 | `rust=true full=false`, `pg-spawnd` | above 2400 s (timeout) | 336 s | 939 s | 965 s | 64 s |
 | `rust=true full=true` | 1915 to 2131 s | 10 to 15% | 44 to 45% | 37 to 42% | 4% |
 
-On dell (12 cores) a full run is 1265 to 1665 s and a `pg-spawnd` run 660 to 696 s,
-with 18 crates compiled and 250 to 310 s of test runtime. "Test compile" is the test
-step wall minus the sum of the `finished in` times of its test binaries. Four
-`pg-worker` test binaries use 124 s, 137 s, 63 s and 59 s of runtime (`admission_policy_guard`,
-`admission_policy_guard_probes`, `e2e`, `process_crash`). A full run prints 471 to 962
-`Compiling` lines, with each local crate compiled up to 9 times (clippy, test and build
-profiles). The warm shared target of the workstation holds 1.4 GB, so every run starts
-nearly cold. sccache is not installed on the workstation or on dell. The 300 s wall budget is
-now a receipt line, not a failure (`budget overrun wall_ns=... limit_s=300`), so the
-overrun does not refuse a green head; it only measures the host.
+On dell (12 cores), full runs took 1265 to 1665 s and `pg-spawnd` runs took
+660 to 696 s, with 18 crates compiled and 250 to 310 s of test runtime. "Test
+compile" is the test step wall minus the sum of the `finished in` times of its
+test binaries. Four `pg-worker` test binaries used 124 s, 137 s, 63 s and 59 s of
+runtime (`admission_policy_guard`, `admission_policy_guard_probes`, `e2e`,
+`process_crash`). A full run printed 471 to 962 `Compiling` lines, with each local
+crate compiled up to 9 times (clippy, test and build profiles). The warm shared
+target on the workstation held 1.4 GB, so the runs started nearly cold.
+Neither measured host had sccache installed. The 300 s wall budget records
+overruns in the receipt (`budget overrun wall_ns=... limit_s=300`). A green head
+can still pass after an overrun.
+
+### Cache maintenance
 
 Pre-push preflight also pins the shared target, disables incremental builds and
 holds its shared lease while Cargo runs. Cap checks run before and after each
@@ -131,6 +203,35 @@ Pool trimming can keep a shared debug profile and evict a stale build unit
 within it. The timer rechecks the newest unit before removal. A slot total
 cut short by the deadline is treated as incomplete unless the bytes already
 observed exceed the cap.
+
+## Controlled build reuse fixture (D-7070 X0)
+
+The December 2, 2026 workstation comparison used the stock fast-check CLI at
+c031f12b5e9ec655d4695d4e8959761961f6c51c and Cargo 1.100.0 on Ubuntu WSL.
+The two fixture repositories had identical committed trees and one leaf source change.
+Each arm used its own private slot 0 target, one Cargo job and no compiler wrapper.
+Both arms ran the independent control test and the same Cargo checks.
+The disposable arm used the owned CLI. The stable arm kept one fixture-only linked
+checkout and used the interactive CLI. Write bytes are the Linux process-tree counter
+delta, including source checkout work and excluding trace retention.
+
+| Arm and head | Wall seconds | Bytes written | Dirty packages | Cold packages | Raw stderr SHA-256 |
+| --- | ---: | ---: | --- | --- | --- |
+| disposable A | 0.813012 | 34,234,368 | none | pg-jail, reuse-control, reuse-leaf, reuse-user | `e15fbcd8ad04eb0e8a2ad83f8716fa69d4913afd79191b40c5c9b1261f318272` |
+| disposable B | 1.236654 | 34,226,176 | pg-jail, reuse-control, reuse-leaf, reuse-user | none | `62425a882d4e4891314547361300789e8f463e6be38850236eba4cdab2c1f611` |
+| stable A | 1.160509 | 34,209,792 | none | pg-jail, reuse-control, reuse-leaf, reuse-user | `4b56c87254b06ed177f498f24957511c7a04330aff007ab5c403fd50e8cd6902` |
+| stable B | 0.539067 | 14,745,600 | reuse-leaf, reuse-user | none | `83943a41b8f1169ce8cfb27e04a238578a9281d203cecfc8f5d730556cb9f35b` |
+
+D1 keeps the stable slot for implementation and further verification. Stable B dirtied
+exactly the leaf and its dependent. Disposable B also dirtied both independent crates.
+The two A runs were cold. This fixture provides one pair of warm runs.
+The separate 20-run deployed comparison and its baseline remain unmeasured.
+
+Run the ignored fixture with the admitted private target and toolchain.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test fast_check_slot_reuse measure_checkout_reuse -- --ignored --exact --nocapture --test-threads=1
+```
 
 ## Dell data-drive handoff (D-5122)
 

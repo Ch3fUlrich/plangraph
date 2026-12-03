@@ -1,0 +1,1 @@
+Registry placement can move exact-diff repository reviews to an enabled worker, including when the caller's cwd names the diff source. The worker launches from a disposable checkout at the reviewed commit with no remote. Native reviews that need an owning-writer freshness proof run on the writer's host.

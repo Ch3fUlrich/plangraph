@@ -36,6 +36,11 @@ lane while the local head/test row stays unique. A closed lane for the same run
 is already handled. Recurrence sightings are deduplicated by run/attempt/action.
 A rerun reservation is written before the request to prevent repeat requests
 if GitHub's response is lost; inspect GitHub before manually removing one.
+For obsolete PR tasks, keeper `not_found` counts as closed. A cancel refused
+because of active dependents is reported once and recorded by keeper key and
+first refusal time in `cancel-active-dependents.json`. Later sweeps check that
+key without sending another cancel and remove the record when the item closes.
+Other keeper errors leave the cancel eligible for retry.
 
 `deploy/ci-watch/flakes.toml` maps exact pytest/Rust test IDs to keeper items.
 Known flakes get one failed-job rerun per run ID; a GitHub attempt greater than
@@ -48,6 +53,28 @@ assignments, bearer tokens,
 credential URLs and sensitive query parameters are scrubbed before persistence
 or printing. Raw logs are never stored. Failures beyond the cap may be represented
 by a job fallback instead of their test IDs.
+
+For a completed red test run, CI Watch looks for the same-attempt `flake-*`
+artifacts when GitHub reports matching base and head repository identities for
+the watched repository. The artifact metadata must repeat both repository IDs.
+CI Watch checks the archive layout, run, attempt and head SHA, and ties the
+upload to the failed suite job’s time window. It verifies each fail-pass
+classification against both logs. With
+`--keeper`, it creates one priority-10 lesson under
+`plangraph:LESSONS-ENFORCE` per suite and test. The definition links the
+artifact and names both log files. CI Watch builds the definition locally.
+Each scan admits at most ten new lessons and attempts at most ten pending
+Keeper deliveries. Excess new sightings use the regular failure path and can
+be reconsidered on a later scan. Runs with unproved origin and fail-fail
+classifications also use the regular failure path. The workflow stays red.
+
+`flake-sightings.json` holds the first corroborated sighting, the Keeper
+delivery status, and verified archive identities for replay. A pending lesson
+from before origin validation requires fresh same-repository evidence.
+Later run/attempt sightings of that suite and test add one record each to `recurrences.jsonl`,
+even when the lesson has since closed.
+The Keeper token needs create access under the lessons parent. Dry runs
+report corroborated sightings and leave state untouched.
 
 The supplied user service/timer run every five minutes with `--keeper`.
 Adjust `WorkingDirectory` and `ExecStart` for the host, then install/enable them

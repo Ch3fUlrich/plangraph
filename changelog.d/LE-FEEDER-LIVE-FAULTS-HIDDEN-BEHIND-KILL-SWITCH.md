@@ -1,0 +1,2 @@
+- Feeder decisions list admission refusals together, and readback checks live Windows RAM and the Keeper principal with writes disabled.
+- The feeder pauses on repeated barren attempts and bounds Keeper, Python adapter and launch subprocesses while reserving time to release claims.

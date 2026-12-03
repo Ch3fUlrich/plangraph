@@ -1,4 +1,6 @@
 //! Local host maintenance commands.
+use pg_worker_core::cargo_build_target;
+use pg_worker_core::{cargo_cache, disk_hygiene::Report, disk_runtime};
 use std::{
     fs,
     io::{self, Write},
@@ -8,10 +10,19 @@ use std::{
 };
 
 const WSL_GUARD_USAGE: &str = "Usage: pg-spawnd host wsl-cache-guard [--min-free-mb N]";
+const HOST_USAGE: &str =
+    "Usage: pg-spawnd host <work-disk|build-target|post-run-cargo|wsl-cache-guard|check-spawn-host>";
 
 pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let line = match args.as_slice() {
+        ["check-spawn-host", name] => {
+            if name.trim().is_empty() {
+                return Err("host must be a nonempty string".into());
+            }
+            serde_json::to_string(&pg_spawnd::host_policy::named_spawn_refusal(name))
+                .map_err(|error| error.to_string())?
+        }
         ["work-disk"] => {
             let (root, _) = pg_worker_core::work_disks::worktree_disk()
                 .map_err(|error| error.to_string())?
@@ -19,10 +30,27 @@ pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String
             let path = root.to_str().ok_or("worktree root is not UTF-8")?;
             serde_json::to_string(path).map_err(|error| error.to_string())?
         }
+        ["build-target"] | ["build-target", "--pin"] => {
+            let placement = if args.len() == 2 {
+                let pin = cargo_build_target::inherited_pin()
+                    .map_err(|e| e.to_string())?
+                    .ok_or("disk_low: invalid admitted cargo target")?;
+                pin.revalidate().map_err(|e| e.to_string())?;
+                pin
+            } else {
+                cargo_build_target::resolve(None).map_err(|e| e.to_string())?
+            };
+            serde_json::to_string(&placement).map_err(|e| e.to_string())?
+        }
+        ["build-target", "--inventory"] => {
+            let (mounts, skipped) = cargo_build_target::inventory();
+            let shared = cargo_cache::shared_cache_roots().map_err(|e| e.to_string())?;
+            let home = std::env::var_os("HOME").ok_or("HOME required for inventory")?;
+            let fallback = cargo_cache::review_fallback_primary(&shared[0], Path::new(&home));
+            serde_json::json!({"shared": shared, "review_fallback": fallback, "mounts": mounts, "skipped": skipped}).to_string()
+        }
         ["post-run-cargo"] => {
-            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-            let report = pg_worker_core::disk_runtime::post_run_cargo(&cwd)
-                .map_err(|error| error.to_string())?;
+            let report = post_run_cargo().map_err(|e| e.to_string())?;
             serde_json::to_string(&report).map_err(|error| error.to_string())?
         }
         ["wsl-cache-guard", "--help" | "-h"] => WSL_GUARD_USAGE.into(),
@@ -36,9 +64,69 @@ pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String
             wsl_guard(min)?
         }
         ["wsl-cache-guard", ..] => return Err(WSL_GUARD_USAGE.into()),
-        _ => return Err("Usage: pg-spawnd host <work-disk|post-run-cargo|wsl-cache-guard>".into()),
+        _ => return Err(HOST_USAGE.into()),
     };
     writeln!(out, "{line}").map_err(|error| error.to_string())
+}
+
+fn post_run_cargo() -> io::Result<Report> {
+    use cargo_build_target::Placement;
+    let cwd = std::env::current_dir()?;
+    if let Some(pin) = cargo_build_target::inherited_pin()? {
+        return disk_runtime::post_run_cargo(&cwd, &pin);
+    }
+    let (mounts, skipped) = cargo_build_target::inventory();
+    let mut shared = cargo_cache::shared_cache_roots()?;
+    for mount in mounts
+        .iter()
+        .map(|row| &row.mount)
+        .chain(skipped.iter().map(|row| &row.mount))
+    {
+        shared.retain(|path| !cargo_cache::under_roots(path, &[mount]));
+    }
+    let mut report = Report::default();
+    for row in skipped {
+        let (mount, reason) = (row.mount.display(), row.reason.unwrap_or_default());
+        report.skipped.push(format!("{mount}: {reason}"));
+    }
+    let mut targets: Vec<_> = shared.into_iter().map(Placement::legacy).collect();
+    for row in mounts {
+        if !row.writable {
+            let mount = row.mount.display();
+            report
+                .skipped
+                .push(format!("{mount}: work mount is not writable"));
+            continue;
+        }
+        targets.push(Placement {
+            mount: Some(row.mount),
+            device: Some(row.device),
+            inode: Some(row.inode),
+            free_bytes: Some(0),
+            total_bytes: Some(0),
+            samples: Some(vec![]),
+            ..Placement::legacy(row.primary)
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    for pin in targets {
+        let path = &pin.primary;
+        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        match disk_runtime::post_run_cargo(&cwd, &pin) {
+            Ok(row) => {
+                report.freed_bytes = report.freed_bytes.saturating_add(row.freed_bytes);
+                report.actions.extend(row.actions);
+                report.skipped.extend(row.skipped);
+            }
+            Err(error) => report
+                .skipped
+                .push(format!("{}: {error}", pin.primary.display())),
+        }
+    }
+    Ok(report)
 }
 
 fn windows_free_mb() -> io::Result<u64> {

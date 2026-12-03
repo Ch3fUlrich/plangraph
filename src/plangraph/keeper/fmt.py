@@ -252,8 +252,15 @@ def blocked_text(blocked: dict) -> str:
                      for key, deps in sorted(blocked.items()))
 
 
+def _review_missing_text(row):
+    return (f"review_missing {row['count']} since {row['since']} observed {row['observed_at']}"
+            + ("" if row["complete"] else " (incomplete landing evidence)"))
+
+
 def alerts_text(alerts: dict) -> str:
     lines = []
+    if row := alerts.get("review_missing"):
+        lines.append(_review_missing_text(row))
     for row in alerts.get("lease_expiring") or []:
         lines.append(f"lease {row['key']} by {row.get('claimed_by')} "
                      f"until {row.get('lease_until')}")
@@ -324,6 +331,8 @@ def digest_text(digest: dict) -> str:
         for state in ("open", "claimed", "in_review", "done", "cancelled"))
         + (" stalled" if counts.get("stalled") else "")
         for name, counts in sorted((digest.get("projects") or {}).items())]
+    for project, row in sorted((digest.get("review_missing") or {}).items()):
+        lines.append(f"{project}: {_review_missing_text(row)}")
     for done in digest.get("done") or []:
         kinds = ",".join(done.get("evidence_kinds") or [])
         lines.append(f"done {done['key']} [{kinds}]")

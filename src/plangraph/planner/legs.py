@@ -84,6 +84,7 @@ def _codex_context(model):
 
 
 _SOL_CONTEXT = _codex_context('cx-gpt-6.2-sol')
+_ASTRA_CONTEXT = _codex_context('cx-gpt-6.2-astra')
 
 
 @dataclass(frozen=True)
@@ -158,7 +159,7 @@ DEFAULT_LEGS = (
         "gpt", WINDOW_CLASSES, _SOL_CONTEXT, False, roles=("implement",),
         note="D-6310: operator implement leg (ChatGPT subscription via OmniRoute cx)"),
     Leg("cx-gpt-6.2-astra", "subscription", "codex", "omniroute/cx-gpt-6.2-astra",
-        "gpt", WINDOW_CLASSES, _codex_context('cx-gpt-6.2-astra'), False, roles=("implement",),
+        "gpt", WINDOW_CLASSES, _ASTRA_CONTEXT, False, roles=("implement",),
         note="D-6310: operator implement leg (GPT-6.2 Astra via OmniRoute cx)"),
     Leg("cx-gpt-6-luna", "subscription", "codex", "omniroute/cx-gpt-6-luna",
         "gpt", ("128k", "256k"), 475000, False, roles=("review",),
@@ -293,6 +294,9 @@ LEAD_WRITER = WRITER_ORDER[0]
 #: Variants available by explicit ``--leg`` or routed through a role's ordered pool.
 #: Claude legs stay subject to the D-2511 writer-family fence and the role's quota gates.
 EXPLICIT_LEGS: tuple[Leg, ...] = (
+    Leg("gpt-6.2-astra-high", "subscription", "codex", "gpt-6.2-astra-high", "gpt",
+        WINDOW_CLASSES, _ASTRA_CONTEXT, False, roles=("review",), effort="high",
+        note="Explicit native Codex review pin with repository tools"),
     *(Leg(f"agy-claude-{m}-5-5-{e}", "subscription", "agy", f"claude-{m}-5-5-{e}",
           "claude", ("128k", "256k", "1m"), 900000, False, claude_family=True,
           roles=("review", "implement"), effort=e, note="operator 2026-11-09: Antigravity quota")

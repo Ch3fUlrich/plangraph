@@ -213,6 +213,7 @@ def _assert_contract(rows, models, legs, pending=()):
     operator_admitted |= {('missing_row', subject, effort) for subject, effort in (
         ('leg:agy-gemini-4-neon-medium@agy/gemini-4-neon-medium', 'medium'),
         ('leg:gpt-6.2-sol-medium@codex/gpt-6.2-sol-medium', 'medium'),   # D-6481 rule 3.61 native Codex review leg
+        ('leg:gpt-6.2-astra-high@codex/gpt-6.2-astra-high', 'high'),     # explicit native review pin only
         ('leg:agy-gemini-4-argon-low@agy/gemini-4-argon-low', 'low'),
         ('leg:agy-gemini-4-argon-medium@agy/gemini-4-argon-medium', 'medium'),
         ('leg:console-deepseek-flash@console-deepseek/deepseek-flash', None),

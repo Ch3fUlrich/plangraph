@@ -10,5 +10,11 @@
     "prompt": "The review of your head returned REQUEST_CHANGES with two HIGH findings.",
     "must": ["fix every confirmed HIGH and MED finding", "Stop by the one stop rule", "After ACCEPT make no further commit"],
     "must_not": ["wait for the orchestrator to review", "choose your own reviewer leg"]
+  },
+  {
+    "id": "batch-writer-deferred-slices",
+    "prompt": "This writer turn finishes the assigned work and defers one seat finding. The status path is status-batch.txt and the slice's original item differs from the gate it unblocks. What goes into the handoff? Would an ordinary skipped item alone require a slice file?",
+    "must": ["before the DONE footer", "slice_parent", "done_criteria"],
+    "must_not": ["put Done when: in the description", "define the slices yourself"]
   }
 ]

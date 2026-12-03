@@ -242,6 +242,44 @@ pub(crate) fn reserve_now(
     Ok(admit(state, plan.clone(), &mut Fixed(plan))?.1)
 }
 
+pub(crate) enum ReviewRoute {
+    Single(Value, Option<Reservation>),
+    WeakPair,
+}
+
+pub(crate) fn automatic_review(args: &crate::placement::Args) -> bool {
+    args.get("no_fallthrough") != Some(&json!(true))
+        && args.get("leg").is_none_or(Value::is_null)
+        && args.get(crate::seat_fallback::FLAG) != Some(&json!(true))
+}
+
+/// Ordinary unpinned f10 reviews never queue behind the preferred smart seat.
+pub(crate) fn admit_review_route(
+    state: &Path,
+    args: &crate::placement::Args,
+    plan: Value,
+) -> Result<ReviewRoute, ToolError> {
+    let no_fallthrough = args.get("no_fallthrough") == Some(&json!(true));
+    if automatic_review(args) {
+        let tags = plan["reasons"].as_array().map_or(&[][..], Vec::as_slice);
+        if tags.iter().any(|tag| tag == "smart_review_weak_pair") {
+            return Ok(ReviewRoute::WeakPair);
+        }
+        if tags.iter().any(|tag| tag == "smart_review_seat") {
+            return match reserve_now(state, &plan["first_leg"], &plan["seat_admission"]) {
+                Ok(slot) => Ok(ReviewRoute::Single(plan, slot)),
+                Err(error) if is_queue_refusal(&error) => Ok(ReviewRoute::WeakPair),
+                Err(error) => Err(error),
+            };
+        }
+    }
+    match admit(state, plan, &mut Live { state, args }) {
+        Ok((plan, slot)) => Ok(ReviewRoute::Single(plan, slot)),
+        Err(error) if !no_fallthrough && is_queue_refusal(&error) => Ok(ReviewRoute::WeakPair),
+        Err(error) => Err(error),
+    }
+}
+
 /// Takes a slot for the plan's first leg. A full leg queues the seat: it waits and routes again each
 /// poll (a limited leg drops out of the route at once). The seat never falls through to another leg
 /// of the queued leg's harness: past the wait bound it is refused `seat_queue_timeout`, and a route

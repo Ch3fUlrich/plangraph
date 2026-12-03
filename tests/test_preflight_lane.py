@@ -1,7 +1,10 @@
-"""preflight --lane: the seconds-fast policy and Rust lint checks (LAND-PUSH-GATE-FAST-ONLY)."""
+"""Push preflight checks affected Rust crates and keeps pytest in its separate family."""
 from pathlib import Path
 import os
+import re
+import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -15,6 +18,16 @@ def names(calls):
     return [c[0][1] if c[0][0] == "cargo" else Path(c[0][1]).name for c in calls]
 
 
+def nextest_config(repo):
+    config = repo / "rust/.config/nextest.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        '[profile.default]\n'
+        'slow-timeout = { period = "2s", terminate-after = 1, grace-period = "1s" }\n'
+    )
+    return config
+
+
 def test_lane_runs_scrub_policy_skill_lint_and_cargo_fmt_only(repo, monkeypatch, capsys):
     calls = fake_runner(monkeypatch)
     monkeypatch.setattr(preflight, "rust_commands", lambda *a: [list(CARGO[0]), list(CARGO[2])])
@@ -23,8 +36,142 @@ def test_lane_runs_scrub_policy_skill_lint_and_cargo_fmt_only(repo, monkeypatch,
     assert "scrub_check.py" in ran and "check_file_size.py" in ran and "check_new_code_lang.py" in ran
     assert "check_changelog_docs.py" in ran and "ci_commit_gate.py" in ran and "skill-rules.py" in ran
     assert "fmt" in ran
-    assert "test" not in ran and "affected_tests.py" not in ran
+    assert "test" not in ran and "nextest" not in ran and "affected_tests.py" not in ran
     assert "SKIP tests" in capsys.readouterr().out
+
+
+def test_lane_runs_scrub_policy_skill_lint_and_rust_lints_without_tests(repo, monkeypatch, capsys):
+    calls = fake_runner(monkeypatch)
+    config = nextest_config(repo)
+    monkeypatch.setattr(preflight, "rust_commands", lambda *a: [list(c) for c in CARGO])
+    assert preflight.main(["--base", "HEAD", "--lane"], repo) == 0
+    ran = names(calls)
+    assert "scrub_check.py" in ran and "check_file_size.py" in ran and "check_new_code_lang.py" in ran
+    assert "check_changelog_docs.py" in ran and "ci_commit_gate.py" in ran and "skill-rules.py" in ran
+    assert config.is_file() and "fmt" in ran and "clippy" in ran
+    assert "nextest" not in ran and "test" not in ran and "affected_tests.py" not in ran
+    assert "SKIP tests" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("lane", [[], ["--lane"]])
+@pytest.mark.parametrize(("reason", "accepted"), [("", False), ("# reason: builds a crate\n", True)])
+def test_preflight_requires_a_reason_for_timeout_exemptions(repo, monkeypatch, capsys, lane, reason, accepted):
+    calls = fake_runner(monkeypatch)
+    config = nextest_config(repo)
+    config.write_text(config.read_text() + f"""
+{reason}[[profile.default.overrides]]
+filter = 'test(=blocked)'
+slow-timeout = {{ period = "2s", on-timeout = "pass" }}
+""")
+    monkeypatch.setattr(preflight, "rust_commands", lambda *a: [list(CARGO[2])])
+    assert preflight.main(["--base", "HEAD", "--fast", *lane], repo) == int(not accepted)
+    assert ("timeout override requires a nonempty # reason:" in capsys.readouterr().out) is not accepted
+    assert any(cmd[:3] == ["cargo", "nextest", "run"] for cmd, _, _ in calls) is (accepted and not lane)
+
+
+@pytest.mark.parametrize("mode", ["--fast", "--lane"])
+@pytest.mark.parametrize(("contents", "reason"), [
+    (None, "cannot remove the shared nextest deadline config"),
+    ("[profile.default\n", "invalid nextest config:"),
+])
+def test_preflight_refuses_a_removed_or_malformed_nextest_config(repo, monkeypatch, capsys, mode, contents, reason):
+    config = nextest_config(repo)
+    # Give the Rust selector a package without enabling the separate pg-policy build.
+    package = repo / "rust/example"
+    (package / "src").mkdir(parents=True)
+    (package / "src/lib.rs").touch()
+    (package / "Cargo.toml").write_text('[package]\nname = "example"\nversion = "0.1.0"\n')
+    git = ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "valid nextest config"], check=True)
+    if contents is None:
+        config.unlink()
+    else:
+        config.write_text(contents)
+    subprocess.run([*git, "commit", "-qam", "break nextest config"], check=True)
+
+    calls = fake_runner(monkeypatch)
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, **options: (
+        sys.executable if name == "cargo" else which(name, **options)))
+
+    assert preflight.main(["--base", "HEAD~1", mode], repo) == 1
+    assert f"rust: FAIL: {reason}" in capsys.readouterr().out
+    assert not any(command[0] == "cargo" for command, _, _ in calls)
+
+
+def test_standard_rust_plan_retains_selected_workspace_doctests(repo, monkeypatch):
+    config = nextest_config(repo)
+    rust = repo / "rust"
+    (rust / "Cargo.toml").write_text('[workspace]\nmembers = ["library", "binary"]\n')
+    for name, source in (("library", "lib.rs"), ("binary", "main.rs")):
+        (rust / name / "src").mkdir(parents=True)
+        (rust / name / "src" / source).touch()
+        (rust / name / "Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
+    monkeypatch.setattr(preflight, "changed_rust_paths", lambda *a: ["rust/Cargo.toml"])
+    plan = preflight.rust_commands(repo, "base", "head", doctests=True)
+    execution = preflight.rust_execution_commands(plan, config, lane=False)
+    assert [c for c in execution if c[:2] == ["cargo", "test"]] == [
+        ["cargo", "test", "--doc", "-p", "library"],
+    ]
+    assert next(c for c in execution if c[:3] == ["cargo", "nextest", "run"])[-4:] == [
+        "-p", "binary", "-p", "library",
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cargo-nextest"),
+                    reason="requires Linux and the pinned nextest tool on PATH")
+def test_lane_nextest_reports_a_timed_out_test_and_cleans_its_child(repo, monkeypatch, capsys):
+    nextest_config(repo)
+    (repo / "rust/src").mkdir()
+    (repo / "rust/Cargo.toml").write_text(
+        '[package]\nname = "preflight-hang-fixture"\nversion = "0.1.0"\nedition = "2021"\n')
+    (repo / "rust/src/lib.rs").write_text("""
+#[test]
+fn hangs_with_child() {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "sleeping_child"])
+        .spawn().unwrap();
+    std::fs::write("child.pid", child.id().to_string()).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+#[ignore]
+fn sleeping_child() {
+    std::thread::sleep(std::time::Duration::from_secs(15));
+}
+""")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.invalid", "commit", "-qm", "hang fixture"], check=True)
+    toolchain = Path(preflight.__file__).resolve().parents[1] / "rust-toolchain.toml"
+    (repo / toolchain.name).write_bytes(toolchain.read_bytes())
+    monkeypatch.setenv("RUSTUP_HOME", RUSTUP_HOME)
+    monkeypatch.setenv("CARGO_BUILD_JOBS", "1")
+    monkeypatch.setenv("CARGO_NET_OFFLINE", "true")
+    real_run = preflight.run
+    fake_runner(monkeypatch)
+    fake_run = preflight.run
+    monkeypatch.setattr(preflight, "running_disk_refusal", lambda _: None)
+    monkeypatch.setattr(preflight, "trim_shared_target", lambda _: None)
+    monkeypatch.setattr(preflight, "run", lambda command, cwd, env: (
+        real_run(command, cwd, env) if command[:3] == ["cargo", "nextest", "run"]
+        else fake_run(command, cwd, env)))
+
+    assert preflight.main(["--base", "HEAD~1", "--lane"], repo) == 1
+    output = capsys.readouterr().out
+    assert output.count("HUNG preflight-hang-fixture::hangs_with_child") == 1, output
+    elapsed = re.search(r"TIMEOUT +\[ *([\d.]+)s\]", output)
+    assert elapsed and 2 <= float(elapsed[1]) <= 3, output
+    pid = (repo / "rust/child.pid").read_text()
+    stat = Path("/proc") / pid / "stat"
+    # Subreaping belongs to the host's PID 1. A zombie can no longer run.
+    try:
+        state = stat.read_text().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        return
+    assert state == "Z", output
 
 
 def test_a_failing_lane_policy_check_still_fails_the_lane(repo, monkeypatch):

@@ -17,7 +17,10 @@ needs_xdist = pytest.mark.skipif(not HAS_XDIST, reason="pytest-xdist missing")
 
 CONFTEST = '''
 import json, os
-from _split_ci_environment import pytest_runtest_setup, pytest_runtest_call, pytest_runtest_teardown
+from _split_ci_environment import (
+    pytest_runtest_setup, pytest_runtest_call, pytest_runtest_teardown, pytest_runtest_protocol,
+    pytest_deadline_configure, pytest_configure_node, pytest_runtest_makereport,
+)
 def pytest_configure(config):
     if not hasattr(config, "workerinput"):
         with open(os.environ["FIXTURE_ARGV_LOG"], "a") as log:
@@ -48,7 +51,8 @@ class Fixture:
         self.env.pop("PYTEST_ADDOPTS", None)
         # The fixture tree uses the suite's per-test timeout plugin.
         self.env["PYTHONPATH"] = os.pathsep.join(
-            part for part in (str(Path(__file__).resolve().parent), self.env.get("PYTHONPATH")) if part)
+            part for part in (str(TOOL.parents[1] / "tests"), str(TOOL.parents[1] / "src"),
+                              self.env.get("PYTHONPATH")) if part)
         self.env.pop("PYTEST_XDIST_WORKER", None)
         (self.tree / "tests").mkdir()
         (self.tree / "conftest.py").write_text(CONFTEST)
@@ -65,11 +69,11 @@ class Fixture:
         self.git("add", ".")
         self.git("commit", "-qm", "base")
 
-    def run(self, *extra, workers="0"):
+    def run(self, *extra, workers="0", timeout=300):
         return subprocess.run(
             [sys.executable, str(TOOL), "--base", "HEAD", "--root", str(self.tree),
              "--changed", "tests/test_x.py", "--run", "-n", workers, *extra],
-            cwd=self.tree, env=self.env, capture_output=True, text=True, timeout=300)
+            cwd=self.tree, env=self.env, capture_output=True, text=True, timeout=timeout)
 
     def invocations(self):
         if not self.argv_log.exists():
@@ -555,3 +559,134 @@ def test_the_abbreviated_run_flag_and_operational_errors_end_with_a_result_line(
     with pytest.raises(OSError):
         tool.main()
     assert capsys.readouterr().out.rstrip("\n").splitlines()[-1] == "AFFECTED rc=1 batches=0 failed=1"
+
+
+# The launcher exits before the timeout, so the worker's PPID tree cannot prove
+# ownership of the detached subprocess. The probe also self-terminates on red.
+OWNED_HANG = '''
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+import pytest
+
+def note_worker():
+    with Path(os.environ["FIXTURE_MARKER"]).with_suffix(".workers").open("a") as workers:
+        workers.write(str(os.getpid()) + chr(10))
+
+def stuck_fixture():
+    assert "FIXTURE_CREDENTIAL" not in os.environ
+    note_worker()
+    launcher = (
+        "import subprocess, sys;"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(12)'],"
+        " start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL);"
+        "print(p.pid)"
+    )
+    pid = subprocess.check_output([sys.executable, '-c', launcher], text=True).strip()
+    Path(os.environ["FIXTURE_MARKER"]).write_text(pid)
+    if os.environ.get("FIXTURE_HARD_HANG"):
+        signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGALRM])
+    time.sleep(60)
+
+@pytest.fixture
+def broken():
+    stuck_fixture()
+
+@pytest.mark.xdist_group('deadline')
+@pytest.mark.xfail(reason="an ordinary failure may be expected")
+def test_hang(broken):
+    pass
+
+@pytest.mark.xdist_group('deadline')
+def test_followup():
+    note_worker()
+'''
+
+
+@needs_xdist
+@pytest.mark.skipif(sys.platform != 'linux', reason='checks Linux process identity and signals')
+@pytest.mark.parametrize('entry', ['ci', 'affected'])
+@pytest.mark.parametrize('hard', [False, True], ids=['signal', 'backstop'])
+def test_pytest_entry_reports_and_cleans_an_owned_fixture_hang(fx, entry, hard):
+    import time
+    from plangraph.spawner.proc_kill import alive
+
+    # Register the production fixture as autouse in the disposable pytest run.
+    suite_conftest = Path(__file__).with_name('conftest.py').resolve()
+    (fx.tree / 'conftest.py').write_text(
+        CONFTEST + '\nfrom runpy import run_path\n'
+        f'hermetic_spawner_host = run_path({str(suite_conftest)!r})["hermetic_spawner_host"]\n')
+    fx.write(OWNED_HANG)
+    fx.commit()
+    fx.env.update(PYTEST_TEST_TIMEOUT='0.8', PYTEST_TIMEOUT_BACKSTOP_GRACE='0.5',
+                  PYTEST_XDIST_AUTO_NUM_WORKERS='2', FIXTURE_CREDENTIAL='disposable',
+                  TMPDIR=str(fx.tree.parent))
+    if hard:
+        fx.env['FIXTURE_HARD_HANG'] = '1'
+    start = time.monotonic()
+    if entry == 'ci':
+        result = subprocess.run(
+            [sys.executable, '-m', 'pytest', '-q', '-n', 'auto', '--dist', 'loadgroup',
+             '--durations=30', 'tests'], cwd=fx.tree, env=fx.env,
+            capture_output=True, text=True, timeout=10)
+    else:
+        result = fx.run(workers='2', timeout=10)
+    elapsed = time.monotonic() - start
+    output = result.stdout + result.stderr
+    child = int(fx.marker.read_text())
+    assert (result.returncode, alive(child, None)) == (1, False), output
+    assert 'HUNG tests/test_x.py::test_hang (setup)' in output
+    assert 'stuck_fixture' in output
+    assert '1 passed' in output
+    assert elapsed < 8
+    setup_worker, followup_worker = fx.marker.with_suffix('.workers').read_text().splitlines()
+    assert (setup_worker == followup_worker) is not hard
+    if entry == 'affected':
+        assert 'TIMED OUT: tests/test_x.py::test_hang@deadline' in output.splitlines()
+        assert 'AFFECTED rc=1 batches=1 failed=1' in output.splitlines()
+        assert len(fx.invocations()) == 1
+
+
+@needs_xdist
+@pytest.mark.skipif(sys.platform != 'linux', reason='checks Linux process identity and signals')
+def test_push_preflight_surfaces_an_affected_pytest_backstop(fx):
+    from plangraph.spawner.proc_kill import alive
+
+    fx.write('def test_hang(): pass\n')
+    fx.commit()
+    base = subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=fx.tree, env=fx.env, text=True).strip()
+    fx.write(OWNED_HANG)
+    fx.git('add', 'tests/test_x.py')
+    fx.git('commit', '-qm', 'fixture change')
+    tools = fx.tree.parent / 'policy-tools'
+    (tools / 'split').mkdir(parents=True)
+    for name in ('split/scrub_check.py', 'check_file_size.py', 'check_new_code_lang.py',
+                 'check_changelog_docs.py', 'ci_commit_gate.py', 'skill-rules.py'):
+        (tools / name).write_text('')
+    (tools / 'affected_tests.py').symlink_to(TOOL)
+    env = dict(fx.env, PYTHONPATH=str(TOOL.parent) + os.pathsep + fx.env['PYTHONPATH'],
+               PREFLIGHT_TOOLS_DIR=str(tools), PREFLIGHT_PYTHON=sys.executable,
+               PREFLIGHT_TEST_WORKERS='2', PLANGRAPH_CARGO_TARGET_DIR=str(fx.tree.parent / 'no-target'),
+               PLANGRAPH_SCRUB_WORDS='', PYTEST_TEST_TIMEOUT='0.8',
+               PYTEST_TIMEOUT_BACKSTOP_GRACE='0.5', FIXTURE_HARD_HANG='1')
+    command = [sys.executable, '-c',
+               'import pathlib, preflight, sys; sys.exit(preflight.main(sys.argv[2:], pathlib.Path(sys.argv[1])))',
+               str(fx.tree), '--base', base]
+    lane = subprocess.run(command + ['--lane'], cwd=fx.tree, env=env,
+                          capture_output=True, text=True, timeout=10)
+    assert lane.returncode == 0, lane.stdout + lane.stderr
+    assert 'SKIP tests ' in lane.stdout
+    assert not fx.marker.exists()
+
+    preflight = subprocess.run(command, cwd=fx.tree, env=env, capture_output=True, text=True, timeout=10)
+    output = preflight.stdout + preflight.stderr
+    assert preflight.returncode == 1, output
+    assert 'HUNG tests/test_x.py::test_hang (setup)' in output
+    assert 'stuck_fixture' in output
+    assert 'AFFECTED rc=1 batches=1 failed=1' in output.splitlines()
+    assert 'FAIL tests ' in output
+    assert not alive(int(fx.marker.read_text()), None)

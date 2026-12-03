@@ -144,7 +144,8 @@ def test_payment_order_unmodified_registry_names_every_drop(catalog):
             opencode-console-muse-spark claude-haiku-5.5 agy-claude-sonnet-5-5-low
             agy-claude-sonnet-5-5-medium agy-claude-opus-5-5-low
             agy-claude-opus-5-5-medium agy-claude-opus-5-5-high cx-gpt-6-luna-low
-            cx-gpt-6-luna-medium cx-gpt-6-luna-high cx-gpt-6-luna-xhigh cx-gpt-6-luna-max''',
+            cx-gpt-6-luna-medium cx-gpt-6-luna-high cx-gpt-6-luna-xhigh cx-gpt-6-luna-max
+            gpt-6.2-astra-high''',
         'writer_family': 'agy-gemini-4-hydrogen-high agy-gemini-4-neon-medium agy-gemini-4-argon-low agy-gemini-4-argon-medium'}
     dropped = {id: reason for reason, ids in reasons.items() for id in ids.split()}
     assert signature(result) == [('opencode-go-deepseek-v4-flash', None),

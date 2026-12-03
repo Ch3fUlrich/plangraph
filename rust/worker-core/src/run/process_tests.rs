@@ -52,7 +52,7 @@ fn wait(h: RunHandle) {
 #[test]
 fn completed_fields_and_log() {
     let (_d, rt, mut s) = setup("echo out; echo err >&2");
-    s.finish = Some(Box::new(|r, status| {
+    s.finish = Some(FinishHook::new(|r, status| {
         assert_eq!(status, super::record::Status::Completed);
         r.set("hook_status", serde_json::json!(status.as_str()));
         None

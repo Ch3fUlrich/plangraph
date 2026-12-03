@@ -37,6 +37,15 @@ pub(crate) trait Driver {
     fn record_quota(&mut self, _limit: &quota::Limit) -> Result<(), String> {
         Ok(())
     }
+    /// Back off before fast-check rerun `attempt` (1-based) after an infrastructure refusal.
+    fn infra_wait(&mut self, attempt: u32) {
+        std::thread::sleep(std::time::Duration::from_secs(
+            30 << attempt.saturating_sub(1).min(3),
+        ));
+    }
+    fn define_writer_slices(&self, _record: &Value, _head: &str) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
     fn save(&mut self, record: &Value) -> Result<(), String>;
     fn pending_steer(&self, _record: &Value) -> Result<Vec<crate::native_steer::Message>, String> {
         Ok(Vec::new())
@@ -56,6 +65,8 @@ pub(crate) struct ReviewBase {
     /// The unmerged paths of a `conflict` basis.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conflict_files: Vec<String>,
+    #[serde(skip)]
+    pub already_on_main: bool,
 }
 /// Review attempts per round before the run ends BLOCKED for want of a verdict.
 const REVIEW_TRIES: usize = 3;
@@ -66,6 +77,79 @@ const FAST_CHECK_FIXES: usize = 2;
 const PUSH_FIXES: usize = 2;
 /// Resumes after turns that left no commit beyond the base before the run fails.
 const NO_COMMIT_RESUMES: usize = 2;
+/// Fast-check reruns on the same head after infrastructure refusals before the run ends
+/// BLOCKED `gate_unavailable` (resumable; never `no_commit`).
+const INFRA_RERUNS: u32 = 4;
+pub(crate) const FAST_CHECKS_BUSY: &str = "fast_checks_busy";
+const FAST_CHECK_BUSY_TRIES: u32 = 3;
+/// Refusals of the build infrastructure, not of the change: a cargo pool slot or the cargo
+/// lease stayed busy, or the disk is below its floor.
+const INFRA_MARKERS: &[&str] = &[
+    "cargo pool slots are busy",
+    "cargo lease unavailable",
+    "CargoLeaseTimeout",
+    "cache lease held",
+    "disk_low",
+];
+/// Failures of the change itself; a fast-check output carrying one goes to the writer.
+const CHANGE_MARKERS: &[&str] = &[
+    "error[",
+    "FAILED",
+    "panicked at",
+    "could not compile",
+    "Diff in ",
+];
+/// The infrastructure cause of a fast-check failure whose only errors are infrastructure refusals.
+pub(crate) fn infra_cause(failure: &str) -> Option<&'static str> {
+    if CHANGE_MARKERS.iter().any(|m| failure.contains(m)) {
+        return None;
+    }
+    INFRA_MARKERS.iter().copied().find(|m| failure.contains(m))
+}
+/// Fast checks on `head`, rerun on the same head with backoff while they fail only on an
+/// infrastructure refusal; no writer turn runs in between.
+fn fast_checks_through_infra(
+    driver: &mut impl Driver,
+    record: &mut Value,
+    head: &str,
+) -> Result<Result<(), String>, (i32, String)> {
+    let mut attempt = 0;
+    let mut busy_runs = 0;
+    loop {
+        let Err(failure) = driver.fast_checks(head) else {
+            return Ok(Ok(()));
+        };
+        if failure == STOPPED {
+            return Err((10, STOPPED.into()));
+        }
+        if failure.starts_with(FAST_CHECKS_BUSY) {
+            busy_runs += 1;
+            record["fast_checks"] = json!({"head":head, "status":"busy", "output":failure});
+            driver.save(record).map_err(|e| (6, e))?;
+            if busy_runs == FAST_CHECK_BUSY_TRIES {
+                return Err((7, failure));
+            }
+        } else {
+            let Some(cause) = infra_cause(&failure) else {
+                return Ok(Err(failure));
+            };
+            if attempt >= INFRA_RERUNS {
+                record["fast_checks"] =
+                    json!({"head":head, "status":"unavailable", "cause":cause, "output":failure});
+                return Err((
+                    4,
+                    format!(
+                        "gate_unavailable: {cause} on {head} after {attempt} reruns: {failure}"
+                    ),
+                ));
+            }
+        }
+        attempt += 1;
+        record["fast_check_infra_reruns"] =
+            json!(record["fast_check_infra_reruns"].as_u64().unwrap_or(0) + 1);
+        driver.infra_wait(attempt);
+    }
+}
 /// Stop rule after a REQUEST_CHANGES round, given the confirmed HIGH+MED count of every
 /// round so far: the round progress rule of `round_progress`, applied to the round just
 /// finished. The one seam a later stop rule replaces.
@@ -138,7 +222,12 @@ fn finish(
             "untested"
         });
     }
-    if matches!(exit, 4 | 9) {
+    if matches!(exit, 4 | 9)
+        || (exit == 7
+            && reason
+                .as_deref()
+                .is_some_and(|why| why.starts_with(FAST_CHECKS_BUSY)))
+    {
         record["result"] = json!("BLOCKED");
     }
     if exit == quota::EXIT {
@@ -432,10 +521,14 @@ fn writer_attempt(
         // Older resume receipts can lack the admitted SHA.
         None => driver.head().map_err(|e| (6, e))?,
     };
-    let mut checked_head = record["fast_checks"]["head"]
-        .as_str()
-        .or_else(|| record["review"]["head"].as_str())
-        .map(str::to_owned);
+    // A head whose gate could not run still needs to be checked on resume.
+    let mut checked_head = match record["fast_checks"]["status"].as_str() {
+        Some("busy" | "unavailable") => None,
+        _ => record["fast_checks"]["head"]
+            .as_str()
+            .or_else(|| record["review"]["head"].as_str())
+            .map(str::to_owned),
+    };
     let session = if let Some(session) = saved_session {
         resume(driver, record, session, prompt)?;
         record.as_object_mut().unwrap().remove("landing_resume");
@@ -464,12 +557,14 @@ fn writer_attempt(
                 .map_err(|e| (if e == STOPPED { 10 } else { 7 }, e))?;
             if let Some(basis) = preparation {
                 let range_changed = base != basis.base || head != basis.head;
+                let already_on_main = basis.already_on_main;
                 base.clone_from(&basis.base);
                 record["base_sha"] = json!(base);
                 record["review_base"] = json!(basis);
                 head = basis.head;
-                // Main can now contain the original writer head.
-                if range_changed {
+                if already_on_main {
+                    has_commits = false;
+                } else if range_changed {
                     has_commits = driver
                         .has_commits_beyond(&base, &head)
                         .map_err(|e| (7, e))?;
@@ -497,11 +592,9 @@ fn writer_attempt(
         record["fast_checks"] = json!({"head":head,"status":"running"});
         driver.save(record).map_err(|e| (6, e))?;
         let started = stage::now();
-        let checked = driver.fast_checks(&head);
-        if matches!(&checked, Err(error) if error == STOPPED) {
-            return Err((10, STOPPED.into()));
-        }
+        let checked = fast_checks_through_infra(driver, record, &head);
         stage::record(record, "fast_checks", &head, started);
+        let checked = checked?;
         if let Err(failure) = checked {
             record["fast_checks"] = json!({"head":head, "status":"failed", "output":failure});
             fixes += 1;
@@ -544,9 +637,16 @@ fn writer_attempt(
             return Ok(0);
         }
         record["review_rounds"] = json!(record["review_rounds"].as_u64().unwrap_or(0) + 1);
-        let summary = json!({"head":head, "run_id":review["run_id"], "verdict":review["verdict"],
+        let mut summary = json!({"head":head, "run_id":review["run_id"], "verdict":review["verdict"],
             "host":review["host"], "leg":review["leg"], "harness":review["harness"],
             "review_base":record["review_base"]});
+        if let Some(group) = review.get("seat_group") {
+            summary["seat_group"] = group.clone();
+            summary["seat_run_ids"] = review["seat_run_ids"].clone();
+            if let Some(replaced) = review.get("replaced_run") {
+                summary["replaced_run"] = replaced.clone();
+            }
+        }
         record["review"] = review;
         if record["reviews"].as_array().is_none() {
             record["reviews"] = json!([]);
@@ -619,6 +719,9 @@ fn writer_attempt(
         resume(driver, record, &session, &format!("The review of your head {head} requests changes. Fix every confirmed HIGH and MED finding with a test that fails without the fix, or refute it with evidence in your final message; commit and end your turn; keep this session.\n----- review -----\n{text}\n----- end of review -----"))?;
     }
 }
+#[cfg(test)]
+#[path = "native_writer_infra_tests.rs"]
+mod infra_tests;
 #[cfg(test)]
 #[path = "native_writer_lane_tests.rs"]
 mod lane_tests;

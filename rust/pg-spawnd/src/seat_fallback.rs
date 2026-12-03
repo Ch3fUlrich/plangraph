@@ -2,7 +2,13 @@
 //! the seat is replaced by one seat on each required OpenCode leg, and the answer is one seat group.
 use crate::errors::{RefusalKind, ToolError};
 use crate::placement::Args;
+use pg_worker_core::run::supervisor::Supervisor;
 use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex, Weak},
+};
 
 /// Set on the request of a fallback seat. Only the spawner sets it, once: a fallback seat that cannot
 /// start its own groups fails its group and never starts the fallback pair again.
@@ -10,6 +16,87 @@ pub(crate) const FLAG: &str = "seat_fallback";
 
 /// DeepSeek and GLM, the two weak seats; both must start or none does.
 pub(crate) const LEGS: [&str; 2] = ["opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash"];
+
+pub(crate) fn smart_alternates(plan: &Value) -> Option<&[Value]> {
+    plan["smart_review_candidates"]
+        .as_array()
+        .filter(|ids| !ids.is_empty())
+        .map(Vec::as_slice)
+}
+
+pub(crate) struct Followup {
+    supervisor: Weak<Supervisor>,
+    jobs: Arc<Mutex<BTreeMap<String, String>>>,
+    host: String,
+}
+
+impl Followup {
+    pub(crate) fn new(runs: &crate::runs::Runs, host: &str) -> Self {
+        Self {
+            supervisor: Arc::downgrade(&runs.supervisor),
+            jobs: runs.jobs.clone(),
+            host: host.into(),
+        }
+    }
+
+    pub(crate) fn start(
+        self,
+        state: &Path,
+        args: &Args,
+        source: &Value,
+    ) -> Result<Value, ToolError> {
+        let supervisor = self
+            .supervisor
+            .upgrade()
+            .ok_or_else(|| refused("seat supervisor stopped".into()))?;
+        let runs = crate::runs::Runs {
+            supervisor,
+            jobs: self.jobs,
+        };
+        let mut args = args.clone();
+        args.insert("wait_seconds".into(), json!(0));
+        if let Some(reference) = args
+            .get_mut("card")
+            .and_then(|card| card.get_mut("diff_ref"))
+            .and_then(Value::as_object_mut)
+        {
+            for (regular, registered, field) in [
+                ("base", "base_sha", "review_base"),
+                ("head", "head_sha", "head_sha"),
+            ] {
+                let sha = source[field]
+                    .as_str()
+                    .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or_else(|| {
+                        refused(
+                            "seat_fallback_unverified_diff: smart run did not pin the diff".into(),
+                        )
+                    })?;
+                let key = if reference.contains_key(registered) {
+                    registered
+                } else {
+                    regular
+                };
+                reference.insert(key.into(), json!(sha));
+            }
+        }
+        let group = crate::spawn::cover_with_fallback(
+            state,
+            &args,
+            &self.host,
+            &runs,
+            &json!("review"),
+            &[],
+            0,
+            None,
+        )?;
+        Ok(json!({
+            "seat_group": group["seat_group"], "status": group["status"],
+            "reason": group["reason"], "groups": group["groups"],
+            "incomplete": group["incomplete"], "unstarted_groups": group["unstarted_groups"],
+        }))
+    }
+}
 
 fn refused(message: String) -> ToolError {
     ToolError::Refused {

@@ -1,5 +1,28 @@
 use super::*;
 use serde_json::json;
+
+#[test]
+fn keeper_cancel_classifies_only_known_status_and_error_pairs() {
+    let key = "plangraph:CI-FIX-example";
+    let conflict = json!({"error":"conflict","msg":format!("{key} has active dependents")});
+    assert_eq!(
+        cancel_refusal(409, key, &conflict),
+        Some(Cancellation::ActiveDependents)
+    );
+    assert_eq!(cancel_refusal(503, key, &conflict), None);
+    assert_eq!(
+        cancel_refusal(409, key, &json!({"error":"conflict","msg":"state changed"})),
+        None
+    );
+    assert_eq!(
+        cancel_refusal(404, key, &json!({"error":"not_found"})),
+        Some(Cancellation::Closed)
+    );
+    assert_eq!(
+        cancel_refusal(404, key, &json!({"error":"forbidden"})),
+        None
+    );
+}
 #[derive(Default)]
 struct Recorded {
     items: BTreeMap<String, Value>,

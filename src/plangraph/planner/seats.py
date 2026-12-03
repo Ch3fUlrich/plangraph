@@ -11,6 +11,49 @@ from plangraph.routing_errors import SpawnRefused
 _REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^@{}-]{0,199}$")
 
 
+def smart_review_legs():
+    """Rule 3.66(f10) smart review legs, in family preference order."""
+    from .legs import REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_HYDROGEN, REVIEW_NEON, REVIEW_SONNET
+
+    return REVIEW_HYDROGEN, REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_NEON, REVIEW_SONNET
+
+
+def complete_weak_review_pair(legs):
+    """Return both admitted OpenCode legs, or no pair."""
+    from .legs import REVIEW_REQUIRED
+
+    by_id = {leg.id: leg for leg in legs}
+    return tuple(by_id[leg_id] for leg_id in REVIEW_REQUIRED) if all(i in by_id for i in REVIEW_REQUIRED) else ()
+
+
+def uses_smart_review(card, writers, *, protected):
+    """Keep the other GPT-head policy and the protected review paths in force."""
+    return (not protected and not card.get("witness_required")
+            and ("openai" not in writers or "anthropic" in writers) and card.get("effort_decision") != "D-6804")
+
+
+def pick_native_review_seats(ordered, writers, *, high, smart_first):
+    """Select the (f10) smart seat or pair after route admission has fenced the writers."""
+    from .legs import REVIEW_HYDROGEN, REVIEW_REQUIRED, REVIEW_SONNET
+
+    if smart_first:
+        primary = REVIEW_HYDROGEN if "anthropic" in writers else REVIEW_SONNET
+        by_id = {leg.id: leg for leg in ordered}
+        smart = tuple(by_id[i] for i in (primary, *smart_review_legs()) if i in by_id)
+        pair = complete_weak_review_pair(ordered)
+        selected = smart[:1] if primary in by_id or not pair else pair
+        if selected:
+            order = tuple(dict.fromkeys(leg.id for leg in (*selected, *smart, *ordered)))
+            coverage = tuple({"leg": leg.id, "covers": sorted(writers)} for leg in selected)
+            return [by_id[i] for i in order], list(selected), coverage, (), (
+                "smart_review_seat" if len(selected) == 1 else "smart_review_weak_pair")
+
+    seats, coverage, open_parts = pick_seats(ordered, writers, high=high)
+    missing = [leg for leg in ordered if leg.id in REVIEW_REQUIRED and leg not in seats
+               and seat_family(leg.family) not in {seat_family(s.family) for s in seats}]
+    return ordered, [*seats, *missing], (*coverage, *(
+        {"leg": leg.id, "covers": sorted(writers - {seat_family(leg.family)})} for leg in missing)), open_parts, None
+
 def _valid_diff_path(path):
     """Repo-relative diff pathspec with no option injection or traversal."""
     if not isinstance(path, str) or not path or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in path):

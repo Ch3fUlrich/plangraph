@@ -13,7 +13,7 @@ mod unit_env;
 mod plan;
 
 #[path = "host_sync_release.rs"]
-mod release;
+pub(crate) mod release;
 
 #[path = "host_sync_protoc.rs"]
 mod protoc;
@@ -346,7 +346,7 @@ pub fn resolve_on_path(tool: &str, path_env: Option<&OsStr>) -> Option<PathBuf> 
     None
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };

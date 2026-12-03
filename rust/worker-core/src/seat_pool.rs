@@ -56,13 +56,18 @@ pub(crate) fn reset(repo: &RepoEntry, path: &Path, sha: &str) -> Result<(), Writ
     git(path, &["clean", "-ffdx"])?;
     Ok(())
 }
-fn clean(repo: &RepoEntry, path: &Path, sha: &str) -> Result<(), WriterError> {
+fn clean(repo: &RepoEntry, path: &Path, sha: &str) -> Result<String, WriterError> {
     owned(repo, path)?;
     let symbolic = git_command(path)
         .args(["symbolic-ref", "-q", "HEAD"])
         .output()?;
-    if symbolic.status.code() != Some(1)
-        || git(path, &["rev-parse", "HEAD"])? != format!("{sha}\n").as_bytes()
+    if symbolic.status.code() != Some(1) {
+        return Err(WriterError::Verify);
+    }
+    let bytes = git(path, &["rev-parse", "HEAD"])?;
+    let head = String::from_utf8(bytes).map_err(|_| WriterError::Verify)?;
+    let head = head.strip_suffix('\n').ok_or(WriterError::Verify)?;
+    if head != sha
         || !git(
             path,
             &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -71,7 +76,7 @@ fn clean(repo: &RepoEntry, path: &Path, sha: &str) -> Result<(), WriterError> {
     {
         return Err(WriterError::Verify);
     }
-    Ok(())
+    Ok(head.to_owned())
 }
 // Same admin marker binding as R4; the marker is never inside the checkout.
 fn create(repo: &RepoEntry, path: &Path, sha: &str) -> Result<(), WriterError> {
@@ -164,17 +169,20 @@ pub fn finish_seat(repo: &RepoEntry, proof: &SeatProof) -> Result<WorkspaceRecor
     {
         return Err(WriterError::Verify);
     }
-    if clean(repo, &proof.checkout, &proof.head_at_start).is_err() {
-        reset(repo, &proof.checkout, &proof.head_at_start)?;
-        return Err(WriterError::Verify);
-    }
+    let head_at_end = match clean(repo, &proof.checkout, &proof.head_at_start) {
+        Ok(head) => head,
+        Err(_) => {
+            reset(repo, &proof.checkout, &proof.head_at_start)?;
+            return Err(WriterError::Verify);
+        }
+    };
     Ok(WorkspaceRecord {
         repo_id: proof.repo_id.clone(),
         toplevel: proof.checkout.to_string_lossy().into(),
         branch: None,
         base_sha: proof.base.clone(),
         head_at_start: proof.head_at_start.clone(),
-        head_at_end: proof.head_at_start.clone(),
+        head_at_end,
     })
 }
 #[cfg(test)]

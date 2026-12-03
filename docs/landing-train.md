@@ -54,6 +54,21 @@ Git objects with replacement refs disabled. A mechanical merge can have an empty
 requires a passing gateway-witnessed review in the keeper mirror. The serving attempt must be from
 outside the delta's writer families, and the run must match the exact train head and artifact prompt.
 
+## Final merge body
+
+The landing caller generates the body with `plangraph land-train merge-body --repo DIR --manifest FILE
+--seat-records DIR [--review-runs FILE]`. Use the verified train manifest and the keeper's local spawner
+record mirror. The command reads each part's own commit range and emits one `Plan-Item` per qualified
+keeper key and one `Review-Run` per key and part head. A single-key part can use its READY receipt.
+For a multi-key part, supply every key's run ID in the landing receipt's review-run mapping format,
+for example `{"42":{"demo:A":"run-aaa","demo:B":"run-bbb"}}`. The keeper checks that each run
+is a passing seat for that key and exact part head.
+
+Immediately before merging, run the same command with `--check BODYFILE` and require exit status
+zero. Pass that file as the forge's merge body with the subject supplied separately, and pin the
+merge to the manifest's `train_sha`. A refusal identifies the part, witness, or trailer that failed.
+The command reads local Git objects and seat records and prints its result.
+
 ## Deploy table and computed GO
 
 `plangraph land-train deploy-plan --repo DIR --manifest FILE --authorized-hosts A,B --probe-cmd CMD
@@ -66,8 +81,14 @@ authorized. `CMD HOST FAMILY` is the host install dry run: exit 0 with no output
 the GO-REQ (only passing targets) and one `blocker` line per refused target; `--blockers-out` writes a
 `pg define` file with a blocker item for each.
 
-The deploy runner (`land/deploy_post.rs`, `deploy_run.rs`; no CLI yet) installs the targets of a given plan: it
-reads every unit before the install (`{"is_active":"absent"}` for one not installed yet; a failed read stops that
+The planner prints `deploy plan sha256 DIGEST` for the compact JSON serialization of the typed plan.
+The digest covers the full plan, including target order, part attribution, item keys, blockers and skipped
+families. Use `--plan-out FILE` to retain the proposal. Settlement previews reuse the plan saved alongside
+the state for the landed revision. If a state exists without its saved plan, settlement reports the missing
+plan. The state and the plan digest are local records.
+
+The deploy CLI refuses apply until protected GO evidence binds the plan. The deploy runner reads every unit
+before the install (`{"is_active":"absent"}` for one not installed yet; a failed read stops that
 target first), installs it (printing the invocation it started), reads one run and writes the keeper `deploy`
 rows only after that run is proven. A oneshot needs `result=success`, an exit time (to the microsecond, written
 to the row as RFC 3339) after the landed head and the one shown before, not after the clock, and an active
@@ -161,3 +182,17 @@ seen; for a merge they are read against every parent, except that a two-parent m
 edit while a conflict resolved by keeping one parent is. The pinned gate then runs on the same range as the backstop.
 `--grants` and `--gate-edits` are refused with `grants are not accepted yet: LAND-CUT-GRANT-RECORD-PRODUCER`: a router-issued
 grant record is a separate slice, and until it lands an operator cuts a gate-path or `Gate-Edit` range by hand.
+
+## Documentation writeback
+
+After verifying the landed train, settlement prepares its documentation writeback on
+`land/docs-fold-<PR>` when the train added foldable item fragments. The commit is based
+on the verified merge and contains the folded references and the corresponding fragment
+deletions. Retrying reuses the commit if its parent and tree match. Fragments that exceed
+a reference's line budget or conflict with an existing block stay in place and are reported.
+
+The branch is local. Publish and land the writeback through the existing approval and
+protected-main path. If main has advanced, use the normal train admission checks against
+the new base. Settlement reports direct reference edits in the original train range. To
+repeat the query, run `plangraph land-train fold-docs --repo-dir DIR --measure BASE..MERGE`
+with the frozen base and the verified merge so the writeback itself is outside the range.

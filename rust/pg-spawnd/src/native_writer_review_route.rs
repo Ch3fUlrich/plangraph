@@ -1,20 +1,21 @@
 //! Native writer review routing delegates to the host spawner before opening a seat.
 use super::Host;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{path::Path, process::Command};
 
 impl Host {
     /// A structured empty route is eligible for deferral. Command and admission
     /// failures still enter the normal no-verdict retry path.
     pub(super) fn review_preflight(
         &self,
+        command: &mut Command,
         clone: &Path,
         card: &Value,
         families: &[String],
         head: &str,
     ) -> Result<Option<Value>, String> {
         let output = super::output(
-            self.command(&self.review_cli[0])
+            command
                 .args(&self.review_cli[1..])
                 .arg("--state")
                 .arg(&self.state)
@@ -32,7 +33,7 @@ impl Host {
         let legs = plan["legs"]
             .as_array()
             .ok_or("review route preview did not report legs")?;
-        if !legs.is_empty() {
+        if !legs.is_empty() || plan["placement"]["overflow_remote"] == true {
             return Ok(None);
         }
         let causes = plan["skipped"]

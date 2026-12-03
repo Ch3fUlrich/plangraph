@@ -16,16 +16,14 @@ from pathlib import Path
 
 from plangraph.routing_errors import SpawnRefused
 
+from .host_ready_source import (
+    ADMISSION_WAIT_ENV, ADMISSION_POLL_ENV, admission_window, admission_poll,
+    CARGO_BUILD, BUILD_PIN, build_target, capture_cargo_admission, live_runner, resources,
+)
 from .run_refusal import keep_lane, placement_refusal, retain_target_refusal
-from .seat_artifact import reserve_seat_families, seat_reasons, sync_seat, sync_seat_group
+from .seat_artifact import (finish_smart_group, launch_seat_slots, publish_seat_group, refresh_seat_group,
+                            seat_reasons, sync_seat, weak_pair_after_smart)
 
-def live_runner(runner):
-    """Default-equivalent runners use fresh code; injected transports stay local."""
-    from .runner import SpawnerRunner
-    from .proc_kill import oom_process_factory
-    from .git_guard import CODE_TREE
-    return (type(runner) is SpawnerRunner and runner.process_factory is oom_process_factory
-            and bool(os.environ.get('PLANGRAPH_SPAWNER_REPO') or (CODE_TREE / '.git').exists()))
 async def fresh_spawn(service, options, *, admission_passed=False):
     """Hand off to a durable Popen supervisor; detach once the admission reply arrives.
 
@@ -54,6 +52,8 @@ async def fresh_spawn(service, options, *, admission_passed=False):
         src = str(Path(tree['tree_path']) / 'src')
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [src, os.environ.get('PYTHONPATH')])),
                    PYTHONDONTWRITEBYTECODE='1')
+        if pin := CARGO_BUILD.get():
+            env[BUILD_PIN] = json.dumps(pin)
         state.mkdir(parents=True, exist_ok=True)
         _prune_supervisor_logs(state)
         log = state / ('supervisor-' + uuid.uuid4().hex + '.stderr.log')
@@ -141,6 +141,7 @@ raise SystemExit(code)
                 await asyncio.wait_for(asyncio.shield(task), wait)
             except asyncio.TimeoutError:
                 pass
+        refresh_seat_group(service, result)
         for record in spawn_runs(result):
             if 'run_id' in record: record.update(service.result(record['run_id']))
         return result
@@ -168,27 +169,7 @@ raise SystemExit(code)
                 except BaseException: pass
             child.stdout.close()
 
-def resources(service):
-    from .overflow import available_memory_mb
-    return 0, available_memory_mb()
-
 _sleep = time.sleep   # test seam
-ADMISSION_WAIT_ENV, ADMISSION_POLL_ENV = 'PLANGRAPH_ADMISSION_WAIT_S', 'PLANGRAPH_ADMISSION_POLL_S'
-
-def _seconds(name, default):
-    try:
-        value = float(os.environ.get(name, default))
-    except ValueError:
-        return default
-    return value if value >= 0 else default
-
-def admission_window():
-    """Seconds a spawn without room keeps re-checking admission before it is refused."""
-    return _seconds(ADMISSION_WAIT_ENV, 120.0)
-
-def admission_poll():
-    """Seconds between re-checks (at most 60: a queued run is never left unchecked longer)."""
-    return min(max(_seconds(ADMISSION_POLL_ENV, 15.0), 0.01), 60.0)
 
 def _open_queue(service, role, decision, window, host=None, card=None, options=None):
     """The queued record of a spawn waiting for room, owned by this process; a native launch is checked and its keys admitted first."""
@@ -234,34 +215,36 @@ def _close_queue(service, queued, **fields):
 def admit(service, options, *, card=None, preview=False):
     """Enforce disk and RAM admission even without overflow configuration."""
     from plangraph.planner.route_policy import refuse_card_sandbox
+    from .prompt_input import review_source_cwd, workspace_review
     refuse_card_sandbox(card)   # before the dry-run preview, placement or forwarding
+    role = options.get('role', 'implement')
+    review_workspace = workspace_review(card, role)
     if options.get('dry_run'):
-        if not preview and options.get('role') == 'review' and (card or {}).get('review_workspace') is True:
+        if not preview and review_workspace:
             options['_placement'] = admit(service, dict(options, dry_run=False), card=card, preview=True) or {}
         return None
     from . import overflow
     from .item_key import native_writer_review
     from .remote_ps import native_receipt
-    role = options.get('role', 'implement')
     registry = overflow.registry_caps()
     config = overflow.placement_config(registry, role)
     local, orchestration_only = overflow.placement_policy(registry, config)
     remote_first = orchestration_only
     state = getattr(service, 'state', None)
-    review_workspace = role == 'review' and (card or {}).get('review_workspace') is True
     native = (card or {}).get('run_kind') == 'native-codex'
     placed = bool(local) and os.environ.get('PLANGRAPH_PLACED_HOST') == local
     local_repository_review = (role == 'review' and (card or {}).get('repository_review_required') is True
                                and not review_workspace)
     explicit_cwd = options.get('cwd') is not None or 'cwd' in (card or {})
-    compare_local = (config.get('registry') and not (placed or explicit_cwd or local_repository_review)
+    pinned_cwd = explicit_cwd and not (config.get('registry') and review_source_cwd(card, role, options.get('cwd')))
+    compare_local = (config.get('registry') and not (placed or pinned_cwd or local_repository_review)
                      and (native or role == 'review' and (card or {}).get('diff_ref') is not None))
     if review_workspace:
         remote_first = False
-        compare_local = not (placed or explicit_cwd)
+        compare_local = not (placed or pinned_cwd)
     if placed or local_repository_review:
         config['hosts'] = {}
-    # A repository review stays local but still needs orchestration fallback health.
+    # A repository review without a diff still needs orchestration fallback health.
     if placed and not local_repository_review:
         remote_first = False
     local_host = overflow.host_config(registry, local)
@@ -276,14 +259,14 @@ def admit(service, options, *, card=None, preview=False):
     movable = not named  # A run with no checkout named anywhere may be placed on any work drive.
     from .host_ready import local_disk_admission
     def disk_admission():
+        options.pop('_cargo_build', None)
         refusal = overflow.worker_host_refusal(local, state)
         if refusal:
             return None, refusal
         if review_workspace and not local_worker:
             return None, 'review workspace requires a registered worker host'
-        if native:
-            return local_disk_admission(repo, service, role, movable=movable, native=True)
-        return local_disk_admission(repo, service, role, movable=movable)
+        with capture_cargo_admission(None if review_workspace else options):
+            return local_disk_admission(repo, service, role, movable=movable, **({'native': True} if native else {}))
 
     selected, disk = disk_admission()
 
@@ -371,7 +354,7 @@ def admit(service, options, *, card=None, preview=False):
             placement = dict(host=decision.host or local, reason=decision.reason,
                              free_mb=rows[decision.host]['mem_available_mb'] if decision.host else memory)
             if preview:
-                return placement
+                return dict(placement, overflow_remote=True) if decision.host else placement
             if compare_local and decision.host is None and not health and not overflow.memory_refusal(memory, role_mb, floor):
                 options['_placement'] = placement
                 return use_local()
@@ -410,14 +393,21 @@ def admit(service, options, *, card=None, preview=False):
                 break
             name = decision.host
             try:
-                if options.get('cwd') is not None or 'cwd' in (card or {}):
+                if pinned_cwd:
                     raise overflow.RemoteRefusal('explicit cwd cannot overflow to another checkout')
                 if refusal := overflow.worker_host_refusal(name, state):
                     raise overflow.RemoteRefusal(refusal)
                 target = dict(config['hosts'][name], placement_reason=decision.reason,
                               public_repo_ids=config.get('public_repo_ids', {}))
-                result = overflow.remote_spawn(name, target, card or {},
-                                               options.get('prompt', ''), flags)
+                forwarded = card or {}
+                if explicit_cwd:
+                    if not (target.get('registry') and target.get('remote_placement') is True):
+                        raise overflow.RemoteRefusal('explicit cwd cannot overflow to another checkout')
+                    # A matching source cwd has served its purpose. The worker uses its registered repo.
+                    forwarded = dict(forwarded, review_workspace=True)
+                    forwarded.pop('cwd', None)
+                result = overflow.remote_spawn(name, target, forwarded,
+                                               options.get('prompt', ''), flags, automatic=True)
                 refusal = 'remote spawn failed'
             except overflow.RemoteRefusal as exc:
                 result, refusal = None, str(exc)
@@ -479,6 +469,7 @@ class SeatSpawnMixin:
 
     async def spawn(self, *args, **kwargs):
         options = {}
+        cargo_scope = None
         try:
             bound = inspect.signature(self._spawn).bind(*args, **kwargs)
             options = dict(bound.arguments)
@@ -506,6 +497,10 @@ class SeatSpawnMixin:
             admitted = None if parent_admitted else await asyncio.to_thread(self.admit_spawn, options, card=card)
             if admitted is not None:
                 return admitted
+            pin = options.pop('_cargo_build', None)
+            if parent_admitted and BUILD_PIN in os.environ:
+                pin = await asyncio.to_thread(build_target)
+            cargo_scope = CARGO_BUILD.set(pin)
             if (card or {}).get('run_kind') == 'native-codex':
                 from .overflow import native_spawn
                 return await native_spawn(self, card, options)
@@ -537,6 +532,9 @@ class SeatSpawnMixin:
                               card=options.get('card', kwargs.get('card', args[0] if args else None)),
                               **({'placement': options['_placement']} if options.get('_placement') else {}))
             raise
+        finally:
+            if cargo_scope is not None:
+                CARGO_BUILD.reset(cargo_scope)
 
     def _annotate_spawn(self, record, prompt, card, cwd, plan, explicit):
         """Surface explicit-leg advisories before the first save or launch."""
@@ -751,46 +749,36 @@ class SeatSpawnMixin:
             refused = SpawnRefused(plan.error)
             refused.reason, refused.skipped = plan.error, [dict(row) for row in plan.skipped]
             raise refused
-        from plangraph.planner.seats import seat_family, with_head_writers
+        from plangraph.planner.seats import with_head_writers
         writers = with_head_writers(card, role, writer_families)
         if review_of:
             source = self.result(review_of)
             writers.extend(source.get('given_writer_families') or [source.get('writer_family')])
-        spares, owners = reserve_seat_families(plan, writers)
         group = 'seats-' + uuid.uuid4().hex
-        coverage = {c['leg']: c for c in plan.seat_coverage}
-        # Each seat record carries only its own coverage entry plus the group id.
-        own = [dict(coverage.get(seat.id, {'leg': seat.id}), seat_group=group,
-                    family=seat.family, keeper_family=seat_family(seat.family),
-                    eligible_families=[f for f, owner in owners.items() if owner == i])
-               for i, seat in enumerate(plan.review_seats)]
-        runs = await asyncio.gather(*(
-            self._spawn(card=card, prompt=prompt, role=role, writer_families=writer_families,
-                        review_of=review_of, _plan=replace(
-                             plan, legs=(seat, *spares[i]), review_seats=(seat,), seat_coverage=(own[i],)),
-                        **options)
-            for i, seat in enumerate(plan.review_seats)), return_exceptions=True)
-        # A seat that raised still gets a record (with its group and coverage); the
-        # others keep running and are awaited by callers.
-        runs = [self.save_refusal(r, role, card=card, seat_leg=seat.id, plan={'seat_coverage': [own[i]]})
-                if isinstance(r, Exception) else r
-                for i, (seat, r) in enumerate(zip(plan.review_seats, runs))]
-        records = [r for r in runs if not isinstance(r, BaseException)]
-        sync_seat_group(records, self._save)
-        resolved = [r['plan']['seat_coverage'][0] for r in records]
-        families = [c.get('family') for c in resolved]
-        reasons = self._seat_reasons(families, [c['reason'] for c in resolved if c.get('reason')])
-        envelope = {'seat_group': group, 'seats': records, 'seat_coverage': resolved, 'reasons': list(reasons)}
-        self._save_seat_group(envelope)   # before any re-raise: launched seats keep their group
-        for r in runs:
-            if isinstance(r, BaseException):
-                raise r
+        options = dict(options, card=card, prompt=prompt, role=role,
+                       writer_families=writer_families, review_of=review_of)
+        runs = await launch_seat_slots(self, plan, writers, group, options)
+        first = runs[0]
+        smart = "smart_review_seat" in plan.reasons and not options.get('no_fallthrough') and isinstance(first, dict)
+        task = self.tasks.get(first['run_id']) if smart and first.get('status') == 'running' else None
+        pending = smart and (task is not None or (options.get('wait_seconds') is not None
+                                                  and weak_pair_after_smart(plan, first) is not None))
+        envelope = publish_seat_group(self, group, runs, pending_replacement=pending)
+        if smart:
+            if pending:
+                self.tasks[first['run_id']] = asyncio.create_task(
+                    finish_smart_group(self, plan, writers, envelope, options, task))
+            else:
+                await finish_smart_group(self, plan, writers, envelope, options)
         return envelope
 
     def _save_seat_group(self, envelope):
         """Persist the seat set next to the run records (``<state>/seat-groups/<id>.json``)."""
         from .private_io import atomic_write_private
+        payload = {'seat_group': envelope['seat_group'], 'runs': [r.get('run_id') for r in envelope['seats']],
+                   'seat_coverage': envelope['seat_coverage']}
+        for key in ('reasons', 'replaced_run', 'pending_replacement'):
+            if key in envelope:
+                payload[key] = envelope[key]
         atomic_write_private(self.state / 'seat-groups' / (envelope['seat_group'] + '.json'),
-                             json.dumps({'seat_group': envelope['seat_group'],
-                                         'runs': [r.get('run_id') for r in envelope['seats']],
-                                         'seat_coverage': envelope['seat_coverage']}, sort_keys=True))
+                             json.dumps(payload, sort_keys=True))

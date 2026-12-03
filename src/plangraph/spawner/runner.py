@@ -39,7 +39,7 @@ _keeper_unconfigured_last_warned = None
 
 from .env_redact import first_reason, redact, redact_output, _redact_prompt
 from .exit_outcome import failure_reason, fallthrough_reason, is_opencode, notify_leg_refused, origin_refusal, refusal_record, release_attempts, stop_on_probe_fault, terminal_reason
-from .git_guard import prepare_worktree, writer_launch
+from .git_guard import codex_writer_dirs, prepare_worktree, writer_launch
 from .base_fresh import admit_base
 from . import opencode_isolation as _opencode_isolation
 from .opencode_isolation import (
@@ -269,7 +269,7 @@ class SpawnerRunner:
             gateway=gateway,
             gateway_online=gateway_online,
             headers=envelope_headers,
-            client=client, writable_dirs=writable_dirs,
+            client=client, writable_dirs=codex_writer_dirs(client, role, work_dir, writable_dirs),
         )
 
         child_env = build_child_env(extra_env, headers=envelope_headers)
@@ -942,13 +942,13 @@ def spawn_service(*args, **kwargs):
             if rounds_exhausted(self, card, role):
                 from plangraph.routing_errors import SpawnRefused
                 raise SpawnRefused('question_rounds_exhausted')
-            # The base service owns the disposable checkout lifecycle for workspace reviews.
-            workspace_review = role == 'review' and (card or {}).get('review_workspace') is True
-            if seats or model is not None or leg is not None or not card or workspace_review:
+            from .prompt_input import workspace_review
+            disposable = workspace_review(card, role)
+            if seats or model is not None or leg is not None or not card or disposable:
                 return await super()._spawn(
                     card=card, prompt=prompt, role=role, writer_families=writer_families,
                     review_of=review_of, model=model, leg=leg, override_reason=override_reason,
-                    dry_run=dry_run, wait_seconds=wait_seconds, no_fallthrough=no_fallthrough or not (seats or workspace_review),
+                    dry_run=dry_run, wait_seconds=wait_seconds, no_fallthrough=no_fallthrough or not (seats or disposable),
                     benchmark=benchmark, require_bench=require_bench, review_scope=review_scope,
                     seats=seats, run_worktree=run_worktree, _plan=_plan, _placement=_placement, cwd=cwd,
                 )

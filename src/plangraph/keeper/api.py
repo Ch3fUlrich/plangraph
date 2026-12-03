@@ -55,7 +55,7 @@ from .api_routes import (READ_CALLS, ROLE_CHECKED_VERBS, ROUTER_VERBS,
                          TEXT_DEFAULT as _TEXT_DEFAULT)
 from .api_routes import WRITE_VERBS as _WRITE_VERBS
 _READ_VERBS.add("hosts")
-_COMMITTED_READS = frozenset({"show", "ready", "snapshot"})
+_COMMITTED_READS = frozenset({"show", "ready", "snapshot", "review_missing"})
 log = logging.getLogger("plangraph.keeper")
 
 
@@ -414,6 +414,7 @@ class KeeperHandler(BaseHTTPRequestHandler):
         if name == "blocked":
             data = store.blocked(principal, project=project)
             return (fmt.blocked_text(data), True) if as_text else (data, False)
+        if name == "review_missing": return store.review_missing(principal, project, self._one(query, "since")), False
         if name == "alerts":
             data = store.alerts(principal, project=project)
             return (fmt.alerts_text(data), True) if as_text else (data, False)

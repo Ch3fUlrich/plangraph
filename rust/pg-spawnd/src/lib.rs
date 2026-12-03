@@ -6,6 +6,7 @@ pub mod batch_writer_brief;
 pub mod brief_gate_paths;
 #[cfg(target_os = "linux")]
 pub mod external_run;
+pub mod host_policy;
 pub mod landing_journal;
 pub mod lane_guard;
 pub mod lane_launch;

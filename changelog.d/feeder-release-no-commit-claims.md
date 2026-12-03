@@ -1,0 +1,1 @@
+- The feeder records each writer's claim epochs and releases the matching claims when the writer ends without a new commit. Failed releases retry on later feeder ticks.

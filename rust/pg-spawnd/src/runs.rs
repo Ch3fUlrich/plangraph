@@ -16,13 +16,13 @@ use std::{
 
 pub(crate) struct Runs {
     pub supervisor: Arc<Supervisor>,
-    pub jobs: Mutex<BTreeMap<String, String>>,
+    pub jobs: Arc<Mutex<BTreeMap<String, String>>>,
 }
 impl Runs {
     pub fn new(supervisor: Arc<Supervisor>) -> Self {
         Self {
             supervisor,
-            jobs: Mutex::new(BTreeMap::new()),
+            jobs: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
     pub fn spawn(
@@ -291,6 +291,22 @@ impl Runs {
         } else {
             base.as_object_mut().unwrap().remove("job_id");
             let hook_group = group_meta.map(|(_, i, t, p)| (i, t, p.to_vec()));
+            let followup = (hook_group.is_none()
+                && crate::seat_admission::automatic_review(args)
+                && crate::seat_fallback::smart_alternates(plan).is_some())
+            .then(|| crate::seat_fallback::Followup::new(self, host));
+            let mut finish = crate::review_retry::hook_with_group(
+                args.clone(),
+                leg.clone(),
+                attempt_id,
+                checkout,
+                allow_shas.clone(),
+                hook_group,
+                followup,
+            );
+            if role == "review" {
+                finish = crate::review_cargo::finishing(state, run_id, &launch.env, finish);
+            }
             let spec = RunSpec {
                 run_id: run_id.to_owned(),
                 job_id: job_id.to_owned(),
@@ -305,14 +321,7 @@ impl Runs {
                 stdin: launch.stdin.map(String::into_bytes),
                 base: base.as_object().unwrap().clone(),
                 events: events.clone(),
-                finish: Some(crate::review_retry::hook_with_group(
-                    args.clone(),
-                    leg.clone(),
-                    attempt_id,
-                    checkout,
-                    allow_shas.clone(),
-                    hook_group,
-                )),
+                finish: Some(finish),
                 allow_shas,
             };
             match self.supervisor.start(spec) {
@@ -617,26 +626,7 @@ pub(crate) fn finish_with_allowlist(
             record.set("evidence_unclassified_attempts", json!(skipped));
         }
         if value["role"] == "review" {
-            let text = crate::review_artifacts::review_text(&state, &value)
-                .unwrap_or_else(|_| "Full rendered review unavailable.\nVERDICT: HALT\n".into());
-            if !dry && status != Status::Cancelled {
-                let answer = crate::review_health::answer(&state, &value);
-                record.set(
-                    "review_result",
-                    json!(crate::review_health::classify(&value, &answer)),
-                );
-            }
-            let result = crate::review_artifacts::write_review_artifacts_with_allowlist(
-                &state, &value, &text, allow_shas,
-            );
-            if result.is_ok() {
-                record.set("seat_dir", json!(record.path().with_file_name("seat")));
-            } else {
-                record.set(
-                    "review_artifact_error",
-                    json!("review artifacts unavailable"),
-                );
-            }
+            crate::review_artifacts::publish(&state, record, status, allow_shas);
         }
         let role = value["role"].as_str().unwrap_or("");
         if let Ok(store) =
@@ -659,6 +649,9 @@ mod progress_tests;
 #[cfg(all(test, unix))]
 #[path = "runs_record_tests.rs"]
 mod record_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "runs_review_cargo_tests.rs"]
+mod review_cargo_tests;
 #[cfg(all(test, unix))]
 #[path = "runs_tests.rs"]
 mod tests;

@@ -10,8 +10,8 @@ pub(crate) use hygiene_report::display_path;
 pub use hygiene_report::{Device, HygieneReport, KeptPath};
 #[cfg(target_os = "linux")]
 pub use plan::{
-    rank_candidates, reclaim, refresh_ranking, Budget, Candidate, FinalProof, Layout, Ranked,
-    ReclaimChecks,
+    rank_candidates, reclaim, reclaim_with_final_protection, refresh_ranking, Budget, Candidate,
+    FinalProof, Layout, Ranked, ReclaimChecks,
 };
 
 use crate::host_command;
@@ -42,7 +42,12 @@ pub(crate) fn invalid_inventory() -> io::Error {
 #[cfg(target_os = "linux")]
 mod inventory {
     use super::*;
-    use std::{collections::BTreeSet, ffi::OsStr, os::unix::ffi::OsStrExt};
+    use std::{
+        collections::BTreeSet,
+        ffi::OsStr,
+        os::unix::{ffi::OsStrExt, fs::MetadataExt},
+        path::PathBuf,
+    };
 
     /// Versioned process paths. Byte arrays preserve paths that are not UTF-8.
     #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -51,6 +56,9 @@ mod inventory {
         pub(crate) cwds: BTreeSet<Vec<u8>>,
         pub(crate) open_paths: BTreeSet<Vec<u8>>,
         pub(crate) cargo_targets: BTreeSet<Vec<u8>>,
+        /// Reader fault when foreign process evidence may be incomplete.
+        #[serde(skip)]
+        pub degraded: Option<String>,
     }
 
     fn paths(bytes: &BTreeSet<Vec<u8>>) -> impl Iterator<Item = &Path> {
@@ -66,6 +74,7 @@ mod inventory {
                 cwds: BTreeSet::new(),
                 open_paths: BTreeSet::new(),
                 cargo_targets: BTreeSet::new(),
+                degraded: None,
             }
         }
     }
@@ -104,17 +113,43 @@ mod inventory {
             paths(&self.cargo_targets)
         }
 
-        /// A path reference protects the scope that contains it.
+        /// Keep a scope with a known reference or unresolved foreign access.
         pub fn blocks(&self, scope: &Path) -> bool {
-            self.blocks_except(scope, Path::new(""))
+            self.blocking_reason(scope, Path::new(""), &[]).is_some()
         }
 
-        pub(crate) fn blocks_except(&self, scope: &Path, lease: &Path) -> bool {
-            paths(&self.cwds)
+        pub(crate) fn blocking_reason(
+            &self,
+            scope: &Path,
+            lease: &Path,
+            nested: &[PathBuf],
+        ) -> Option<&'static str> {
+            let referenced = paths(&self.cwds)
                 .chain(self.cargo_targets())
                 .chain(paths(&self.open_paths).filter(|path| *path != lease))
-                .any(|path| path.starts_with(scope))
+                .any(|path| path.starts_with(scope) && !nested.iter().any(|n| path.starts_with(n)));
+            if referenced {
+                Some("busy")
+            } else if self.degraded.is_some() && !isolated_from_other_uids(scope) {
+                Some("probe_unavailable")
+            } else {
+                None
+            }
         }
+    }
+
+    /// An owned directory without group or other access gates traversal to its descendants.
+    /// Use canonical paths so an apparently private component cannot mask a symlink.
+    fn isolated_from_other_uids(scope: &Path) -> bool {
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        scope.is_absolute()
+            && scope.canonicalize().ok().as_deref() == Some(scope)
+            && scope.ancestors().any(|dir| {
+                dir.symlink_metadata().is_ok_and(|meta| {
+                    meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0
+                })
+            })
     }
 }
 
@@ -205,6 +240,8 @@ mod hygiene_report {
         pub first_removal_deadline_missed: bool,
         pub stage_durations: BTreeMap<&'static str, f64>,
         pub budget_exhausted: bool,
+        /// The process reader fault of a run whose inventory fell back to own processes.
+        pub process_reader: Option<String>,
     }
 
     impl HygieneReport {
@@ -227,7 +264,8 @@ mod hygiene_report {
                 "free_bytes": self.devices.values().filter_map(|row| row.end_free_bytes).min(), "devices": self.devices.values().collect::<Vec<_>>(), "kept": self.kept,
                 "started_at": self.started_at.as_secs(), "time_to_first_removal": self.time_to_first_removal,
                 "first_removal_deadline_missed": self.first_removal_deadline_missed,
-                "stage_durations": self.stage_durations, "budget_exhausted": self.budget_exhausted
+                "stage_durations": self.stage_durations, "budget_exhausted": self.budget_exhausted,
+                "process_reader": self.process_reader
             });
             report
                 .as_object_mut()

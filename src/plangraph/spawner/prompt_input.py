@@ -19,6 +19,24 @@ def checkout_env():
         and not k.startswith(('GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))}
 
 
+def workspace_review(card, role):
+    """A repository review with exact commits can use the disposable workspace."""
+    card = card or {}
+    return role == 'review' and (card.get('review_workspace') is True or (
+        card.get('repository_review_required') is True and card.get('diff_ref') is not None))
+
+
+def review_source_cwd(card, role, cwd=None):
+    """An explicit cwd can move only if it names the review's source checkout."""
+    card = card or {}
+    diff = card.get('diff_ref')
+    repo = diff.get('repo') if isinstance(diff, dict) else None
+    paths = ([cwd] if cwd is not None else []) + ([card['cwd']] if 'cwd' in card else [])
+    return (role == 'review' and isinstance(repo, str) and Path(repo).is_absolute()
+            and bool(paths) and all(isinstance(path, str) and Path(path).is_absolute()
+                                    and Path(path).resolve() == Path(repo).resolve() for path in paths))
+
+
 def checkout_review(diff, checkout):
     """Materialize the transferred head in a disposable clone with no remote."""
     def git(repo, *args):

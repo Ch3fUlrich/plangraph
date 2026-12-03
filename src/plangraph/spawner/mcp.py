@@ -313,6 +313,13 @@ class MCPSpawnerServer:
                 exc = ParameterRefused('spawn by card; card required')
                 self.service.save_refusal(exc, arguments.get('role', 'implement'))
                 raise exc
+            if arguments.get('host') is not None:
+                from .run_refusal import named_spawn_refusal
+                refusal = named_spawn_refusal(arguments['host'])
+                if refusal is not None:
+                    exc = ParameterRefused(refusal)
+                    self.service.save_refusal(exc, arguments.get('role', 'implement'))
+                    raise exc
             native = arguments['card'].get('run_kind') == 'native-codex'
             wait = arguments.get('wait_seconds') or 0
             started = time.monotonic()

@@ -104,8 +104,38 @@ fn facts() -> HostFacts {
         now: 1001,
         running_writers: 2,
         kill_switch: false,
+        fleet: Fleet::default(),
     }
 }
+#[test]
+fn admit_lists_every_refusal_in_check_order() {
+    let mut f = HostFacts {
+        host: "fixture-unknown".into(),
+        kill_switch: true,
+        quota_remaining_percent: None,
+        ..facts()
+    };
+    let p = Policy::default();
+    assert_eq!(
+        refusals(&f, &p, None),
+        [
+            "kill_switch",
+            "unknown_host:fixture-unknown",
+            "provider_quota"
+        ]
+    );
+    assert_eq!(admit(&f, &p), Admission::Refuse("kill_switch".into()));
+    f.quota_remaining_percent = Some(80.0);
+    assert_eq!(
+        refusals(&f, &p, Some("quota_stale: x")),
+        [
+            "kill_switch",
+            "unknown_host:fixture-unknown",
+            "quota_stale: x"
+        ]
+    );
+}
+
 #[test]
 fn admit_all_refusal_reasons_and_boundaries() {
     let p = Policy::default();
@@ -282,7 +312,12 @@ impl Launch for Fake {
             Ok(7)
         }
     }
-    fn start(&mut self, card: &Value, brief: &str) -> Result<Value, String> {
+    fn start(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        _claims: &std::collections::BTreeMap<String, u64>,
+    ) -> Result<Value, String> {
         self.calls.push(format!(
             "spawn {} {brief}",
             card["item_key"].as_str().unwrap()

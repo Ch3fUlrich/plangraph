@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 fn host(name: &str, floor: u64) -> Candidate {
     Candidate {
@@ -23,6 +24,7 @@ const BUSY: &str = r#"{"reason": "host_busy", "load_per_cpu": 0.93, "cpus": 8}"#
 struct Fixture {
     samples: BTreeMap<String, Sample>,
     runs: BTreeMap<String, Vec<Outcome>>,
+    sampled: Mutex<Vec<(String, Instant)>>,
     ran: Vec<String>,
 }
 impl Fixture {
@@ -36,12 +38,17 @@ impl Fixture {
                 .iter()
                 .map(|(n, o)| (n.to_string(), o.clone()))
                 .collect(),
+            sampled: Mutex::default(),
             ran: vec![],
         }
     }
 }
 impl Fleet for Fixture {
-    fn sample(&mut self, host: &Candidate) -> Option<Sample> {
+    fn sample(&self, host: &Candidate, cutoff: Instant) -> Option<Sample> {
+        self.sampled
+            .lock()
+            .unwrap()
+            .push((host.name.clone(), cutoff));
         self.samples.get(&host.name).cloned()
     }
     fn run(&mut self, host: &Candidate) -> Outcome {
@@ -50,9 +57,37 @@ impl Fleet for Fixture {
     }
 }
 fn out(code: i32, text: &str) -> Outcome {
-    Outcome {
-        code,
-        output: text.into(),
+    Outcome::from_exit(Some(code), false, text.into())
+}
+
+#[test]
+fn probe_waves_share_an_absolute_cutoff_and_keep_registry_slots() {
+    let hosts = ["z", "a", "y", "x", "b"].map(|name| host(name, 1));
+    let mut fleet = Fixture::new(
+        &[
+            ("z", sample(10, 4, Some(1.0))),
+            ("y", sample(20, 4, Some(1.0))),
+            ("x", sample(30, 4, Some(1.0))),
+            ("b", sample(40, 4, Some(1.0))),
+        ],
+        &[],
+    );
+    let memories: Vec<_> = collect_samples(&fleet, &hosts.each_ref())
+        .into_iter()
+        .map(|sample| sample.map(|s| s.mem_available_mb))
+        .collect();
+    assert_eq!(memories, [Some(10), None, Some(20), Some(30), Some(40)]);
+
+    let calls = fleet.sampled.get_mut().unwrap();
+    assert_eq!(calls.len(), hosts.len());
+    for (wave, expected) in [
+        (&calls[..3], &["a", "y", "z"][..]),
+        (&calls[3..], &["b", "x"][..]),
+    ] {
+        let mut names: Vec<_> = wave.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names.as_slice(), expected);
+        assert!(wave.iter().all(|(_, cutoff)| *cutoff == wave[0].1));
     }
 }
 
@@ -99,7 +134,7 @@ fn placement_chooses_the_less_loaded_eligible_host() {
 
 #[test]
 fn no_eligible_host_names_every_rejection() {
-    let hosts = [host("a", 1), host("b", 1), host("c", 1)];
+    let hosts = [host("c", 1), host("a", 1), host("b", 1)];
     let mut fleet = Fixture::new(
         &[
             ("a", sample(10_000, 4, Some(3.0))),
@@ -108,9 +143,10 @@ fn no_eligible_host_names_every_rejection() {
         &[],
     );
     let error = dispatch(&mut fleet, &hosts).unwrap_err();
-    for needle in ["a: load 0.75 per cpu", "b: load unknown", "c: no probe"] {
-        assert!(error.contains(needle), "{needle}: {error}");
-    }
+    assert_eq!(
+        error,
+        "no eligible host for fast checks (c: no probe; a: load 0.75 per cpu >= 0.7; b: load unknown)"
+    );
     assert!(fleet.ran.is_empty());
 }
 
@@ -188,6 +224,33 @@ fn only_a_failing_run_can_be_busy() {
         classify(&out(1, "noise\n{\"reason\": \"other\"}\n")),
         Verdict::TestFailure
     );
+}
+
+#[test]
+fn only_confirmed_exits_can_use_the_bare_busy_marker() {
+    let text = "{\"reason\":\"host_busy\"}\n";
+    assert_eq!(
+        classify(&Outcome::from_exit(Some(1), true, text.into())),
+        Verdict::HostBusy
+    );
+    assert_eq!(classify(&out(255, text)), Verdict::HostBusy);
+
+    let hosts = [host("a", 1), host("b", 1)];
+    let facts = sample(4096, 4, Some(0.25));
+    for (code, via_ssh) in [(Some(255), true), (None, true), (None, false)] {
+        let mut fleet = Fixture::new(
+            &[("a", facts.clone()), ("b", facts.clone())],
+            &[("a", vec![Outcome::from_exit(code, via_ssh, text.into())])],
+        );
+        let done = dispatch(&mut fleet, &hosts).unwrap();
+        assert_eq!(done.verdict, Verdict::TestFailure);
+        assert_eq!(done.code, code.unwrap_or(1));
+        assert_eq!(done.output, text);
+        assert_eq!(done.attempts.len(), 1);
+        assert_eq!(done.attempts[0].verdict, Verdict::TestFailure);
+        assert_eq!(fleet.ran, ["a"]);
+        assert_eq!(fleet.sampled.get_mut().unwrap().len(), hosts.len());
+    }
 }
 
 #[test]

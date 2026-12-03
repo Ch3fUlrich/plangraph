@@ -133,6 +133,11 @@ fn write_with(
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing parent"))?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(bytes)?;
     prepare(file.as_file())?;

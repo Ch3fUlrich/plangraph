@@ -61,6 +61,15 @@ pub(crate) fn validate(args: &Args) -> Result<(), ToolError> {
     {
         return Err(parameter("role must be implement, review or research"));
     }
+    if let Some(host) = args.get("host").filter(|host| !host.is_null()) {
+        let name = host
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| parameter("host must be a nonempty string"))?;
+        if let Some(refusal) = pg_spawnd::host_policy::named_spawn_refusal(name) {
+            return Err(parameter(refusal));
+        }
+    }
     for option in [
         "seats",
         "model_or_combo",
@@ -140,12 +149,17 @@ fn fallback_seats(
     let mut retry_args = args.clone();
     retry_args.remove(crate::seat_admission::TOKEN_FIELD);
     let legs = plan["legs"].as_array().cloned().unwrap_or_default();
+    let smart = crate::seat_admission::automatic_review(args)
+        .then(|| crate::seat_fallback::smart_alternates(&plan))
+        .flatten()
+        .map(<[Value]>::to_vec);
     let refused_id = plan["first_leg"]["id"].clone();
     let mut remaining = legs
         .iter()
         .enumerate()
         .skip_while(|(_, leg)| leg["id"] != refused_id)
-        .skip(1);
+        .skip(1)
+        .filter(|(_, leg)| smart.as_ref().is_none_or(|ids| ids.contains(&leg["id"])));
     // Keep the failed attempt separately when the adapter refused before a run id existed.
     loop {
         let reason = review_host_refusal(&error).expect("named launch refusal");
@@ -169,7 +183,11 @@ fn fallback_seats(
         push_route_skip(&mut plan, "not_served_on_host", refusal["run_id"].clone());
         let (index, slot) = loop {
             let Some((index, leg)) = remaining.next() else {
-                return Err(error);
+                return if smart.is_some() {
+                    cover_with_fallback(state, args, host, runs, role, &[], 0, None)
+                } else {
+                    Err(error)
+                };
             };
             plan["first_leg"] = leg.clone();
             match crate::seat_admission::reserve_now(state, leg, &plan["seat_admission"]) {
@@ -285,20 +303,13 @@ pub(crate) fn spawn(
     {
         return Err(ToolError::Internal("route adapter returned no leg".into()));
     }
-    // A review seat takes a slot of its leg first (route policy review_seat_admission). The run record
-    // carries the slot's token, so the slot stops counting once the record counts the seat. A queue
-    // that times out or loses its leg sends the seat to the two fallback seats.
+    use crate::seat_admission::ReviewRoute;
     let (plan, slot) = if role == "review" && args.get("dry_run") != Some(&json!(true)) {
-        match crate::seat_admission::admit(
-            state,
-            plan,
-            &mut crate::seat_admission::Live { state, args },
-        ) {
-            Ok(taken) => taken,
-            Err(error) if crate::seat_admission::is_queue_refusal(&error) => {
+        match crate::seat_admission::admit_review_route(state, args, plan)? {
+            ReviewRoute::Single(plan, slot) => (plan, slot),
+            ReviewRoute::WeakPair => {
                 return fallback_seats(state, args, host, runs, &role, None);
             }
-            Err(error) => return Err(error),
         }
     } else {
         (plan, None)

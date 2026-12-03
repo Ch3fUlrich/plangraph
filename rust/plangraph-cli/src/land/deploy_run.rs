@@ -40,6 +40,8 @@ pub struct Gate {
     pub revision: String,
     pub fresh_after: i64,
     pub clock: fn() -> i64,
+    pub refused_timers: BTreeSet<(String, String)>,
+    pub landed_oneshots: BTreeSet<String>,
 }
 
 /// `is_active` a read reports for a unit that is not installed yet: the baseline before an install.
@@ -123,6 +125,7 @@ pub struct Baseline {
     pub invocation: Option<String>,
     /// The unit was already running before the install.
     pub active: bool,
+    pub oneshot: bool,
 }
 
 /// The keeper `deploy` evidence of one (family, host) for one item.
@@ -176,6 +179,7 @@ pub struct PostReport {
     pub skipped_done: Vec<String>,
     /// The failed target and why, when the step stopped.
     pub failed: Option<(String, String)>,
+    pub blocked: Vec<(String, String)>,
     /// Targets behind the failure, not touched.
     pub not_attempted: Vec<String>,
     pub notes: Vec<String>,
@@ -196,6 +200,11 @@ impl PostReport {
         if let Some((t, why)) = &self.failed {
             out.push(format!("failed {t}: {why}"));
         }
+        out.extend(
+            self.blocked
+                .iter()
+                .map(|(target, why)| format!("blocked {target}: {why}")),
+        );
         out.extend(
             self.not_attempted
                 .iter()

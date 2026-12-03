@@ -13,8 +13,81 @@ pub fn record_answer(record: &Value) -> Option<String> {
     }
 }
 
+/// The leg selected for the completed run and the harness that rendered its answer.
+pub fn review_leg(record: &Value) -> &Value {
+    record
+        .get("chosen_leg")
+        .filter(|leg| leg.is_object())
+        .or_else(|| {
+            record["attempts"]
+                .as_array()
+                .and_then(|attempts| attempts.last())
+                .map(|attempt| &attempt["leg"])
+        })
+        .unwrap_or(&Value::Null)
+}
+
+/// Render the archived log according to the completed run's actual harness.
+pub fn render_review(record: &Value, log: &str) -> Option<String> {
+    match review_leg(record)["harness"].as_str() {
+        Some("codex") => codex_json(log).or_else(|| codex_terminal(log)),
+        Some("agy") => extract(log, true),
+        _ => extract_review_text_from_live_log(log),
+    }
+}
+
+fn codex_json(log: &str) -> Option<String> {
+    let mut answer = None;
+    let mut completed = None;
+    for line in log.lines().filter(|line| !line.trim().is_empty()) {
+        let event: Value = serde_json::from_str(line).ok()?;
+        match event["type"].as_str() {
+            Some("turn.started" | "turn.failed") => {
+                answer = None;
+                completed = None;
+            }
+            Some("item.completed") if event["item"]["type"] == "agent_message" => {
+                answer = event["item"]["text"].as_str().map(str::to_owned);
+            }
+            Some("turn.completed") => completed = answer.take(),
+            _ => {}
+        }
+    }
+    completed
+}
+
+fn codex_terminal(log: &str) -> Option<String> {
+    let lines: Vec<&str> = log.lines().collect();
+    for (header, pair) in lines.windows(2).enumerate().rev() {
+        let n = pair[1].trim();
+        if pair[0].trim() != "tokens used"
+            || n.is_empty()
+            || !n.bytes().all(|byte| byte.is_ascii_digit() || byte == b',')
+            || !n.bytes().any(|byte| byte.is_ascii_digit())
+        {
+            continue;
+        }
+        // Codex prints the final answer again after usage. The earlier copy has a `codex` boundary.
+        let boundary = lines[..header]
+            .iter()
+            .rposition(|line| line.trim() == "codex")?;
+        let rendered = lines[header + 2..].join("\n");
+        let answer = if rendered.trim().is_empty() {
+            lines[boundary + 1..header].join("\n")
+        } else {
+            rendered
+        };
+        return (!answer.trim().is_empty()).then_some(answer);
+    }
+    None
+}
+
 /// Extract rendered review answer text from claude, agy, or opencode `live.log` NDJSON.
 pub fn extract_review_text_from_live_log(live_log: &str) -> Option<String> {
+    extract(live_log, false)
+}
+
+fn extract(live_log: &str, agy: bool) -> Option<String> {
     let mut result: Option<String> = None;
     let mut oc_event_log = false;
     let mut oc_texts: Vec<String> = Vec::new();
@@ -28,6 +101,11 @@ pub fn extract_review_text_from_live_log(live_log: &str) -> Option<String> {
             continue;
         }
         let Ok(frame) = serde_json::from_str::<Value>(line) else {
+            // Some saved AGY progress text has invalid escapes. A broken terminal frame is
+            // still an unreadable review, even if an earlier result succeeded.
+            if agy && line.trim_start().starts_with(r#"{"event":"step_update""#) {
+                continue;
+            }
             return None;
         };
         let prior_was_anonymous = std::mem::take(&mut previous_was_anonymous);

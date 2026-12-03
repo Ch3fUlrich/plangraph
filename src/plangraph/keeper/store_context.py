@@ -500,7 +500,8 @@ class ContextMixin:
                 ctx["work_exists"]["prs"] = prs
             ctx["stale"] = self._stale_reason(row, ctx)
             row["context"] = ctx
-            facts = self._claim_staleness(ctx)
+            facts = (["malformed_key"] if src._split(row["key"])[0] is None
+                     else self._claim_staleness(ctx))
             if prs:
                 row["prs"] = prs
                 row["state"] = "in_review"
@@ -559,6 +560,8 @@ class ContextMixin:
 
     def _claim_guard(self, item, reason, *, shared=None, stale_checks=True):
         """Refuse a stale claim with the facts, or return the override record."""
+        if src._split(item["key"])[0] is None:
+            raise Refused("bad_state", "malformed_key")
         reason = self._force_stale_reason(reason)
         project = item["project"]
         shared = {} if shared is None else shared

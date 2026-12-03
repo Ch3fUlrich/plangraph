@@ -79,7 +79,7 @@ fn precondition_binds_exact_stamped_head_and_rejects_dirty_tree() {
         )
         .is_err());
     }
-    std::fs::write(stamp, "green").unwrap();
+    std::fs::write(&stamp, "green").unwrap();
     assert_eq!(
         prepare(
             args.as_object().unwrap(),
@@ -89,7 +89,7 @@ fn precondition_binds_exact_stamped_head_and_rejects_dirty_tree() {
         .ok()
         .unwrap()
         .map(|review| review.head),
-        Some(head)
+        Some(head.clone())
     );
     assert!(launch.argv.iter().any(|s| s == "--settings"));
     assert!(launch
@@ -110,6 +110,52 @@ fn precondition_binds_exact_stamped_head_and_rejects_dirty_tree() {
         &json!({"harness":"agy"})
     )
     .is_err());
+    use pg_worker_core::fast_check_stamp as receipt;
+    let remote = tempfile::tempdir().unwrap();
+    git_ok(remote.path(), &["init", "-q", "--bare"]);
+    git_ok(
+        dir.path(),
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    let lane = "refs/heads/lane/x";
+    receipt::publish(
+        dir.path(),
+        &head,
+        &[receipt::Check {
+            label: "fmt".into(),
+            rc: 0,
+            seconds: 1.0,
+        }],
+    )
+    .unwrap();
+    receipt::push_with_receipt(dir.path(), &head, lane, |args| {
+        pg_worker_core::git::git(dir.path(), args).map_err(|err| err.to_string())
+    })
+    .unwrap();
+    git_ok(
+        dir.path(),
+        &["update-ref", "-d", &receipt::local_receipt_ref(&head)],
+    );
+    let lane_args = json!({"card":{"diff_ref":{"head":lane}}});
+    let mut prepare_lane = || {
+        prepare(
+            lane_args.as_object().unwrap(),
+            &mut launch,
+            &json!({"harness":"agy"}),
+        )
+    };
+    std::fs::remove_file(&stamp).unwrap();
+    assert_eq!(
+        prepare_lane().ok().flatten().map(|review| review.head),
+        Some(head)
+    );
+    git_ok(
+        remote.path(),
+        &["update-ref", "-d", &receipt::receipt_ref_for(lane)],
+    );
+    std::fs::write(stamp, "green").unwrap();
+    assert!(prepare_lane().is_err());
+
     std::fs::write(dir.path().join("tracked"), "x").unwrap();
     git_ok(dir.path(), &["add", "tracked"]);
     assert!(prepare(
