@@ -26,8 +26,9 @@ SOL = {f"cx-gpt-6.2-sol-{e}": f"omniroute/cx-gpt-6.2-sol-{e}"
 LUNA = {f"cx-gpt-6-luna-{e}": f"omniroute/cx-gpt-6-luna-{e}"
         for e in ("low", "medium", "high", "xhigh", "max")}
 GEMINI = {}  # Gemini effort variants retired; Claude/Sol/Luna retain effort coverage.
+ASTRA_HIGH_REVIEW = 'gpt-6.2-astra-high'
 NEW = {**CLAUDE, **SOL, **LUNA, **GEMINI}
-MANUAL = (set(NEW) - {LEAD_WRITER}) | {'cx-gpt-6.2-sol'}
+MANUAL = (set(NEW) - {LEAD_WRITER}) | {'cx-gpt-6.2-sol', ASTRA_HIGH_REVIEW}
 
 
 @pytest.fixture
@@ -91,7 +92,7 @@ def test_spawnable_legs_follow_a_rebound_default_table(monkeypatch):
 
 
 @pytest.mark.parametrize('role,listed', [('review', (CLAUDE.keys() | GEMINI.keys() | LUNA.keys()
-                                                    | {'console-deepseek-flash'}) - {REVIEW_AGY_SONNET}),
+                                                    | {'console-deepseek-flash', ASTRA_HIGH_REVIEW}) - {REVIEW_AGY_SONNET}),
                                          ('implement', (set(CLAUDE) | set(SOL) | {'cx-gpt-6.2-sol'}) - {LEAD_WRITER}
                                                       - {'agy-claude-sonnet-5-5-high'})])   # D-6652 Sonnet writers are routed, not explicit-only
 def test_route_lists_them_as_explicit_only(store, tmp_path, role, listed):
