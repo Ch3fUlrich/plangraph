@@ -25,6 +25,7 @@ def isolated_cargo_lease_target(tmp_path, monkeypatch, isolated_build_cache):
     monkeypatch.setenv('CARGO_TARGET_DIR', target)
 
 
+@pytest.mark.real_build_probe   # the central assertion is the probe's answer; the fixed placement would answer it itself
 def test_spawner_resolves_the_configured_target_and_never_creates_the_home_cache(tmp_path, monkeypatch):
     home, data = tmp_path / "home", tmp_path / "data" / "cargo-target"
     home.mkdir()
@@ -56,7 +57,6 @@ def test_home_expansion_and_absolute_values(tmp_path, monkeypatch, value):
     assert h.shared_cargo_target() == expected
 
 
-@pytest.mark.real_build_probe
 @pytest.mark.parametrize(('args', 'minimum', 'maximum'), [
     ('wait=0.2', 0.2, 1.0),
     ('', 5.0, 6.0),
