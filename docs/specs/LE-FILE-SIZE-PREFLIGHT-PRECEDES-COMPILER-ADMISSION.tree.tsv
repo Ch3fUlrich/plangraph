@@ -1,0 +1,4 @@
+path	write	budget	entry points	new or changed
+tools/preflight.py	write	at most +20 net lines within 973 combined	_main policy family	changed
+rust/plangraph-cli/tests/preflight_file_size_admission.rs	write	105 added lines	preflight CLI	new
+changelog.d/LE-FILE-SIZE-PREFLIGHT-PRECEDES-COMPILER-ADMISSION.md	write	3 added lines	release notes	new

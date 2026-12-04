@@ -1,0 +1,5 @@
+path	write	budget	entry points	new or changed
+tools/preflight.py	write	at most +35 net lines within 973 combined	main; _main	changed
+rust/plangraph-cli/tests/writer_preflight_exact_proof.rs	write	at most 240 added lines	preflight CLI --exact-proof	new
+changelog.d/LE-EXACT-PROOF-CHECKOUT-IS-IMMUTABLE-AND-SEPARATE.md	write	3 added lines	release notes	new
+src/plangraph/spawner/git_guard.py	write	at most +125 net lines	detached proof worktree reservation and identity verification	changed
