@@ -275,8 +275,8 @@ def test_merged_open_deploy_refuses_a_definition_edited_during_verification(env,
 
 
 @pytest.fixture
-def synthetic_merge_refresh(env, scan_clock, monkeypatch, caplog):
-    """Five ordered candidates precede the malformed row and 63 follow it."""
+def synthetic_merge_refresh(env, scan_clock, monkeypatch, caplog, request):
+    """Default replay orders five candidates before the malformed row and 63 after it."""
     from collections import Counter
     from threading import Lock, enumerate as threads
     from keeper_util import defn
@@ -285,20 +285,27 @@ def synthetic_merge_refresh(env, scan_clock, monkeypatch, caplog):
 
     caplog.set_level(logging.INFO, "plangraph.keeper")
     monkeypatch.setattr(timing, "time", SimpleNamespace(monotonic=scan_clock.seconds))
-    ids = [f"REPLAY-{n:02}" for n in range(1, 69)]
-    env.store.create_items(env.p("router"), [defn(pid, under="G") for pid in ids])
+    ids = getattr(request, "param", None)
+    malformed = ids is None
+    if malformed:
+        ids = [f"REPLAY-{n:02}" for n in range(1, 69)]
+        env.store.create_items(env.p("router"), [defn(pid, under="G") for pid in ids])
     keys = [f"demo:{pid}" for pid in ids]
     commits = {key: [{"sha": f"{n:040x}"}] for n, key in enumerate(keys, 1)}
     head = git(env.repo.root, "rev-parse", "HEAD")
     adapter = env.store.ctx["git"]
     adapter._repos["pending"] = str(env.repo.root)
+    work = {"demo": commits.copy()}
+    ref_ms = {"pending": 15_000}
     candidates = type(env.store).merge_candidates
     counts, lock = Counter(), Lock()
 
     def ordered(store):
         rows = dict(candidates(store))
-        return [(key, rows[key]) for key in keys[:5] if key in rows] + [("malformed key", "demo")] + [
-            (key, rows[key]) for key in keys[5:] if key in rows]
+        ordered_rows = [(key, rows[key]) for key in keys if key in rows]
+        if malformed:
+            ordered_rows.insert(5, ("malformed key", "demo"))
+        return ordered_rows
 
     def read(operation, result, ms=0):
         with lock:
@@ -307,15 +314,14 @@ def synthetic_merge_refresh(env, scan_clock, monkeypatch, caplog):
         return result
 
     def default_ref(_git, project):
-        if project == "pending":
-            scan_clock.advance(15_000)
-            timing.check_io_deadline("fixture default ref")
+        scan_clock.advance(ref_ms.get(project, 0))
+        timing.check_io_deadline("fixture default ref")
         return True
 
     monkeypatch.setattr(type(env.store), "merge_candidates", ordered)
     monkeypatch.setattr(type(env.store), "_refresh_merged_default_ref", staticmethod(default_ref))
     monkeypatch.setattr(context_sources, "work_index", lambda git_, project, **kw: {
-        "commits": commits if project == "demo" else {}, "branches": ["main"], "prs": {},
+        "commits": work.get(project, {}), "branches": ["main"], "prs": {},
         "target": head, "ref": "main"})
     monkeypatch.setattr(context_sources, "plan_item_commits", lambda git_, project, key, **kw: commits[key])
     monkeypatch.setattr(adapter, "deploy_changes", lambda *args: read("deploy_snapshot", [], 2500))
@@ -324,7 +330,11 @@ def synthetic_merge_refresh(env, scan_clock, monkeypatch, caplog):
         check_runs=lambda *_: read("check_runs", [{"name": "ci", "conclusion": "success"}]))
 
     server = object.__new__(api.KeeperHTTPServer)
-    server.store, server.lock, server.read_path = env.store, timing.KeeperLock(), env.path
+    # Recreate the process-local Store and MergeRefresh over the committed fixture rows.
+    server.store = type(env.store)(env.conn, clock=env.store.clock, verifiers=env.store.verifiers,
+                                   ctx=env.store.ctx)
+    server.store.require_seats = env.store.require_seats
+    server.lock, server.read_path = timing.KeeperLock(), env.path
     server.read_schema = server.read_dsn = None
     server.merge_refresh = api_routes.MergeRefresh(server)
 
@@ -351,11 +361,11 @@ def synthetic_merge_refresh(env, scan_clock, monkeypatch, caplog):
         assert status == 200
         return body["scan"], counts["check_runs"], counts["deploy_snapshot"]
 
-    return post, scan, server.merge_refresh
+    return SimpleNamespace(post=post, scan=scan, refresh=server.merge_refresh, work=work, ref_ms=ref_ms)
 
 
 def test_synthetic_budget_retry_reuses_completed_reads(synthetic_merge_refresh, caplog):
-    post, scan, _ = synthetic_merge_refresh
+    post, scan = synthetic_merge_refresh.post, synthetic_merge_refresh.scan
     assert scan("start") == ("failed", 68, 68)
     assert post(apply=False)[1]["error"] == "merge_index_failed"
     assert scan("resume") == ("ready", 0, 0)
@@ -365,7 +375,8 @@ def test_synthetic_budget_retry_reuses_completed_reads(synthetic_merge_refresh, 
 
 
 def test_synthetic_budget_retries_prune_departed_candidates(env, synthetic_merge_refresh, monkeypatch):
-    post, scan, refresh = synthetic_merge_refresh
+    post, scan, refresh = (synthetic_merge_refresh.post, synthetic_merge_refresh.scan,
+                           synthetic_merge_refresh.refresh)
     assert scan("start") == ("failed", 68, 68)
     retained = {("demo", f"demo:REPLAY-{n:02}") for n in range(1, 69)}
     assert refresh._retry_cache[1].keys() == retained
@@ -380,8 +391,10 @@ def test_synthetic_budget_retries_prune_departed_candidates(env, synthetic_merge
 
 def test_synthetic_budget_logs_unreadable_deploy_on_diagnostic_stream(
         env, synthetic_merge_refresh, monkeypatch, caplog, capsys):
-    _, scan, refresh = synthetic_merge_refresh
+    scan, refresh = synthetic_merge_refresh.scan, synthetic_merge_refresh.refresh
     adapter = env.store.ctx["git"]
+    for project in ["private/\n" + "x" * 70, *(f"repo-{n}" for n in range(9))]:
+        adapter._repos[project] = str(env.repo.root)
     read = adapter.deploy_changes
     unreadable = "demo:REPLAY-01"
 
@@ -396,5 +409,87 @@ def test_synthetic_budget_logs_unreadable_deploy_on_diagnostic_stream(
     assert scan("start") == ("failed", 68, 68)
     assert len(refresh._retry_cache[1]) == 67
     assert ("demo", unreadable) not in refresh._retry_cache[1]
-    assert "keeper: merge_index_refresh_repos generation=1 failed_repos=demo,pending omitted=0" in (
-        capsys.readouterr().err.splitlines())
+    line = [line for line in capsys.readouterr().err.splitlines() if "merge_index_refresh_repos" in line]
+    names = ",".join(["demo", "pending", "private??" + "x" * 55, *(f"repo-{n}" for n in range(7))])
+    assert line == [f"keeper: merge_index_refresh_repos generation=1 failed_repos={names} omitted=2"]
+    assert all("merge_index_refresh_repos" not in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize("synthetic_merge_refresh", ["AB"], indirect=True)
+@pytest.mark.parametrize("second_state", ["ready", "failed"])
+def test_synthetic_refresh_prunes_departed_deploy(env, synthetic_merge_refresh, monkeypatch, second_state):
+    replay = synthetic_merge_refresh
+    refresh = replay.refresh
+    both = {("demo", "demo:A"), ("demo", "demo:B")}
+    retained = {("demo", "demo:A")}
+    if second_state == "ready":
+        assert replay.scan("start") == ("ready", 2, 2)
+        assert refresh._bundle["_deploy_warm"].keys() == both
+        assert replay.post(apply=False)[0] == 200  # Install the first bundle through consume.
+        assert refresh.server.store._deploy_warm.keys() == both
+    else:
+        monkeypatch.setattr(refresh, "SCAN_BUDGET_SECONDS", 14)
+        assert replay.scan("start") == ("failed", 2, 2)
+        assert refresh._retry_cache[1].keys() == both
+
+    env.conn.execute("UPDATE items SET state='done' WHERE key='demo:B'")
+    assert replay.scan("start") == (second_state, 0, 0)
+    if second_state == "ready":
+        assert refresh._bundle["_deploy_warm"].keys() == retained
+        assert refresh._retry_cache[1] == {}
+    else:
+        assert refresh._bundle is None
+        assert refresh._retry_cache[1].keys() == retained
+
+
+@pytest.mark.parametrize("synthetic_merge_refresh", ["ABCS"], indirect=True)
+def test_synthetic_post_restart_budget_retry_keeps_unreached_deploy(env, synthetic_merge_refresh, monkeypatch):
+    replay = synthetic_merge_refresh
+    refresh = replay.refresh
+    store = refresh.server.store
+    assert store is not env.store and not getattr(store, "_deploy_warm", {})
+    assert store._landings == {} and store._named_landings == {}
+    assert (refresh.state, refresh._bundle, refresh._generation) == ("idle", None, 0)
+    assert refresh._retry_cache == ({}, {})
+    adapter = store.ctx["git"]
+    adapter._repos["slow"] = str(env.repo.root)
+    replay.work["pending"] = {"demo:S": replay.work["demo"].pop("demo:S")}
+    replay.ref_ms.update(pending=0, slow=15_000)
+    monkeypatch.setattr(refresh, "SCAN_BUDGET_SECONDS", 18)
+    read = adapter.deploy_changes
+    reads = []
+    unreadable = True
+
+    def deploy(repo, sha, target, key):
+        reads.append(key)
+        changes = read(repo, sha, target, key)
+        if key == "demo:C" and unreadable:
+            raise RuntimeError("unreadable diff")
+        return changes
+
+    monkeypatch.setattr(adapter, "deploy_changes", deploy)
+    a, b, s = ("demo", "demo:A"), ("demo", "demo:B"), ("pending", "demo:S")
+    assert replay.scan("start") == ("failed", 4, 4)
+    assert refresh._bundle is None
+    assert refresh._retry_cache[1].keys() == {a, b, s}
+    assert not getattr(store, "_deploy_warm", {}) and store._landings == {}
+    assert replay.post(apply=False) == (409, {"error": "merge_index_failed",
+                                               "msg": "merge index refresh failed; start a refresh"})
+
+    # Expire before the second repository's candidates are visited.
+    env.conn.execute("UPDATE items SET state='done' WHERE key='demo:B'")
+    replay.ref_ms.update(pending=18_000, slow=0)
+    reads.clear()
+    assert replay.scan("resume") == ("failed", 0, 1)
+    assert reads == ["demo:C"]
+    assert refresh._bundle is None
+    assert refresh._retry_cache[1].keys() == {a, s}
+    assert replay.post(apply=False)[1]["error"] == "merge_index_failed"
+
+    replay.ref_ms["pending"] = 0
+    unreadable = False
+    reads.clear()
+    assert replay.scan("resume") == ("ready", 0, 1)
+    assert reads == ["demo:C"]
+    assert refresh._bundle["_deploy_warm"].keys() == {a, ("demo", "demo:C"), s}
+    assert refresh._retry_cache == ({}, {})
