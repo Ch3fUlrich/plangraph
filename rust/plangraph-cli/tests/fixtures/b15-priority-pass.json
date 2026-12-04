@@ -1,0 +1,41 @@
+{
+  "sample_id": "synthetic-a44-c54",
+  "as_of": 1796300100,
+  "quota_available": true,
+  "hosts": ["fixture-a", "fixture-b", "fixture-idle"],
+  "runs": [
+    {"run_id":"run-a","role":"implement","status":"running","host":"fixture-a","item_key":"sample:ACTIVE-1","item_keys":["sample:ACTIVE-1","sample:ACTIVE-2"],"files":["src/held"]},
+    {"run_id":"run-b","role":"writer","status":"running","host":"fixture-a","item_key":"sample:ACTIVE-3","files":["src/active_3.rs"]},
+    {"run_id":"run-c","role":"fix","status":"running","host":"fixture-b","item_key":"sample:ACTIVE-4","files":["src/active_4.rs"]},
+    {"run_id":"run-old","role":"implement","status":"completed","host":"fixture-b","item_key":"sample:FREE","files":["src/free.rs"]},
+    {"run_id":"run-review","role":"review","status":"running","host":"fixture-b","item_key":"sample:ACTIVE-1"},
+    {"run_id":"run-controller","role":"orchestrate","status":"running","host":"fixture-b"}
+  ],
+  "items": [
+    {"key":"sample:ACTIVE-1","priority":10,"state":"active"},
+    {"key":"sample:ACTIVE-2","priority":9,"state":"active"},
+    {"key":"sample:ACTIVE-3","priority":8,"state":"active"},
+    {"key":"sample:ACTIVE-4","priority":8,"state":"active"},
+    {"key":"sample:FREE","priority":10,"state":"open","depends_on":["sample:DONE"],"files":["src/free.rs"]},
+    {"key":"sample:BLOCKED","priority":10,"state":"open","depends_on":["sample:FREE"],"files":["src/blocked.rs"]},
+    {"key":"sample:HELD","priority":9,"state":"open","files":["./src/held/module.rs"]},
+    {"key":"sample:CI-FIX-1","priority":9,"state":"open","files":["src/shared"]},
+    {"key":"other:CI-FIX-1","priority":9,"state":"open","files":["src/shared/./nested.rs"]},
+    {"key":"sample:INDEPENDENT","priority":9,"state":"open","files":["src/independent.rs"]},
+    {"key":"sample:UNBATCHED","priority":8,"state":"open","files":["src/unbatched.rs"]},
+    {"key":"sample:DONE","priority":10,"state":"done"},
+    {"key":"sample:CANCELLED","priority":9,"state":"cancelled"}
+  ],
+  "ready": [
+    "sample:FREE", "sample:BLOCKED", "sample:HELD", "sample:CI-FIX-1",
+    "other:CI-FIX-1", "sample:INDEPENDENT", "sample:UNBATCHED"
+  ],
+  "batches": [
+    {"id":"B-HELD","item_keys":["sample:HELD"]},
+    {"id":"B-BLOCKED","item_keys":["sample:BLOCKED"]},
+    {"id":"B23","item_keys":["sample:CI-FIX-1"]},
+    {"id":"B24","item_keys":["other:CI-FIX-1"]},
+    {"id":"B-INDEPENDENT","item_keys":["sample:INDEPENDENT"]},
+    {"id":"B-FREE","item_keys":["sample:FREE"]}
+  ]
+}
