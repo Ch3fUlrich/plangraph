@@ -416,6 +416,9 @@ class KeeperHandler(BaseHTTPRequestHandler):
             data = store.blocked(principal, project=project)
             return (fmt.blocked_text(data), True) if as_text else (data, False)
         if name == "review_missing": return store.review_missing(principal, project, self._one(query, "since")), False
+        if name == "review_receipts":
+            return store.review_receipts(principal, self._int(self._one(query, "since"), "since"),
+                                         self._int(self._one(query, "until"), "until")), False
         if name == "alerts":
             data = store.alerts(principal, project=project)
             return (fmt.alerts_text(data), True) if as_text else (data, False)

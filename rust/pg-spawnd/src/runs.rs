@@ -575,6 +575,17 @@ pub(crate) fn finish_with_allowlist(
         return;
     };
     crate::cli_review::finish(record, status, leg, card);
+    // A reviewer that changed its checkout cannot leave a completed attempt
+    // or feed its answer to the passing seat/receipt readers.
+    let status = if record
+        .get("review_binding_error")
+        .and_then(Value::as_str)
+        .is_some()
+    {
+        Status::Failed
+    } else {
+        status
+    };
     let (dry, unwitnessed) = (status == Status::DryRun, json!("unwitnessed"));
     let completion = json!({"leg":leg,"status":status.as_str(),
         "served_model":if dry { &leg["model"] } else { &unwitnessed },

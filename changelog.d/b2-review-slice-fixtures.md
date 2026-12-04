@@ -1,0 +1,1 @@
+- Run the two native handoff tests for deferred slices by default. The fixtures can invoke the same-source slices command with a disposable loopback Keeper or with TCP disabled.

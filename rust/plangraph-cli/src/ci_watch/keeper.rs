@@ -13,7 +13,8 @@ pub(super) enum Cancellation {
     ActiveDependents,
 }
 
-pub(crate) trait SliceKeeper {
+/// Store used to look up and register deferred slices.
+pub trait SliceKeeper {
     fn show(&mut self, key: &str) -> Result<Option<Value>>;
     fn create_items(&mut self, items: Vec<Value>) -> Result<()>;
 }

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Conservative AST reverse-import selection; JSON plan by default, --run executes it."""
-import argparse
 import ast
 import json
 import io
@@ -16,10 +15,9 @@ import time
 import tarfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pgtest import (affected_parser, affected_pytest, build_fleet_spawnd, cargo_path, flake_labels, flaky_only,
-                    keeper_postgres_files, postgres_bin, recorded_timeouts, report_batches, run_flag_in, run_keeper_postgres,
-                    test_environment, with_result_line)
-
+from pgtest import (KEEPER_POSTGRES_ENV, affected_parser, affected_postgres_runner, affected_pytest,
+                    build_fleet_spawnd, cargo_path, flake_labels, flaky_only, keeper_postgres_files, postgres_bin,
+                    recorded_timeouts, report_batches, run_flag_in, run_keeper_postgres, test_environment, with_result_line)
 
 # Quiet loop: a pass prints little; --loud restores pytest's default report.
 # --durations stays on, listing only tests slower than a second.
@@ -676,10 +674,10 @@ def _main(root=None):
         return 1
     if args.within is not None and not plan["tests"]:
         print("no pg-affected tests")
-        return report_batches([]) if args.run else 0
+        return report_batches([("pytest", 1)] if args.require_tests else []) if args.run else 0
     if args.run and not plan["tests"]:
         print("no affected tests")
-        return report_batches([])
+        return report_batches([("pytest", 1)] if args.require_tests else [])
     if args.run and plan["tests"]:
         if importlib.util.find_spec("pytest") is None:
             print(f"FAIL pytest-missing: {sys.executable}; install with {sys.executable} -m pip install -e .[test]", file=sys.stderr)
@@ -717,24 +715,26 @@ def _main(root=None):
                 if verify.returncode:
                     return verify.returncode
                 env["PLANGRAPH_TEST_FLEET_SPAWND"] = staged
+            primary_env = {k: v for k, v in env.items() if not args.local or k not in KEEPER_POSTGRES_ENV}
             if args.collect_only:
                 result = run_pytest([sys.executable, "-m", "pytest", *parallel, "--durations=30",
                                      "--collect-only",
                                      *(["--maxfail", str(args.maxfail)] if args.maxfail else []),
-                                     *plan["tests"]], cwd=root, env=env)
+                                     *plan["tests"]], cwd=root, env=primary_env)
                 print(f"affected wall seconds: {time.monotonic() - start:.3f}")
                 return result.returncode
             Path(scratch, "affected_outcomes.py").write_text(OUTCOME_PLUGIN)
             runs = []
 
-            def pytest(options, capture=False):
+            def pytest(options, capture=False, test_env=None):
                 """One pytest run: (exit code, {nodeid: outcome}, workers started) from the controller's recorder."""
                 outcomes = Path(scratch) / f"outcomes-{len(runs)}.json"
                 timeouts = Path(scratch) / f"timeouts-{len(runs)}"
                 timeouts.mkdir()
                 runs.append(outcomes)
-                run_env = dict(env, AFFECTED_OUTCOMES=str(outcomes), PYTEST_TIMEOUT_DIR=str(timeouts),
-                               PYTHONPATH=os.pathsep.join(part for part in (scratch, env.get("PYTHONPATH")) if part))
+                run_env = dict(primary_env if test_env is None else test_env,
+                               AFFECTED_OUTCOMES=str(outcomes), PYTEST_TIMEOUT_DIR=str(timeouts))
+                run_env["PYTHONPATH"] = os.pathsep.join(filter(None, (scratch, run_env.get("PYTHONPATH"))))
                 result = run_pytest(
                     [sys.executable, "-m", "pytest", "-p", "affected_outcomes", *options],
                     cwd=root, env=run_env,
@@ -773,9 +773,11 @@ def _main(root=None):
                 if flaky_only(failed, timed_out, labels, args.maxfail):
                     print(f"FLAKY-ONLY: {len(failed)} flaky test(s) do not fail the run")
                     code = 0
+            if args.require_tests and not code and not {"passed", "failed"}.intersection(first.values()):
+                code = 1
             batches = [("pytest", code)]
             if args.within is None and keeper_postgres_files(root, changed):
-                batches.append(("keeper-postgres", run_keeper_postgres(root, changed, env, runner=run_pytest)))
+                batches.append(("keeper-postgres", run_keeper_postgres(root, changed, env, runner=affected_postgres_runner(pytest))))
             return report_batches(batches)
     return 0
 

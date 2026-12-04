@@ -135,6 +135,30 @@ fn checklist(card: &serde_json::Value, cwd: &Path) -> Result<Vec<(String, String
         .collect())
 }
 
+/// Tool-capable seats must be able to resolve a shell using the worker launch environment.
+pub(crate) fn require_review_shell(
+    launch: &LaunchSpec,
+    leg: &serde_json::Value,
+) -> Result<(), ToolError> {
+    if matches!(
+        leg["tool_mode"].as_str(),
+        Some("inline-only" | "prompt-only")
+    ) {
+        return Ok(());
+    }
+    let path = launch
+        .env
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+        .map(|(_, value)| std::ffi::OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    crate::native_writer_tools::resolve_on_path(&path, &launch.cwd, shell)
+        .map(|_| ())
+        .map_err(parameter)
+}
+
 pub(crate) fn prepare(args: &Args, launch: &mut LaunchSpec) -> Result<(), ToolError> {
     let card = &args["card"];
     if card.get("done_criteria").is_none() {

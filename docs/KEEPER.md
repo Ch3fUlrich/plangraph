@@ -774,3 +774,10 @@ queue count, window, and completeness. The HTTP read is `GET /v1/review_missing`
 with `project` and optional `since`. The Keeper and native CLI versions must
 both support the view. See [the post-land review queue](spawner-seats.md#post-land-review-queue)
 for the dispatcher contract.
+
+`GET /v1/review_receipts` reads admitted seat outcomes and exact head acceptances
+for a bounded UTC interval (`since` and `until` in Unix seconds). All-project
+`router`, `spawner`, and `system` credentials may read it. The first passing
+seat of a two-seat round appears as a seat outcome. The head appears when its
+round closes or a prepared train verifies a passing seat for every item on the
+part head. A response that reaches its receipt limit reports incomplete coverage.

@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-use keeper::SliceKeeper;
+pub use keeper::SliceKeeper;
 
 #[derive(Debug, Default, Serialize)]
 struct Report {
@@ -193,6 +193,14 @@ fn done_for_head(status: &str, head: &str) -> bool {
 
 /// Define a writer's slices, optionally requiring a DONE status for the exact writer head.
 pub fn run(env: &BTreeMap<String, String>, args: &[String]) -> i32 {
+    run_with_keeper(args, || keeper::http(env))
+}
+
+/// Run the slice command with a store opened only after status and input validation.
+pub fn run_with_keeper<K: SliceKeeper>(
+    args: &[String],
+    open: impl FnOnce() -> Result<K, String>,
+) -> i32 {
     let result = (|| {
         let path = match args {
             [verb, file] if verb == "define" => file,
@@ -214,7 +222,7 @@ pub fn run(env: &BTreeMap<String, String>, args: &[String]) -> i32 {
         if items.is_empty() {
             return Ok(Report::default());
         }
-        define(&items, &mut keeper::http(env)?)
+        define(&items, &mut open()?)
     })();
     match result {
         Ok(report) => {

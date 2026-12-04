@@ -1,0 +1,1 @@
+- Require selected Python fast checks to execute at least one test before reporting green. Manual affected-test queries can still report an empty selection.

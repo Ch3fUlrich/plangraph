@@ -11,6 +11,61 @@ pub(super) fn git_ok(dir: &Path, args: &[&str]) {
         .success());
 }
 #[test]
+fn cli_review_refuses_unexpanded_prompt_and_missing_shell_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    git_ok(dir.path(), &["init", "-q"]);
+    git_ok(
+        dir.path(),
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "fixture",
+        ],
+    );
+    let head = git(dir.path(), &["rev-parse", "HEAD"]).ok().unwrap();
+    let stamps = dir.path().join(".git/fast-checks");
+    std::fs::create_dir(&stamps).unwrap();
+    std::fs::write(stamps.join(&head), "green").unwrap();
+    let args = json!({"card":{"head_sha":head}});
+    let leg = json!({"harness":"agy","model":"gemini-4-hydrogen-high"});
+    for (prompt, missing_shell, expected) in [
+        (
+            "=== ITEM CONTEXT\nExact head SHA: $head_sha",
+            false,
+            "unexpanded",
+        ),
+        ("fully expanded review", true, "tool_missing"),
+    ] {
+        let mut launch = LaunchSpec {
+            max_request_tokens: None,
+            split_inline_diff: false,
+            argv: vec!["agy".into()],
+            cwd: dir.path().into(),
+            env: Default::default(),
+            stdin: Some(prompt.into()),
+            prompt: Some(prompt.into()),
+            warnings: None,
+            events: None,
+        };
+        if missing_shell {
+            launch
+                .env
+                .insert("PATH".into(), dir.path().display().to_string());
+        }
+        let error = prepare(args.as_object().unwrap(), &mut launch, &leg)
+            .expect_err("review preflight accepted invalid input")
+            .into_error_data()
+            .message;
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn precondition_binds_exact_stamped_head_and_rejects_dirty_tree() {
     let dir = tempfile::tempdir().unwrap();
     git_ok(dir.path(), &["init", "-q"]);
@@ -165,12 +220,10 @@ fn precondition_binds_exact_stamped_head_and_rejects_dirty_tree() {
     )
     .is_err());
 }
-#[test]
-fn successful_agy_run_records_head_verdict_findings_and_cli_provenance() {
-    let dir = tempfile::tempdir().unwrap();
-    git_ok(dir.path(), &["init", "-q"]);
+fn completed_agy_fixture(dir: &Path) -> (RunRecord, String, String) {
+    git_ok(dir, &["init", "-q"]);
     git_ok(
-        dir.path(),
+        dir,
         &[
             "-c",
             "user.name=Fixture",
@@ -182,18 +235,18 @@ fn successful_agy_run_records_head_verdict_findings_and_cli_provenance() {
             "fixture",
         ],
     );
-    let head = git(dir.path(), &["rev-parse", "HEAD"]).ok().unwrap();
+    let head = git(dir, &["rev-parse", "HEAD"]).ok().unwrap();
     let id = new_run_id();
     let leg = json!({"id":"agy-gemini-4-hydrogen-high", "harness":"agy", "model":"gemini-4-hydrogen-high", "family":"gemini"});
     let mut metadata = json!({
-        "role":"review", "cwd":dir.path(), "item_key":"demo:A", "exit_code":0,
+        "role":"review", "cwd":dir, "item_key":"demo:A", "exit_code":0,
         "attempts":[{"leg":leg,"status":"running"}]
     });
-    Dispatch::new(dir.path(), head.clone(), &json!({"base":"HEAD"}))
+    Dispatch::new(dir, head.clone(), &json!({"base":"HEAD"}))
         .ok()
         .unwrap()
         .apply(&mut metadata);
-    let mut record = crate::runs::create(dir.path(), &id, "fixture", metadata, Status::Completed)
+    let mut record = crate::runs::create(dir, &id, "fixture", metadata, Status::Completed)
         .ok()
         .unwrap();
     let log = record.path().with_file_name("live.log");
@@ -202,23 +255,47 @@ fn successful_agy_run_records_head_verdict_findings_and_cli_provenance() {
         &log,
         format!(
             "{}\n",
-            json!({"event":"result", "result":{"status":"SUCCESS", "response":answer}})
+            json!({"event":"result", "result":{"status":"SUCCESS", "response":answer,
+                                               "model":"gemini-4-hydrogen-high"}})
         ),
     )
     .unwrap();
     record.set("live_log", json!(log));
     crate::runs::finish(&mut record, Status::Completed, &leg, 1);
+    (record, head, id)
+}
+
+#[test]
+fn successful_agy_run_keeps_the_request_but_reports_no_served_witness() {
+    let dir = tempfile::tempdir().unwrap();
+    let (record, head, _) = completed_agy_fixture(dir.path());
     let value = record.to_value();
-    assert_eq!(value["served_model"], "gemini-4-hydrogen-high");
-    assert_eq!(value["served_family"], "google");
-    assert_eq!(value["witness_kind"], "cli_reported");
+    assert_eq!(value["request_side_model"], "gemini-4-hydrogen-high");
+    assert_eq!(value["served_model"], "unwitnessed");
+    assert_eq!(value["served_family"], "unwitnessed");
+    assert!(value["witness_kind"].is_null());
     assert_eq!(value["completion"]["head_sha"], head);
     assert_eq!(value["verdict"], "pass");
     assert_eq!(value["findings"], "No findings in src/lib.rs:1.");
-    assert_eq!(value["attempts"][0]["witness_kind"], "cli_reported");
+    assert!(value["attempts"][0]["witness_kind"].is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn keeper_keeps_strict_binding_for_a_historical_cli_reported_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut record, head, id) = completed_agy_fixture(dir.path());
+    let mut attempts = record.get("attempts").cloned().unwrap();
+    for (field, value) in [
+        ("served_model", "gemini-4-hydrogen-high"),
+        ("served_family", "google"),
+        ("witness_kind", "cli_reported"),
+    ] {
+        record.set(field, json!(value));
+        attempts[0][field] = json!(value);
+    }
+    record.set("attempts", attempts);
     record.save().unwrap();
-    // Keeper imports fcntl and is POSIX-only; record/provenance assertions run everywhere.
-    #[cfg(unix)]
     assert_keeper_accepts_cli_review(dir.path(), record.path(), &head, &id);
 }
 

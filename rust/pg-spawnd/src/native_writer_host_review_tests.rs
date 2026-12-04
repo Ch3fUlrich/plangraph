@@ -169,7 +169,7 @@ fn tool_dependent_review_instructions_sit_inside_the_tools_only_block() {
     ] {
         let prompt = host
             .review_prompt(
-                &base,
+                (&base, host.review_delta_base(&base, &head, previous)),
                 &head,
                 previous,
                 &["openai".to_owned()],

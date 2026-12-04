@@ -46,8 +46,11 @@ that head. Before stamping it, the worker fetches main and rebases a stale
 package onto it. A rebase conflict restores the writer's head and uses its
 previously admitted main for that review. The owning writer's private record
 binds the exact checked head to the base used for admission. The writer and review
-records log the head, base, main observed at preparation and outcome in
-`review_base`. If main advances between preparation and review admission and
+records log the exact destination base, the upstream fork witnessed with the
+observed main tip, and the selected diff base in `review_base`. A passing
+fast-check record pins that basis to the checked head. The review worker checks
+the witnessed upstream floor against its local upstream ref and the destination
+SHA against the writer's Git pin independently. If main advances between preparation and review admission and
 the gate reports a stale head, the worker prepares and checks the head again.
 The worker then starts one review run through the spawner CLI (role
 `review`, one `--writer-family` per family in the Writer trailers of base..head plus the
@@ -80,7 +83,9 @@ ends BLOCKED with exit 4. The review text is kept in `review_dir` as
 REQUEST_CHANGES resumes the same session with a pointer to a private brief
 in the run directory. The file preserves the original brief byte for byte
 before the follow-up instructions and review text. Later rounds review
-the delta from the previous head when it is an ancestor. After a rebase they
+the delta from the previous head when it is an ancestor. If that delta would
+omit a previously accepted head recorded after final gates, the worker uses the
+full destination-based range unless the destination already contains that head. After a rebase they
 review the full diff and carry forward the previous findings. The HIGH+MED count of each round goes to
 `round_counts`; `native_writer::round_stop` applies the round progress rule of
 `round_progress.rs` to the round just finished and caps the run at that file's

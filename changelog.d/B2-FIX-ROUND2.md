@@ -1,0 +1,1 @@
+- Refuse review bundles when the worker's cached origin differs from the controller's tip, even with a matching stale-base waiver, and verify full host-suite receipts against the exact commit's suite policy despite Git replacement refs.

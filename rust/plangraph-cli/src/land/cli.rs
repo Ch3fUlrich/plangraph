@@ -15,6 +15,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train deploy-host --op check|install|read|disable --unit UNIT --repo CHECKOUT --rev SHA\n\
   plangraph land-train deploy-train --base SHA --merge SHA --train-head SHA [--repo DIR] [--state-dir DIR] (PG_LAND_DEPLOY=apply|off)\n\
   plangraph land-train fold-docs --repo-dir DIR [--check 1 | --measure BASE..HEAD | --train PR --base SHA --merge SHA]\n\
+  plangraph land-train require-full-stamp --repo DIR --repo-id ID --head SHA --host H --run-id R --job-id J --sha256 D (PG_LANDING_HOSTS names the registry)\n\
   plangraph land-train go-verify --evidence FILE\n\
   plangraph land-train merge-body --repo DIR --manifest FILE --seat-records DIR [--review-runs FILE] [--check BODYFILE]\n\
   plangraph land-train cut-check --repo DIR --base REV --head REV\n\
@@ -210,6 +211,9 @@ pub(super) fn run_inner(
     }
     if cmd == "fold-docs" {
         return super::docs_fold::run(&flags);
+    }
+    if cmd == "require-full-stamp" {
+        return super::full_stamp::run_cli(&flags);
     }
     if cmd == "go-verify" {
         return super::go_verify::run_cli(&flags);

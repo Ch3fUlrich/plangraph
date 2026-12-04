@@ -1,0 +1,1 @@
+- Preserve a remote review's seat-group receipt and read its settled replacement through the existing result request. Validate each member's exact head and worker before saving the group or using its verdict.

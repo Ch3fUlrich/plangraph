@@ -119,6 +119,7 @@ pub(super) fn plan(root: &Path, base: &str, paths: &[String]) -> Result<(String,
                 "--local",
                 "--files-only",
                 "--run",
+                "--require-tests",
             ],
         );
         for path in paths {

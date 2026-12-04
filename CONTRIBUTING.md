@@ -36,12 +36,13 @@ Run `PYTHONPATH=src python3 -m pytest -q tests/test_fleet_msg_ack.py::test_sqlit
 The Rust step bound is `max(600, planned test binaries x 15)` seconds times `1 + load/cores`, capped at 3600 (`rust_bound`), and a timeout names the test binary that was running. `CARGO_BUILD_JOBS` follows the free cores (cores minus load, floor 4) unless it is set. `cargo test` runs with `--no-fail-fast`, the Rust family runs every cargo check, and the Python tests still run after a Rust failure, so one pass lists every failing Rust test (`failing test:` lines) and every Python failure. The affected-test selector takes `--parts-union` (preflight passes it): a pushed batch or train selects the tests of every part's changed files. Standalone preflight uses the train and base first-parent histories to find the range.
 
 The affected-test selector can also run changed or added `tests/test_keeper_*.py`
-files with `PG_KEEPER_BACKEND=postgres`. The optional throwaway cluster requires
-`initdb`, `pg_ctl`, and `createdb` from `PG_BIN`, `PATH`, or standard install
-directories, plus `psycopg` in the test interpreter. If the binaries or
-`psycopg` are missing, it prints `keeper-postgres: SKIPPED`. An explicit
-`PG_DSN` runs the tests against that database and reports missing dependencies
-or test failures as errors.
+files on PostgreSQL. The disposable cluster uses a private Unix socket with TCP
+disabled and discovers `initdb`, `pg_ctl`, and `createdb` via `PG_BIN`, `PATH`, or
+system install directories. Set `PLANGRAPH_TEST_PG_DSN` only for an authorized,
+isolated test database, with an explicit host and database. The selected Python
+interpreter imports `psycopg` and runs `SELECT 1` before pytest. Missing optional
+prerequisites and batches with no executed tests report `keeper-postgres: SKIPPED`.
+`KEEPER_POSTGRES` records the outcome with the exact clean checkout SHA or `workspace`.
 
 Keeper tests insert many rows with `World.execute_many`; `tests/test_keeper_tests_lint.py` refuses `w.conn.executemany`.
 
@@ -208,7 +209,7 @@ configuration; unmapped code selects a bounded smoke set (tests naming its direc
 at most 12, plus `tests/test_affected_tests.py`), and CI/main keep the full suite; documentation, `changelog.d/` fragments,
 build artifacts, and `.md`/`.rst`/`.txt` files no test names, select no tests. Under `docs/` and `status/` only documentation files (`.md`, `.rst`, images) select no tests; any other file there (`docs/conf.py`, `status/x.toml`) goes through the normal mapping. Do not bypass a conservative fallback on PRs.
 Pass `--head <revision>` for a committed-only comparison, excluding staged,
-worktree and untracked changes; omit it to include checkout changes. The selector puts the tested checkout's `src/` before inherited `PYTHONPATH` entries for pytest. A changed Rust or Python test file always keeps `tests/test_spawner_import_guard.py` in the selection, also when the local cap of 39 files defers other tests to CI.
+worktree and untracked changes; omit it to include checkout changes. The selector puts the tested checkout's `src/` before inherited `PYTHONPATH` entries for pytest. A changed Rust or Python test file always keeps `tests/test_spawner_import_guard.py` in the selection, also when the local cap of 39 files defers other tests to CI. When fast checks select Python work, `--require-tests` requires at least one test to execute before reporting success.
 Each affected pytest invocation gets a separate basetemp under the selector's
 private run directory. The selector removes that directory on exit. On Linux,
 disk hygiene can reclaim an abandoned run directory after its lease is idle.

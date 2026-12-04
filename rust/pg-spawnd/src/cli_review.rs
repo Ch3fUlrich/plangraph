@@ -143,11 +143,13 @@ pub(crate) fn prepare(
             return Err(parameter("CLI review requires fast-checks stamp for HEAD"));
         }
     }
-    let dispatch = Dispatch::new(&launch.cwd, head, reference)?;
     let old = launch
         .prompt
         .as_deref()
         .ok_or_else(|| parameter("missing review prompt"))?;
+    pg_spawnd::batch_writer_brief::ensure_expanded(old).map_err(parameter)?;
+    crate::pre_review::require_review_shell(launch, leg)?;
+    let dispatch = Dispatch::new(&launch.cwd, head, reference)?;
     let access = if leg["harness"] == "agy" {
         launch.argv.extend([
             "--settings".into(),
@@ -306,21 +308,14 @@ pub(crate) fn finish(record: &mut RunRecord, status: Status, leg: &Value, card: 
         return;
     };
     let checkout = value["review_checkout"].as_str().map(Path::new);
-    if clean_head(Path::new(cwd)).ok().as_deref() != Some(head)
-        || checkout.is_some_and(|path| clean_head(path).ok().as_deref() != Some(head))
-        || (!binding.is_null()
-            && !binding::matches(checkout.unwrap_or(Path::new(cwd)), head, binding))
-    {
-        if !binding.is_null() {
-            record.set(
-                "review_binding_error",
-                json!("review diff does not match dispatch"),
-            );
-        }
+    if let Err(error) = checkout::verify_completion(Path::new(cwd), checkout, head, binding) {
+        record.set("review_binding_error", json!(error));
+        record.set("reason", json!("review_checkout_verification_failed"));
+        record.set("exit_code", json!(1));
+        let _ = record.transition(Status::Failed, pg_worker_core::run::finalize::now());
         return;
     }
-    let mut model = leg["model"].as_str().unwrap().to_owned();
-    if leg["harness"] == "claude" {
+    let reported_model = if leg["harness"] == "claude" {
         let Ok(log) = read_log(record) else {
             return;
         };
@@ -343,11 +338,14 @@ pub(crate) fn finish(record: &mut RunRecord, status: Status, leg: &Value, card: 
         if models.len() != 1 {
             return;
         }
-        model = models.into_iter().next().unwrap();
+        let model = models.into_iter().next().unwrap();
         if !model.starts_with("claude-sonnet-5-5") {
             return;
         }
-    }
+        Some(model)
+    } else {
+        None
+    };
     let verdicts: Vec<_> = text
         .lines()
         .filter_map(|l| l.strip_prefix("VERDICT: "))
@@ -380,20 +378,25 @@ pub(crate) fn finish(record: &mut RunRecord, status: Status, leg: &Value, card: 
         .lines()
         .filter_map(|l| l.strip_prefix("TEST_GAMING: "))
         .collect();
-    record.set("served_model", json!(model));
-    record.set(
-        "served_family",
-        json!(if leg["model"] == SONNET_HIGH_MODEL {
-            "anthropic"
-        } else {
-            "google"
-        }),
-    );
-    record.set("witness_kind", json!("cli_reported"));
-    record.set(
-        "served_witness_reason",
-        json!("CLI model selection/report; no authenticated provider witness (rule 3.26)"),
-    );
+    record.set("request_side_model", leg["model"].clone());
+    if let Some(model) = reported_model {
+        record.set("served_model", json!(model));
+        record.set("served_family", json!("anthropic"));
+        record.set("witness_kind", json!("cli_reported"));
+        record.set(
+            "served_witness_reason",
+            json!("CLI model report; no authenticated provider witness (rule 3.26)"),
+        );
+    } else {
+        // The Agy result is review text, not an authenticated report of the model that served it.
+        record.set("served_model", json!("unwitnessed"));
+        record.set("served_family", json!("unwitnessed"));
+        record.set("witness_kind", Value::Null);
+        record.set(
+            "served_witness_reason",
+            json!("Agy CLI exposes no authenticated served-model telemetry"),
+        );
+    }
     record.set("stdout_tail", json!(text));
     record.set("verdict", json!(verdict));
     record.set(

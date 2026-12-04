@@ -306,11 +306,13 @@ def _registry_entry(host, sources):
     return same_transport[0] if len(same_transport) == 1 else None
 
 
-def configured_hosts():
+def configured_hosts(*, require_inventory=False):
     path = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     try:
         data = json.loads((path / 'plangraph' / 'ps-hosts.json').read_text())
     except FileNotFoundError:
+        if require_inventory:
+            raise ValueError('review fleet host inventory is missing') from None
         return []
     hosts = data['hosts']
     if not isinstance(hosts, list):
@@ -513,10 +515,10 @@ def list_runs(local, *, transport=query_host):
 _LIFECYCLE_PUBLISHER = 'PLANGRAPH_LIFECYCLE_PUBLISHER'
 
 
-def lifecycle_command(state, *args, **kwargs):
+def lifecycle_command(state, *args, timeout=10, **kwargs):
     from plangraph.fleet_snapshot import _projection_binary
     binary = os.environ.get(_LIFECYCLE_PUBLISHER) or _projection_binary()
-    return subprocess.run([binary, *args], check=True, timeout=10,
+    return subprocess.run([binary, *args], check=True, timeout=timeout,
                           env=dict(os.environ, PLANGRAPH_SPAWN_STATE=str(state)), **kwargs)
 
 def attempt_coverage_inputs(state, day, *, transport=query_host):
@@ -553,7 +555,7 @@ def publish_run_record(state, path, body):
         atomic_write_private(path, body)
 
 
-def changed_runs(state, bookmark, *, transport=query_host):
+def changed_runs(state, bookmark, *, transport=query_host, review_fleet=False):
     """Read independent host cursors; a failed host keeps its last bookmark."""
     if not isinstance(bookmark, dict) or set(bookmark) - {'local', 'hosts'}:
         raise ValueError('changed-since needs a local cursor and a map of host cursors')
@@ -587,7 +589,9 @@ def changed_runs(state, bookmark, *, transport=query_host):
         except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
             return {'error': 'host lifecycle query failed'}
 
-    hosts = configured_hosts()
+    hosts = configured_hosts(require_inventory=True) if review_fleet else configured_hosts()
+    if review_fleet and len({host['name'] for host in hosts}) != len(hosts):
+        raise ValueError('duplicate host in review fleet inventory')
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         pages = dict(zip((host['name'] for host in hosts), pool.map(fetch, hosts)))
     next_hosts = dict(host_cursors)
@@ -619,7 +623,7 @@ def native_receipt(record):
     return record
 
 
-def native_result(record, *, verb='result', message=None):
+def native_result(record, *, verb='result', message=None, seat_group=None):
     """Run a bounded native control request on the overflow target."""
     from plangraph.keeper.credential_guard import mask
     try:
@@ -640,6 +644,10 @@ def native_result(record, *, verb='result', message=None):
         argv = (['pg-spawnd', f'{verb}-local', run_id, *state_args]
                 if verb in ('steer', 'resume') else
                 ['python3', '-m', 'plangraph.spawner.cli', *state_args, verb, run_id])
+        if seat_group is not None:
+            if verb != 'result' or not re.fullmatch(r'seats-[0-9a-f]{32}', seat_group):
+                raise ValueError('invalid remote review group request')
+            argv += ['--seat-group', seat_group]
         command += 'PYTHONPATH=' + shlex.quote(host['spawner_src']) + ' ' + shlex.join(argv)
         command += "; printf '\\n%s\\n' " + shlex.quote(end)
         step = {'argv': argv, 'env': {'PYTHONPATH': host['spawner_src']},

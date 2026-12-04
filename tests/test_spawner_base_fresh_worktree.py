@@ -108,3 +108,137 @@ def test_refused_owned_lane_is_reusable_after_origin_advances(repository, dispat
     assert retry['status'] == 'completed', retry
     assert retry['run_worktree']['base_sha'] == git(origin, 'rev-parse', 'main')
     assert len(calls) == 1
+
+
+def _bundle_case(repo, tmp_path, monkeypatch, *, source=None, origin=None, digest=None):
+    """A placed worker whose review proof names a bundle; returns the admit_base arguments."""
+    import hashlib
+    import json
+    from types import SimpleNamespace
+    holder = source or repo
+    base = git(holder, 'rev-parse', 'HEAD')
+    git(holder, 'commit', '--allow-empty', '-m', 'reviewed head')
+    head = git(holder, 'rev-parse', 'HEAD')
+    git(holder, 'update-ref', 'refs/review/base', base)
+    git(holder, 'update-ref', 'refs/review/head', head)
+    directory = tmp_path / 'staged'
+    directory.mkdir()
+    git(holder, 'bundle', 'create', str(directory / 'review.bundle'), 'refs/review/base', 'refs/review/head')
+    (directory / 'prompt.txt').write_text('prompt')
+    sha = lambda name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
+    proof = dict(directory=str(directory), repo=str(repo), base=base, head=head,
+                 sha256=digest or sha('review.bundle'), prompt_sha256=sha('prompt.txt'))
+    if origin:
+        proof['origin'] = origin
+    monkeypatch.setenv('PLANGRAPH_PLACED_HOST', 'worker')
+    monkeypatch.setenv('PLANGRAPH_REVIEW_BUNDLE_INPUT', json.dumps(proof))
+    service = SimpleNamespace(_save=lambda record: None, runner=SimpleNamespace(default_cwd=str(repo)))
+    record = {'role': 'review', 'cwd': str(repo), 'run_id': 'run-fixture'}
+    card = {'diff_ref': {'repo': str(repo), 'base': base, 'head': head}}
+    return service, record, card, head
+
+
+def test_verified_bundle_is_admitted_against_the_controller_origin(repository, tmp_path, monkeypatch):
+    from plangraph.spawner.base_fresh import admit_base
+    origin, repo = repository
+    tip = git(origin, 'rev-parse', 'main')
+    git(repo, 'checkout', '--detach')
+    service, record, card, _ = _bundle_case(repo, tmp_path, monkeypatch, origin=tip)
+    assert asyncio.run(admit_base(service, record, card))
+
+
+def test_verified_bundle_refuses_a_cached_origin_older_than_the_controller_tip(repository, tmp_path, monkeypatch):
+    from plangraph.spawner.base_fresh import admit_base
+    origin, repo = repository
+    git(repo, 'checkout', '--detach')
+    service, record, card, _ = _bundle_case(repo, tmp_path, monkeypatch, origin='a' * 40)
+    assert not asyncio.run(admit_base(service, record, card))
+    assert 'cached origin differs' in record['reason']
+
+
+@pytest.mark.parametrize('controller_advanced', [False, True])
+def test_bundle_waiver_cannot_override_a_stale_cached_origin(repository, tmp_path, monkeypatch, controller_advanced):
+    from plangraph.keeper import evidence_decisions
+    from plangraph.spawner.base_fresh import admit_base
+
+    origin, repo = repository
+    old = advance(origin, repo)
+    git(repo, 'fetch', 'origin', 'main')
+    cached = git(repo, 'rev-parse', 'origin/main')
+    git(repo, 'checkout', '--detach', cached)
+    if controller_advanced:
+        upstream = tmp_path / 'upstream'
+        git(upstream, 'commit', '--allow-empty', '-m', 'controller advances again')
+        git(upstream, 'push', 'origin', 'HEAD:main')
+    tip = git(origin, 'rev-parse', 'main')
+    service, record, card, _ = _bundle_case(repo, tmp_path, monkeypatch, origin=tip)
+    git(repo, 'checkout', '--detach', old)
+
+    decisions = tmp_path / 'decisions.md'
+    decisions.write_text(f'| D-123 | date | Source: operator Waives: spawn-base:{old} Origin: {cached} |\n')
+    monkeypatch.setenv('PLANGRAPH_BASE_DECISIONS_FILE', str(decisions))
+    monkeypatch.setattr(evidence_decisions, 'read_decisions_origin', lambda path: path.read_text())
+    card['base_decision'] = 'D-123'
+
+    assert asyncio.run(admit_base(service, record, card)) == (not controller_advanced), record
+    if controller_advanced:
+        assert record['behind'] == 2
+        assert 'cached origin differs' in record['reason']
+
+
+@pytest.mark.parametrize('fault', [None, 'floor', 'destination', 'receipt', 'delta'])
+def test_native_review_uses_the_witnessed_floor_and_exact_destination(repository, fault):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from plangraph.spawner.base_fresh import admit_base
+
+    _, repo = repository
+    floor = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'commit', '--allow-empty', '-m', 'Side destination')
+    destination = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'commit', '--allow-empty', '-m', 'Reviewed update')
+    head = git(repo, 'rev-parse', 'HEAD')
+    run_id = 'run-fixture'
+    pin = f'refs/plangraph/native/{run_id}/base'
+    git(repo, 'update-ref', pin, destination)
+    binding = dict(head=head, base=destination, main=floor, observed_main=floor,
+                   upstream_floor=floor, diff_base=destination, mode='current')
+    writer = dict(run_id=run_id, role='implement', status='running', run_kind='native-codex',
+                  base_admitted=True, repo=str(repo), base_sha=destination, final_head=head,
+                  review_base=binding, fast_checks=dict(head=head, status='passed',
+                                                        review_base=deepcopy(binding)))
+    card = dict(review_workspace=True, native_writer_run=run_id,
+                diff_ref=dict(repo=str(repo), head=head, base=destination))
+    if fault == 'floor':
+        binding['upstream_floor'] = destination
+        writer['fast_checks']['review_base']['upstream_floor'] = destination
+    elif fault == 'destination':
+        git(repo, 'update-ref', pin, floor)
+    elif fault == 'receipt':
+        writer['fast_checks']['review_base']['base'] = floor
+    elif fault == 'delta':
+        card['diff_ref']['base'] = floor
+    service = SimpleNamespace(result=lambda _: writer, _save=lambda _: None)
+    for at_launch in (False, True):
+        record = dict(role='review', cwd=str(repo))
+        assert asyncio.run(admit_base(service, record, card, launch=at_launch)) == (fault is None), record
+        if fault:
+            assert record['reason'].startswith('base_stale: native review'), record
+        else:
+            assert record['review_base'] == binding
+
+
+@pytest.mark.parametrize('forgery', ['digest', 'missing_head'])
+def test_forged_bundle_variable_is_refused(repository, tmp_path, monkeypatch, forgery):
+    from plangraph.spawner.base_fresh import admit_base
+    origin, repo = repository
+    git(repo, 'checkout', '--detach')
+    if forgery == 'digest':
+        service, record, card, _ = _bundle_case(repo, tmp_path, monkeypatch, digest='0' * 64)
+    else:
+        # A well-formed bundle whose commits the worker never received: the variable alone proves nothing.
+        elsewhere = tmp_path / 'elsewhere'
+        git(tmp_path, 'clone', str(origin), str(elsewhere))
+        service, record, card, _ = _bundle_case(repo, tmp_path, monkeypatch, source=elsewhere)
+    assert not asyncio.run(admit_base(service, record, card))
+    assert record['reason'] == 'review_bundle_unverified'

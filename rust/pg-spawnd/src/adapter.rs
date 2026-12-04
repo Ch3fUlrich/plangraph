@@ -145,48 +145,77 @@ fn run_command_input(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
     // PG_SPAWND_ADAPTER is process-global: the tests that set it run one at a time.
     static ADAPTER_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test]
     fn timeout_kills_group_and_bounds_capture() {
         let _env = ADAPTER_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(pg_worker_core::run::record::new_run_id());
-        std::fs::create_dir(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let script = dir.join("adapter");
         let pidfile = dir.join("pid");
+        let pipe = dir.join("group");
+        let pipe_name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe_name.as_ptr(), 0o600) }, 0);
+        let pipe = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pipe)
+            .unwrap();
         pg_worker_core::executable_test_support::write_executable(
             &script,
-            format!(
-                "#!/bin/sh\necho $$ > '{}'\nsleep 30 &\nwait\n",
-                pidfile.display()
-            ),
+            "#!/bin/sh\nexec 3>\"$2/group\" || exit 1\nsleep 30 &\necho $$ > \"$2/pid\"\nwait\n",
         );
-        std::env::set_var("PG_SPAWND_ADAPTER", &script);
-        // A loaded host can kill the script before its first line wrote the pid; such a
-        // round proves nothing about the group, so it repeats with a longer timeout.
+        // Retry if the timeout arrived before the shell published that it started the child.
         let mut checked = false;
         for timeout in [300, 1_000, 3_000, 10_000].map(Duration::from_millis) {
             let _ = std::fs::remove_file(&pidfile);
+            std::env::set_var("PG_SPAWND_ADAPTER", &script);
             let start = Instant::now();
-            let error = Adapter(&dir).run(&[], timeout).unwrap_err();
+            let result = Adapter(dir).run(&[], timeout);
             let elapsed = start.elapsed();
+            std::env::remove_var("PG_SPAWND_ADAPTER");
+            let error = result.unwrap_err();
             assert!(matches!(error, ToolError::Internal(ref s) if s == "route adapter timed out"));
-            // Well under the 30 s sleep: the group was killed, not waited for.
             assert!(elapsed < timeout + Duration::from_secs(10), "{elapsed:?}");
             let Some(pid) = std::fs::read_to_string(&pidfile)
                 .ok()
-                .and_then(|text| text.trim().parse::<i32>().ok())
+                .and_then(|text| text.trim().parse::<libc::id_t>().ok())
             else {
                 continue;
             };
-            assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+            // A recycled PID can belong to an unrelated process. Probe child status
+            // without consuming it, and exclude children of sibling tests on Linux.
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            #[cfg(target_os = "linux")]
+            let options = options | libc::__WNOTHREAD;
+            let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+            let wait = unsafe { libc::waitid(libc::P_PID, pid, info.as_mut_ptr(), options) };
+            assert_eq!(
+                (wait, std::io::Error::last_os_error().raw_os_error()),
+                (-1, Some(libc::ECHILD)),
+                "adapter shell was not reaped"
+            );
+            // The background child inherits the FIFO writer. Hangup proves that
+            // the group closed its copies, even if a killed child is still a zombie.
+            let mut group = libc::pollfd {
+                fd: pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut group, 1, 2_000) };
+            assert!(
+                ready == 1 && group.revents & libc::POLLHUP != 0,
+                "adapter group still holds the fixture pipe"
+            );
             checked = true;
             break;
         }
-        std::env::remove_var("PG_SPAWND_ADAPTER");
         assert!(checked, "the adapter script never started");
         assert_eq!(drain(&b"abcdef"[..], 3), b"abc");
-        std::fs::remove_dir_all(dir).unwrap();
     }
     fn escaped_descendant_is_bounded(timeout: Duration) {
         let _env = ADAPTER_ENV.lock().unwrap_or_else(|e| e.into_inner());
