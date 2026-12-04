@@ -94,8 +94,8 @@ fn native_batch_steps_resumes_interrupted_claim_through_real_entry() {
         r#"#!/bin/sh
 test "$1" = claim-batch || exit 99
 first=
-test -e "$PWD/fixture-keeper-calls" || first=1
-printf '%s\n' "$PG_IDEMPOTENCY_KEY" >> "$PWD/fixture-keeper-calls"
+test -e "$(pwd)/fixture-keeper-calls" || first=1
+printf '%s\n' "$PG_IDEMPOTENCY_KEY" >> "$(pwd)/fixture-keeper-calls"
 if [ "$first" = 1 ]; then
     test "$(readlink -f "/proc/$PPID/exe")" = "$B27_FIXTURE_DAEMON" || exit 98
     kill -KILL "$PPID"
