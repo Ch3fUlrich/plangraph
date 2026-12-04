@@ -12,6 +12,9 @@ use std::{env, fs};
 
 #[path = "host_sync_release/projections.rs"]
 mod projections;
+#[path = "host_sync_release/restart_plan.rs"]
+mod restart_plan;
+pub(super) use restart_plan::run as plan_restart;
 
 pub(super) fn git(repo: &Path, args: &[&str]) -> io::Result<String> {
     let mut command = Command::new("git");
@@ -332,7 +335,10 @@ fn readback(
         ));
     }
     let stamp = stamp_path(&state, keeper);
-    if fs::read_to_string(&stamp)?.trim() != tree {
+    let mut stamp_file = fs::File::open(&stamp)?;
+    let mut stamped_tree = String::new();
+    stamp_file.read_to_string(&mut stamped_tree)?;
+    if stamped_tree.trim() != tree {
         return Err(io::Error::other(
             "release stamp differs from the checkout Rust tree",
         ));
@@ -350,6 +356,7 @@ fn readback(
         "head": head,
         "build_head": receipt.build_head,
         "rust_tree": tree,
+        "installed_at_ms": restart_plan::modified_ms(&stamp_file)?,
         "binaries": receipt.binaries,
     }))
 }
@@ -381,38 +388,5 @@ pub(super) fn check(args: &[OsString]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn metadata() -> serde_json::Value {
-        let package = |name: &str, mark: &[&str]| {
-            json!({"name": name, "targets": [{"name": name, "kind": ["bin"]}],
-                "metadata": {"plangraph": {"host-binaries": mark}}})
-        };
-        json!({"packages": [package("pg-a", &["pg-a"]), package("pg-telemetry", &["pg-telemetry"])]})
-    }
-
-    #[test]
-    fn the_installer_refuses_a_plan_that_leaves_a_marked_binary_out() {
-        let (binaries, args) = prepare(&metadata(), false, plan::plan).unwrap();
-        assert_eq!(binaries.len(), 2);
-        assert!(args.windows(2).any(|w| w == ["--bin", "pg-telemetry"]));
-        // A generator that drops the new crate is caught by the marks, not by itself.
-        let forgetful: Planner = |metadata, keeper| {
-            let mut all = plan::plan(metadata, keeper)?;
-            all.retain(|(_, name)| name != "pg-telemetry");
-            Ok(all)
-        };
-        let error = prepare(&metadata(), false, forgetful).unwrap_err();
-        assert!(error.contains("pg-telemetry"), "{error}");
-    }
-
-    #[test]
-    fn the_installer_refuses_a_mark_of_the_wrong_type_before_it_builds() {
-        let mut bad = metadata();
-        bad["packages"][1]["metadata"]["plangraph"]["host-binaries"] = json!("pg-telemetry");
-        let error = prepare(&bad, false, plan::plan).unwrap_err();
-        assert!(error.contains("host-binaries must be a list"), "{error}");
-    }
-}
+#[path = "host_sync_release/tests.rs"]
+mod tests;

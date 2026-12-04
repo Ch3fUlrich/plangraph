@@ -381,6 +381,7 @@ class SpawnPlan:
     effort: dict = field(default_factory=dict)
     static_v0: str | None = None
     smart_review_candidates: tuple[str, ...] = ()
+    catalog_seed_sha: str | None = None
 
     @property
     def first_leg(self) -> Leg | None:
@@ -388,7 +389,7 @@ class SpawnPlan:
 
     def to_dict(self):
         result = asdict(self)
-        for field in ('writer_groups', 'seat_coverage', 'smart_review_candidates'):
+        for field in ('writer_groups', 'seat_coverage', 'smart_review_candidates', 'catalog_seed_sha'):
             if not getattr(self, field): result.pop(field)
         result["first_leg"] = asdict(self.first_leg) if self.first_leg else None
         return result
@@ -490,8 +491,12 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     reader = getattr(leg_reader, "leg_status", leg_reader) or leg_status
     probe_time = (getattr(leg_reader, "last_probe_attempt_ts", None)
                   if leg_reader is not None else last_probe_attempt_ts)
-    from plangraph.routing_support.resolver import OPERATOR_REMOVED_MODELS, get_catalog_models
-    catalog_rows = tuple(get_catalog_models() if catalog_rows is None else catalog_rows)
+    from plangraph.routing_support.resolver import OPERATOR_REMOVED_MODELS, get_catalog_models, loaded_catalog_seed_sha
+    seed_sha = None
+    if catalog_rows is None:
+        catalog_rows = get_catalog_models()
+        seed_sha = loaded_catalog_seed_sha()
+    catalog_rows = tuple(catalog_rows)
     legs = catalog_tiers(tuple(l for l in legs if l.model not in OPERATOR_REMOVED_MODELS), catalog_rows)
     # One registry snapshot binds every OpenCode leg before any size check, under the launch identity.
     from plangraph.routing_support.opencode_overlay import ProviderView
@@ -695,7 +700,8 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
                            exclude_families=excluded, role=role, now=now, view=view)
     except RouteError as exc:
         return SpawnPlan((), tuple(skipped), "operator-order", (),
-                         tuple([str(exc), *bench_reasons]), str(exc), gaps, tuple(candidate_details), placement=placement, agy_quota_states=quota_states)
+                         tuple([str(exc), *bench_reasons]), str(exc), gaps, tuple(candidate_details), placement=placement, agy_quota_states=quota_states,
+                         catalog_seed_sha=seed_sha)
     ordered = list(route.legs)
     reasons, source = [*route.reasons, *bench_reasons], "operator-order"
     if native_implement and any(leg.id in SONNET_WRITERS for leg in ordered):
@@ -783,7 +789,8 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     groups = split_findings(card.get('findings', ()), limit=threshold) if role == 'implement' else ()
     return SpawnPlan(tuple(ordered), tuple(skipped), source, tuple(seats), tuple(reasons), error, gaps,
                      tuple(candidate_details), groups, coverage, placement, quota_states, effort, route.first_leg.id,
-                     tuple(leg.id for leg in ordered if leg.id in smart_review_legs()) if seat_policy == "smart_review_seat" else ())
+                     tuple(leg.id for leg in ordered if leg.id in smart_review_legs()) if seat_policy == "smart_review_seat" else (),
+                     catalog_seed_sha=seed_sha)
 
 
 def hand_picked(model, card=None, override_reason=None, *, log_path=None, caller=None):

@@ -256,8 +256,16 @@ def _get_default_catalog_db() -> Any:
     if _DEFAULT_CATALOG_DB is None and CatalogDB is not None:
         inst = CatalogDB(":memory:")
         inst.init_and_seed()
+        seed = json.dumps(inst.export_json(), sort_keys=True, separators=(",", ":"))
+        inst.loaded_seed_sha = hashlib.sha256(
+            b"plangraph-catalog-seed-v1\n" + seed.encode("utf-8")
+        ).hexdigest()
         _DEFAULT_CATALOG_DB = inst
     return _DEFAULT_CATALOG_DB
+
+def loaded_catalog_seed_sha() -> str | None:
+    """Report the process-local seed snapshot without opening or refreshing a catalog."""
+    return getattr(_DEFAULT_CATALOG_DB, "loaded_seed_sha", None)
 
 def _validate_risk(risk: str) -> str:
     risk_l = str(risk).strip().lower() if risk is not None else ""
