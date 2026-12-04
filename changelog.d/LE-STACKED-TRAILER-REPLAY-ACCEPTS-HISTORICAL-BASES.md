@@ -1,0 +1,1 @@
+- Fast checks replay each `Fails-at-Base` claim at a strict ancestor of the claiming commit and require the cited test file to match at the replay base, the claim, and HEAD.

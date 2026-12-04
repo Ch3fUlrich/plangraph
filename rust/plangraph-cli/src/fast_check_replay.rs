@@ -1,6 +1,7 @@
 //! Verify explicit base-failure claims without changing the lane checkout.
 use super::Result;
 use pg_worker_core::workspace_resolver::git_command;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use std::process::Command;
 
@@ -42,17 +43,16 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     String::from_utf8(result.stdout).map_err(|e| e.to_string())
 }
 
-fn valid_node(node: &str) -> bool {
-    let Some((path, test)) = node.split_once("::") else {
-        return false;
-    };
-    !path.starts_with('-')
+fn node_path(node: &str) -> Option<&str> {
+    let (path, test) = node.split_once("::")?;
+    (!path.starts_with('-')
         && path.ends_with(".py")
         && Path::new(path)
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
         && !test.is_empty()
-        && !node.chars().any(char::is_control)
+        && !node.chars().any(char::is_control))
+    .then_some(path)
 }
 
 pub(super) fn verify(root: &Path, base: &str) -> Result<()> {
@@ -65,28 +65,107 @@ pub(super) fn verify(root: &Path, base: &str) -> Result<()> {
             &format!("{base}^{{commit}}"),
         ],
     )?;
-    let sha = sha.trim();
+    let base = sha.trim();
+    let head = git(root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let head = head.trim();
     let claims = git(
         root,
         &[
             "log",
-            "--format=%(trailers:key=Fails-at-Base,valueonly,unfold)",
-            &format!("{sha}..HEAD"),
+            "-z",
+            "--format=%H%n%(trailers:key=Fails-at-Base,valueonly,unfold)",
+            &format!("{base}..{head}"),
         ],
     )?;
-    let nodes = claims
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| match line.trim().split_once(' ') {
-            Some((pin, node)) if pin == sha && valid_node(node) => Ok(node),
-            _ => Err(format!(
-                "invalid Fails-at-Base trailer (expected {sha} and a pytest node ID)"
-            )),
-        })
-        .collect::<Result<std::collections::BTreeSet<_>>>()?;
-    if nodes.is_empty() {
-        return Ok(());
+    let mut by_base = BTreeMap::<_, BTreeSet<_>>::new();
+    for record in claims.split_terminator('\0') {
+        let (commit, trailers) = record
+            .split_once('\n')
+            .ok_or("could not read commit and Fails-at-Base trailers")?;
+        for line in trailers
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            let (pin, node, path) = line
+                .split_once(' ')
+                .filter(|(pin, _)| {
+                    pin.len() == base.len()
+                        && pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                })
+                .and_then(|(pin, node)| node_path(node).map(|path| (pin, node, path)))
+                .ok_or_else(|| {
+                    format!(
+                        "invalid Fails-at-Base trailer on {commit} (expected a full commit SHA and a pytest node ID)"
+                    )
+                })?;
+            require_ancestor(root, pin, commit)?;
+            require_same_test(root, pin, commit, head, path)?;
+            by_base.entry(pin).or_default().insert(node);
+        }
     }
+    for (pin, nodes) in by_base {
+        replay_base(root, pin, nodes)?;
+    }
+    Ok(())
+}
+
+fn require_ancestor(root: &Path, pin: &str, commit: &str) -> Result<()> {
+    if pin == commit {
+        return Err(format!(
+            "invalid Fails-at-Base trailer on {commit}: base {pin} is not a strict ancestor"
+        ));
+    }
+    let output = git_command(root)
+        .args(["merge-base", pin, commit])
+        .output()
+        .map_err(|e| e.to_string())?;
+    match output.status.code() {
+        Some(0) if String::from_utf8_lossy(&output.stdout).trim() == pin => Ok(()),
+        Some(0 | 1) => Err(format!(
+            "invalid Fails-at-Base trailer on {commit}: base {pin} is not an ancestor"
+        )),
+        _ => Err(format!(
+            "could not verify Fails-at-Base trailer on {commit} for base {pin}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+fn require_same_test(root: &Path, pin: &str, commit: &str, head: &str, path: &str) -> Result<()> {
+    let entry = |rev| {
+        git(
+            root,
+            &[
+                "--literal-pathspecs",
+                "ls-tree",
+                "--full-tree",
+                "-z",
+                rev,
+                "--",
+                path,
+            ],
+        )
+    };
+    let pinned = entry(pin)?;
+    // A symlink can keep the same blob while the Python file it points to changes.
+    if !pinned.starts_with("100644 blob ") && !pinned.starts_with("100755 blob ") {
+        return Err(format!(
+            "invalid Fails-at-Base trailer on {commit}: test file {path} is not tracked as a regular file at base {pin}"
+        ));
+    }
+    for rev in std::iter::once(commit).chain((head != commit).then_some(head)) {
+        if entry(rev)? != pinned {
+            return Err(format!(
+                "invalid Fails-at-Base trailer on {commit}: test file {path} differs between base {pin} and {rev}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn replay_base(root: &Path, sha: &str, nodes: BTreeSet<&str>) -> Result<()> {
+    // Keep generated files from one historical base out of the next replay.
     let checkout = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = checkout
         .path()
