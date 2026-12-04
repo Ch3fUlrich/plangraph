@@ -176,7 +176,7 @@ pub fn render(r: &Report) -> Vec<String> {
     out
 }
 
-const USAGE: &str = "usage:\n  plangraph land-timeline record --subject S --head H --stage NAME --host HOST --start EPOCH --end EPOCH --result R\n  plangraph land-timeline report [--last N]";
+const USAGE: &str = "usage:\n  plangraph land-timeline record --subject S --head H --stage NAME --host HOST --start EPOCH --end EPOCH --result R\n  plangraph land-timeline report [--last N]\n  plangraph land-timeline report --experiment-end YYYY-MM-DD --facts FILE";
 
 pub fn run(home: &Path, args: &[String]) -> i32 {
     let ledger = home.join(".local/state/plangraph/land-timeline.jsonl");
@@ -189,6 +189,13 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
     while let Some(k) = it.next() {
         match (k.strip_prefix("--"), it.next()) {
             (Some(k), Some(v)) => {
+                if cmd == "report"
+                    && matches!(k, "experiment-end" | "facts")
+                    && (v.starts_with("--") || flags.contains_key(k))
+                {
+                    eprintln!("invalid or duplicate --{k} for {cmd}");
+                    return 2;
+                }
                 flags.insert(k, v);
             }
             _ => {
@@ -224,6 +231,17 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
             )
         })()
         .map(|_| vec![]),
+        "report" if flags.contains_key("experiment-end") || flags.contains_key("facts") => {
+            match (
+                flags.get("experiment-end"),
+                flags.get("facts"),
+                flags.get("last"),
+            ) {
+                (_, _, Some(_)) => Err("--last cannot be used with experiment flags".into()),
+                (Some(date), Some(facts), None) => experiment::report(date, Path::new(facts)),
+                _ => Err("experiment report requires --experiment-end and --facts".into()),
+            }
+        }
         "report" => load(&ledger).and_then(|s| {
             let n = flags.get("last").map_or(Ok(10), |v| {
                 v.parse::<usize>()
@@ -244,3 +262,6 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
         }
     }
 }
+
+#[path = "experiment.rs"]
+mod experiment;
