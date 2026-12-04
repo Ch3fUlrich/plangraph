@@ -95,6 +95,11 @@ impl InstallRun {
 
 /// Check or apply one manifest family, using a state path dedicated to that host and family.
 /// Check reads the committed plan and journal without calling the runner or taking a write lock.
+///
+/// This is the engine only; no production deploy calls it yet. `land/deploy_host.rs` still
+/// performs host installs itself and `deploy_manifest/report.rs` returns `Ok(None)` from
+/// `unit_proof`, so the recorded ledger is not read. Wiring follow-up: route the host install
+/// path through an `InstallRunner` over this journal and publish/read its proof from `report.rs`.
 pub fn run(
     repo: &Path,
     state_path: &Path,

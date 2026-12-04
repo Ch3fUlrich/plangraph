@@ -12,6 +12,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 const SOURCE: &str = "example.service";
 const CONTENT: &[u8] = b"[Service]\nExecStart=/bin/true\n";
+const INSTALLER_SOURCE: &str = "example.service.in";
+const INSTALLER_CONTENT: &[u8] = b"[Service]\nExecStart=/bin/true\n";
+const RENDERS: [&str; 2] = ["example.service", "example-helper.timer"];
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -22,17 +25,29 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_manifest(
+            "[[unit]]\nname='example'\nfiles=['example.service']\nhosts=['all']\nfirst_run='sample'\n",
+            SOURCE,
+            CONTENT,
+        )
+    }
+
+    fn installer() -> Self {
+        Self::with_manifest(
+            "[[unit]]\nname='example'\nfiles=['example.service.in']\nhosts=['all']\nfirst_run='sample'\n\n[unit.installer]\nvia='deploy/bootstrap.sh'\nstep='install example'\nrenders=['example.service','example-helper.timer']\nenable='example.service'\n",
+            INSTALLER_SOURCE,
+            INSTALLER_CONTENT,
+        )
+    }
+
+    fn with_manifest(manifest: &str, source_name: &str, content: &[u8]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let repo = root.path().join("repo");
         fs::create_dir_all(repo.join("deploy/systemd")).unwrap();
         fs::create_dir_all(repo.join("rust")).unwrap();
         fs::write(repo.join("rust/source.rs"), "// fixture\n").unwrap();
-        fs::write(
-            repo.join("deploy/manifest.toml"),
-            "[[unit]]\nname='example'\nfiles=['example.service']\nhosts=['all']\nfirst_run='sample'\n",
-        )
-        .unwrap();
-        fs::write(repo.join("deploy/systemd").join(SOURCE), CONTENT).unwrap();
+        fs::write(repo.join("deploy/manifest.toml"), manifest).unwrap();
+        fs::write(repo.join("deploy/systemd").join(source_name), content).unwrap();
         git(&repo, &["init", "-q"]);
         commit(&repo);
         let state = root.path().join("state/application.json");
@@ -40,6 +55,9 @@ impl Fixture {
             installed: root.path().join("units"),
             calls: Vec::new(),
             fail_restart: true,
+            fail_install: false,
+            omit_render: None,
+            extra_render: false,
         };
         Self {
             _root: root,
@@ -69,33 +87,63 @@ struct FakeRunner {
     installed: PathBuf,
     calls: Vec<&'static str>,
     fail_restart: bool,
+    fail_install: bool,
+    omit_render: Option<&'static str>,
+    extra_render: bool,
 }
 
 impl InstallRunner for FakeRunner {
     fn install(&mut self, plan: &InstallPlan) -> Result<(), String> {
         self.calls.push("install");
+        if std::mem::take(&mut self.fail_install) {
+            return Err("fixture install failed".into());
+        }
         fs::create_dir_all(&self.installed).unwrap();
-        for (name, content) in &plan.sources {
-            fs::write(self.installed.join(name), content).unwrap();
+        match &plan.entry.installer {
+            Some(installer) => {
+                for name in &installer.renders {
+                    fs::write(self.installed.join(name), render(name, &plan.target.head)).unwrap();
+                }
+            }
+            None => {
+                for (name, content) in &plan.sources {
+                    fs::write(self.installed.join(name), content).unwrap();
+                }
+            }
         }
         Ok(())
     }
 
     fn installed_hashes(&self, plan: &InstallPlan) -> Result<BTreeMap<String, String>, String> {
-        plan.sources
-            .keys()
+        let names: Vec<&str> = match &plan.entry.installer {
+            Some(installer) => installer.renders.iter().map(String::as_str).collect(),
+            None => plan.sources.keys().map(String::as_str).collect(),
+        };
+        let mut hashes = names
+            .into_iter()
+            .filter(|name| self.omit_render != Some(*name))
             .map(|name| {
                 fs::read(self.installed.join(name))
-                    .map(|bytes| (name.clone(), digest(&bytes)))
+                    .map(|bytes| (name.to_owned(), digest(&bytes)))
                     .map_err(|error| error.to_string())
             })
-            .collect()
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        if self.extra_render {
+            hashes.insert("surprise.timer".into(), digest(b"surprise"));
+        }
+        Ok(hashes)
     }
 
     fn restart(&mut self, plan: &InstallPlan) -> Result<String, String> {
         self.calls.push("restart");
         assert_eq!(plan.target.scope, Scope::User);
-        assert_eq!(plan.target.unit, SOURCE);
+        assert_eq!(
+            plan.target.unit,
+            plan.entry
+                .installer
+                .as_ref()
+                .map_or(SOURCE, |installer| installer.enable.as_str())
+        );
         if std::mem::take(&mut self.fail_restart) {
             return Err("fixture restart failed".into());
         }
@@ -105,6 +153,10 @@ impl InstallRunner for FakeRunner {
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+fn render(name: &str, head: &str) -> Vec<u8> {
+    format!("rendered {name} for {head}\n").into_bytes()
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -189,10 +241,17 @@ fn failed_restart_is_nonzero_and_next_apply_recovers_with_pinned_proof() {
 fn check_creates_no_state_and_preserves_pending_bytes() {
     let mut fixture = Fixture::new();
     assert_eq!(fixture.run("--invalid").exit_code(), 2);
-    assert!(matches!(
-        fixture.run("--check"),
-        InstallRun::Checked { pending: None, .. }
-    ));
+    let (target, pending) = match fixture.run("--check") {
+        InstallRun::Checked { target, pending } => (target, pending),
+        other => panic!("expected check-only plan, got {other:?}"),
+    };
+    assert!(pending.is_none());
+    assert_eq!(target.host, "fixture-host");
+    assert_eq!(target.family, "example");
+    assert_eq!(target.unit, SOURCE);
+    assert_eq!(target.scope, Scope::User);
+    assert_eq!(target.pins, Pins::from_repo(&fixture.repo).unwrap());
+    assert_eq!(target.head, git(&fixture.repo, &["rev-parse", "HEAD"]));
     assert!(!fixture.state.parent().unwrap().exists());
     assert!(!fixture.runner.installed.exists());
     assert!(fixture.runner.calls.is_empty());
@@ -206,13 +265,12 @@ fn check_creates_no_state_and_preserves_pending_bytes() {
         .unwrap()
         .set_modified(sentinel)
         .unwrap();
-    assert!(matches!(
-        fixture.run("--check"),
-        InstallRun::Checked {
-            pending: Some(_),
-            ..
-        }
-    ));
+    let (checked_target, pending) = match fixture.run("--check") {
+        InstallRun::Checked { target, pending } => (target, pending),
+        other => panic!("expected check-only plan, got {other:?}"),
+    };
+    assert!(pending.is_some());
+    assert_eq!(checked_target, target);
     assert_eq!(fs::read(&fixture.state).unwrap(), before);
     assert_eq!(
         fs::metadata(&fixture.state).unwrap().modified().unwrap(),
@@ -273,4 +331,107 @@ fn a_failing_apply_keeps_the_previous_ledger() {
     let state = fixture.state();
     assert_eq!(state.applied, Some(ledger));
     assert!(state.pending.is_some());
+}
+
+#[test]
+fn installer_family_applies_renders_and_resumes_failed_restart() {
+    let mut fixture = Fixture::installer();
+    let head = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    let expected: BTreeMap<String, String> = RENDERS
+        .into_iter()
+        .map(|name| (name.to_owned(), digest(&render(name, &head))))
+        .collect();
+
+    assert_eq!(fixture.run("--apply").exit_code(), 1);
+    let state = fixture.state();
+    let pending = state.pending.unwrap();
+    assert_eq!(
+        pending.phase,
+        PendingPhase::Restarting {
+            installed: expected.clone()
+        }
+    );
+    assert_eq!(pending.last_error.as_deref(), Some("fixture restart failed"));
+    for name in RENDERS {
+        assert_eq!(
+            fs::read(fixture.runner.installed.join(name)).unwrap(),
+            render(name, &head)
+        );
+    }
+
+    assert_eq!(fixture.run("--apply").exit_code(), 0);
+    assert_eq!(fixture.runner.calls, ["install", "restart", "restart"]);
+    let ledger = fixture.state().applied.unwrap();
+    assert_eq!(ledger.target.unit, "example.service");
+    assert_eq!(ledger.proof.installed, expected);
+    assert_eq!(
+        ledger.proof.sources,
+        BTreeMap::from([(INSTALLER_SOURCE.to_owned(), digest(INSTALLER_CONTENT))])
+    );
+}
+
+#[test]
+fn installer_family_reinstalls_a_drifted_render() {
+    let mut fixture = Fixture::installer();
+    let head = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    assert_eq!(fixture.run("--apply").exit_code(), 1);
+    let installed = fixture.runner.installed.join("example.service");
+    fs::write(&installed, b"drifted\n").unwrap();
+    assert_eq!(fixture.run("--apply").exit_code(), 0);
+    assert_eq!(
+        fixture.runner.calls,
+        ["install", "restart", "install", "restart"]
+    );
+    assert_eq!(
+        fs::read(installed).unwrap(),
+        render("example.service", &head)
+    );
+}
+
+#[test]
+fn installer_family_rejects_missing_or_extra_render_keys() {
+    let mut fixture = Fixture::installer();
+    fixture.runner.fail_restart = false;
+    fixture.runner.omit_render = Some("example-helper.timer");
+    let missing = fixture.run("--apply");
+    assert_eq!(missing.exit_code(), 1);
+    assert!(format!("{missing:?}").contains("declared rendered output"));
+    assert_eq!(
+        fixture.state().pending.unwrap().last_error.as_deref(),
+        Some("installed hashes must identify every declared rendered output")
+    );
+    assert_eq!(fixture.runner.calls, ["install"]);
+
+    fixture.runner.omit_render = None;
+    fixture.runner.extra_render = true;
+    let extra = fixture.run("--apply");
+    assert_eq!(extra.exit_code(), 1);
+    assert!(format!("{extra:?}").contains("declared rendered output"));
+    assert_eq!(fixture.runner.calls, ["install", "install"]);
+
+    fixture.runner.extra_render = false;
+    assert_eq!(fixture.run("--apply").exit_code(), 0);
+    assert_eq!(
+        fixture.runner.calls,
+        ["install", "install", "install", "restart"]
+    );
+    assert!(fixture.state().applied.is_some());
+}
+
+#[test]
+fn installer_family_resumes_a_failed_install() {
+    let mut fixture = Fixture::installer();
+    fixture.runner.fail_restart = false;
+    fixture.runner.fail_install = true;
+    let failed = fixture.run("--apply");
+    assert_eq!(failed.exit_code(), 1);
+    let state = fixture.state();
+    let pending = state.pending.unwrap();
+    assert_eq!(pending.phase, PendingPhase::Installing);
+    assert_eq!(pending.last_error.as_deref(), Some("fixture install failed"));
+    assert_eq!(fixture.runner.calls, ["install"]);
+
+    assert_eq!(fixture.run("--apply").exit_code(), 0);
+    assert_eq!(fixture.runner.calls, ["install", "install", "restart"]);
+    assert!(fixture.state().applied.is_some());
 }
