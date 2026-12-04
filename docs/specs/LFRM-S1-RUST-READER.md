@@ -3,7 +3,7 @@
 - plan_source. Keeper item `plangraph:LFRM-S1-RUST-READER`, supplied read-only digest SHA-256 `00e6b3bc57f273b02cbc902d5323f9673b0fc0aed38ad6204963f7a2c4b4a050`.
 - base commit. `9125e76afd02a35deeec06bfceb1990139022e57`.
 - card SHA-256. `bc5e8115c8589e507d01ea223b32a5c5fc093699b44d4108b56df3c726ace7d0`.
-- tree SHA-256. `2fd36b245127abf7b1ea5a031675fd6f59e05bfdcae56a218885c143ddf2d72f`.
+- tree SHA-256. `da2f765ac48f1a8a10b7f098f1027d7a8aa0af38cc1430d54cebc5dcad3bd9aa`.
 - evidence_after_deploy. After attended design acceptance and separate rollout authorization, retain the JSON output of `plangraph main-state --repo OWNER/REPO --branch main` for the deployed binary revision, including the observed tip and run attempts (`rust/plangraph-cli/src/land/main_gh.rs:364–405`). Bind any later same-tip recovery evidence to that tip and rerun. Record missing live transitions as pending evidence.
 
 ## Objective
@@ -27,6 +27,7 @@ Return the main-state answer only after the shared Rust reader verifies both obs
 ## Reuse
 
 - Use the existing `Source`, `TipLedger`, `signature`, `stall_bound`, and `observe` seams. In the integration target, use one scripted `Source` for all three cases. Record each source call and its requested tip for run listings. Supply an in-memory `TipLedger` and a fixed clock, with stable replies in each control. Keep the unit fixture and assertions intact and update the two-read comment in `a_ref_that_moves_between_the_reads_starts_over_and_settles` to describe the restarted pass. Document the bracketed read beside the existing build refusal in `docs/landing-train.md:26–27` (`rust/plangraph-cli/src/land/main_state.rs:405–464`, `rust/plangraph-cli/src/land/main_state_tests.rs:366–453`).
+- Update the module overview to say that each pass reads the candidate tip, reads the initial run inventory, then checks the ref immediately before and after the final run inventory. Keep the three-pass retry bound and the return of the answer with its evidence in that overview (`rust/plangraph-cli/src/land/main_state.rs:3–4`, `::pass`, `::observe`). Review r1 L1 applied.
 
 ## Tests
 
