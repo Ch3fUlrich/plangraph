@@ -80,6 +80,7 @@ fn health_report_renders_a_refusal_from_place_log() {
     let readings = state.join("readings.json");
     let log = state.join("decisions.jsonl");
     let reason = "swap-in 201.00 pages/s, memory pressure 3.25";
+    let top_rss = json!([{"pid":42,"name":"fixture compiler","rss_mb":4096}]);
     fs::write(
         &readings,
         json!({
@@ -89,7 +90,8 @@ fn health_report_renders_a_refusal_from_place_log() {
                 "mem_total_mb": 65536, "mem_available_mb": 16384, "mem_floor_mb": 2048,
                 "cpus": 32, "load1": 0.0, "work_free_bytes": 200_u64 << 30,
                 "cargo_free_bytes": 200_u64 << 30, "swap_used_mb": 6144,
-                "swap_in_pages_per_s": 201.0, "psi_mem_avg10": 3.25,
+                "swap_total_mb": 8192, "swap_in_pages_per_s": 201.0,
+                "psi_mem_avg10": 3.25, "top_rss": top_rss,
                 "capabilities": {
                     "checked_at": 3600, "sandbox_ok": true, "tools_ok": true,
                     "tokens_ok": true, "trust_ok": true, "cargo_tools_ok": true,
@@ -119,7 +121,15 @@ fn health_report_renders_a_refusal_from_place_log() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["host"], "worker");
     assert_eq!(rows[0]["reason"], reason);
+    assert_eq!(rows[0]["mem_total_mb"], 65536);
     assert_eq!(rows[0]["mem_available_mb"], 16384);
+    assert_eq!(rows[0]["mem_available_pct"], 25.0);
+    assert_eq!(rows[0]["swap_total_mb"], 8192);
+    assert_eq!(rows[0]["swap_used_mb"], 6144);
+    assert_eq!(rows[0]["swap_used_pct"], 75.0);
+    assert_eq!(rows[0]["swap_in_pages_per_s"], 201.0);
+    assert_eq!(rows[0]["psi_mem_avg10"], 3.25);
+    assert_eq!(rows[0]["top_rss"], top_rss);
 }
 
 #[test]

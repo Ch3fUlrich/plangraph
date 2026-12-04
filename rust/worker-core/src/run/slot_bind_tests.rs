@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     hosts::Role,
-    slots::{self, ActiveSlot, SlotClass, SlotTable},
+    slots::{self, ActiveSlot, GroupLiveness, GroupState, ProcessState, SlotClass, SlotTable},
 };
 use serde_json::json;
 use std::{
@@ -231,6 +231,121 @@ fn a_bound_run_launches_once_with_its_reservation_and_frees_it_at_the_end() {
     assert_eq!(*launcher.bound_at_call.lock().unwrap(), [true]);
     // The launch marker was durable before the launcher ran.
     assert_eq!(*launcher.marked_at_call.lock().unwrap(), [true]);
+}
+
+/// A launcher that reports the cgroup scope path a confined launch would enter, while the
+/// process itself stays plain so the test host needs no cgroup manager.
+struct Scoped {
+    scope: String,
+}
+impl Launcher for Scoped {
+    fn launch(
+        &self,
+        unit: &str,
+        spec: &LaunchSpec<'_>,
+        c: &Confinement,
+        l: &RunLimits,
+    ) -> Result<Grouped, LaunchError> {
+        let grouped = SystemLauncher.launch(unit, spec, c, l)?;
+        let identity = grouped.group.identity();
+        let (pid, start_time) = (identity.pid, identity.start_time);
+        Ok(Grouped {
+            child: grouped.child,
+            group: Box::new(ScopedGroup {
+                inner: grouped.group,
+                identity: Identity {
+                    pid,
+                    start_time,
+                    group: Some(self.scope.clone()),
+                },
+            }),
+        })
+    }
+}
+struct ScopedGroup {
+    inner: Box<dyn RunGroup>,
+    identity: Identity,
+}
+impl RunGroup for ScopedGroup {
+    fn identity(&self) -> &Identity {
+        &self.identity
+    }
+    fn members(&self) -> std::io::Result<Vec<u32>> {
+        self.inner.members()
+    }
+    fn terminate(&self) {
+        self.inner.terminate();
+    }
+    fn kill(&self) {
+        self.inner.kill();
+    }
+}
+struct DeadOwner;
+impl GroupLiveness for DeadOwner {
+    fn group_state(&self, _: &str) -> GroupState {
+        GroupState::Unknown
+    }
+    fn process_alive(&self, _: u32, _: u64) -> bool {
+        false
+    }
+    fn process_state(&self, _: u32, _: u64) -> ProcessState {
+        ProcessState::Dead
+    }
+}
+struct NoScope;
+impl StartProof for NoScope {
+    fn scope_started(&self, _: &str) -> Started {
+        Started::No
+    }
+}
+
+#[test]
+fn a_scoped_launch_rekeys_the_row_to_the_scope_and_keeps_it_after_a_pre_exec_sweep() {
+    let d = tempfile::tempdir().unwrap();
+    let scope = "/sys/fs/cgroup/agent-runs.slice/pg-run-0.scope";
+    let mut cfg = SupervisorCfg::new(Config {
+        state_dir: d.path().into(),
+        confinement: Confinement::Plain,
+        grace: Duration::from_millis(30),
+        kill_timeout: Duration::from_millis(50),
+        reader_grace: Duration::from_millis(50),
+        held_poll: Duration::from_millis(10),
+        ..Default::default()
+    });
+    cfg.max_runs = 1;
+    cfg.slot_bind = Some(bind_cfg(d.path()));
+    let s = Supervisor::with_launcher(
+        cfg,
+        Arc::new(Scoped {
+            scope: scope.into(),
+        }),
+    )
+    .unwrap();
+    s.start(spec(d.path(), 0, HOLD)).unwrap();
+    until(|| status(d.path(), 0) == "running");
+    until(|| {
+        table(d.path())
+            .active
+            .iter()
+            .any(|row| row.run_id == "run-0" && row.group.as_deref() == Some(scope))
+    });
+    let row = table(d.path())
+        .active
+        .into_iter()
+        .find(|row| row.run_id == "run-0")
+        .unwrap();
+    assert_eq!(row.group.as_deref(), Some(scope));
+    // The rekeyed row names the scope, so it is no longer a pre-exec placeholder even when a
+    // dead-owner sweep would otherwise consider the row.
+    assert!(release_pre_exec(d.path(), &DeadOwner, &NoScope)
+        .unwrap()
+        .is_empty());
+    assert!(table(d.path())
+        .active
+        .iter()
+        .any(|row| row.run_id == "run-0" && row.group.as_deref() == Some(scope)));
+    std::fs::write(d.path().join("go"), "").unwrap();
+    until(|| status(d.path(), 0) == "completed");
 }
 
 #[test]
