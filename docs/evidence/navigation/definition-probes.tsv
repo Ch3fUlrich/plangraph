@@ -1,0 +1,10 @@
+task	name	search_path	expected_path	expected_line
+Q01	release_pending	.	rust/plangraph-cli/src/feeder/mod.rs	354
+Q02	fast_check_stamp	.	rust/worker-core/src/worktree.rs	154
+Q02	publish_with_budget	.	rust/worker-core/src/fast_check_stamp.rs	163
+Q03	parse_verdict_text	.	rust/worker-core/src/review_split.rs	326
+Q03	parse_verdict	.	src/plangraph/review/verdict.py	145
+Q03	parse_verdict	.	tools/seat_verdict.py	116
+Q04	writer_capacity	.	rust/worker-core/src/slots/policy.rs	204
+Q10	sweep_main_checkout_target	.	rust/worker-core/src/main_target.rs	150
+Q10	sweep	rust/worker-core/src/idle_targets.rs	rust/worker-core/src/idle_targets.rs	111
