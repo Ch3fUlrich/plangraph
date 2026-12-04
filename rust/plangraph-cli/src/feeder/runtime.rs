@@ -164,12 +164,10 @@ fn decide(
     keeper: Option<&dyn Transport>,
 ) -> Result<Value, String> {
     let eligible = pick(ready, running, &policy).is_some();
-    let host = env.get("PLANGRAPH_HOST_NAME").map(String::as_str).or(local);
+    let host = sources::host_override(env).or(local);
     let now = (o.clock)();
     let (sample, measured, windows_error) = if o.live {
-        let host = host
-            .filter(|host| !host.trim().is_empty())
-            .ok_or("live capacity requires a configured host name")?;
+        let host = host.ok_or("live capacity requires a configured host name")?;
         let disk_root = state.ancestors().find(|path| path.is_dir()).unwrap_or(home);
         let (sample, measured, error) =
             capacity::sample(host, disk_root, env, o, &policy, state, now)?;
@@ -239,6 +237,8 @@ fn decide(
         if let Some(measurement) = measurement {
             row["capacity"] = measurement;
         }
+        // Every tick row names its host so the decision log line stands alone.
+        row["host"] = json!(facts.host);
         row
     };
     if !eligible || !reasons.is_empty() {
@@ -305,6 +305,12 @@ fn exit_code(row: &Value) -> i32 {
     }
 }
 
+fn raise_no_progress(row: &mut Value) {
+    if row["error"] == true {
+        row["finding"] = json!("no_progress");
+    }
+}
+
 pub fn run(home: &Path, env: &Env, args: &[String]) -> i32 {
     let start = Instant::now();
     let _deadline = Deadlines {
@@ -346,6 +352,19 @@ pub fn run(home: &Path, env: &Env, args: &[String]) -> i32 {
             )
         }
     };
+    raise_no_progress(&mut row);
+    if row["host"]
+        .as_str()
+        .is_none_or(|host| host.trim().is_empty())
+    {
+        // Registry lookup is best-effort here so it cannot replace the tick's original error.
+        let host = sources::host_override(env).map(str::to_owned).or_else(|| {
+            sources::registry_policy(home, &mut Policy::default())
+                .ok()
+                .flatten()
+        });
+        row["host"] = json!(host.as_deref().unwrap_or("unknown"));
+    }
     row["at"] = json!(chrono::Utc::now().to_rfc3339());
     row["dry_run"] = json!(o.dry);
     if !o.dry {
@@ -367,6 +386,15 @@ mod live_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn error_flag_always_raises_no_progress_finding_even_for_routine_reasons() {
+        let mut row =
+            json!({"decision":"refused","reason":"ram","finding":"routine_refusal","error":true});
+        raise_no_progress(&mut row);
+        assert_eq!(row["finding"], "no_progress");
+        assert_eq!(exit_code(&row), 2);
+    }
+
     #[test]
     fn routine_admission_refusals_are_healthy_unit_exits() {
         for reason in [

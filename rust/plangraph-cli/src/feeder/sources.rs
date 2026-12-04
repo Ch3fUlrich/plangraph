@@ -11,6 +11,12 @@ pub(super) fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&fs::read_to_string(path).map_err(|_| "JSON file unreadable")?)
         .map_err(|_| "invalid JSON file".into())
 }
+pub(super) fn host_override(env: &Env) -> Option<&str> {
+    env.get("PLANGRAPH_HOST_NAME")
+        .map(String::as_str)
+        .filter(|host| !host.trim().is_empty())
+}
+
 pub(super) fn registry_policy(home: &Path, p: &mut Policy) -> Result<Option<String>, String> {
     let path = home.join(".config/plangraph/hosts.json");
     let r = match read_json(&path) {
@@ -36,7 +42,10 @@ pub(super) fn registry_policy(home: &Path, p: &mut Policy) -> Result<Option<Stri
             }
         }
     }
-    Ok(r["self"].as_str().map(str::to_string))
+    Ok(r["self"]
+        .as_str()
+        .filter(|host| !host.trim().is_empty())
+        .map(str::to_owned))
 }
 // Older run producers stored the identity only in the launch card.
 fn read_runs(data: &Value) -> Result<Vec<Run>, String> {
@@ -282,15 +291,7 @@ pub(super) fn facts(
         p.quota_facts_max_age_seconds,
         p.quota_max_age_seconds,
     );
-    finish_facts(
-        f,
-        runs,
-        p,
-        now,
-        off,
-        env.get("PLANGRAPH_HOST_NAME").map(String::as_str).or(local),
-        rows,
-    )
+    finish_facts(f, runs, p, now, off, host_override(env).or(local), rows)
 }
 
 /// Quota can refuse admission while the sampled capacity is still usable for diagnostics.

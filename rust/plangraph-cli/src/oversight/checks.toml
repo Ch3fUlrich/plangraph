@@ -1,0 +1,29 @@
+# <host> names the runner, <check> names the evaluated check, and <normalized reason> groups events.
+[[check]]
+id = "feeder.error"
+signal = "feeder error:true events"
+algorithm = "threshold"
+period = 120
+hosts = ["worker", "keeper"]
+dedup = "feeder.error:<host>:<normalized reason>"
+to = ["orchestrator", "overseer"]
+urgent = 2
+
+[[check]]
+id = "oversight.blind"
+signal = "an evaluator failed, timed out or panicked"
+algorithm = "absence"
+period = 0
+hosts = ["all"]
+dedup = "oversight.blind:<check>:<host>"
+to = ["overseer"]
+urgent = 3
+
+[[check]]
+id = "oversight.stale"
+signal = "runner heartbeat missing or outside its freshness window"
+algorithm = "absence"
+period = 60
+hosts = ["all"]
+dedup = "oversight.stale:<host>"
+to = ["overseer"]

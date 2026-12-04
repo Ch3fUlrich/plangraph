@@ -1,0 +1,1 @@
+- Feeder decisions name the host even when a tick fails before collecting host facts. Blank host overrides fall back to the registry, and blank fact hosts are never journaled as host names.

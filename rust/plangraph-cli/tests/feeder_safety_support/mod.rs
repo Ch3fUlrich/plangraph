@@ -57,12 +57,23 @@ impl Feeder {
         f.script(
             "curl",
             r#"
-previous= data= verb=
+previous= data= verb= write_out=
 for arg do
     if [ "$previous" = --data ]; then data=$arg; fi
+    if [ "$previous" = --write-out ]; then write_out=$arg; fi
     case "$arg" in http://fixture.invalid/v1/*) verb=${arg##*/} ;; esac
     previous=$arg
 done
+[ "$write_out" = "$(printf '\n%%{http_code}\n%%{content_type}\n%%{size_download}')" ] || exit 1
+status=200 content_type=application/json
+case "$verb" in
+    ready\?*) if [ -f "$HOME/ready-status" ]; then status=$(/bin/cat "$HOME/ready-status"); fi ;;
+esac
+if [ "$status" = 204 ]; then
+    printf '\n204\n\n0'
+    exit 0
+fi
+body=$(
 case "$verb" in
     ready\?*) /bin/cat "$HOME/ready.json" ;;
     attempts\?*) printf '[]' ;;
@@ -91,7 +102,9 @@ case "$verb" in
         printf '{}' ;;
     *) printf '%s\n' "$verb" >> "$HOME/unexpected"; exit 1 ;;
 esac
-printf '\n200'
+) || exit 1
+LC_ALL=C
+printf '%s\n%s\n%s\n%s' "$body" "$status" "$content_type" "${#body}"
 "#,
         );
         f.script(
@@ -141,8 +154,9 @@ esac
         );
     }
 
-    pub fn feed(&self, receipt: &str, options: &[&str]) -> (i32, Value) {
-        let out = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_plangraph"));
+        command
             .current_dir(self.home.path())
             .env_clear()
             .env("HOME", self.home.path())
@@ -152,16 +166,27 @@ esac
             .env("PLANGRAPH_ENV_FILE", self.at("fixture.env"))
             .env("PG_URL", "http://fixture.invalid")
             .env("PG_TOKEN_FILE", self.at("token"))
-            .env("FIXTURE_TIME", self.now.to_string())
+            .env("FIXTURE_TIME", self.now.to_string());
+        command
+    }
+
+    pub fn feed_command(&self) -> Command {
+        let mut command = self.command();
+        command.args([
+            "feed",
+            "--once",
+            "--policy",
+            "policy.toml",
+            "--house-rules",
+            "rules.md",
+        ]);
+        command
+    }
+
+    pub fn feed(&self, receipt: &str, options: &[&str]) -> (i32, Value) {
+        let out = self
+            .feed_command()
             .env("FIXTURE_RECEIPT", receipt)
-            .args([
-                "feed",
-                "--once",
-                "--policy",
-                "policy.toml",
-                "--house-rules",
-                "rules.md",
-            ])
             .args(options)
             .output()
             .unwrap();
