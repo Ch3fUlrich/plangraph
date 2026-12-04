@@ -60,6 +60,18 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 
 ## Placement
 
+Load balancing is the spawner's job, not a habit: every build, test, writer and review goes through the
+plangraph spawner (MCP tool or its CLI), which places it by free RAM, CPU and disk. Nothing is started by hand
+on a host because the local checkout or a warm cache is near. When the spawner places work on the controller
+while a connected host has clearly more free capacity, that is a spawner configuration or product defect:
+fix it there (the controller is orchestration-only in the hosts registry; worktrees of a registered public
+repository count as that repository), and until it is fixed run the work on the connected host with the
+one-command route the site file names. The controller runs builds and tests only when every connected host
+is refused (down, full, or over its floors). Parallelism and cost efficiency are automated in the same way:
+the spawner picks hosts and legs, skips rate-limited models from its own quota state, and the attended session
+never pings or waits on a coordinator or model that is rate-limited.
+
+
 The most capable connected host first, the second build host next, the controller last: the controller runs
 the keeper and the attended session and only reads and edits. Tests, builds, review and writer sessions with a
 checkout run on the connected hosts in scratch clones that the run removes. Placement follows free memory and

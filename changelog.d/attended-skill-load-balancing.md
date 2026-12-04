@@ -1,0 +1,1 @@
+- Attended skill: load balancing goes through the plangraph spawner, controller builds only when every connected host is refused, controller misplacement is a spawner defect to fix, and rate-limited models and coordinators are skipped, never pinged.
