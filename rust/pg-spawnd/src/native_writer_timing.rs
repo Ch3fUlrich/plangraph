@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 
 /// Persist the interval even when a writer exits with an error. An open
 /// interval identifies the current turn while Codex is executing.
-pub(super) fn execute_turn(
+pub(crate) fn execute_turn(
     driver: &mut impl Driver,
     record: &mut Value,
     session: Option<&str>,

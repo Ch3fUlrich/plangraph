@@ -1,0 +1,1 @@
+- Register Linux `batch-steps` for admitted native runs, honor the shared feeder hold, and bind resume to the same run, inputs and checkpoint digest. The command reports typed outcomes and refuses oversized saved records or an unsettled action.

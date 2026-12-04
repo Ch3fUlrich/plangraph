@@ -379,11 +379,8 @@ fn receipt_text(text: &str) -> &str {
     let actual = rows.try_fold(0, |n, row| row.strip_prefix("skip ")?.split_once(" reason=").map(|_| n + 1));
     if actual.is_some() && actual == count { receipt } else { text }
 }
-impl Driver for Host {
-    fn disk_gb(&mut self) -> Result<u64, String> {
-        self.free()
-    }
-    fn prepare(&mut self) -> Result<String, String> {
+impl Host {
+    fn prepare_at(&self, expected: Option<&str>) -> Result<String, String> {
         if !self.base_ref.starts_with("refs/heads/") && !self.base_ref.starts_with("refs/tags/") {
             return Err("base_ref must name a refs/heads/ or refs/tags/ ref".into());
         }
@@ -402,6 +399,9 @@ impl Driver for Host {
                 .arg(&self.repo)
                 .args(["rev-parse", &format!("{pin}^{{commit}}")]),
         )?;
+        if expected.is_some_and(|expected| expected != base) {
+            return Err("native worktree base differs from the admitted batch base".into());
+        }
         self.admit_review_main(&base)?;
         fs::create_dir_all(self.cwd.parent().ok_or("worktree parent missing")?)
             .map_err(|e| e.to_string())?;
@@ -419,6 +419,15 @@ impl Driver for Host {
         }
         fs::create_dir_all(&self.reviews).map_err(|e| e.to_string())?;
         Ok(base)
+    }
+}
+
+impl Driver for Host {
+    fn disk_gb(&mut self) -> Result<u64, String> {
+        self.free()
+    }
+    fn prepare(&mut self) -> Result<String, String> {
+        self.prepare_at(None)
     }
     fn refresh_base(&mut self) -> Result<String, String> {
         let _guard = crate::writer_control::mutation_guard(&self.record_path)?;
@@ -563,8 +572,19 @@ impl Driver for Host {
 #[path = "native_writer_commands.rs"]
 mod commands;
 pub(crate) use commands::{execute, resume, resume_saved};
+#[cfg(target_os = "linux")]
+#[path = "native_batch_steps.rs"]
+mod batch_steps;
+#[cfg(target_os = "linux")]
+pub(crate) use batch_steps::execute as execute_batch_steps;
 #[path = "native_writer_base.rs"]
 mod base;
+#[cfg(target_os = "linux")]
+#[path = "native_batch_services.rs"]
+mod batch_services;
+#[cfg(target_os = "linux")]
+#[path = "native_batch_steps_actions.rs"]
+mod batch_steps_actions;
 #[path = "native_writer_context.rs"]
 mod context;
 #[cfg(test)]

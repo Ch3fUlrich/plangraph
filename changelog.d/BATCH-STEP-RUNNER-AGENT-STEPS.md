@@ -1,0 +1,1 @@
+- Run batch write, exact-head review and same-session fix through the native writer driver, retaining the native review receipt and the shared check stamp across checkpoint replay.

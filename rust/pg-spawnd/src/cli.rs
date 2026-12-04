@@ -6,7 +6,7 @@ use std::io::Write;
 
 #[cfg(target_os = "linux")]
 pub(crate) const USAGE: &str =
-    "Usage: pg-spawnd <probe|place|serve|shim|steps|host|health|agents-view|ledger-report|check-manage-key|check-install|resume|resume-local|writer-stop|writer-resume|steer-local|session|hand-run|settings-web> [args]";
+    "Usage: pg-spawnd <probe|place|serve|shim|steps|batch-steps|host|health|agents-view|ledger-report|check-manage-key|check-install|resume|resume-local|writer-stop|writer-resume|steer-local|session|hand-run|settings-web> [args]";
 #[cfg(not(target_os = "linux"))]
 pub(crate) const USAGE: &str =
     "Usage: pg-spawnd <probe|place|serve|shim|steps|host|health|agents-view|ledger-report|check-manage-key|check-install|worker-liveness|worker-maintenance|resume|writer-stop|writer-resume|steer-local|settings-web> [args]";
@@ -166,6 +166,10 @@ pub(crate) fn execute(
     }
     if let Some(name @ ("attempt-coverage-input" | "attempt-coverage")) = verb.as_deref() {
         return crate::attempt_coverage::execute(name, &rest, out);
+    }
+    #[cfg(target_os = "linux")]
+    if verb.as_deref() == Some("batch-steps") {
+        return crate::native_writer_host::execute_batch_steps(&rest, out);
     }
     if verb.as_deref() == Some("steps") {
         // The plan arrives on stdin; the exit code is the plan's, not a usage error's.
