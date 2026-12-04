@@ -39,7 +39,7 @@ fn process_state_is_unknown_for_an_unreadable_or_malformed_stat() {
     let liveness = LinuxLiveness::new(root, root);
     write_stat(root, 42, "fixture", 11);
     let stat = root.join("42/stat");
-    std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0o0)).unwrap();
     if std::fs::read_to_string(&stat).is_ok() {
         // A symlink loop is unreadable even with privileges that bypass mode bits.
         std::fs::remove_file(&stat).unwrap();

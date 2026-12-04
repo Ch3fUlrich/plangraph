@@ -781,7 +781,7 @@ mod tests {
         let checks = actions.fast_checks(&head).unwrap();
         let accepted = actions.review(&head, &checks.stamp).unwrap();
         assert!(matches!(accepted.verdict, Verdict::Accept));
-        let pushed = actions.push(&head, &checks.stamp).unwrap();
+        let pushed = actions.push(&head, &checks.stamp, &accepted.review).unwrap();
         assert_eq!(pushed.pr, 7);
         assert_eq!(
             git(
