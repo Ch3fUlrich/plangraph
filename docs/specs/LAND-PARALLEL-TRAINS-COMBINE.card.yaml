@@ -6,22 +6,30 @@
       "read_set": [
         "rust/plangraph-cli/src/land/build.rs",
         "rust/plangraph-cli/src/land/build_tests.rs",
+        "rust/plangraph-cli/src/land/build_receipt_tests.rs",
         "rust/plangraph-cli/src/land/chain.rs",
         "rust/plangraph-cli/src/land/cli.rs",
+        "rust/plangraph-cli/src/land/git.rs",
+        "rust/plangraph-cli/src/land/mod.rs",
         "rust/plangraph-cli/src/land/push.rs",
         "rust/plangraph-cli/src/land/train.rs",
-        ".github/workflows/tests.yml",
+        "tools/ci_select.py",
         "docs/landing-train.md"
       ],
       "write_set": [
+        "rust/plangraph-cli/src/land/mod.rs",
         "rust/plangraph-cli/src/land/cli.rs",
+        "rust/plangraph-cli/src/land/build.rs",
+        "rust/plangraph-cli/src/land/git.rs",
         "rust/plangraph-cli/src/land/combine.rs",
         "rust/plangraph-cli/src/land/combine_tests.rs",
         "docs/landing-train.md",
         "changelog.d/LAND-PARALLEL-TRAINS-COMBINE.md"
       ],
       "exports": [
-        "rust/plangraph-cli/src/land/cli.rs:build_train"
+        "rust/plangraph-cli/src/land/cli.rs:build_train",
+        "rust/plangraph-cli/src/land/cli.rs:build_combined_train",
+        "rust/plangraph-cli/src/land/combine.rs:combine_parts"
       ],
       "forbid_paths": [
         "tools/new_code_allowlist.txt"
@@ -29,13 +37,13 @@
       "smoke_checks": [
         "git diff --check"
       ],
-      "check_cmd": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli land::cli::combine",
+      "check_cmd": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --lib land::combine::tests && cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --lib land::build_tests",
       "heldout_check": null,
       "window_class": "128k",
       "risk_tags": [
         "public-contract"
       ],
-      "estimate_tokens": 41163
+      "estimate_tokens": 41169
     }
   }
 }

@@ -11,19 +11,23 @@
         "rust/plangraph-cli/src/landing_report.rs",
         "src/plangraph/keeper/store_merge_locks.py",
         "tools/merge_batch_land.py",
-        "docs/landing-train.md",
+        "tools/merge_batch_util.py",
+        "tools/ci_select.py",
         ".github/workflows/tests.yml",
-        "tools/merge_batch_util.py"
+        "docs/landing-train.md"
       ],
       "write_set": [
         "rust/plangraph-cli/src/land/timeline.rs",
-        "rust/plangraph-cli/src/land/timeline_experiment.rs",
+        "rust/plangraph-cli/src/land/experiment.rs",
+        "rust/plangraph-cli/src/land/experiment_tests.rs",
         "rust/plangraph-cli/tests/land_timeline_experiment.rs",
+        "rust/plangraph-cli/tests/fixtures/land-timeline-experiment.json",
         "docs/landing-train-experiment.md",
         "changelog.d/LAND-PARALLEL-TRAINS-EXPERIMENT.md"
       ],
       "exports": [
-        "rust/plangraph-cli/src/land/timeline.rs:run"
+        "rust/plangraph-cli/src/land/timeline.rs:run",
+        "rust/plangraph-cli/src/land/experiment.rs:report"
       ],
       "forbid_paths": [
         "tools/new_code_allowlist.txt"
@@ -31,13 +35,13 @@
       "smoke_checks": [
         "git diff --check"
       ],
-      "check_cmd": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test land_timeline_experiment",
+      "check_cmd": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test land_timeline_experiment && cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --lib land::timeline",
       "heldout_check": null,
-      "window_class": "128k",
+      "window_class": "256k",
       "risk_tags": [
         "public-contract"
       ],
-      "estimate_tokens": 56057
+      "estimate_tokens": 66779
     }
   }
 }

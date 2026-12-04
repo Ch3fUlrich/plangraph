@@ -1,6 +1,8 @@
 path	disposition	budget_lines	entry_points	status
-rust/plangraph-cli/src/land/timeline.rs	write	35	land-timeline report	changed
-rust/plangraph-cli/src/land/timeline_experiment.rs	write	205	experiment::report	new
-rust/plangraph-cli/tests/land_timeline_experiment.rs	write	190	plangraph land-timeline report	new
-docs/landing-train-experiment.md	write	40	land-timeline report	new
-changelog.d/LAND-PARALLEL-TRAINS-EXPERIMENT.md	write	5	land-timeline report	new
+rust/plangraph-cli/src/land/timeline.rs	write	45	run, land-timeline report	changed
+rust/plangraph-cli/src/land/experiment.rs	write	235	report, compare, measure, render	new
+rust/plangraph-cli/src/land/experiment_tests.rs	write	190	compare, measure, render	new
+rust/plangraph-cli/tests/land_timeline_experiment.rs	write	245	plangraph land-timeline report	new
+rust/plangraph-cli/tests/fixtures/land-timeline-experiment.json	write	110	experiment fact capture	new
+docs/landing-train-experiment.md	write	60	land-timeline report --experiment-end --facts	new
+changelog.d/LAND-PARALLEL-TRAINS-EXPERIMENT.md	write	5	parallel-train report	new
