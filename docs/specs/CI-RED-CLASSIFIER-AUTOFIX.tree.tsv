@@ -1,0 +1,21 @@
+path	write	budget	entry points	new or changed
+rust/plangraph-cli/src/ci_watch/mod.rs	write	650	ci-watch CLI and Task	changed
+rust/plangraph-cli/src/ci_watch/scan.rs	write	650	scan_and_sweep and job delivery	changed
+rust/plangraph-cli/src/ci_watch/classify.rs	write	400	typed job and run classifier	new
+rust/plangraph-cli/src/ci_watch/classify_tests.rs	write	400	job fixtures	new
+rust/plangraph-cli/src/ci_watch/autofix.rs	write	500	repair eligibility, reservation and publication	new
+rust/plangraph-cli/src/ci_watch/autofix_jail.rs	write	400	isolated tool invocation	new
+rust/plangraph-cli/src/ci_watch/autofix_tests.rs	write	450	fixture repository and command tests	new
+rust/plangraph-cli/src/ci_watch/report.rs	write	320	ci-watch --report	new
+rust/plangraph-cli/src/ci_watch/keeper.rs	write	450	keeper fix task definition	changed
+rust/plangraph-cli/src/ci_watch/keeper/tests.rs	write	720	keeper fixtures	changed
+rust/plangraph-cli/src/ci_watch/batch_failure.rs	write	500	batch-owned failure delivery	changed
+rust/plangraph-cli/src/ci_watch/main_freeze_gh.rs	write	600	main freeze fix adapter	changed
+rust/plangraph-cli/src/ci_watch/batch_failure_tests.rs	write	670	batch record fixtures	changed
+rust/plangraph-cli/src/ci_watch/batch_delivery_tests.rs	write	700	delivery fixtures	changed
+rust/plangraph-cli/src/ci_watch/main_freeze_gh_tests.rs	write	650	main freeze delivery fixtures	changed
+rust/plangraph-cli/src/ci_watch/ledger_tests.rs	write	400	legacy Task fixture	changed
+rust/plangraph-cli/src/ci_watch/tests.rs	write	760	watcher integration fixtures	changed
+rust/plangraph-cli/src/ci_watch/scan_class_tests.rs	write	400	class-specific scan cases	new
+docs/ci-watch.md	write	230	ci-watch options and evidence	changed
+changelog.d/CI-RED-CLASSIFIER-AUTOFIX.md	write	15	release fragment	new

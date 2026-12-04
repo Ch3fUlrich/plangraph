@@ -1,0 +1,38 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-FIX-ROUND-MINUTES-ARE-WAITS-ON-TESTS-NO-TELEMETRY": {
+      "outcome": "Verify the shipped fix-round timing and watchdog against one complete day of qualified writer evidence on both incident hosts.",
+      "read_set": [
+        "rust/pg-spawnd/src/session/round_time.rs",
+        "rust/pg-spawnd/src/session/round_store.rs",
+        "rust/pg-spawnd/src/session/round_cli.rs",
+        "rust/pg-spawnd/src/session/round_time_tests.rs",
+        "rust/pg-spawnd/src/session/round_cli_tests.rs",
+        "rust/pg-spawnd/src/session/round_watch.rs",
+        "rust/pg-spawnd/src/session/round_native.rs",
+        "docs/SPAWNER.md",
+        "src/plangraph/spawner/stall_watchdog.py",
+        "changelog.d/LE-FIX-ROUND-MINUTES-ARE-WAITS-ON-TESTS-NO-TELEMETRY.md",
+        "docs/evidence/LE-PROBE-BUDGET-POST-LANDING-EVIDENCE.md"
+      ],
+      "write_set": [
+        "docs/evidence/LE-FIX-ROUND-MINUTES-ARE-WAITS-ON-TESTS-NO-TELEMETRY.md"
+      ],
+      "exports": [],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt"
+      ],
+      "smoke_checks": [
+        "git diff --check"
+      ],
+      "check_cmd": "test -s docs/evidence/LE-FIX-ROUND-MINUTES-ARE-WAITS-ON-TESTS-NO-TELEMETRY.md && sha256sum -c \"$ROUND_HASHES\" && pg_verify=$(awk '/^```python round-verify$/ {p=1; next} p && /^```$/ {exit} p' docs/specs/LE-FIX-ROUND-MINUTES-ARE-WAITS-ON-TESTS-NO-TELEMETRY.md) && test -n \"$pg_verify\" && printf '%s\\n' \"$pg_verify\" | python3 - docs/evidence/LE-FIX-ROUND-MINUTES-ARE-WAITS-ON-TESTS-NO-TELEMETRY.md && cargo test --locked --manifest-path rust/Cargo.toml -p pg-spawnd --lib session::round_time_tests::twenty_minute_wait_on_a_background_test_is_booked_once_as_wait_test -- --exact && cargo test --locked --manifest-path rust/Cargo.toml -p pg-spawnd --lib session::round_time_tests::a_round_of_only_edits_books_no_wait -- --exact && cargo test --locked --manifest-path rust/Cargo.toml -p pg-spawnd --lib session::round_cli_tests::the_scheduled_pass_ends_one_task_blocks_the_second_wait_and_ends_the_session_after_delivery -- --exact",
+      "heldout_check": "test -s docs/evidence/LE-FIX-ROUND-MINUTES-ARE-WAITS-ON-TESTS-NO-TELEMETRY.md && sha256sum -c \"$ROUND_HASHES\" && pg_verify=$(awk '/^```python round-verify$/ {p=1; next} p && /^```$/ {exit} p' docs/specs/LE-FIX-ROUND-MINUTES-ARE-WAITS-ON-TESTS-NO-TELEMETRY.md) && test -n \"$pg_verify\" && printf '%s\\n' \"$pg_verify\" | python3 - docs/evidence/LE-FIX-ROUND-MINUTES-ARE-WAITS-ON-TESTS-NO-TELEMETRY.md",
+      "window_class": "128k",
+      "risk_tags": [
+        "live-step"
+      ],
+      "estimate_tokens": 14000
+    }
+  }
+}

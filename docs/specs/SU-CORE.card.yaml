@@ -1,0 +1,46 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "SU-CORE": {
+      "outcome": "Exercise the shipped setup core through its real entry point on Linux and Windows CI and retain same-attempt proof for both.",
+      "read_set": [
+        "rust/plangraph-cli/src/main.rs",
+        "rust/plangraph-cli/src/setup.rs",
+        "rust/plangraph-cli/src/env.rs",
+        "rust/plangraph-cli/src/atomic.rs",
+        "rust/plangraph-cli/Cargo.toml",
+        "setup/manifest.toml",
+        "deploy/ci-watch/matrix.toml",
+        "tools/ci_select.py",
+        "tools/ci_commit_gate.py",
+        "docs/plans/2026-10-16-orchestration-setup.md",
+        ".filesize-allow"
+      ],
+      "write_set": [
+        ".github/workflows/tests.yml",
+        "rust/plangraph-cli/tests/setup_contract.rs",
+        "docs/setup.md",
+        "changelog.d/SU-CORE.md"
+      ],
+      "exports": [
+        "setup apply",
+        "setup check",
+        "env check",
+        "setup_contract"
+      ],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt"
+      ],
+      "smoke_checks": [
+        "git diff --check"
+      ],
+      "check_cmd": "pg_listed_cases=$(cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test setup_contract -- --list) && printf '%s\\n' \"$pg_listed_cases\" | awk '/^setup_(cli_contract_uses_embedded_manifest_and_refuses_unparsable_env|documentation_matches_exercised_linux_and_windows_ci): test$/ {n++} END {exit n!=2}' && cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test setup_contract",
+      "heldout_check": "sha256sum -c \"$SETUP_HASHES\" && jq -e --arg head \"$(git rev-parse HEAD)\" --arg tree \"$(git rev-parse HEAD^{tree})\" '\n    . as $r | .head==$head and .suite==\"setup_contract\" and .tree==$tree and\n    (.run|type==\"number\") and (.attempt|type==\"number\") and\n    ([.jobs[].os]|sort)==[\"linux\",\"windows\"] and all(.jobs[];\n      .run==$r.run and .attempt==$r.attempt and .head==$r.head and .tree==$r.tree and\n      .conclusion==\"success\" and .skipped_required==0 and .test_count>0 and\n      (.cases|index(\"setup_cli_contract_uses_embedded_manifest_and_refuses_unparsable_env\")!=null) and\n      (.cases|index(\"backups_only_on_change_retains_three_and_lock_refuses_competitor\")!=null))' \"$SETUP_CI_PROOF\"",
+      "window_class": "128k",
+      "risk_tags": [
+        "public-contract"
+      ],
+      "estimate_tokens": 14000
+    }
+  }
+}
