@@ -1,0 +1,13 @@
+path	disposition	budget	entry points	status
+changelog.d/LE-BUILD-PROBE-HERMETIC-BY-DEFAULT-IN-TESTS.md	write	400 lines	test and policy behavior	new
+rust/Cargo.lock	write	existing file-size ratchet	pg-policy workspace dependency resolution	changed
+rust/pg-policy/Cargo.toml	write	existing file-size ratchet	pg-policy Python grammar dependency	changed
+rust/pg-policy/src/build_probe_test_sources.rs	write	400 lines	Python probe assertion lint	new
+rust/pg-policy/src/test_sources.rs	write	existing file-size ratchet	pg-policy --test-sources	changed
+rust/pg-policy/tests/test_sources.rs	write	existing file-size ratchet	pg-policy --test-sources fixtures	changed
+tests/conftest.py	write	existing file-size ratchet	fixed_build_placement	changed
+tests/test_cargo_data_drive_target.py	write	existing file-size ratchet	shared_cargo_target and cargo_child_env assertions	changed
+tests/test_hermetic_probe_guard.py	write	existing file-size ratchet	build_target inventory guard	changed
+tests/test_leg_probe_budget.py	write	existing file-size ratchet	exercise_local_probe and budget callers	changed
+tests/test_leg_probe_w1.py	write	existing file-size ratchet	shared probe fixture and two unseeded callers	changed
+tests/test_spawner_overflow_caps.py	write	existing file-size ratchet	cargo_child_env assertions	changed
