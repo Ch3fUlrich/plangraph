@@ -1,0 +1,29 @@
+path	write	budget	entry points	new or changed
+src/plangraph/keeper/landing_stages.sql	write	20	stage DDL	changed
+src/plangraph/keeper/landing_stage_insert.sql	write	15	stage insert	changed
+src/plangraph/keeper/landing_stage_list.sql	write	12	stage list	changed
+src/plangraph/keeper/schema.py	write	30	stage constraint	changed
+src/plangraph/keeper/schema_pg.py	write	45	MIGRATIONS	changed
+src/plangraph/keeper/db.py	write	55	_upgrade_landing_stages	changed
+src/plangraph/keeper/store_merge_locks.py	write	180	_land, _landing_timing, _valid_host	changed
+tools/preflight.py	write	35	_main	changed
+tools/hooks/pre-push	write	16	main	changed
+tools/merge_batch_build.py	write	52	record_stage	changed
+tools/merge_batch_land.py	write	100	cmd_push, settle_train	changed
+rust/pg-spawnd/src/step_runner_log.rs	write	65	journal_row	changed
+rust/pg-spawnd/src/native_writer.rs	write	35	run, final_gates, native fast-check/review/push outcomes	changed
+rust/pg-spawnd/src/native_writer_stage.rs	write	55	record	changed
+rust/pg-spawnd/src/native_writer_timing.rs	write	12	execute_turn	changed
+rust/plangraph-cli/src/landing.rs	write	35	deliver_from_env	changed
+rust/plangraph-cli/src/landing_report.rs	write	110	run, batch	changed
+rust/plangraph-cli/tests/landing_stages.rs	write	240	keeper_stage_provenance_survives_upgrade_and_retry, keeper_stage_validates_host_id_at_ingest, legacy timing fixture	changed
+tests/test_keeper_pg_copy.py	write	60	test_pg_landing_stage_upgrade_preserves_historical_rows	changed
+tests/test_keeper_schema_upgrade.py	write	30	test_pg_migration_28_replaces_an_optional_legacy_stage_constraint	changed
+tests/test_keeper_host_samples_maintenance.py	write	2	test_pg_partitioned_raw_and_migration	changed
+tests/test_keeper_oversight_scope.py	write	2	test_all_pg_migrations_apply_in_order_exec_7_oversight_8_bus_9	changed
+rust/pg-spawnd/src/step_runner_tests.rs	write	30	journal_rows_cover_the_keeper_stages_with_a_unique_attempt, journal_rows_are_written_per_item_key	changed
+rust/pg-spawnd/src/native_writer_tests.rs	write	35	final_gates_are_booked_as_a_stage_after_the_writer_turn	changed
+rust/plangraph-cli/tests/landing_settlement.rs	write	50	settle_train and cmd_push fixture boundaries	changed
+tests/test_landing_modes.py	write	40	journal fixture for settlement and retry	changed
+rust/plangraph-cli/tests/landing_stage_provenance.rs	write	320	last-report, push and settlement fixtures	new
+changelog.d/LAND-STAGE-HOST-RESULT-COLUMNS.md	write	12	append migration and staged rollout entry	changed

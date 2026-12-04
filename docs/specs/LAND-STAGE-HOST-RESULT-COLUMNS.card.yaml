@@ -1,0 +1,74 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LAND-STAGE-HOST-RESULT-COLUMNS": {
+      "outcome": "Report keeper-backed landing stages with their host, terminal result, producer identity and attempt, including the failed push stages and the evidence needed to settle individual items.",
+      "read_set": [
+        "docs/landing-train.md",
+        "deploy/manifest.toml",
+        "tools/check_push_gate.py",
+        "rust/plangraph-cli/src/landing_ci.rs",
+        "rust/plangraph-cli/src/host_sync_release.rs",
+        "src/plangraph/keeper/copy_to_pg.py",
+        "rust/plangraph-cli/tests/landing_report.rs",
+        "rust/plangraph-cli/src/fast_check_worktree.rs",
+        "rust/pg-spawnd/src/session/round_cli.rs",
+        "src/plangraph/keeper/landing_trains.sql",
+        "src/plangraph/keeper/auth.py",
+        "src/plangraph/keeper/evidence_spawner.py",
+        "rust/pg-spawnd/src/serve_options.rs",
+        "rust/worker-core/src/batch_steps.rs",
+        "src/plangraph/keeper/landing_ci_jobs.sql",
+        "src/plangraph/keeper/cli_verbs.py",
+        "src/plangraph/keeper/store_read.py",
+        "rust/plangraph-cli/tests/landing_ci.rs",
+        "src/plangraph/keeper/store_close.py",
+        "src/plangraph/keeper/store.py"
+      ],
+      "write_set": [
+        "src/plangraph/keeper/landing_stages.sql",
+        "src/plangraph/keeper/landing_stage_insert.sql",
+        "src/plangraph/keeper/landing_stage_list.sql",
+        "src/plangraph/keeper/schema.py",
+        "src/plangraph/keeper/schema_pg.py",
+        "src/plangraph/keeper/db.py",
+        "src/plangraph/keeper/store_merge_locks.py",
+        "tools/preflight.py",
+        "tools/hooks/pre-push",
+        "tools/merge_batch_build.py",
+        "tools/merge_batch_land.py",
+        "rust/pg-spawnd/src/step_runner_log.rs",
+        "rust/pg-spawnd/src/native_writer.rs",
+        "rust/pg-spawnd/src/native_writer_stage.rs",
+        "rust/pg-spawnd/src/native_writer_timing.rs",
+        "rust/plangraph-cli/src/landing.rs",
+        "rust/plangraph-cli/src/landing_report.rs",
+        "rust/plangraph-cli/tests/landing_stages.rs",
+        "tests/test_keeper_pg_copy.py",
+        "tests/test_keeper_schema_upgrade.py",
+        "tests/test_keeper_host_samples_maintenance.py",
+        "tests/test_keeper_oversight_scope.py",
+        "rust/pg-spawnd/src/step_runner_tests.rs",
+        "rust/pg-spawnd/src/native_writer_tests.rs",
+        "rust/plangraph-cli/tests/landing_settlement.rs",
+        "tests/test_landing_modes.py",
+        "rust/plangraph-cli/tests/landing_stage_provenance.rs",
+        "changelog.d/LAND-STAGE-HOST-RESULT-COLUMNS.md"
+      ],
+      "exports": [],
+      "forbid_paths": [],
+      "smoke_checks": [
+        "git diff --check"
+      ],
+      "check_cmd": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test landing_stages --test landing_settlement --test landing_stage_provenance && pg_stage_receipt=$(mktemp) && trap 'unlink \"$pg_stage_receipt\"' EXIT && PYTHONPATH=src:tools python3 -m pytest -q tests/test_keeper_pg_copy.py::test_pg_landing_stage_upgrade_preserves_historical_rows tests/test_keeper_schema_upgrade.py::test_pg_migration_28_replaces_an_optional_legacy_stage_constraint tests/test_keeper_host_samples_maintenance.py::test_pg_partitioned_raw_and_migration tests/test_keeper_oversight_scope.py::test_all_pg_migrations_apply_in_order_exec_7_oversight_8_bus_9 --junitxml \"$pg_stage_receipt\" && python3 -c 'import sys, xml.etree.ElementTree as ET; cases = ET.parse(sys.argv[1]).findall(\".//testcase\"); valid = sorted(case.get(\"name\") for case in cases) == sorted(sys.argv[2:]) and all(case.find(tag) is None for case in cases for tag in (\"failure\", \"error\", \"skipped\")); sys.exit(0 if valid else 1)' \"$pg_stage_receipt\" test_pg_landing_stage_upgrade_preserves_historical_rows test_pg_migration_28_replaces_an_optional_legacy_stage_constraint test_pg_partitioned_raw_and_migration test_all_pg_migrations_apply_in_order_exec_7_oversight_8_bus_9 && cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-spawnd --lib journal_rows && cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-spawnd --bin pg-spawnd final_gates_are_booked_as_a_stage_after_the_writer_turn && PYTHONPATH=src:tools python3 -m pytest -q tests/test_landing_modes.py",
+      "heldout_check": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test landing_report --test landing_ci",
+      "window_class": "128k",
+      "risk_tags": [
+        "migration",
+        "public-contract",
+        "live-step"
+      ],
+      "estimate_tokens": 67000
+    }
+  }
+}

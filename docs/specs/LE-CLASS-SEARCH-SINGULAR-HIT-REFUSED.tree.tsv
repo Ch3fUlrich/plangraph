@@ -1,0 +1,9 @@
+path	write	budget	entry points	new or changed
+rust/pg-policy/src/lib.rs	write	95	parse_class_search, class_search_expectation	new
+rust/pg-policy/src/main.rs	write	72	class_search, later_class_search	changed
+rust/pg-hook/Cargo.toml	write	2	pg-policy library dependency	changed
+rust/Cargo.lock	write	3	pg-hook package dependency	changed
+rust/pg-hook/src/commit_msg.rs	write	35	run	changed
+rust/pg-hook/tests/commit_message.rs	write	4	git and repo fixture visibility	changed
+rust/pg-hook/tests/class_search_commit_message.rs	write	70	real_commits_and_range_agree_on_class_search_grammar	new
+changelog.d/class-search-commit-hook.md	write	5	commit-time grammar	new

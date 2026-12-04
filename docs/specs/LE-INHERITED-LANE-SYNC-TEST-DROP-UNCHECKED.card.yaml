@@ -1,0 +1,38 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-INHERITED-LANE-SYNC-TEST-DROP-UNCHECKED": {
+      "outcome": "Report lane-only tests lost between a reviewed part and its train head, with the commit that removed each test, without blocking the push on the advisory.",
+      "read_set": [
+        "tools/merge_batch_land.py",
+        "rust/pg-policy/src/test_sources.rs",
+        "tests/test_ci_commit_gate.py",
+        "rust/Cargo.lock",
+        "tests/test_merge_batch_land.py"
+      ],
+      "write_set": [
+        "rust/pg-spawnd/Cargo.toml",
+        "rust/pg-spawnd/src/test_inventory.rs",
+        "rust/pg-spawnd/src/main.rs",
+        "rust/pg-spawnd/src/cli.rs",
+        "tools/ci_commit_gate.py",
+        "tools/merge_batch_util.py",
+        "rust/pg-spawnd/tests/land_test_drop.rs",
+        "rust/plangraph-cli/tests/landing_report.rs",
+        "changelog.d/inherited-lane-sync-test-drop.md"
+      ],
+      "exports": [],
+      "forbid_paths": [],
+      "smoke_checks": [
+        "git diff --check"
+      ],
+      "check_cmd": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-spawnd --test land_test_drop && cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test landing_report go_request_includes_the_keeper_timeline_before_the_plan_block -- --exact",
+      "heldout_check": "PYTHONPATH=src:tools python3 -m pytest -q tests/test_ci_commit_gate.py",
+      "window_class": "128k",
+      "risk_tags": [
+        "public-contract"
+      ],
+      "estimate_tokens": 46000
+    }
+  }
+}
