@@ -1,0 +1,1 @@
+- The offline cutover supervisor records fallback by 70 seconds and alarms at the 90-second receipt ceiling when a receipt is still missing.

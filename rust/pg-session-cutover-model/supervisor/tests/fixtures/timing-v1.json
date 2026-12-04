@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "role": "sample",
+  "jobs": [
+    "j"
+  ],
+  "steps": [
+    {"input":{"kind":"shadow"},"expect":{"mode":"shadow"}},
+    {"input":{"kind":"occur","event":0},"expect":{"urgent_event":0,"fallback":false}},
+    {"input":{"kind":"advance","at":20}},
+    {"input":{"kind":"pass"},"expect":{"urgent_event":0,"fallback":false}},
+    {"input":{"kind":"advance","at":40}},
+    {"input":{"kind":"pass"},"expect":{"urgent_event":0,"fallback":false}},
+    {"input":{"kind":"occur","event":1},"expect":{"urgent_event":1,"fallback":false}},
+    {"input":{"kind":"detect","event":1}},
+    {"input":{"kind":"advance","at":50}},
+    {"input":{"kind":"advance","at":60}},
+    {"input":{"kind":"advance","at":70},"expect":{"urgent_event":0,"fallback":false}},
+    {"input":{"kind":"pass"},"expect":{"urgent_event":0,"fallback":true,"fallback_at":70,"wake":true}},
+    {"input":{"kind":"advance","at":90},"expect":{"urgent_event":1,"fallback":false}},
+    {"input":{"kind":"pass"},"expect":{"urgent_event":0,"operator_at":90,"wake":true}},
+    {"input":{"kind":"receive","owner":1},"expect":{"urgent_event":0,"session_at":90,"urgent_received":true}},
+    {"input":{"kind":"pass"},"expect":{"urgent_event":1,"fallback_at":50,"session_at":50,"wake":false}}
+  ]
+}

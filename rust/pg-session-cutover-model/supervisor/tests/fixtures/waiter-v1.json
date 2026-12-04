@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "role": "sample",
+  "jobs": [
+    "j"
+  ],
+  "steps": [
+    {"input":{"kind":"shadow"}},
+    {"input":{"kind":"stop_hook","owner":1,"job":"j"},"expect":{"wait_attempt":1}},
+    {"input":{"kind":"wait_died","owner":1,"attempt":1},"expect":{"denial":"scope","wait_attempt":1},"scope":"other"},
+    {"input":{"kind":"wait_died","owner":1,"attempt":1},"expect":{"waiter_armed":false}},
+    {"input":{"kind":"advance","at":30},"expect":{"denial":"deadline","now":0}},
+    {"input":{"kind":"advance","at":20},"expect":{"now":20,"waiter_armed":false}},
+    {"input":{"kind":"pass"},"expect":{"wait_attempt":2,"waiter_armed":true}},
+    {"input":{"kind":"wait_receipt","owner":1,"attempt":1,"job":"j"},"expect":{"denial":"waiter","wait_attempt":2}},
+    {"input":{"kind":"wait_receipt","owner":1,"attempt":2,"job":"other"},"expect":{"denial":"waiter","wait_attempt":2}},
+    {"input":{"kind":"wait_receipt","owner":1,"attempt":2,"job":"j"},"expect":{"receipt_job":"j"}}
+  ]
+}

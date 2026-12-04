@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "role": "sample",
+  "policy": "explicit_go",
+  "jobs": ["check-in", "cancel-me"],
+  "steps": [
+    {"input":{"kind":"shadow"}},
+    {"input":{"kind":"follow_up","owner":1,"job":"check-in","at":30}},
+    {"input":{"kind":"follow_up","owner":1,"job":"cancel-me","at":30}},
+    {"input":{"kind":"cancel_follow_up","owner":1,"job":"cancel-me","at":40},"expect":{"denial":"occurrence"}},
+    {"input":{"kind":"cancel_follow_up","owner":1,"job":"cancel-me","at":30}},
+    {"input":{"kind":"follow_up","owner":1,"job":"cancel-me","at":30}},
+    {"input":{"kind":"beat","owner":1,"beat":"router_heartbeat","at":30}},
+    {"input":{"kind":"beat","owner":1,"beat":"build_l1","at":40}},
+    {"input":{"kind":"advance","at":30}},
+    {"input":{"kind":"pass"},"expect":{"wake":false,"queued_occurrences":0}},
+    {"input":{"kind":"advance","at":40}},
+    {"input":{"kind":"pass"},"expect":{"wake":false,"queued_occurrences":0}},
+    {"input":{"kind":"window_end"},"expect":{"wake":true,"queued_occurrences":3}},
+    {"input":{"kind":"cancel_follow_up","owner":1,"job":"check-in","at":30},"expect":{"denial":"occurrence"}},
+    {"input":{"kind":"follow_up","owner":1,"job":"check-in","at":30},"expect":{"queued_occurrences":3}},
+    {"input":{"kind":"wake_lost","owner":1},"expect":{"wake":false,"queued_occurrences":3}},
+    {"input":{"kind":"pass"},"expect":{"wake":true,"queued_occurrences":3}},
+    {"input":{"kind":"receive","owner":1},"expect":{"wake":false,"queued_occurrences":0,"follow_up_received":true}},
+    {"input":{"kind":"window_end"},"expect":{"wake":false,"queued_occurrences":0}},
+    {"input":{"kind":"arm_cron","owner":1}},
+    {"input":{"kind":"grant_go"}},
+    {"input":{"kind":"active"},"expect":{"denial":"cron","mode":"shadow"}},
+    {"input":{"kind":"disarm_cron","owner":1}},
+    {"input":{"kind":"active"},"expect":{"mode":"active"}},
+    {"input":{"kind":"arm_cron","owner":1},"expect":{"denial":"cron","mode":"active"}}
+  ]
+}
