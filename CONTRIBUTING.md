@@ -360,10 +360,10 @@ New Python files require a reasoned rule 9.14 entry in `tools/new_code_allowlist
 
 ## File size
 
-Tracked source, tests, scripts and playbooks default to 1,000 lines. Files under `docs/`
-and files ending in `.md`, `.markdown`, `.rst` or `.adoc` keep their 800-line cap.
-`DOC_CAPS` sets a 728-line cap for `docs/SPAWNER.md`, with `DOC_HEADROOM` reserving
-60 of those lines when preflight uses `--doc-headroom`. Split oversize files by responsibility.
+Tracked source, tests, scripts, playbooks and documentation default to 1,000 lines.
+`DOC_CAPS` sets a tighter 728-line cap for `docs/SPAWNER.md`, with `DOC_HEADROOM`
+reserving 60 of those lines when preflight uses `--doc-headroom`. Split oversize
+files by responsibility.
 The checker skips excluded data, vendored and binary files, plus paths with reasoned
 `.filesize-allow` entries. `.filesize-baseline` grandfathers checked counts. After its first
 write, `--update-baseline` only lowers counts or prunes entries within their caps. CI refuses

@@ -3,10 +3,10 @@
 
 Counts the lines of every TRACKED file (``git ls-files -z``, split on NUL:
 plain ``ls-files`` mangles non-ASCII names through ``core.quotePath``) in the
-checkout the cwd is in and refuses a file that is too big. Source defaults to
-1,000 lines and documentation keeps its 800-line cap and path-specific caps.
-With ``--head``, the source limit is read as a literal from the measured Git
-tree and bounded by the installed checker's authorized ceiling.
+checkout the cwd is in and refuses a file that is too big. Tracked files default
+to 1,000 lines and ``DOC_CAPS`` names a tighter path-specific cap. With
+``--head``, the source limit is read as a literal from the measured Git tree and
+bounded by the installed checker's authorized ceiling.
 
 WHAT IS COUNTED
 ---------------
@@ -210,12 +210,16 @@ def tree_source_limit(root, tree):
         module = ast.parse(text)
     except (SyntaxError, RecursionError):
         raise SystemExit(error) from None
-    bindings = [node for node in ast.walk(module)
-                if isinstance(node, ast.Name) and node.id == "LIMIT"
-                and isinstance(node.ctx, (ast.Store, ast.Del))]
+    # Only a module-level assignment declares the policy. A nested scope may
+    # reuse the name without changing the checker's own limit.
+    bindings = [target
+                for statement in module.body
+                if isinstance(statement, ast.Assign)
+                for target in statement.targets
+                if isinstance(target, ast.Name) and target.id == "LIMIT"]
     if len(bindings) == 1:
         for statement in module.body:
-            if isinstance(statement, ast.Assign) and statement.targets == bindings:
+            if isinstance(statement, ast.Assign) and bindings[0] in statement.targets:
                 value = statement.value
                 if (isinstance(value, ast.Constant) and type(value.value) is int
                         and 1 <= value.value <= MAX_SOURCE_LIMIT):
@@ -279,18 +283,12 @@ def measure(root, allowed, head=None):
     return measured, binaries
 
 
-def default_limit(path, source_limit):
-    if path.startswith("docs/") or path.lower().endswith((".md", ".markdown", ".rst", ".adoc")):
-        return LEGACY_LIMIT
-    return source_limit
-
-
 def limit_violations(measured, counts, source_limit, *, doc_headroom=0):
     """The refusal lines for files over their cap (the limit, or their entry)."""
     problems = []
     for path in sorted(measured):
         lines = measured[path]
-        limit = default_limit(path, source_limit)
+        limit = source_limit
         if lines <= max(limit, counts.get(path, 0)):
             continue
         if path in counts:
@@ -341,10 +339,10 @@ def proposed_baseline(counts, measured, exists):
     """
     if not exists:
         return ({name: lines for name, lines in measured.items()
-                 if lines > default_limit(name, LIMIT)}, 0, True)
+                 if lines > LIMIT}, 0, True)
     lowered = 0
     for name in list(counts):
-        limit = default_limit(name, LIMIT)
+        limit = LIMIT
         if counts[name] <= limit or measured.get(name, limit + 1) <= limit:
             del counts[name]
             lowered += 1

@@ -42,6 +42,17 @@ fn spawner_doc_uses_the_tighter_python_cap() {
 }
 
 #[test]
+fn docs_use_the_default_limit_except_the_spawner_cap() {
+    let f = Fixture::new();
+    record(&f, "README.md", &"x\n".repeat(801));
+    assert!(check_result(&f.repo, &f.tree, &f.ws).is_ok());
+    record(&f, "docs/KEEPER.md", &"x\n".repeat(1000));
+    assert!(check_result(&f.repo, &f.tree, &f.ws).is_ok());
+    record(&f, "docs/KEEPER.md", &"x\n".repeat(1001));
+    assert_hold(&f, "docs/KEEPER.md 1001");
+}
+
+#[test]
 fn finalize_file_size_hold_blocks_export_before_content_gate_or_push() {
     struct Never;
     impl ContentGate for Never {

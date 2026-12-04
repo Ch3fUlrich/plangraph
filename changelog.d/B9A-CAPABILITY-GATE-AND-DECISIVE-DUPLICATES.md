@@ -1,1 +1,1 @@
-- The trusted pre-push hook and its file-size preflight check each pushed tree against its own declared source cap, up to 1,000 lines, while preserving the documentation caps and baseline ratchet.
+- The trusted pre-push hook and its file-size preflight check each pushed tree against its own declared source cap, up to 1,000 lines, keeping the base 1,000-line default, the `docs/SPAWNER.md` cap and the baseline ratchet.

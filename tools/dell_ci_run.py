@@ -26,7 +26,8 @@ JOBS = {
     "select": ("python3 tools/ci_select.py select --full", 600),
     "scrub": ("python3 tools/split/scrub_check.py . --rules tools/split/manifest.toml "
               "--rules tools/split/scrub_ci.toml", 900),
-    "file-size": ("FILESIZE_REQUIRE_BASE=origin/main python3 tools/check_file_size.py", 600),
+    # Materialized from the comparison base at run time; the checkout is data.
+    "file-size": ("trusted-base-checker --head HEAD", 600),
     "changelog-docs": ("CHANGELOG_BASE=origin/main python3 tools/check_changelog_docs.py", 600),
     "pytest": ("PG_DELL_CI_HOST=1 python3 -m pytest -q -n auto --dist loadgroup --durations=30 tests", 1200),
     "pytest-postgres": ("service", 2400),
@@ -140,10 +141,19 @@ def main(argv=None, *, runner=subprocess.run):
                                service_script(name, "/scratch/job"))
                 if name in {"file-size", "changelog-docs"}:
                     variable = "FILESIZE_REQUIRE_BASE" if name == "file-size" else "CHANGELOG_BASE"
-                    command = (f"base=$(git rev-parse --verify {shlex.quote(args.base + '^{commit}')}) && "
-                               'if [ "$base" = "$(git rev-parse HEAD)" ]; then '
-                               'base=$(git rev-parse HEAD^); fi && '
-                               f'{variable}="$base" python3 tools/check_{name.replace("-", "_")}.py')
+                    base = (f"base=$(git rev-parse --verify {shlex.quote(args.base + '^{commit}')}) && "
+                            'if [ "$base" = "$(git rev-parse HEAD)" ]; then '
+                            'base=$(git rev-parse HEAD^); fi && ')
+                    if name == "file-size":
+                        # Materialize the checker from the trusted base: the
+                        # tested tree supplies data (--head), never the gate.
+                        command = (base +
+                                   'checker=$(mktemp) && trap \'rm -f "$checker"\' EXIT && '
+                                   'git show "$base:tools/check_file_size.py" > "$checker" && '
+                                   'test -s "$checker" && '
+                                   f'{variable}="$base" python3 -I "$checker" --head HEAD')
+                    else:
+                        command = base + f'{variable}="$base" python3 tools/check_changelog_docs.py'
                 if command == "gate":
                     needs = {j["job"]: {"result": j["result"]}
                              for j in record["jobs"] if j["job"] != "ci-gate"}
