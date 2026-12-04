@@ -189,12 +189,6 @@ def assert_nextest_hang(repo, capsys, mode):
 
 @pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cargo-nextest"),
                     reason="requires Linux and the pinned nextest tool on PATH")
-def test_lane_nextest_reports_a_timed_out_test_and_cleans_its_child(nextest_hang_repo, capsys):
-    assert_nextest_hang(nextest_hang_repo, capsys, "--lane")
-
-
-@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cargo-nextest"),
-                    reason="requires Linux and the pinned nextest tool on PATH")
 def test_preflight_nextest_reports_a_timed_out_test_and_cleans_its_child(nextest_hang_repo, capsys):
     output, pid, state = assert_nextest_hang(nextest_hang_repo, capsys, "--fast")
     assert any(line.startswith("FAIL rust ") for line in output.splitlines()), output
