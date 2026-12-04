@@ -3,7 +3,7 @@ use super::*;
 pub(crate) fn fixture_job(run: &str) -> std::os::windows::io::OwnedHandle {
     use pg_worker_core::run::group::{job_name, unit_name};
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::System::Threading::CreateJobObjectW;
+    use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
 
     let name: Vec<u16> = job_name(&unit_name(run))
         .encode_utf16()
