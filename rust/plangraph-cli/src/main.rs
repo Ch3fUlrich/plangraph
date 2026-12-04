@@ -139,6 +139,9 @@ fn run() -> i32 {
         eprintln!("home unavailable");
         return 2;
     };
+    if args.first().is_some_and(|arg| arg == "deploy-status") {
+        return plangraph_cli::deploy_manifest::report::run(&home, &args[1..]);
+    }
     let env_path = std::env::var_os("PLANGRAPH_ENV_FILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".config/plangraph/plangraph.env"));

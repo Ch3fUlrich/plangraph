@@ -147,7 +147,12 @@ pub(super) fn run(keeper: &dyn Transport, args: &[String]) -> Result<Value, Stri
                     row["minutes"].as_f64().unwrap_or_default()
                 )
             });
-            Ok(json!({"day": date, "slowest": slow, "summary": summary}))
+            let mut report = json!({"day": date, "slowest": slow, "summary": summary});
+            if crate::deploy_manifest::report::is_deploy_repo(&args[0]) {
+                report["deploy_not_live"] =
+                    json!(crate::deploy_manifest::report::fleet_count(Some(&args[0])));
+            }
+            Ok(report)
         }
     }
 }

@@ -11,9 +11,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 mod consumers;
+pub mod fleet_view;
+pub mod ledger;
 pub mod live;
 #[cfg(test)]
 mod live_tests;
+pub mod report;
 pub mod roles;
 pub mod scan;
 pub mod stamp;
