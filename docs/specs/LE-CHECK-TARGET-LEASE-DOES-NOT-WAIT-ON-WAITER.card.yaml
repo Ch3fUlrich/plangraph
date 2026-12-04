@@ -1,0 +1,25 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-CHECK-TARGET-LEASE-DOES-NOT-WAIT-ON-WAITER": {
+      "outcome": "Admit one preflight compiler per shared Cargo target while queued and stale jobs hold no compiler lease.",
+      "read_set": [
+        "rust/worker-core/src/cargo_pool.rs",
+        "src/plangraph/spawner/host_ready_source.py"
+      ],
+      "write_set": [
+        "tools/preflight.py",
+        "src/plangraph/spawner/host_ready.py",
+        "rust/plangraph-cli/tests/preflight_cargo_admission.rs",
+        "changelog.d/LE-CHECK-TARGET-LEASE-DOES-NOT-WAIT-ON-WAITER.md"
+      ],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt"
+      ],
+      "check_cmd": "cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test preflight_cargo_admission",
+      "window_class": null,
+      "risk_tags": [],
+      "estimate_tokens": null
+    }
+  }
+}

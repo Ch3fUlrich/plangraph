@@ -1,0 +1,24 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-EXACT-PROOF-CHECKOUT-IS-IMMUTABLE-AND-SEPARATE": {
+      "outcome": "Issue exact preflight evidence only for one commit checked in a reserved test worktree.",
+      "read_set": [
+        "rust/plangraph-cli/src/fast_check_worktree.rs",
+        "rust/worker-core/src/worktree.rs"
+      ],
+      "write_set": [
+        "tools/preflight.py",
+        "rust/plangraph-cli/tests/writer_preflight_exact_proof.rs",
+        "changelog.d/LE-EXACT-PROOF-CHECKOUT-IS-IMMUTABLE-AND-SEPARATE.md"
+      ],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt"
+      ],
+      "check_cmd": "cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test writer_preflight_exact_proof",
+      "window_class": null,
+      "risk_tags": [],
+      "estimate_tokens": null
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-CHECK-STANDALONE-MANIFEST-LOCK-ADMISSION": {
+      "outcome": "Classify selected Cargo manifests and verify their lock inputs before admitting a preflight build.",
+      "read_set": [
+        "rust/Cargo.lock",
+        "rust/Cargo.toml",
+        "rust/worker/Cargo.lock",
+        "rust/worker/Cargo.toml"
+      ],
+      "write_set": [
+        "tools/preflight.py",
+        "rust/plangraph-cli/tests/preflight_manifest_lock.rs",
+        "changelog.d/LE-CHECK-STANDALONE-MANIFEST-LOCK-ADMISSION.md"
+      ],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt"
+      ],
+      "check_cmd": "cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test preflight_manifest_lock",
+      "window_class": null,
+      "risk_tags": [],
+      "estimate_tokens": null
+    }
+  }
+}

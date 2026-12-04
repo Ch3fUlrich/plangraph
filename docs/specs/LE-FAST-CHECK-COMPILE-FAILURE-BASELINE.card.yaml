@@ -1,0 +1,24 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-FAST-CHECK-COMPILE-FAILURE-BASELINE": {
+      "outcome": "Record preflight compiler failures with zero tests and compare the identical selection on the bound base once.",
+      "read_set": [
+        "rust/.config/nextest.toml",
+        "rust/worker-core/src/worktree.rs"
+      ],
+      "write_set": [
+        "tools/preflight.py",
+        "rust/plangraph-cli/tests/preflight_compile_baseline.rs",
+        "changelog.d/LE-FAST-CHECK-COMPILE-FAILURE-BASELINE.md"
+      ],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt"
+      ],
+      "check_cmd": "cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test preflight_compile_baseline",
+      "window_class": null,
+      "risk_tags": [],
+      "estimate_tokens": null
+    }
+  }
+}

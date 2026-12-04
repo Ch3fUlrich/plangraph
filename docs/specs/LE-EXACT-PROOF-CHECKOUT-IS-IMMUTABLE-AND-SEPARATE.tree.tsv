@@ -1,0 +1,4 @@
+path	write	budget	entry points	new or changed
+tools/preflight.py	write	85 changed lines	main; _main	changed
+rust/plangraph-cli/tests/writer_preflight_exact_proof.rs	write	180 added lines	preflight CLI --exact-proof	new
+changelog.d/LE-EXACT-PROOF-CHECKOUT-IS-IMMUTABLE-AND-SEPARATE.md	write	3 added lines	release notes	new

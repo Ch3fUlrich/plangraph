@@ -1,0 +1,4 @@
+path	write	budget	entry points	new or changed
+tools/preflight.py	write	75 changed lines	rust_commands; _main	changed
+rust/plangraph-cli/tests/preflight_manifest_lock.rs	write	155 added lines	preflight CLI	new
+changelog.d/LE-CHECK-STANDALONE-MANIFEST-LOCK-ADMISSION.md	write	3 added lines	release notes	new
