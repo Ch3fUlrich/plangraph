@@ -1,0 +1,50 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "EXPERIMENT-NIGHTLY-STRESS-SUITE-FINDS-HOST-FLAKY-TESTS": {
+      "outcome": "Measure over seven qualifying nights whether isolated Linux stress runs find new host-dependent test failures.",
+      "read_set": [
+        ".github/workflows/tests.yml",
+        ".github/actions/setup-rust/action.yml",
+        ".github/actions/setup-nextest/action.yml",
+        ".github/actions/setup-temporal/action.yml",
+        "rust/.config/nextest.toml",
+        "rust/plangraph-cli/src/ci_watch/flake_artifact/mod.rs",
+        "rust/plangraph-cli/src/ci_watch/logs.rs",
+        "docs/TESTING.md",
+        "tools/ci_commit_gate.py",
+        "src/plangraph/keeper/cli.py",
+        "src/plangraph/keeper/cli_verbs.py",
+        "src/plangraph/keeper/cli_output_verbs.py",
+        "src/plangraph/keeper/store_cards.py",
+        "deploy/ci-watch/flakes.toml",
+        "rust/plangraph-cli/Cargo.toml"
+      ],
+      "write_set": [
+        ".github/workflows/nightly-stress.yml",
+        "rust/plangraph-cli/src/bin/pg-nightly-stress.rs",
+        "rust/plangraph-cli/tests/nightly_stress.rs",
+        "docs/nightly-stress.md",
+        "changelog.d/EXPERIMENT-NIGHTLY-STRESS-SUITE-FINDS-HOST-FLAKY-TESTS.md"
+      ],
+      "exports": [
+        "pg-nightly-stress run",
+        "pg-nightly-stress report",
+        "pg-nightly-stress verify"
+      ],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt"
+      ],
+      "smoke_checks": [
+        "git diff --check"
+      ],
+      "check_cmd": "pg_listed_cases=$(cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test nightly_stress -- --list) && printf '%s\\n' \"$pg_listed_cases\" | awk '/(^|::)(paired_attempt_requires_every_family_and_real_load|report_files_one_confirmed_lesson_and_replays_idempotently|verify_requires_seven_complete_nights_and_matching_decision|workflow_pins_schedule_runner_and_attempt_artifact): test$/ {case_name=$0; sub(/^.*::/,\"\",case_name); if (!(case_name in seen)) n++; seen[case_name]++} END {exit n!=4}' && cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test nightly_stress",
+      "heldout_check": "sha256sum -c \"$NIGHTLY_HASHES\" && jq -en --slurpfile manifest \"$NIGHTLY_MANIFEST\" --slurpfile api \"$NIGHTLY_JOBS\" '\n    def id: [.repo_id, .head, .tree, .run, .attempt, .job, .artifact_sha256];\n    $manifest[0].nights as $n | $api[0] as $a |\n    ($n|map(.date+\"T00:00:00Z\"|fromdateiso8601)|sort) as $dates |\n    ($dates|length)==7 and ([range(0;7)|$dates[.]-$dates[0]]==[range(0;7)|.*86400]) and\n    ($n|map(id)|sort)==($a|map(id)|sort) and all($n[];\n      .self_hosted == true and .runner_minutes > 0 and .load_witness == true and\n      ([.suites[].family]|sort)==[\"postgres\",\"rust-doctests\",\"rust-spike\",\"rust-tests\",\"rust-worker\",\"sqlite\"] and all(.suites[]; .idle_cases>0 and .idle_cases==.loaded_cases and .skipped_required==0 and (.idle_selection_sha256|type==\"string\" and length==64) and .idle_selection_sha256==.loaded_selection_sha256))'",
+      "window_class": "128k",
+      "risk_tags": [
+        "live-step"
+      ],
+      "estimate_tokens": 20000
+    }
+  }
+}
