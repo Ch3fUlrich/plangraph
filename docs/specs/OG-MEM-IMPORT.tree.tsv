@@ -1,0 +1,11 @@
+path	write	budget	entry points	new or changed
+rust/Cargo.lock	write	16	og-memory dependency lock	changed
+rust/og-memory/Cargo.toml	write	10	og-memory workspace dependencies	changed
+rust/og-memory/src/lib.rs	write	8	import module export and shared scope validation	changed
+rust/og-memory/src/main.rs	write	55	og-memory import-claude CLI	changed
+rust/og-memory/src/io.rs	write	280	shared save hook and relocation of the inline tests; final at most 180 lines from a 397-line base	changed
+rust/og-memory/src/import.rs	write	280	inventory, Memory::remember_import and snapshot policy	new
+rust/og-memory/src/import_source.rs	write	245	source validation and envelope construction	new
+rust/og-memory/src/import_tests.rs	write	400	relocated io::tests cases and import retry policy test	new
+rust/og-memory/tests/import_contract.rs	write	390	import_contract target for inventory and apply through the compiled binary	new
+changelog.d/OG-MEM-IMPORT.md	write	6	operator-readable change and rollout note	new
