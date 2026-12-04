@@ -1,3 +1,5 @@
+mod bash_input;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -31,16 +33,13 @@ impl Hook for Pending {
     }
 }
 pub fn registry() -> BTreeMap<&'static str, &'static dyn Hook> {
-    [
-        "bash_guard",
-        "fleet_inject_pre",
-        "fleet_inject_post",
-        "fleet_report",
-        "ctx_guard_session",
-    ]
-    .into_iter()
-    .map(|entry| (entry, &Pending as &dyn Hook))
-    .collect()
+    BTreeMap::from([
+        ("bash_guard", &bash_input::BashInput as &dyn Hook),
+        ("fleet_inject_pre", &Pending),
+        ("fleet_inject_post", &Pending),
+        ("fleet_report", &Pending),
+        ("ctx_guard_session", &Pending),
+    ])
 }
 /// Raw bytes are intentional: malformed JSON and non-UTF-8 are parity inputs too.
 pub fn observe(hook: &dyn Hook, event_json: &[u8], env: &Env) -> Value {
