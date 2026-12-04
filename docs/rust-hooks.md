@@ -28,10 +28,12 @@ are encoded as 128 + signal in both the returned status and the parity compariso
 other platforms retain their native exit codes, without claiming Unix signal parity.
 If the platform provides neither a code nor a Unix signal, `py.exit` and `same` are
 `null` and the CLI fails open with exit 0, never inventing a comparable exit code.
-Rust failures use `error` or `panic`; pending hooks use `status: NotImplemented`, not `error`.
-All five registry entries are pending: `bash_guard`, `fleet_inject_pre`, `fleet_inject_post`,
-`fleet_report`, `ctx_guard_session`. Supply the matching Python script explicitly
-(`fleet_inject.py` serves both inject entries). No settings or switch wiring is installed.
+Rust failures use `error` or `panic`. The `bash_guard` entry compares input size and
+event validation in permissive and strict modes. JSON the Rust parser cannot read
+and Bash commands that need scanning report `status: NotImplemented`, as do the
+four pending entries `fleet_inject_pre`, `fleet_inject_post`, `fleet_report` and
+`ctx_guard_session`. Supply the matching Python script explicitly (`fleet_inject.py`
+serves both inject entries). No settings or switch wiring is installed.
 Harness faults add `harness: {error}` and `same: null` rather than a false parity
 comparison; unavailable Python/Rust observations are `null`. Spawn, stdin read/write,
 wait and harness unwind failures are accounted for when the log is writable.
@@ -48,9 +50,11 @@ The driver keeps `{TOK}` symbolic (no secret-shaped strings are constructed),
 substitutes `{TMP}`, seeds temporary files/HOME/state,
 maps historical `fleet_inject`/`context_guard` names, and skips absent Rust decisions
 (including NotImplemented, errors and panics), consistent with production JSONL.
-The driver explicitly checks that the pending registry produces no comparisons,
-then injects no-op test hooks for the 11 recorded no-op report/session cases and a
-different-output hook for 12 negative comparisons. Both inject aliases also run
+The driver checks all five comparable Bash event cases against their recorded
+Python outputs. The CLI fixture also runs the Python Bash guard for both modes,
+including the 8 MiB input limit. The driver injects no-op test hooks for the 11
+recorded no-op report/session cases and a different-output hook for 12 negative
+comparisons. Both inject aliases also run
 through independent no-op test hooks: all six inject cases produce comparisons,
 including two intentional seeded-inbox mismatches and four matches. Together these
 exercise every one of the 29 corpus cases and the comparator

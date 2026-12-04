@@ -1,0 +1,50 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "NATIVE-FEEDER-PUBLISHES-CHECKED-ITEM-COMMITS-BEFORE-ACCEPT": {
+      "outcome": "Publish each checked item commit of a native feeder run to its assigned lane before final batch acceptance.",
+      "read_set": [
+        "rust/pg-spawnd/Cargo.toml",
+        "rust/pg-spawnd/src/lane_admit.rs",
+        "rust/pg-spawnd/src/lane_guard.rs",
+        "rust/pg-spawnd/src/native_writer_base.rs",
+        "rust/pg-spawnd/src/native_writer_base_tests.rs",
+        "rust/pg-spawnd/src/native_writer_context.rs",
+        "rust/pg-spawnd/src/native_writer_host_review_tests.rs",
+        "rust/pg-spawnd/tests/fixtures/batch-writer-input.txt",
+        "rust/plangraph-cli/src/fast_check_worktree.rs",
+        "rust/plangraph-cli/src/feeder/adapters.rs",
+        "rust/worker-core/src/fast_check_stamp/fast_check_receipt_git.rs",
+        "rust/worker-core/src/worktree.rs",
+        "src/plangraph/spawner/overflow.py"
+      ],
+      "write_set": [
+        "changelog.d/NATIVE-FEEDER-PUBLISHES-CHECKED-ITEM-COMMITS-BEFORE-ACCEPT.md",
+        "rust/pg-spawnd/src/batch_writer_brief.rs",
+        "rust/pg-spawnd/src/native_writer.rs",
+        "rust/worker-core/src/fast_check_stamp/lane.rs",
+        "rust/worker-core/src/fast_check_stamp.rs",
+        "rust/pg-spawnd/src/native_writer_checkpoints.rs",
+        "rust/pg-spawnd/src/native_writer_commands.rs",
+        "rust/pg-spawnd/src/native_writer_host.rs",
+        "rust/pg-spawnd/src/native_writer_moving_main_tests.rs",
+        "rust/pg-spawnd/src/native_writer_review.rs",
+        "rust/pg-spawnd/tests/fixtures/feeder-batch-input.txt",
+        "rust/plangraph-cli/src/feeder/workflow.rs",
+        "rust/plangraph-cli/tests/feeder_batches.rs"
+      ],
+      "exports": [
+        "rust/pg-spawnd/src/native_writer.rs:run",
+        "rust/pg-spawnd/src/native_writer.rs:run_resume",
+        "rust/plangraph-cli/src/feeder/workflow.rs:batch_card"
+      ],
+      "check_cmd": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test feeder_batches dry_run_shows_the_batch_without_claiming -- --exact && cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-spawnd --bin pg-spawnd native_writer && cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test feeder_batches && cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-spawnd --lib batch_writer_brief",
+      "heldout_check": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-worker-core --lib fast_check_stamp::fast_check_receipt_git::an_overlapping_push_cannot_replace_the_receipt_that_won_the_lane -- --exact",
+      "window_class": "256k",
+      "risk_tags": [
+        "public-contract"
+      ],
+      "estimate_tokens": 100619
+    }
+  }
+}
