@@ -29,6 +29,36 @@ def test_file_size_job_runs_the_trusted_base_checker_on_head(tmp_path):
     assert 'python3 -I "$checker" --head HEAD' in command
     assert "python3 tools/check_file_size.py" not in command
 
+
+def test_file_size_command_refuses_a_head_limit_over_the_trusted_ceiling(tmp_path):
+    """Run the materialized checker for real: a pushed LIMIT above the trusted
+    ceiling must be refused by the base checker, not merely asserted as text."""
+    policy = (Path(__file__).parents[1] / "tools/check_file_size.py").read_text()
+    repo = tmp_path / "repo"
+    (repo / "tools").mkdir(parents=True)
+    (repo / "tools/check_file_size.py").write_text(policy)
+    identity = ["-c", "user.name=file-size test",
+                "-c", "user.email=filesize@example.invalid"]
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *identity, *args],
+                              capture_output=True, text=True, check=True)
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "trusted base")
+    base = git("rev-parse", "HEAD").stdout.strip()
+    git("update-ref", "refs/remotes/origin/main", base)
+    (repo / "tools/check_file_size.py").write_text(
+        policy.replace("\nLIMIT = 1000\n", "\nLIMIT = 1001\n", 1))
+    git("add", ".")
+    git("commit", "-qm", "head raises the cap past the ceiling")
+
+    result = subprocess.run(["bash", "-c", ci.file_size_command()],
+                            cwd=str(repo), capture_output=True, text=True)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "invalid source limit" in result.stdout + result.stderr
+
 @pytest.mark.parametrize("name", ["pytest", "pytest-postgres", "browser"])
 def test_python_jobs_private_venv(tmp_path, name):
     fake = Fake()

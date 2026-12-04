@@ -59,6 +59,25 @@ def output_tail(output):
     return "\n".join(line[-2000:] for line in output.splitlines()[-40:])
 
 
+def base_guard(base):
+    """Resolve the comparison base; a base that is HEAD falls back to HEAD^."""
+    return (f"base=$(git rev-parse --verify {shlex.quote(base + '^{commit}')}) && "
+            'if [ "$base" = "$(git rev-parse HEAD)" ]; then '
+            'base=$(git rev-parse HEAD^); fi && ')
+
+
+def file_size_command(base="origin/main"):
+    """Materialize the trusted base checker, then run it against the tested HEAD.
+
+    The pushed tree is data only: neither its checker nor its LIMIT runs.
+    """
+    return (base_guard(base)
+            + 'checker=$(mktemp) && trap \'rm -f "$checker"\' EXIT && '
+            + 'git show "$base:tools/check_file_size.py" > "$checker" && '
+            + 'test -s "$checker" && '
+            + 'FILESIZE_REQUIRE_BASE="$base" python3 -I "$checker" --head HEAD')
+
+
 def main(argv=None, *, runner=subprocess.run):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sha", required=True)
@@ -140,20 +159,13 @@ def main(argv=None, *, runner=subprocess.run):
                                if name == "pytest-postgres" else
                                service_script(name, "/scratch/job"))
                 if name in {"file-size", "changelog-docs"}:
-                    variable = "FILESIZE_REQUIRE_BASE" if name == "file-size" else "CHANGELOG_BASE"
-                    base = (f"base=$(git rev-parse --verify {shlex.quote(args.base + '^{commit}')}) && "
-                            'if [ "$base" = "$(git rev-parse HEAD)" ]; then '
-                            'base=$(git rev-parse HEAD^); fi && ')
                     if name == "file-size":
                         # Materialize the checker from the trusted base: the
                         # tested tree supplies data (--head), never the gate.
-                        command = (base +
-                                   'checker=$(mktemp) && trap \'rm -f "$checker"\' EXIT && '
-                                   'git show "$base:tools/check_file_size.py" > "$checker" && '
-                                   'test -s "$checker" && '
-                                   f'{variable}="$base" python3 -I "$checker" --head HEAD')
+                        command = file_size_command(args.base)
                     else:
-                        command = base + f'{variable}="$base" python3 tools/check_changelog_docs.py'
+                        command = (base_guard(args.base) +
+                                   'CHANGELOG_BASE="$base" python3 tools/check_changelog_docs.py')
                 if command == "gate":
                     needs = {j["job"]: {"result": j["result"]}
                              for j in record["jobs"] if j["job"] != "ci-gate"}
