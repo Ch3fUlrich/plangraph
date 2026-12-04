@@ -1,0 +1,1 @@
+- Record the initial batch attempt separately from numbered fixes and keep a shared ledger across batch members. Once a batch has a saved replan, hold the next fix until the routing report is acknowledged, even if a retry carries fewer failing checks.

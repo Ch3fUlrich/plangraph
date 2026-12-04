@@ -22,12 +22,14 @@ mod tests;
 /// Pause between two passes over the queued jobs.
 const PASS_INTERVAL: Duration = Duration::from_secs(30);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+const RELEASE_REFUSED: &str = "replan_keeper_release_refused: ";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Tool {
     Spawner,
     Gh,
     Keeper,
+    KeeperRelease(u64),
     Bus,
 }
 
@@ -61,6 +63,17 @@ impl Exec for SystemExec<'_> {
                 run_command(cmd, COMMAND_TIMEOUT)?
             }
             Tool::Keeper => run_command(module("plangraph.keeper.cli"), COMMAND_TIMEOUT)?,
+            Tool::KeeperRelease(epoch) => {
+                let mut command = module("plangraph.keeper.cli");
+                // The CLI otherwise resolves the current epoch through Keeper before writing.
+                command.env("PG_EPOCH", epoch.to_string());
+                let (code, stdout, stderr) = run_command(command, COMMAND_TIMEOUT)?;
+                match code {
+                    0 => (code, stdout, stderr),
+                    2 => return Err(parameter(format!("{RELEASE_REFUSED}{stderr}"))),
+                    _ => return Err(parameter(format!("replan_keeper_failed: {stderr}"))),
+                }
+            }
             Tool::Bus => run_command(module("plangraph.fleet_bus.client"), COMMAND_TIMEOUT)?,
         };
         if code != 0 {
@@ -97,9 +110,14 @@ impl CommandPorts<'_> {
 /// The confirmed findings of the latest validated review round of `item` on `pr`, verbatim,
 /// `<SEVERITY> <text>`. The rounds are the admission's own history (voided and refused attempts
 /// left out); a round whose verdict is missing or invalid is skipped for the one before it.
-fn last_round_findings(state: &Path, item: &str, pr: &str) -> Result<Vec<String>, ToolError> {
+pub(crate) fn last_round_findings(
+    state: &Path,
+    item: &str,
+    pr: Option<&str>,
+) -> Result<Vec<String>, ToolError> {
     let history = crate::round_progress::round_history(state, item)?;
-    for record in history.iter().rev().filter(|r| r["round_pr"] == pr) {
+    let pr_value = json!(pr);
+    for record in history.iter().rev().filter(|r| r["round_pr"] == pr_value) {
         let run = record["run_id"].as_str().unwrap_or("");
         let Ok(dir) = pg_worker_core::run::record::run_dir(state, run) else {
             continue;
@@ -113,8 +131,10 @@ fn last_round_findings(state: &Path, item: &str, pr: &str) -> Result<Vec<String>
             ))
         };
         let Ok(verdict) = verdict else { continue };
-        let pr_value = json!(pr);
-        if crate::round_progress::summarize(&verdict, run, item, &pr_value).is_err() {
+        let Some(review_item) = crate::round_progress::recorded_item(record) else {
+            continue;
+        };
+        if crate::round_progress::summarize(&verdict, run, review_item, &pr_value).is_err() {
             continue;
         }
         return Ok(verdict["findings"]
@@ -204,7 +224,7 @@ impl Ports for CommandPorts<'_> {
     }
 
     fn open_findings(&self, item: &str, pr: &str) -> Result<Vec<String>, ToolError> {
-        last_round_findings(self.state, item, pr)
+        last_round_findings(self.state, item, Some(pr))
     }
 
     /// The deterministic grouping stands in for the leg's own: it already honours the line
@@ -269,11 +289,54 @@ impl Ports for CommandPorts<'_> {
             .map(|_| ())
     }
 
+    fn release_claim(&self, item: &str, epoch: u64) -> Result<(), ToolError> {
+        let args = strings(&["--json", "release", "--", item]);
+        match self.exec.run(Tool::KeeperRelease(epoch), &args) {
+            Ok(out) if parse(&out, "keeper_release")?["key"] == item => Ok(()),
+            Ok(_) => Err(parameter(
+                "replan_keeper_release_unacknowledged: wrong item",
+            )),
+            // An earlier attempt may have succeeded before its receipt was saved.
+            Err(ToolError::Refused { ref message, .. })
+                if message.strip_prefix(RELEASE_REFUSED).is_some_and(|detail| {
+                    detail
+                        .strip_prefix(&format!("epoch_stale: epoch {epoch} != current "))
+                        .and_then(|current| current.parse::<u64>().ok())
+                        .is_some_and(|current| current > epoch)
+                        || detail == format!("bad_state: {item} is open, not claimed")
+                }) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn send_routing(&self, key: &str, line: &str) -> Result<(), ToolError> {
-        let out = self.exec.run(
-            Tool::Bus,
-            &strings(&["send", "--msg-id", key, "routing", line]),
-        )?;
+        let out = self
+            .exec
+            .run(
+                Tool::Bus,
+                &strings(&["send", "--msg-id", key, "routing", line]),
+            )
+            .map_err(|error| match error {
+                ToolError::Refused { ref message, .. }
+                    if message.lines().any(|line| {
+                        let line = line
+                            .split_once("refused: ")
+                            .map_or(line, |(_, detail)| detail);
+                        line == "too_large"
+                            || line.starts_with("too_large:")
+                            || (line.starts_with("message body exceeds the ")
+                                && line.ends_with("-byte bus cap"))
+                            || (line.starts_with("text is ")
+                                && line.contains(" characters; the bus cap is "))
+                    }) =>
+                {
+                    parameter(format!("{}: {message}", replan::TOO_LARGE))
+                }
+                _ => error,
+            })?;
         // `fleet-msg` exits 0 for a line it only queued locally ("queued <id> (will retry)");
         // the receiver's receipt is "sent <id> seq=<n>" with the id we sent and a numeric
         // sequence. Anything else is not an acknowledgment.

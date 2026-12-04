@@ -1,0 +1,1 @@
+- Keep the batch ledger key and Keeper item separate during replanning. PR-less returns require the original run's claim receipts and acknowledgement of epoch settlement before reporting. Legacy oversized reports retry with a line bounded by serialized JSON size and retain their delivery identity.
