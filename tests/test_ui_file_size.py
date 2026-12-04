@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from runpy import run_path
 import subprocess
 import sys
 
@@ -39,8 +40,9 @@ class Operator1000LineLimitTests(file_size.RepoFixture):
         self.assertFails(self.check(), 'new_module.py')
 
     def test_update_prunes_entries_that_fit_the_new_cap(self):
-        self.file('legacy.py', 1000)
-        self.baseline('legacy.py 900\nold.py 600\n')
+        limit = run_path(str(file_size.SCRIPT))["LIMIT"]
+        self.file('legacy.py', limit)
+        self.baseline(f'legacy.py {limit + 1}\nold.py {limit - 1}\n')
         self.assertPasses(self.check('--update-baseline'))
         self.assertEqual(self.baseline_map(), {})
 
