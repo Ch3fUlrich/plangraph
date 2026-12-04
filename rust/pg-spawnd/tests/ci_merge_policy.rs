@@ -223,6 +223,31 @@ with patch.object(land, 'gh_json', side_effect=api):
     run['run_attempt'] = 2
     reruns = land.require_full_run('o/r', head, 'batch/test')
     assert reruns and 'rust-windows' in '\n'.join(reruns)
+    # A PR run that reused a verified full dispatch skips the heavy suites. The dispatch on the
+    # same head holds the full job set, so land accepts it instead of relabelling ci-full forever.
+    reused = dict(run, id=9, run_attempt=1)
+    dispatch = dict(run, id=10, event='workflow_dispatch', run_attempt=1)
+    fast = {'select', 'scrub', 'file-size', 'new-code-lang', 'changelog-docs', 'ci-gate'}
+    reused_jobs = [dict(job, conclusion='skipped') if job['name'] not in fast else dict(job) for job in jobs]
+    dispatch_jobs = [dict(job) for job in jobs]
+    def reuse_api(*args):
+        path = args[1]
+        if '/jobs?' in path:
+            found = reused_jobs if '/runs/9/' in path else dispatch_jobs
+            return {'total_count': len(found), 'jobs': found}
+        if '/attempts/' in path:
+            return dispatch if '/runs/10/' in path else reused
+        if 'event=workflow_dispatch' in path:
+            return {'workflow_runs': [dispatch]}
+        return {'workflow_runs': [reused]}
+    with patch.object(land, 'gh_json', side_effect=reuse_api):
+        assert land.require_full_run('o/r', head, 'batch/test') == []
+        dispatch_jobs[names.index('rust-windows')]['conclusion'] = 'skipped'
+        try:
+            land.require_full_run('o/r', head, 'batch/test')
+            raise AssertionError('accepted a dispatch without the full job set')
+        except land.MergeBatchError as exc:
+            assert 'rust-windows' in str(exc), str(exc)
 "#,
     );
 }

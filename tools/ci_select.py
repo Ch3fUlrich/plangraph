@@ -308,10 +308,11 @@ PART_LABEL = "land-part"
 
 
 def full_run_required(event: str, base_ref: str = "", head_ref: str = "", labels=()) -> bool:
-    """The full suite runs exactly once, on the merge candidate into main: a train head (TRAIN_PREFIX) or a
-    pull request labelled FULL_LABEL that is not a part (PART_LABEL), both targeting main, or a manual
-    workflow_dispatch. Every other event runs the affected selection: batch/* heads, parts, lanes,
-    merge_group, and the push to main, whose merged train already ran the full suite."""
+    """Whether this event must run the full suite: a manual workflow_dispatch, or a pull request into main
+    that is a train head (TRAIN_PREFIX) or labelled FULL_LABEL and not a part (PART_LABEL). A same-repository
+    default-branch pull request whose verified dispatch reuse fails is forced full by the workflow before
+    this predicate. Every other event runs the affected selection: batch/* heads, parts, lanes, merge_group,
+    and the push to main, whose merged train already ran the full suite."""
     names = set(labels or ())
     return event == "workflow_dispatch" or (event == "pull_request" and base_ref == "main" and (
         head_ref.startswith(TRAIN_PREFIX) or (FULL_LABEL in names and PART_LABEL not in names)))
