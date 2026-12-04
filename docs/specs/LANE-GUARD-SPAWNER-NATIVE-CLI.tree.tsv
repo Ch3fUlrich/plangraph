@@ -1,0 +1,16 @@
+path	disposition	budget_lines	entry_points	status
+changelog.d/LANE-GUARD-SPAWNER-NATIVE-CLI.md	write	10	E1 E2 E3 E4	new
+docs/SPAWNER.md	write	22	E1 E2 E3 E4	changed
+rust/pg-spawnd/src/cli.rs	write	12	E1	changed
+rust/pg-spawnd/src/lane_admit.rs	write	160	E1 E2 E3 E4	changed
+rust/pg-spawnd/src/lane_launch.rs	write	105	E1 E3 E4	changed
+rust/pg-spawnd/src/lane_reservation.rs	write	100	E1 E3 E4	changed
+rust/pg-spawnd/tests/lane_admit.rs	write	290	E1 E2 E3 E4	changed
+rust/pg-spawnd/tests/native_evidence.rs	write	20	E2 E4	changed
+src/plangraph/spawner/cli.py	write	20	E2 E4	changed
+src/plangraph/spawner/notify.py	write	24	E2 E3	changed
+src/plangraph/spawner/overflow.py	write	120	E1 E2 E3 E4	changed
+src/plangraph/spawner/remote_ps.py	write	24	E4	changed
+src/plangraph/spawner/seat_spawn.py	write	65	E3	changed
+src/plangraph/spawner/service.py	write	25	E3 E4	changed
+tests/test_admission_overflow.py	write	35	E2 E3	changed
