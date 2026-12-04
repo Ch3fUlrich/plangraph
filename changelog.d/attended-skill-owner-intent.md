@@ -1,0 +1,1 @@
+- Attended implementer skill: the owner's standing intent (operating model) with the orders of 3-4 December: decide alone, finished work never waits for priority, stack instead of holding on shared write sets, specs do not gate work, coordinator steer and rotation, disk guard checks, the scripted keeper close after a rollout, and why intent kept on a branch reaches no session.
