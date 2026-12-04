@@ -55,8 +55,92 @@ fn daily_report_names_the_slowest_stage_in_minutes() {
     assert_eq!(result["summary"], "push 2.5 minutes");
 }
 
+#[test]
+fn deployment_report_requires_successful_evidence_for_the_merged_head_and_attempt() {
+    let stale_head = "a".repeat(40);
+    let merged_head = "b".repeat(40);
+    let ci_stage = |head: &str, attempt: u64, start: u64, end: u64| {
+        json!({"stage":"ci", "head":head, "attempt":attempt,
+               "started_at_ms":start, "ended_at_ms":end})
+    };
+    let job = |head: &str, attempt: u64, name: &str, conclusion: &str, run_conclusion: &str| {
+        json!({"run_id":9, "attempt":attempt, "head":head, "name":name,
+               "conclusion":conclusion, "run_conclusion":run_conclusion})
+    };
+    let mut stale_run = job(&merged_head, 1, "ci-gate", "success", "success");
+    stale_run["run_id"] = json!(8);
+    let mut fixture = json!({
+        "train": {"merge":merged_head},
+        "accepts": [60_000, 30_000],
+        "stages": [
+            ci_stage(&stale_head, 9_001, 60_000, 120_000),
+            ci_stage(&stale_head, 9_002, 60_000, 150_000),
+            {"stage":"merge", "head":merged_head, "started_at_ms":120_000, "ended_at_ms":180_000},
+            ci_stage(&merged_head, 9_001, 180_000, 240_000),
+            ci_stage(&merged_head, 9_002, 240_000, 360_000),
+            {"stage":"host_sync", "head":merged_head, "started_at_ms":360_000, "ended_at_ms":420_000},
+        ],
+        "jobs": [
+            {},
+            job(&stale_head, 1, "ci-gate", "success", "success"),
+            stale_run,
+            job(&merged_head, 4, "ci-gate", "success", "success"),
+            job(&merged_head, 1, "ci-gate", "failure", "success"),
+            job(&merged_head, 1, "ci-gate", "success", "failure"),
+            job(&merged_head, 1, "other-job", "success", "success"),
+        ],
+    });
+    let pending = report(&["train-1"], &fixture);
+    assert_eq!(pending["jobs"], fixture["jobs"]);
+    assert_eq!(pending["accept_to_green_ms"], Value::Null);
+    assert_eq!(pending["summary"], "merge=1.0m ci=2.0m host_sync=1.0m");
+    assert_eq!(
+        pending["milestones"],
+        json!({"accepted_at_ms":60_000, "merged_at_ms":180_000, "green_main_at_ms":null})
+    );
+
+    let matching_job = job(&merged_head, 2, "ci-gate", "success", "success");
+    fixture["jobs"].as_array_mut().unwrap().push(matching_job);
+    let green = report(&["train-1"], &fixture);
+    assert_eq!(green["milestones"]["green_main_at_ms"], 360_000);
+    assert_eq!(green["accept_to_green_ms"], 300_000);
+    assert_eq!(
+        green["summary"],
+        "merge=1.0m ci=2.0m host_sync=1.0m accept_to_green=5.0m"
+    );
+}
+
+#[test]
+fn deployment_report_preserves_blank_rows_without_counting_them_as_timings() {
+    let fixture = json!({
+        "stages": [
+            {},
+            {"stage":"ci", "started_at_ms":60_000},
+            {"stage":"push", "started_at_ms":120_000, "ended_at_ms":60_000},
+        ],
+        "accepts": [],
+        "jobs": [{}],
+    });
+    assert_eq!(
+        report(&["train-1"], &fixture),
+        json!({
+            "stages": fixture["stages"], "jobs": fixture["jobs"],
+            "slowest": null, "summary": "", "accept_to_green_ms": null,
+            "milestones": {"accepted_at_ms":null, "merged_at_ms":null, "green_main_at_ms":null},
+        })
+    );
+    assert_eq!(
+        report(&["--day", "2026-01-01"], &fixture),
+        json!({"day":"2026-01-01", "slowest":null, "summary":null})
+    );
+}
+
 fn report(args: &[&str], fixture: &Value) -> Value {
+    // An unexpected Keeper request must fail without reading local credentials.
+    let config = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .env_clear()
+        .env("USERPROFILE", config.path())
         .args(["landing", "report", "example/repo"])
         .args(args)
         .arg("--fixture")
