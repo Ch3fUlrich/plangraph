@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "role": "sample",
+  "jobs": [
+    "j"
+  ],
+  "steps": [
+    {"input":{"kind":"shadow"},"expect":{"mode":"shadow","owner":1}},
+    {"input":{"kind":"follow_up","owner":1,"job":"j","at":100},"expect":{"follow_up_at":100}},
+    {"input":{"kind":"recycle","owner":1,"slot":7},"expect":{"slot":7}},
+    {"input":{"kind":"adopt","owner":1,"slot":7},"expect":{"denial":"quiescence","owner":1}},
+    {"input":{"kind":"quiesced","owner":1,"slot":7},"expect":{"slot":7}},
+    {"input":{"kind":"adopt","owner":1,"slot":8},"expect":{"denial":"slot","owner":1,"quiesced":true,"wake":false}},
+    {"input":{"kind":"advance","at":100}},
+    {"input":{"kind":"pass"},"expect":{"wake":false,"follow_up_received":false}},
+    {"input":{"kind":"adopt","owner":1,"slot":7},"expect":{"owner":2,"fence":2,"follow_up_at":100,"wake":false}},
+    {"input":{"kind":"follow_up","owner":1,"job":"j","at":110},"expect":{"denial":"owner","owner":2,"follow_up_at":100}},
+    {"input":{"kind":"window_end"}},
+    {"input":{"kind":"pass"},"expect":{"wake":true,"follow_up_received":false}},
+    {"input":{"kind":"wake_lost","owner":2},"expect":{"wake":false}},
+    {"input":{"kind":"pass"},"expect":{"wake":true}},
+    {"input":{"kind":"receive","owner":2},"expect":{"wake":false,"follow_up_received":true}},
+    {"input":{"kind":"rollback"},"expect":{"mode":"off","owner":2,"fence":2}},
+    {"input":{"kind":"active"},"expect":{"denial":"role_mode","mode":"off"}}
+  ]
+}
