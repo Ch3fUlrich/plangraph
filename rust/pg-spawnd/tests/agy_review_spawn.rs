@@ -175,7 +175,7 @@ fn run_review(retry: bool, sonnet_harness: Option<&str>, mode: &str) {
     client.initialize();
     let mut request = json!({"name":"plangraph_agent_spawn", "arguments":{
         "role":"review", "writer_families":["openai"], "prompt":"review",
-        "card":{"item_key":"demo:AGY", "estimate_tokens":1000, "cwd":repo, "diff_ref":{"repo":repo, "base":"HEAD~1", "head":"HEAD"}}, "wait_seconds":20
+        "card":{"item_key":"demo:AGY", "item_keys":["demo:AGY", "demo:SECOND"], "estimate_tokens":1000, "cwd":repo, "diff_ref":{"repo":repo, "base":"HEAD~1", "head":head}}, "wait_seconds":20
     }});
     if subscription {
         request["arguments"]["card"]
@@ -206,12 +206,10 @@ fn run_review(retry: bool, sonnet_harness: Option<&str>, mode: &str) {
     assert_eq!(record["status"], "completed", "{reply}");
     assert_eq!(record["head_sha"], head);
     assert_eq!(record["item_key"], "demo:AGY");
-    assert_eq!(record["witness_kind"], "cli_reported");
+    assert_eq!(record["request_side_model"], leg["model"]);
     assert_eq!(record["verdict"], "pass");
-    assert_eq!(record["served_model"], leg["model"]);
     assert_eq!(record["chosen_leg"]["id"], leg["id"]);
     if sonnet_harness == Some("agy") {
-        assert_eq!(record["served_family"], "anthropic");
         assert_eq!(record["review_binding"]["head_sha"], head);
         assert_eq!(
             record["completion"]["review_binding"],
@@ -226,10 +224,28 @@ fn run_review(retry: bool, sonnet_harness: Option<&str>, mode: &str) {
     }
     let attempts = record["attempts"].as_array().unwrap();
     assert_eq!(attempts.len(), if retry { 2 } else { 1 });
-    assert_eq!(attempts.last().unwrap()["witness_kind"], "cli_reported");
+    let final_attempt = attempts.last().unwrap();
+    assert_eq!(final_attempt["status"], "completed");
+    assert_eq!(final_attempt["leg"]["id"], leg["id"]);
+    for provenance in [&record, final_attempt] {
+        if subscription {
+            assert_eq!(provenance.get("witness_kind"), Some(&json!("cli_reported")));
+            assert_eq!(provenance["served_model"], leg["model"]);
+            assert_eq!(provenance["served_family"], "anthropic");
+        } else {
+            assert_eq!(provenance.get("witness_kind"), Some(&Value::Null));
+            assert_eq!(provenance["served_model"], "unwitnessed");
+            assert_eq!(provenance["served_family"], "unwitnessed");
+        }
+    }
     let run_dir = Path::new(record["seat_dir"].as_str().unwrap())
         .parent()
         .unwrap();
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(run_dir.join("record.json")).unwrap()).unwrap();
+    assert_eq!(saved["head_sha"], head);
+    assert_eq!(saved["item_key"], "demo:AGY");
+    assert_eq!(saved["item_keys"], json!(["demo:AGY", "demo:SECOND"]));
     let prompt = std::fs::read_to_string(run_dir.join("prompt.txt")).unwrap();
     assert!(prompt.contains(&format!("Read-only repository review of HEAD {head}")));
     let live_log = std::fs::read_to_string(run_dir.join("live.log")).unwrap();
@@ -263,17 +279,25 @@ root = Path(sys.argv[2]) / 'mirror'
 adapter = SpawnerRecordAdapter(root)
 adapter.record = lambda *_: record
 item = dict(key='demo:AGY', run_ids=json.dumps([record['run_id']]))
-assert len(adapter.review_seats(item, record['head_sha'], '', allow_cli_reported=True)) == 1
-try:
-    adapter.review_seats(item, record['head_sha'], '', allow_cli_reported=False)
-except ValueError:
-    pass
-else:
-    raise AssertionError('low-trust seat admitted without rule 3.26')
+subscription = sys.argv[3] == 'claude'
+for allow_cli_reported in (True, False):
+    try:
+        seats = adapter.review_seats(
+            item, record['head_sha'], '', allow_cli_reported=allow_cli_reported
+        )
+    except ValueError as exc:
+        assert not (subscription and allow_cli_reported), str(exc)
+        reason = ('CLI seat is not permitted or complete' if subscription
+                  else 'review is not a passing witnessed seat')
+        assert reason in str(exc), str(exc)
+    else:
+        assert subscription and allow_cli_reported, 'seat admitted without serving evidence or permission'
+        assert len(seats) == 1
 "#,
         )
         .arg(record_file)
         .arg(state.path())
+        .arg(leg["harness"].as_str().unwrap())
         .output()
         .unwrap();
     assert!(

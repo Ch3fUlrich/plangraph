@@ -7,6 +7,7 @@ use crate::git::{git, git_bytes, git_env, git_stdin};
 use crate::worktree::fast_check_stamp;
 use std::path::{Path, PathBuf};
 
+pub mod full;
 mod lane;
 pub use lane::{fetch_lane_receipt, is_lane_target, push_with_receipt};
 

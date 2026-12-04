@@ -1,0 +1,10 @@
+path	write	budget	entry points	new or changed
+rust/pg-spawnd/Cargo.toml	write	4	production syn dependency	changed
+rust/pg-spawnd/src/test_inventory.rs	write	125	test-name inventory	new
+rust/pg-spawnd/src/main.rs	write	8	test inventory module	changed
+rust/pg-spawnd/src/cli.rs	write	10	test-inventory dispatch	changed
+tools/ci_commit_gate.py	write	135	test-drop-report, _names_at	changed
+tools/merge_batch_util.py	write	40	go_key_block	changed
+rust/pg-spawnd/tests/land_test_drop.rs	write	350	real advisory, train facts, rust_test_inventory_matches_the_cargo_test_harness	new
+rust/plangraph-cli/tests/landing_report.rs	write	20	go_request_includes_the_keeper_timeline_before_the_plan_block	changed
+changelog.d/inherited-lane-sync-test-drop.md	write	6	advisory report	new

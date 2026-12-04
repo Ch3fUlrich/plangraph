@@ -13,6 +13,23 @@ not idle. A running/queued record for the same item suppresses claim alerts.
 Configure `PG_URL`, `PG_TOKEN_FILE`, and the spawn state in the scheduler's
 environment. Linux additionally reads `~/.config/plangraph/watchdog.env`.
 
+## Review acceptance coverage
+
+`PLANGRAPH_REVIEW_ACCEPTANCE=1` includes the structured review health digest in
+watchdog status. The same report can be replayed with `pg-spawnd health report
+--fleet --json --since RFC3339 --until RFC3339`. It follows each configured
+host's lifecycle cursor and reads exact head-acceptance receipts from Keeper.
+Enroll the lifecycle publisher on every host that runs the legacy Python worker.
+The Keeper credential must be an all-project router, spawner, or system credential.
+
+A two-hour review interval with activity and no accepted head raises the
+`no_head_accepted` alert when every host and the Keeper receipt history cover
+that window. Unsupported, unavailable, or partially read sources appear as
+incomplete coverage. An exact native two-seat acceptance needs both serving
+run records on the accepted head. The fleet silence window resets when that
+head passes the writer's final gates. Per-seat statistics use the serving run
+evidence from each seat.
+
 ## Daily attempt coverage
 
 Set `PLANGRAPH_ATTEMPT_COVERAGE=1` on the watchdog responsible for fleet reporting.

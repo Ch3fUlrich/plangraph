@@ -83,7 +83,7 @@ def test_claim_preflight_budget_requires_positive_integer(tmp_path, value):
         config.load_config(write_config(tmp_path, {"claim_preflight_s": value}))
 
 
-@pytest.mark.parametrize("key", ["default_lease", "lease_warn_s", "review_overdue_s"])
+@pytest.mark.parametrize("key", ["default_lease", "lease_warn_s", "review_overdue_s", "go_row_read_timeout_s"])
 @pytest.mark.parametrize("value", [0, -1, "abc", 1.5, 600.0, "600", True, False, None, [], {}])
 def test_lease_settings_require_positive_integers_at_load(tmp_path, key, value):
     path = write_config(tmp_path, {key: value})

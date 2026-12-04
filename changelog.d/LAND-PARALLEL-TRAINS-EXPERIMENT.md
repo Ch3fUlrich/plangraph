@@ -1,0 +1,1 @@
+- `land-timeline report --experiment-end DATE --facts FILE` compares two three-day windows using recorded CI attempts and verified train landings.

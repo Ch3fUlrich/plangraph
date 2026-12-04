@@ -295,6 +295,10 @@ print(json.dumps(record))
         assert_eq!(record["fast_checks"]["head"], head);
         assert_eq!(record["review"]["head"], head);
         assert_eq!(record["review_rounds"], 1);
+        let acceptance = &record["reviews"][0]["head_acceptance"];
+        assert_eq!(acceptance["head"], head);
+        assert_eq!(acceptance["seat_runs"], json!(["run-fixturereview"]));
+        assert!(acceptance["accepted_at"].is_number());
         assert_eq!(
             fs::read_to_string(dir.path().join("counted-seats"))
                 .unwrap()

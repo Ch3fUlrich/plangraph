@@ -1,0 +1,43 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-CHECK-RECEIPT-REQUIRES-SELECTED-TEST-IDENTITY": {
+      "outcome": "Require proof that an explicitly selected Rust test ran before the corresponding head is admitted to review.",
+      "read_set": [
+        ".github/actions/setup-nextest/action.yml",
+        ".github/workflows/tests.yml",
+        "rust/.config/nextest.toml",
+        "rust/pg-spawnd/src/cli_review.rs",
+        "rust/pg-spawnd/src/cli_review_binding.rs",
+        "rust/pg-spawnd/src/cli_review_tests.rs",
+        "rust/pg-spawnd/src/errors.rs",
+        "rust/pg-spawnd/src/native_writer_review.rs",
+        "rust/worker-core/src/fast_check_stamp.rs",
+        "rust/worker-core/src/run/record_io.rs"
+      ],
+      "write_set": [
+        "rust/pg-spawnd/src/runs.rs",
+        "rust/pg-spawnd/src/review_retry.rs",
+        "rust/pg-spawnd/src/review_check_receipt.rs",
+        "rust/pg-spawnd/src/review_check_receipt_tests.rs",
+        "changelog.d/LE-CHECK-RECEIPT-REQUIRES-SELECTED-TEST-IDENTITY.md",
+        "rust/pg-spawnd/src/main.rs",
+        "rust/pg-spawnd/Cargo.toml",
+        "rust/Cargo.lock"
+      ],
+      "exports": [],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt",
+        ".github/workflows/tests.yml"
+      ],
+      "smoke_checks": [],
+      "check_cmd": "a=review_check_receipt_tests::review_check_receipt_refuses_empty_or_wrong_selection b=review_check_receipt_tests::review_check_receipt_binds_native_retry_to_head_and_identity; result=$(cargo test --manifest-path rust/Cargo.toml -p pg-spawnd --test review_check_receipt -- --exact --format pretty --color never \"$a\" \"$b\") && printf '%s\\n' \"$result\" && printf '%s\\n' \"$result\" | grep -Fxq \"test $a ... ok\" && printf '%s\\n' \"$result\" | grep -Fxq \"test $b ... ok\"",
+      "heldout_check": null,
+      "window_class": "256k",
+      "risk_tags": [
+        "public-contract"
+      ],
+      "estimate_tokens": 85864
+    }
+  }
+}

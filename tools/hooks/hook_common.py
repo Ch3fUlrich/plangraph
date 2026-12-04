@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -83,3 +84,45 @@ def atomic_write_text(path, text: str) -> None:
 def write_json(path, data: dict) -> None:
     """Write `data` as JSON via a temp file + rename, so a reader never sees half a file."""
     atomic_write_text(path, json.dumps(data))
+
+
+def resolve_path(value, cwd):
+    """Resolve an absolute path, or a relative path with a known base."""
+    if value is None or (cwd is None and not os.path.isabs(value)):
+        return None
+    try:
+        return (Path(cwd) / value if cwd else Path(value)).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def git_output(path, *args):
+    return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
+                          check=True, timeout=2).stdout.rstrip("\n")
+
+
+def git_worktree_root(path):
+    """Return (checkout root, is primary worktree), or (None, False) outside Git."""
+    try:
+        out = git_output(path, "rev-parse", "--path-format=absolute", "--show-toplevel",
+                         "--git-dir", "--git-common-dir").splitlines()
+        top, git_dir, common = (Path(line).resolve() for line in out[:3])
+        return top, git_dir == common
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, False
+
+
+def wrapper_options(arg, rest, with_value, *, cluster):
+    """Yield wrapper options, removing separate option operands from the remaining words."""
+    if cluster and arg.startswith("-") and not arg.startswith("--") and arg != "-":
+        for i, char in enumerate(arg[1:], 2):
+            option = "-" + char
+            if option in with_value:
+                yield option, arg[i:] or (rest.pop(0) if rest else "")
+                return
+            yield option, ""
+    else:
+        option, sep, value = arg.partition("=")
+        if not sep and arg[:2] in ("-C", "-D") and len(arg) > 2 and not cluster:
+            option, sep, value = arg[:2], "=", arg[2:]
+        yield option, rest.pop(0) if not sep and option in with_value and rest else value

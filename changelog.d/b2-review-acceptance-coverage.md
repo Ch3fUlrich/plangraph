@@ -1,0 +1,1 @@
+- Preserve exact review head acceptances in Keeper receipts and alert from the watchdog when complete fleet evidence shows a two-hour window with review activity and no accepted head.

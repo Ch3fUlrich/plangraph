@@ -29,13 +29,16 @@ def _wait_runs(service, result, wait):
 
     deadline = time.monotonic() + max(0, wait)
     while True:
-        refresh_seat_group(service, result)
+        if not result.get('overflow_remote') or time.monotonic() < deadline:
+            refresh_seat_group(service, result)
         runs = spawn_runs(result)
         if time.monotonic() >= deadline or (not result.get('pending_replacement')
                                              and not any(pending(run) for run in runs)):
             break
         interval = 2 if any(run.get('overflow_remote') for run in runs) else .02
         time.sleep(min(interval, max(0, deadline - time.monotonic())))
+        if result.get('overflow_remote') and result.get('pending_replacement'):
+            continue  # the group result already refreshes the primary on its worker
         for run in runs:
             if pending(run):
                 run.update(_read_result(service, run['run_id']))
@@ -295,6 +298,10 @@ def main(argv=None):
                                            help='no-op alias: plain ps already includes configured SSH hosts')
     p = commands.add_parser('runs', help='read host lifecycle transitions')
     p.add_argument('--changed-since', required=True, type=json.loads, metavar='CURSOR_JSON')
+    p.add_argument('--review-fleet', action='store_true', help=argparse.SUPPRESS)
+    p = commands.add_parser('review-receipts', help=argparse.SUPPRESS)
+    p.add_argument('since', type=int)
+    p.add_argument('until', type=int)
     p = commands.add_parser('harness-report', help='runs, failures and no-verdict reviews per harness')
     p.add_argument('--hours', type=float, default=24)
     commands.add_parser('catalog')
@@ -316,7 +323,10 @@ def main(argv=None):
     p.add_argument('run_id')
     p.add_argument('--timeout', type=float)
     for verb in ('result', 'status', 'cancel'):
-        commands.add_parser(verb).add_argument('run_id')
+        p = commands.add_parser(verb)
+        p.add_argument('run_id')
+        if verb == 'result':
+            p.add_argument('--seat-group')
     p = commands.add_parser('steer', help='queue a native writer message read from standard input')
     p.add_argument('run_id')
     p.add_argument('--host', help='configured target host when the run has no local receipt')
@@ -625,7 +635,10 @@ raise SystemExit(code)
             result = {'runs': list_runs(service.ps()['runs'])}
         elif args.verb == 'runs':
             from .remote_ps import changed_runs
-            result = changed_runs(service.state, args.changed_since)
+            result = changed_runs(service.state, args.changed_since, review_fleet=args.review_fleet)
+        elif args.verb == 'review-receipts':
+            from .notify import KeeperSink
+            result = KeeperSink().review_receipts(args.since, args.until)
         elif args.verb == 'harness-report':
             from .exit_outcome import harness_report
             result = harness_report(service.ps()['runs'], hours=args.hours)
@@ -645,6 +658,9 @@ raise SystemExit(code)
             result = asyncio.run(service.wait(args.run_id, timeout=args.timeout))
         else:
             result = _read_result(service, args.run_id)
+            if args.verb == 'result' and args.seat_group:
+                from .seat_artifact import read_seat_group
+                result['seat_group_status'] = read_seat_group(service, args.seat_group, args.run_id)
         if isinstance(result, dict):
             seen = set()
             for skipped in list(result.get('skipped', [])) + list(result.get('attempts', [])):

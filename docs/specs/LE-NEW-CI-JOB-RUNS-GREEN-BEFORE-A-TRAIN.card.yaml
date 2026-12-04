@@ -1,0 +1,47 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-NEW-CI-JOB-RUNS-GREEN-BEFORE-A-TRAIN": {
+      "outcome": "Require a successful branch run for every newly introduced workflow job before admitting a train push.",
+      "read_set": [
+        ".github/workflows/tests.yml",
+        "docs/TESTING.md",
+        "rust/pg-spawnd/Cargo.toml",
+        "rust/plangraph-cli/Cargo.toml",
+        "rust/plangraph-cli/src/ci_watch/github.rs",
+        "rust/plangraph-cli/src/evidence/front_matter.rs",
+        "rust/plangraph-cli/src/fast_check_selector.rs",
+        "rust/plangraph-cli/src/fast_checks.rs",
+        "rust/plangraph-cli/src/land/cli.rs",
+        "rust/plangraph-cli/src/land/git.rs",
+        "rust/plangraph-cli/src/land/main_gh.rs",
+        "rust/plangraph-cli/src/land/push.rs",
+        "rust/plangraph-cli/src/wait_ci.rs",
+        "rust/plangraph-cli/src/wait_ci_non_test.rs",
+        "tools/gate_wiring_check.py",
+        "tools/hooks/pre-push"
+      ],
+      "write_set": [
+        "rust/plangraph-cli/src/land/chain.rs",
+        "rust/plangraph-cli/src/land/new_ci_jobs.rs",
+        "rust/plangraph-cli/src/fast_check_gate.rs",
+        "rust/plangraph-cli/tests/new_ci_job_admission.rs",
+        "changelog.d/LE-NEW-CI-JOB-RUNS-GREEN-BEFORE-A-TRAIN.md"
+      ],
+      "exports": [],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt",
+        ".github/workflows/tests.yml",
+        "tools/gate_wiring_check.py"
+      ],
+      "smoke_checks": [],
+      "check_cmd": "cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test new_ci_job_admission",
+      "heldout_check": null,
+      "window_class": "128k",
+      "risk_tags": [
+        "public-contract"
+      ],
+      "estimate_tokens": 59998
+    }
+  }
+}

@@ -13,6 +13,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[path = "deploy_sequence.rs"]
+pub mod sequence;
+
 /// Where the plans and states of train deploys live.
 fn default_state_dir() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")

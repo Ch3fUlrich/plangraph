@@ -100,6 +100,7 @@ pub(super) fn run_cli(
                 part.pr, part.head
             ));
         }
+        part.receipt.check_for_part(part.pr, &part.head)?;
         if let Some(parent) = &part.parent {
             if !lower_sha(&parent.head)
                 || !git::is_ancestor(repo, &parent.head, &part.head).unwrap_or(false)
@@ -134,7 +135,7 @@ pub(super) fn run_cli(
             }
             let run = part_runs.remove(&key).or_else(|| {
                 // A READY receipt can only be used for a single key. The keeper also verifies that binding below.
-                (single && part.receipt.head == part.head).then(|| part.receipt.run_id.clone())
+                single.then(|| part.receipt.run_id.clone())
             });
             let run = run
                 .filter(|run| run.strip_prefix("run-").is_some_and(|id| !id.is_empty()))

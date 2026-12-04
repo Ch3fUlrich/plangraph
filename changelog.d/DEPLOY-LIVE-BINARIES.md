@@ -1,0 +1,1 @@
+- Release installation records each published binary's digest and committed deployment inputs. Binary deployment evidence checks every declared consumer path. Republish with the attended release installer to upgrade legacy receipts.

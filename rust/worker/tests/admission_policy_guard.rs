@@ -107,6 +107,10 @@ fn unrestricted_policy_is_test_only() {
     // A successful production build alone cannot prove that the API is gated.
     // Compile a real downstream caller without dev-dependency unification.
     let probe = tempfile::tempdir().unwrap();
+    // Seed resolution with the worker's locked versions so the offline probe
+    // can use the same cached dependencies, including any yanked versions.
+    std::fs::copy(worker.join("Cargo.lock"), probe.path().join("Cargo.lock"))
+        .expect("seed downstream probe lockfile");
     std::fs::create_dir(probe.path().join("src")).unwrap();
     std::fs::write(probe.path().join("Cargo.toml"), format!(
         "[package]\nname = \"admission-policy-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[workspace]\n[dependencies]\npg-worker-core = {{ path = {:?} }}\n",

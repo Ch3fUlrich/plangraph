@@ -1,0 +1,2 @@
+- Spawner route answers include the SHA-256 of the catalog seed loaded into the resolver's process-local database. The digest comes from the deterministic catalog export after seeding. Route answers built from caller-supplied catalog rows omit it.
+- The CLI and MCP route and spawn benchmark reads share `spawner/bench_entry.py`. They can read the disk catalog through `planner/benchmarks.py`. The resolver seeds SQLite in memory, and the catalog administration CLI and bootstrap scripts own the disk database.

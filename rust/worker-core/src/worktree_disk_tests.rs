@@ -1,3 +1,4 @@
+use crate::cargo_build_target::{BUILD_MOUNTS, PIN_ENV};
 use crate::test_python;
 
 use super::*;
@@ -76,15 +77,11 @@ fn cache_size_check_allows_allocation_slack_and_rejects_wrong_counts() {
 }
 
 // Real concurrent writer processes, driven through the production Python guard.
-// The subprocess bridge is necessary until the spawner's Python file is ported.
 #[test]
 fn parallel_writers_are_stopped_at_shared_cap_and_idle_cache_is_reclaimed() {
-    let root = tempfile::tempdir().unwrap();
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command()
-        .args([
-            "-c",
-            r#"
+    let result = disk_bridge_with(
+        std::env::current_exe().unwrap(),
+        r#"
 import asyncio, json, os, sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -93,10 +90,15 @@ from plangraph.spawner.runner import SpawnerRunner, JobInfo
 from plangraph.spawner.proc_kill import alive, escapees, root_identity
 from plangraph.spawner.winjob import WinJobApi
 
+os.environ['PLANGRAPH_CARGO_TARGET_CAP_GB'] = '0.0078125'  # 8 MiB
+# Cache-cap admission is independent of the temporary filesystem's free space.
+os.environ['PLANGRAPH_DISK_FLOOR_GB'] = '0'
+
 async def main():
     cwd = Path(sys.argv[1]) / 'checkout'
     cwd.mkdir()
     target = h.shared_cargo_target()
+    assert target.resolve() == (cwd.parent / 'target').resolve(), target
     target.mkdir()
     runner = SpawnerRunner(default_cwd=str(cwd))
     runner._cargo_leases = {}
@@ -155,24 +157,7 @@ async def main():
             lease.close()
 asyncio.run(main())
 "#,
-        ])
-        .arg(root.path())
-        .arg(std::env::current_exe().unwrap())
-        .env("PYTHONPATH", repo.join("src"))
-        .env("HOME", root.path().join("home"))
-        .env_remove("PLANGRAPH_SETTINGS")
-        .env("PLANGRAPH_CARGO_TARGET_DIR", root.path().join("target"))
-        .env("PLANGRAPH_CARGO_TARGET_CAP_GB", "0.0078125") // 8 MiB
-        // Cache-cap admission is independent of the temporary filesystem's free space.
-        .env("PLANGRAPH_DISK_FLOOR_GB", "0")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
     );
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         result["statuses"],
         serde_json::json!(["failed", "failed", "failed"])
@@ -210,11 +195,8 @@ fn disk_test_writer_process() {
 
 #[test]
 fn runtime_disk_stop_uses_absolute_two_gb_and_fails_closed() {
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command()
-        .args([
-            "-c",
-            r#"
+    let result = disk_bridge(
+        r#"
 import json
 from plangraph.spawner import host_ready as h
 h.disk_free_gb = lambda path: 1.99
@@ -228,18 +210,7 @@ h.cargo_target_size_gb = unreadable
 error = h.running_disk_refusal('.')
 print(json.dumps([low, boundary, error]))
 "#,
-        ])
-        .env("PYTHONPATH", repo.join("src"))
-        .env_remove("PLANGRAPH_SETTINGS")
-        .env("PLANGRAPH_CARGO_TARGET_CAP_GB", "12")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
     );
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(result[0].as_str().unwrap().contains("stop 2 GB"));
     assert!(result[1].is_null());
     assert!(result[2].as_str().unwrap().contains("unavailable"));
@@ -250,16 +221,19 @@ fn disk_bridge(script: &str) -> serde_json::Value {
 }
 
 /// `arg` is passed to the script as `sys.argv[2]`.
-fn disk_bridge_with(arg: &str, script: &str) -> serde_json::Value {
+fn disk_bridge_with(arg: impl AsRef<std::ffi::OsStr>, script: &str) -> serde_json::Value {
     let root = tempfile::tempdir().unwrap();
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let home = root.path().join("home");
     let output = test_python::command()
         .args(["-c", script])
         .arg(root.path())
         .arg(arg)
-        .env("PYTHONPATH", repo.join("src"))
-        .env("HOME", root.path().join("home"))
+        .env("HOME", &home)
+        .env("USERPROFILE", home)
         .env_remove("PLANGRAPH_SETTINGS")
+        // Host placement can override both the scratch target and its sibling lease.
+        .env_remove(PIN_ENV)
+        .env_remove(BUILD_MOUNTS)
         .env("PLANGRAPH_CARGO_TARGET_DIR", root.path().join("target"))
         .env("PLANGRAPH_CARGO_TARGET_CAP_GB", "12")
         .env("XDG_CONFIG_HOME", root.path().join("config"))

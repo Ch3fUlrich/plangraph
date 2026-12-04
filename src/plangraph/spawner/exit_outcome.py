@@ -13,10 +13,12 @@ from plangraph.routing_support.leg_state import _down_seconds
 from .env_redact import early_refusal, first_reason, harness_limit_line, unavailable_reason
 from .probe_cleanup import LocalLaunchFault
 
+REVIEW_CHECKOUT_DIRTY = 'review_checkout_dirty'
+
 #: Verdicts a guard or a cancel owns.  No later fallthrough outcome may stomp
 #: them and terminal_reason never pops them (M9/M15, Q14).
 TERMINAL_REASONS = ('git_config_mutated', 'writer_no_changes', 'cancelled', 'reasoning_output_limit',
-                    'tool_loop', 'stuck', 'disk_run_stopped')
+                    'tool_loop', 'stuck', 'disk_run_stopped', REVIEW_CHECKOUT_DIRTY)
 LOCAL_FAULTS = ('cargo_lease_timeout', 'probe_pre_dispatch_timeout')
 
 

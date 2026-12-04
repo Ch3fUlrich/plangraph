@@ -1,0 +1,59 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "CI-RED-CLASSIFIER-AUTOFIX": {
+      "outcome": "Classify each observed red CI job and route its exact failure evidence through the existing fix path with one bounded mechanical repair when eligible.",
+      "read_set": [
+        "rust/plangraph-cli/src/ci_watch/logs.rs",
+        "rust/plangraph-cli/src/ci_watch/github.rs",
+        "rust/plangraph-cli/src/ci_watch/recurrence.rs",
+        "rust/plangraph-cli/src/ci_watch/flake_artifact/mod.rs",
+        "rust/plangraph-cli/src/ci_watch/sweep.rs",
+        "tools/ci_commit_gate.py",
+        "deploy/systemd/pg-ci-watch.service",
+        "deploy/ci-watch/flakes.toml"
+      ],
+      "write_set": [
+        "rust/plangraph-cli/src/ci_watch/mod.rs",
+        "rust/plangraph-cli/src/ci_watch/scan.rs",
+        "rust/plangraph-cli/src/ci_watch/classify.rs",
+        "rust/plangraph-cli/src/ci_watch/classify_tests.rs",
+        "rust/plangraph-cli/src/ci_watch/autofix.rs",
+        "rust/plangraph-cli/src/ci_watch/autofix_jail.rs",
+        "rust/plangraph-cli/src/ci_watch/autofix_tests.rs",
+        "rust/plangraph-cli/src/ci_watch/report.rs",
+        "rust/plangraph-cli/src/ci_watch/keeper.rs",
+        "rust/plangraph-cli/src/ci_watch/keeper/tests.rs",
+        "rust/plangraph-cli/src/ci_watch/batch_failure.rs",
+        "rust/plangraph-cli/src/ci_watch/main_freeze_gh.rs",
+        "rust/plangraph-cli/src/ci_watch/batch_failure_tests.rs",
+        "rust/plangraph-cli/src/ci_watch/batch_delivery_tests.rs",
+        "rust/plangraph-cli/src/ci_watch/main_freeze_gh_tests.rs",
+        "rust/plangraph-cli/src/ci_watch/ledger_tests.rs",
+        "rust/plangraph-cli/src/ci_watch/tests.rs",
+        "rust/plangraph-cli/src/ci_watch/scan_class_tests.rs",
+        "docs/ci-watch.md",
+        "changelog.d/CI-RED-CLASSIFIER-AUTOFIX.md"
+      ],
+      "exports": [
+        "ci-watch --autofix",
+        "ci-watch --report",
+        "Task"
+      ],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt"
+      ],
+      "smoke_checks": [
+        "git diff --check"
+      ],
+      "check_cmd": "pg_listed_cases=$(cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli --lib ci_watch:: -- --list) && printf '%s\\n' \"$pg_listed_cases\" | awk '/(^|::)(watcher_classifies_every_fixture_job_and_passes_evidence_to_each_owner|watcher_repairs_one_mechanical_head_and_routes_every_other_failure|watcher_uses_existing_flake_rerun_and_delivery_state|cli_autofix_requires_explicit_flag|cli_report_prints_ledger_without_effects|cli_dry_run_blocks_effects_with_autofix): test$/ {case_name=$0; sub(/^.*::/,\"\",case_name); if (!(case_name in seen)) n++; seen[case_name]++} END {exit n!=6}' && cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli --lib ci_watch::",
+      "heldout_check": "cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test ci_watch_flake_artifact && jq -en --slurpfile jobs \"$CI_JOBS\" --slurpfile ledger \"$CI_LEDGER\" --slurpfile fixes \"$CI_FIXES\" '\n    def id: [.repo_id,.head,.run,.attempt,.job];\n    def types: (.head | type==\"string\" and test(\"^[0-9a-f]{40}$\")) and\n      all(.repo_id,.run,.attempt,.job; type==\"number\" and .==floor and .>0);\n    def classified: .class as $c | [\"fmt\",\"clippy\",\"file-size\",\"missing-trailer\",\"missing-module\",\"flake\",\"code\",\"infrastructure\",\"configuration\",\"unknown\"] | index($c)!=null;\n    $jobs[0] as $e | $ledger[0] as $a | $fixes[0] as $f |\n    ($e|type==\"array\" and length>0) and ($a|type==\"array\") and ($f|type==\"array\") and\n    all($e[],$a[]; types and classified and (.actionable|type==\"boolean\")) and\n    (($e|map(id)|unique|length)==($e|length)) and\n    (($e|map([id,.actionable,.class])|sort)==($a|map([id,.actionable,.class])|sort)) and\n    all($e[]|select(.actionable and .class!=\"flake\"); . as $r |\n      any($f[]; id==($r|id) and .class==$r.class and (.excerpt|type==\"string\" and test(\"[^[:space:]]\"))))'",
+      "window_class": "128k",
+      "risk_tags": [
+        "public-contract",
+        "live-step"
+      ],
+      "estimate_tokens": 30000
+    }
+  }
+}

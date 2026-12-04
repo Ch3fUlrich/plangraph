@@ -237,6 +237,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
             for row in rows {
                 println!("{row}");
             }
+            println!("{}", crate::deploy_manifest::report::digest_line());
             0
         }),
         _ => Err(io::Error::other(

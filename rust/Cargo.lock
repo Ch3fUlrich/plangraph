@@ -2529,6 +2529,7 @@ dependencies = [
  "fancy-regex",
  "libc",
  "pg-worker-core",
+ "plangraph-cli",
  "regex",
  "rmcp",
  "saphyr",
@@ -2551,6 +2552,10 @@ dependencies = [
  "serde_json",
  "tempfile",
 ]
+
+[[package]]
+name = "pg-train-model"
+version = "0.1.0"
 
 [[package]]
 name = "pg-usage"

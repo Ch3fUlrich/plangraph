@@ -1,0 +1,1 @@
+- Deploy status writes a pinned host ledger for families selected by the deploy plan. The resume digest and daily landing report use the same fleet freshness rules. Attended rollout owns scheduling and unit proof publication.

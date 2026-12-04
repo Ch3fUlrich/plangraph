@@ -1,6 +1,8 @@
 pub const TICK_SECS: u16 = 10;
 /// "At once" (rule 3.48, D-6578): no class may have a bound above it.
 pub const URGENT_BOUND_SECS: u16 = 90;
+/// Latest supervisor takeover through the existing wake path under the 0810 ruling.
+pub const SUPERVISOR_TAKEOVER_BOUND_SECS: u16 = 70;
 pub const SUPERVISOR_SECS: u16 = 20;
 pub const MAX_TICKS: u16 = 200;
 
@@ -15,12 +17,13 @@ pub enum UrgentClass {
     RoleBlocked,
 }
 
-/// Ages, in seconds from occurrence, by which the wake path of today takes over, the operator
-/// is told and a session has read the event; the supervisor gets one pass between steps.
+/// Ages in seconds from occurrence. The supervisor uses the receipt bound as its alarm age.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Budget {
     pub takeover_secs: u16,
+    /// Alarm and recovery threshold for the original unsupervised S1 model.
     pub alarm_secs: u16,
+    /// Inclusive receipt ceiling and the supervised operator alarm threshold.
     pub bound_secs: u16,
 }
 
@@ -47,6 +50,8 @@ pub enum ParamError {
     OverRuling,
     /// A step leaves the supervisor less than one pass before the next.
     SupervisorTooSlow,
+    /// An urgent class cannot reach today's wake path within 70 seconds.
+    TakeoverTooLate,
 }
 
 impl Params {
@@ -81,13 +86,25 @@ impl Params {
             return Err(ParamError::OverRuling);
         }
         let paced = |b: &Budget| {
-            b.takeover_secs + sup <= b.alarm_secs && b.alarm_secs + sup <= b.bound_secs
+            b.takeover_secs + sup <= b.alarm_secs
+                && (b.alarm_secs == b.bound_secs || b.alarm_secs + sup <= b.bound_secs)
         };
         if b.iter().all(paced) {
             Ok(())
         } else {
             Err(ParamError::SupervisorTooSlow)
         }
+    }
+
+    /// Validate both the urgent bound and the supervisor's earlier wake-path bound.
+    pub fn check_supervised(&self) -> Result<(), ParamError> {
+        self.check()?;
+        if self.budgets.iter().any(|budget| {
+            budget.takeover_secs + self.supervisor_secs > SUPERVISOR_TAKEOVER_BOUND_SECS
+        }) {
+            return Err(ParamError::TakeoverTooLate);
+        }
+        Ok(())
     }
 
     pub(crate) fn ticks(secs: u16) -> u8 {

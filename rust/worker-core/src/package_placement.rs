@@ -11,6 +11,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "package_placement_resources.rs"]
+mod resources;
+pub use resources::{choose_with_pressure, PlacementReport, PressureReading};
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Candidate {
     pub id: String,

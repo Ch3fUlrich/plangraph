@@ -1,0 +1,11 @@
+path	write	budget	entry points	new or changed
+rust/pg-session-cutover-model/src/types.rs	write	85 lines	Event, Denied, Invariant and session state	changed
+rust/pg-session-cutover-model/src/params.rs	write	35 lines	Params::production and Params::check	changed
+rust/pg-session-cutover-model/src/model.rs	write	90 lines	Model::new, current session and readbacks	changed
+rust/pg-session-cutover-model/src/recycle.rs	write	185 lines	begin, confirm, abort, adopt and stop	new
+rust/pg-session-cutover-model/src/time.rs	write	95 lines	Model::tick, recovery, deadline and receipt gates	changed
+rust/pg-session-cutover-model/src/invariants.rs	write	45 lines	Model::violations	changed
+rust/pg-session-cutover-model/src/transition.rs	write	100 lines	Model::apply and its event dispatch	changed
+rust/pg-session-cutover-model/src/lib.rs	write	8 lines	wire recycle module after its source and dispatch (review r1 LOW-1)	changed
+rust/pg-session-cutover-model/tests/scenarios_recycle.rs	write	up to 300 added lines	Model::apply and Model::violations through the public crate API	new
+changelog.d/CUTOVER-MODEL-S2-RECYCLE-ADOPT-SLOTS.md	write	3 lines	release notes	new

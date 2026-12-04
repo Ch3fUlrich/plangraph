@@ -1,0 +1,1 @@
+- Keep the Gemini CLI's requested model separate from serving evidence. Mark Agy reviews unwitnessed when the CLI does not expose authenticated serving telemetry.

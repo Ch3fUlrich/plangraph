@@ -93,44 +93,9 @@ pub struct SlowKeeper<'a> {
     pub env: &'a Env,
     pub max_time_secs: u32,
 }
-pub const MERGE_INDEX_EXPIRED: &str = "merge_index_expired";
-const MERGE_INDEX_RUNNING: &str = "merge_index_running";
-
-fn http_response(raw: &[u8]) -> Result<Value, String> {
-    let split = raw
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .ok_or("keeper response missing status")?;
-    let status = std::str::from_utf8(&raw[split + 1..])
-        .ok()
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or("invalid HTTP status")?;
-    let body: Value =
-        serde_json::from_slice(&raw[..split]).map_err(|_| "keeper returned invalid JSON")?;
-    if (200..300).contains(&status) {
-        return Ok(body);
-    }
-    let code = body["error"].as_str().unwrap_or("");
-    if status == 409 && matches!(code, MERGE_INDEX_EXPIRED | MERGE_INDEX_RUNNING) {
-        return Err(code.to_owned());
-    }
-    if body["msg"]
-        .as_str()
-        .is_some_and(|s| s.contains("cannot read decisions"))
-    {
-        return Err("keeper decisions unavailable".into());
-    }
-    if (400..500).contains(&status)
-        && matches!(
-            code,
-            "bad_state" | "conflict" | "epoch_stale" | "stale" | "not_ready" | "locked"
-        )
-    {
-        Err(format!("item_refused:{code}"))
-    } else {
-        Err("keeper request refused or unreachable".into())
-    }
-}
+mod http;
+use http::http_response;
+pub use http::MERGE_INDEX_EXPIRED;
 impl Transport for Keeper<'_> {
     fn call(&self, verb: &str, body: Option<Value>) -> Result<Value, String> {
         self.call_before(verb, body, work_deadline())
@@ -190,7 +155,7 @@ fn post(
         "--config",
         "-",
         "--write-out",
-        "\n%{http_code}",
+        "\n%{http_code}\n%{content_type}\n%{size_download}",
     ])
     .arg(format!("{}/v1/{verb}", url.trim_end_matches('/')))
     .stdin(input);
@@ -206,8 +171,9 @@ fn post(
     if !out.status.success() {
         return Err("keeper request refused or unreachable".into());
     }
-    http_response(&out.stdout)
+    http_response(&out.stdout, verb)
 }
+
 fn pin_local(cmd: &mut Command, dir: &Path) -> io::Result<()> {
     let path = dir.join("placement.json");
     crate::atomic::write(&path, br#"{"hosts":{},"public_repos":[]}"#)
@@ -527,26 +493,40 @@ print(json.dumps(dict(host=decide(100,2000,3000,rows,True).host)))
     fn keeper_response_distinguishes_merge_index_conflicts() {
         for (code, expected) in [
             ("merge_index_expired", MERGE_INDEX_EXPIRED),
-            ("merge_index_running", MERGE_INDEX_RUNNING),
+            ("merge_index_running", super::http::MERGE_INDEX_RUNNING),
             ("conflict", "item_refused:conflict"),
         ] {
             let raw = format!("{}\n409", json!({"error":code,"msg":"reworded diagnostic"}));
-            assert_eq!(http_response(raw.as_bytes()).unwrap_err(), expected);
+            assert_eq!(
+                http_response(raw.as_bytes(), "claim?fmt=json").unwrap_err(),
+                expected
+            );
         }
     }
     #[test]
     fn keeper_response_distinguishes_item_refusal_and_infrastructure() {
-        assert_eq!(http_response(b"{\"epoch\":7}\n200").unwrap()["epoch"], 7);
         assert_eq!(
-            http_response(b"{\"error\":\"bad_state\",\"msg\":\"private\"}\n409").unwrap_err(),
+            http_response(b"{\"epoch\":7}\n200", "claim?fmt=json").unwrap()["epoch"],
+            7
+        );
+        assert_eq!(
+            http_response(
+                b"{\"error\":\"bad_state\",\"msg\":\"private\"}\n409",
+                "claim?fmt=json",
+            )
+            .unwrap_err(),
             "item_refused:bad_state"
         );
-        assert!(!http_response(b"{\"error\":\"forbidden\"}\n403")
-            .unwrap_err()
-            .starts_with("item_refused:"));
-        assert!(!http_response(b"{\"error\":\"bad_state\"}\n500")
-            .unwrap_err()
-            .starts_with("item_refused:"));
+        assert!(
+            !http_response(b"{\"error\":\"forbidden\"}\n403", "claim?fmt=json")
+                .unwrap_err()
+                .starts_with("item_refused:")
+        );
+        assert!(
+            !http_response(b"{\"error\":\"bad_state\"}\n500", "claim?fmt=json")
+                .unwrap_err()
+                .starts_with("item_refused:")
+        );
     }
     struct Fake(RefCell<Vec<(String, Option<Value>)>>);
     impl Transport for Fake {

@@ -1,0 +1,14 @@
+path	disposition	budget	entry points	status
+changelog.d/NATIVE-FEEDER-PUBLISHES-CHECKED-ITEM-COMMITS-BEFORE-ACCEPT.md	write	400 lines	native feeder launch	new
+rust/pg-spawnd/src/batch_writer_brief.rs	write	existing file-size ratchet	RunValues decoder, render and library fixture tests	changed
+rust/pg-spawnd/src/native_writer.rs	write	existing file-size ratchet	run, run_resume, writer_attempt and quota_stop	changed
+rust/worker-core/src/fast_check_stamp/lane.rs	write	existing file-size ratchet	push_with_receipt and remote pair readback	changed
+rust/worker-core/src/fast_check_stamp.rs	write	existing file-size ratchet	export shared lane and receipt readback alongside full	changed
+rust/pg-spawnd/src/native_writer_checkpoints.rs	write	400 lines	host checkpoint process, readback and owned worktree cleanup	new
+rust/pg-spawnd/src/native_writer_commands.rs	write	existing file-size ratchet	Host::from_request and explicit resume	changed
+rust/pg-spawnd/src/native_writer_host.rs	write	existing file-size ratchet	Host driver, checkpoint guard and fast checks	changed
+rust/pg-spawnd/src/native_writer_moving_main_tests.rs	write	existing file-size ratchet	native driver and remote lane fixtures for red repair, seed and cancellation	changed
+rust/pg-spawnd/src/native_writer_review.rs	write	existing file-size ratchet	checks_run and Plan-Item trailer reading	changed
+rust/pg-spawnd/tests/fixtures/feeder-batch-input.txt	write	existing file-size ratchet	shared producer and renderer golden payload	changed
+rust/plangraph-cli/src/feeder/workflow.rs	write	existing file-size ratchet	batch_card and batch_brief	changed
+rust/plangraph-cli/tests/feeder_batches.rs	write	existing file-size ratchet	feeder batch and single-item launch fixtures	changed

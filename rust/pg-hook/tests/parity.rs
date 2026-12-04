@@ -121,8 +121,24 @@ fn real_payload_loader_and_differential_driver() {
             .any(|text| text.contains("{TOK}")),
         "shadow-only fixtures must retain symbolic secrets, not construct token strings"
     );
-    let pending = registry();
-    assert!(differential(&corpus, &pending).is_empty());
+    let covered = differential(&corpus, &registry());
+    let names: Vec<_> = covered
+        .iter()
+        .map(|record| {
+            assert_eq!(record["same"], true, "{record}");
+            record["name"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "bg-malformed-array",
+            "bg-malformed-null",
+            "bg-non-bash-tool",
+            "bg-bash-missing-tool-input",
+            "bg-bash-nonstring-command"
+        ]
+    );
     // Independently return the no-op result recorded for these two hook groups.
     // Pending production hooks do not count as exercised parity comparisons.
     struct Noop;
@@ -166,7 +182,7 @@ fn real_payload_loader_and_differential_driver() {
             })
         }
     }
-    let mut hooks = pending;
+    let mut hooks: BTreeMap<&str, &dyn Hook> = BTreeMap::new();
     hooks.insert("fleet_report", &Noop);
     hooks.insert("ctx_guard_session", &Noop);
     let records = differential(&corpus, &hooks);

@@ -173,33 +173,135 @@ def publish_seat_group(service, group, runs, *, replaced_run=None, pending_repla
     return envelope
 
 
-def refresh_seat_group(service, envelope):
-    """Replace a detached handshake with the same group's finalized receipt."""
+def _group_seat_ids(envelope, *, host=None, head=None):
+    """Check the group membership of every returned run before persisting origin receipts."""
     group = envelope.get('seat_group', '')
-    if (not envelope.get('pending_replacement') or not isinstance(group, str)
-            or not re.fullmatch(r'seats-[0-9a-f]{32}', group)):
+    if not isinstance(group, str) or not re.fullmatch(r'seats-[0-9a-f]{32}', group):
+        raise ValueError('invalid review seat group')
+    rows = envelope.get('seats')
+    pending = envelope.get('pending_replacement', False)
+    if type(pending) is not bool or not isinstance(rows, list) or not rows or pending and len(rows) != 1:
+        raise ValueError('invalid review seat count')
+    ids = []
+    for row in rows:
+        run_id, plan = row['run_id'], row['plan']
+        coverage = plan['seat_coverage']
+        actual_head = row.get('head_sha')
+        if (not re.fullmatch(r'run-[A-Za-z0-9]{1,64}', run_id) or run_id in ids or row['role'] != 'review'
+                or not any(isinstance(slot, dict) and slot.get('seat_group') == group for slot in coverage)
+                or host and row.get('host') != host
+                or head and actual_head != head
+                and (actual_head is not None or row.get('status') not in ('running', 'queued'))):
+            raise ValueError('review seat receipt does not match worker, head or group')
+        ids.append(run_id)
+    replaced = envelope.get('replaced_run')
+    if replaced is not None and (not re.fullmatch(r'run-[A-Za-z0-9]{1,64}', replaced) or replaced in ids):
+        raise ValueError('invalid replaced review seat')
+    return ids
+
+
+def remote_group_receipt(envelope, host, head):
+    """A remote group is a real acknowledgement only when its original members all validate."""
+    if not isinstance(head, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', head):
+        raise ValueError('remote review group needs a pinned head')
+    _group_seat_ids(envelope, host=host, head=head)
+    return dict(envelope, overflow_remote=True, host=host, expected_head=head)
+
+
+def save_group_receipt(state, envelope):
+    from .private_io import atomic_write_private
+    group = envelope['seat_group']
+    payload = {'seat_group': group, 'runs': [row['run_id'] for row in envelope['seats']],
+               'seat_coverage': envelope['seat_coverage']}
+    for field in ('reasons', 'replaced_run', 'pending_replacement', 'overflow_remote',
+                  'host', 'expected_head', 'placement'):
+        if field in envelope:
+            payload[field] = envelope[field]
+    atomic_write_private(state / 'seat-groups' / (group + '.json'), json.dumps(payload, sort_keys=True))
+
+
+def read_seat_group(service, group, primary=None):
+    """Read a local group's durable seats, optionally anchored to an original member."""
+    if not isinstance(group, str) or not re.fullmatch(r'seats-[0-9a-f]{32}', group):
+        raise ValueError('invalid review seat group')
+    receipt = json.loads((service.state / 'seat-groups' / (group + '.json')).read_text(encoding='utf-8'))
+    if receipt['seat_group'] != group:
+        raise ValueError('review seat group changed')
+    runs = receipt['runs']
+    if primary is not None and primary not in runs and receipt.get('replaced_run') != primary:
+        raise ValueError('review seat group does not name this run')
+    envelope = dict(receipt, seats=[service.result(run_id) for run_id in runs])
+    if _group_seat_ids(envelope) != runs:
+        raise ValueError('review seat run ids changed')
+    return envelope
+
+
+def save_remote_review_group(service, envelope):
+    """Publish origin leaves before the group, so readers never follow an unwritten run ID."""
+    from .remote_ps import native_receipt
+    _group_seat_ids(envelope, host=envelope['host'], head=envelope['expected_head'])
+    for row in envelope['seats']:
+        row.update(overflow_remote=True, overflow_reason=envelope.get('overflow_reason'),
+                   placement=envelope.get('placement'))
+        service._save(native_receipt(row))
+    service._save_seat_group(envelope)
+
+
+def _replacement_matches(ids, primary, replaced):
+    return (replaced is None and ids == [primary]
+            or replaced == primary and len(ids) == 2 and primary not in ids)
+
+
+def _refresh_remote_group(service, envelope):
+    from .remote_ps import native_result
+    group = envelope['seat_group']
+    primary = envelope['seats'][0]
+    anchor = dict(primary, run_id=envelope.get('replaced_run', primary['run_id']))
+    receipt = native_result(anchor, seat_group=group).get('seat_group_status')
+    if not isinstance(receipt, dict) or receipt.get('seat_group') != group or receipt.get('pending_replacement'):
+        return None
+    ids = _group_seat_ids(receipt, host=envelope['host'], head=envelope['expected_head'])
+    replaced = receipt.get('replaced_run')
+    if envelope.get('pending_replacement'):
+        if not _replacement_matches(ids, primary['run_id'], replaced):
+            return None
+    elif ids != _group_seat_ids(envelope) or replaced != envelope.get('replaced_run'):
+        return None
+    receipt = dict(envelope, **{key: receipt[key] for key in
+                                ('seats', 'seat_coverage', 'reasons', 'replaced_run') if key in receipt})
+    receipt.pop('pending_replacement', None)
+    save_remote_review_group(service, receipt)
+    return receipt
+
+
+def refresh_seat_group(service, envelope):
+    """Replace a detached handshake only with the same group's finalized receipt."""
+    if not envelope.get('pending_replacement'):
         return
     try:
-        path = service.state / 'seat-groups' / (group + '.json')
-        receipt = json.loads(path.read_text(encoding='utf-8'))
-        if receipt['seat_group'] != group or receipt.get('pending_replacement'):
-            return
-        primary = envelope['seats'][0]['run_id']
-        replaced = receipt.get('replaced_run')
-        runs = receipt['runs']
-        if (replaced is None and runs != [primary]) or (replaced is not None
-                and (replaced != primary or len(runs) != 2 or len(set(runs)) != 2 or primary in runs)):
-            return
-        seats = [service.result(run_id) for run_id in runs]
-        if any(seat.get('run_id') != run_id or seat['plan']['seat_coverage'][0]['seat_group'] != group
-               for run_id, seat in zip(runs, seats)):
-            return
-        envelope.update(seats=seats, seat_coverage=receipt['seat_coverage'], reasons=receipt['reasons'])
-        if replaced:
-            envelope['replaced_run'] = replaced
+        if envelope.get('overflow_remote'):
+            receipt = _refresh_remote_group(service, envelope)
+            if receipt is None:
+                return
+        else:
+            primary, = envelope['seats']
+            receipt = read_seat_group(service, envelope['seat_group'], primary['run_id'])
+            if receipt.get('pending_replacement') or not _replacement_matches(
+                    _group_seat_ids(receipt), primary['run_id'], receipt.get('replaced_run')):
+                return
+        envelope.update(receipt)
+        envelope.pop('pending_replacement', None)
     except (OSError, KeyError, TypeError, ValueError, IndexError):
         return
-    envelope.pop('pending_replacement', None)
+
+
+def refresh_saved_review_group(state, group, head):
+    from .service import SpawnService, remote_native_running
+    service = SpawnService(state=state)
+    envelope = read_seat_group(service, group)
+    if (envelope.get('overflow_remote') and envelope.get('expected_head') == head
+            and (envelope.get('pending_replacement') or any(map(remote_native_running, envelope['seats'])))):
+        _refresh_remote_group(service, envelope)
 
 
 async def finish_smart_group(service, plan, writers, envelope, options, task=None):

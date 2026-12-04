@@ -1,27 +1,17 @@
-"""Deny rules for the Bash PreToolUse guard.
+"""Static Bash deny rules and the checks that share the shell scanner.
 
-This module holds the rules and ``check_command`` - the entry the hook's
-``main`` calls. The scanner lives in ``bash_guard_rules2``; the hook entry
-point, ``main`` and stdin/stderr IO live in ``bash_guard``, which puts this
-file's directory on ``sys.path`` once so the sibling imports resolve.
-
-The rules run over every simple command ``scan`` reports - top level,
-subshells, ``{ }`` groups, compound-keyword bodies, ``$( )``, backticks - so
-a command is checked wherever it sits. A command word is found past leading
-reserved words (``if``, ``then``, ``!`` ...), ``NAME=value`` words and, after
-a wrapper (``env``, ``time``, ``nice``, ``nohup``, ``sudo``, ``timeout``,
-``stdbuf``, ``setsid``, ``command``, ``exec``, ``systemd-run``, ``xargs`` ...),
-at any later word: the options of a wrapper are not modelled, so every word
-after one is tried as the command word. The guard fails closed: a command
-that cannot be scanned, is over 1 MiB, or nests ``-c``/``eval`` strings past
-three levels is denied.
+Check every lexed command, including nested commands and wrapper operands.
+Malformed, oversized, or excessively nested commands fail closed.
 """
+import os
 import re
 import sys
+from subprocess import SubprocessError
 from pathlib import Path
 
 from bash_guard_rules2 import lead, scan
-from bash_guard_tests_rule import check_bare_tests, tests_required
+from bash_guard_tests_rule import PGTEST_NAMES, _assignment, check_bare_tests, tests_required
+from hook_common import git_output
 
 MAX_COMMAND_BYTES = 1024 * 1024  # 1 MiB
 _MAX_C_DEPTH = 3  # `shell -c` / `eval` strings nested inside each other
@@ -33,17 +23,16 @@ _CLAUDE_BG_OR_PRINT_FLAGS = (*_CLAUDE_BG_FLAGS, "-p", "--print")
 _RESUME_ID_RE = re.compile(
     r"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{8,64})$"
 )
-# getopt(3)-style short-flag metadata: a cluster letter listed here takes
-# an option-argument and so swallows the rest of the cluster. `-m` is the
-# short spelling of claude's `--model`: `-mp` is `-m p`, not `-m -p`.
+# The argument to `-m` consumes the remainder of its short-option cluster.
 _CLAUDE_SHORT_FLAGS_WITH_ARG = ("m",)
 _SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh", "ash", "mksh", "rbash"))
 # bash long options that take an argument (the others take none).
 _SHELL_LONG_FLAGS_WITH_ARG = ("--rcfile", "--init-file")
+_CARGO_FLOW_NAMES = _SHELLS | {"cargo", "env", "eval"}
 _WRAPPERS = frozenset((
     "env", "time", "nice", "nohup", "sudo", "timeout", "stdbuf", "setsid",
     "command", "builtin", "exec", "ionice", "systemd-run", "xargs",
-))
+)) | PGTEST_NAMES
 
 _HEREDOC_MSG = (
     "bash-guard: DENIED - unquoted heredoc <<%s whose body contains a "
@@ -76,8 +65,6 @@ _SIZE_MSG = (
 _PARSE_MSG = (
     "bash-guard: DENIED - could not parse this command (%s); the guard fails "
     "closed. Simplify the quoting or pass the text from a file.")
-# ─── unquoted heredoc scanner ───────────────────────────────────────────
-
 def _has_unescaped_heredoc_injection(text):
     """Scan an unquoted heredoc body character by character.
     A backslash escapes the next character, so \\` and \\$( are literal.
@@ -196,8 +183,6 @@ def _has_resume_arg(words):
     return found
 
 
-# ─── shell -c scanner ─────────────────────────────────────────────────
-
 def _shell_strings(words, k):
     """Candidate command strings of the shell whose arguments start at
     words[k]. Options are read the way bash reads them: cluster letters left
@@ -231,8 +216,6 @@ def _shell_strings(words, k):
         out.append(words[k].text)
     return out
 
-
-# ─── per-command rules ────────────────────────────────────────────────
 
 def _pgrep_matches_parent(args, command):
     """A literal full-command pattern also matches the shell carrying it."""
@@ -301,6 +284,38 @@ def _retired_model_reason(args):
             sys.path.pop(0)
 
 
+def train_checkout(cwd):
+    """Resolve the train branch and root of the worktree the tool will use."""
+    if re.fullmatch(r"D-[0-9]+", os.environ.get("PLANGRAPH_FULL_PYTEST_D_ID", "")):
+        return None
+    try:
+        cwd = Path(cwd or Path.cwd()).resolve()
+
+        branch = git_output(cwd, "symbolic-ref", "--quiet", "--short", "HEAD")
+        if branch.startswith(("land/", "lane/")):
+            return cwd, Path(git_output(cwd, "rev-parse", "--show-toplevel"))
+    except (OSError, ValueError, SubprocessError):
+        pass
+    return None
+
+
+def declare_variables(name, args, state):
+    exported = True if name == "export" else None
+    for arg in args:
+        if arg.startswith(("-", "+")):
+            if name == "export" and arg.startswith("-") and "n" in arg:
+                exported = False
+            if name != "export" and "x" in arg:
+                exported = arg.startswith("-")
+            continue
+        key = arg
+        if "=" in arg:
+            key, value = _assignment(arg, state)
+            state.vars[key] = value
+        if exported is not None:
+            state.exports[key] = exported
+
+
 def _check_simple(cmd, depth, placement_required, pending_loop, command, checkout):
     pos = [w for w in cmd if not w.redir]
     i = lead(pos)
@@ -340,15 +355,14 @@ def _check_simple(cmd, depth, placement_required, pending_loop, command, checkou
                     return reason
         elif name == "eval" and not evaled:
             evaled = True
-            reason = check_command(" ".join(w.text for w in pos[j + 1:]), depth + 1, placement_required, checkout=checkout)
+            reason = check_command(" ".join(w.text for w in pos[j + 1:]), depth + 1, placement_required,
+                                    checkout=checkout)
             if reason:
                 return reason
     return None
 
 
-# ─── deny-rule entry point ──────────────────────────────────────────────
-
-def check_command(command, depth=0, placement_required=None, *, checkout=None):
+def check_command(command, depth=0, placement_required=None, *, checkout=None, cwd=None):
     """The deny message for `command`, or None to allow. Never raises: a
     command that cannot be scanned is denied (fail closed)."""
     if depth > _MAX_C_DEPTH:
@@ -358,7 +372,8 @@ def check_command(command, depth=0, placement_required=None, *, checkout=None):
     try:
         if placement_required is None:
             placement_required = tests_required()
-        commands, heredocs = scan(command)
+        flow = [] if depth == 0 else None
+        commands, heredocs = scan(command, flow=flow)
         for delim, quoted, body in heredocs:
             if not quoted and _has_unescaped_heredoc_injection(body):
                 return _HEREDOC_MSG % (delim, delim)
@@ -371,6 +386,9 @@ def check_command(command, depth=0, placement_required=None, *, checkout=None):
                 return reason
             pending_loop = (cmd[-1].plain and cmd[-1].text in ("while", "until")
                             and lead(cmd) == len(cmd))
+        if flow and any(_basename(w.text) in _CARGO_FLOW_NAMES for c in commands for w in c):
+            from bash_guard import check_cargo_flow
+            return check_cargo_flow(flow, cwd)
     except Exception as exc:  # ParseError, RecursionError, MemoryError, a bug: all fail closed
         return _PARSE_MSG % (str(exc) or type(exc).__name__)[:80]
     return None

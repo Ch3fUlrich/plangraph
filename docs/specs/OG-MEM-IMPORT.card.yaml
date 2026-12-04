@@ -1,0 +1,52 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "OG-MEM-IMPORT": {
+      "outcome": "Import Claude memory with verified revisions and explicit accounting for each source.",
+      "read_set": [
+        "docs/og-memory-contract.md",
+        "docs/og-memory-gq-mapping.md",
+        "rust/og-memory/src/readback.rs",
+        "rust/og-memory/src/http_publish.rs",
+        "rust/og-memory/tests/binary_http.rs",
+        "rust/plangraph-cli/src/evidence/front_matter.rs",
+        "rust/worker-core/src/redact.rs",
+        "rust/og-memory/src/tests.rs"
+      ],
+      "write_set": [
+        "rust/Cargo.lock",
+        "rust/og-memory/Cargo.toml",
+        "rust/og-memory/src/lib.rs",
+        "rust/og-memory/src/main.rs",
+        "rust/og-memory/src/io.rs",
+        "rust/og-memory/src/import.rs",
+        "rust/og-memory/src/import_source.rs",
+        "rust/og-memory/src/import_tests.rs",
+        "rust/og-memory/tests/import_contract.rs",
+        "changelog.d/OG-MEM-IMPORT.md"
+      ],
+      "exports": [
+        "og-memory import-claude",
+        "Memory::remember_import"
+      ],
+      "forbid_paths": [
+        "rust/og-memory/src/http_publish.rs",
+        "rust/og-memory/src/http_recall.rs",
+        "rust/worker/src/activities.rs",
+        "rust/og-memory/tests/binary_http.rs",
+        "docs/og-memory-contract.md"
+      ],
+      "smoke_checks": [
+        "cargo check --locked --manifest-path rust/Cargo.toml -p og-memory"
+      ],
+      "check_cmd": "test \"$(wc -l <rust/og-memory/src/io.rs)\" -le 180 && test \"$(wc -l <rust/og-memory/src/import_tests.rs)\" -le 400 && cargo test --locked --manifest-path rust/Cargo.toml -p og-memory --features mock --test import_contract --no-run && cargo test --locked --manifest-path rust/Cargo.toml -p og-memory --features mock",
+      "heldout_check": "bash -ec '\nscratch_dir=$(mktemp -d)\ntrap \"rm -rf -- \\\"$scratch_dir\\\"\" EXIT\nprintf \"%s\\n\" \"# index\" >\"$scratch_dir/MEMORY.md\"\nprintf \"%s\\n\" \"---\" \"name: Note\" \"type: reference\" \"---\" \"outside-writer fixture value\" >\"$scratch_dir/note.md\"\nprintf \"%s\\n\" \"---\" \"type: [\" \"---\" >\"$scratch_dir/broken.md\"\nln -s missing.md \"$scratch_dir/link.md\"\nsha256sum \"$scratch_dir\"/{MEMORY.md,note.md,broken.md} >\"$scratch_dir/before\"\nrc=0\nenv -u OG_MEMORY_BASE_URL -u OG_MEMORY_TOKEN_FILE cargo run --quiet --locked --manifest-path rust/Cargo.toml -p og-memory -- import-claude --project demo --origin fixture --root \"$scratch_dir\" >\"$scratch_dir/report.json\" || rc=$?\ntest \"$rc\" -eq 1\nsha256sum --check --status \"$scratch_dir/before\"\ntest \"$(readlink \"$scratch_dir/link.md\")\" = missing.md\npython3 -c \"import collections,json,sys; raw=open(sys.argv[1]).read(); report=json.loads(raw); expected=dict(eligible=1,excluded_index=1,retained_blocked=2); assert report[\\\"counts\\\"]==expected==dict(collections.Counter(row[\\\"status\\\"] for row in report[\\\"rows\\\"])); assert \\\"outside-writer fixture value\\\" not in raw\" \"$scratch_dir/report.json\"\ncat \"$scratch_dir/report.json\"\n'",
+      "window_class": null,
+      "risk_tags": [
+        "secrets",
+        "public-contract"
+      ],
+      "estimate_tokens": 20000
+    }
+  }
+}

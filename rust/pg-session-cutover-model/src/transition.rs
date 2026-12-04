@@ -14,33 +14,35 @@ impl Model {
 
     fn step(&mut self, event: Event) -> Result<(), Denied> {
         let life = self.session.life;
-        let active = self.mode == Mode::Active;
+        let observing = self.mode.observes_wait();
         match event {
             Event::Tick => self.tick()?,
             Event::Occur(id) => self.occur(id)?,
             Event::Detect(id) => {
                 let e = self.events.get_mut(usize::from(id)).ok_or(Denied::Guard)?;
-                Self::guard(active && e.stage == Stage::Occurred)?;
+                Self::guard(observing && e.stage == Stage::Occurred)?;
                 e.stage = Stage::Detected;
             }
             Event::Arm => {
-                Self::guard(active && life == Life::Active && !self.session.armed)?;
+                Self::guard(observing && life == Life::Active && !self.session.armed)?;
                 self.session.armed = true;
             }
             Event::WaiterFire => {
                 Self::guard(
-                    active
+                    observing
                         && life == Life::Idle
                         && self.session.armed
                         && self.events.iter().any(|e| e.stage == Stage::Detected),
                 )?;
-                self.move_payload(Stage::Detected, Stage::Queued);
-                (self.session.armed, self.session.notify) = (false, true);
+                self.queue_detected();
             }
             Event::WakeLost => {
                 Self::guard(self.session.notify)?;
                 self.session.notify = false;
-                self.move_payload(Stage::Queued, Stage::Detected);
+                // Addressed receipts can retry the original queued payload.
+                if !self.supervised && self.mode != Mode::Shadow {
+                    self.move_payload(Stage::Queued, Stage::Detected);
+                }
             }
             Event::BeginTurn => {
                 Self::guard(life == Life::Idle && self.session.notify)?;
@@ -67,15 +69,39 @@ impl Model {
                 (self.session.notify, self.asleep_age) = (true, 0);
             }
             Event::Recover => self.recover()?,
+            Event::Supervise => self.supervise()?,
+            Event::AdoptStopped => {
+                Self::guard(life == Life::Stopped)?;
+                self.session = Session::new(Life::Idle);
+                if self
+                    .events
+                    .iter()
+                    .any(|e| e.open() && e.fallback_at.is_some())
+                {
+                    self.wake();
+                }
+            }
+            Event::Signal => {
+                Self::guard(life != Life::Stopped)?;
+                self.wake();
+            }
+            Event::AcceptWaitReceipt => {
+                Self::guard(observing && life == Life::Idle)?;
+                self.queue_detected();
+            }
             Event::GrantGo => self.go = true,
-            Event::Activate => self.activate()?,
+            Event::Shadow => self.enter_wait(Mode::Shadow)?,
+            Event::Activate => {
+                Self::guard(self.go)?;
+                self.enter_wait(Mode::Active)?;
+            }
             Event::Rollback => {
-                Self::guard(active)?;
+                Self::guard(observing)?;
                 self.force_off();
             }
             Event::RevokeGo => {
                 self.go = false;
-                if active {
+                if self.mode == Mode::Active {
                     self.force_off();
                 }
             }
@@ -93,6 +119,11 @@ impl Model {
         }
     }
 
+    fn queue_detected(&mut self) {
+        self.move_payload(Stage::Detected, Stage::Queued);
+        (self.session.armed, self.session.notify) = (false, true);
+    }
+
     pub(crate) fn clear_wait(&mut self) {
         self.session.armed = false;
         self.move_payload(Stage::Queued, Stage::Detected);
@@ -100,27 +131,30 @@ impl Model {
     }
 
     /// Bind pending work only if the role can still meet its timing obligations.
-    fn activate(&mut self) -> Result<(), Denied> {
-        Self::guard(self.mode == Mode::Off && self.go)?;
+    fn enter_wait(&mut self, mode: Mode) -> Result<(), Denied> {
+        Self::guard(self.mode == Mode::Off || (self.mode == Mode::Shadow && mode == Mode::Active))?;
         if self.events.iter().any(|e| {
             e.open()
                 && (e.age >= self.at(e, |b| b.bound_secs)
-                    || (e.operator_at.is_none() && e.age >= self.at(e, |b| b.alarm_secs)))
+                    || (e.operator_at.is_none() && e.age >= self.alarm_at(e)))
         }) {
             return Err(Denied::Overdue);
         }
         for e in self.events.iter_mut().filter(|e| e.open()) {
             e.binding = true;
         }
-        self.mode = Mode::Active;
+        self.mode = mode;
         Ok(())
     }
 
     fn force_off(&mut self) {
+        if self.supervised || self.mode == Mode::Shadow {
+            self.session.notify = false;
+        }
         self.mode = Mode::Off;
         self.clear_wait();
         for e in self.events.iter_mut().filter(|e| e.open()) {
-            e.fallback = true;
+            e.fallback_at.get_or_insert(e.age);
         }
         if self.events.iter().any(Evt::open) {
             self.wake();

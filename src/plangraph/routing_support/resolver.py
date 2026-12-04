@@ -68,7 +68,6 @@ ROLE_TRAJECTORY_FACTORS: dict[str, float] = {
     "l2-reviewer": 1.1,
 }
 
-# Try importing CatalogDB from catalog_db; fallback gracefully if unavailable.
 try:
     from plangraph.routing_support.catalog_db import CatalogDB  # type: ignore
 except ImportError:
@@ -254,10 +253,12 @@ _VALID_RISKS = frozenset({"low", "normal", "high", "critical"})
 def _get_default_catalog_db() -> Any:
     global _DEFAULT_CATALOG_DB
     if _DEFAULT_CATALOG_DB is None and CatalogDB is not None:
-        inst = CatalogDB(":memory:")
-        inst.init_and_seed()
-        _DEFAULT_CATALOG_DB = inst
+        _DEFAULT_CATALOG_DB = CatalogDB.seeded_in_memory()
     return _DEFAULT_CATALOG_DB
+
+def loaded_catalog_seed_sha() -> str | None:
+    """Report the process-local seed snapshot without opening or refreshing a catalog."""
+    return getattr(_DEFAULT_CATALOG_DB, "loaded_seed_sha", None)
 
 def _validate_risk(risk: str) -> str:
     risk_l = str(risk).strip().lower() if risk is not None else ""
@@ -726,7 +727,6 @@ def _normalize_catalog_row(row: Mapping[str, Any]) -> dict[str, Any]:
     return d
 
 _catalog_failures = {}
-
 
 def get_catalog_models(db: Any = None, *, active_only: bool = False,
                        clock=time.monotonic) -> list[dict[str, Any]]:

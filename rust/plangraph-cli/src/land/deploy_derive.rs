@@ -81,7 +81,7 @@ pub(super) fn trailers(message: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn unit_family(entry: &UnitEntry) -> Family {
+pub(crate) fn unit_family(entry: &UnitEntry) -> Family {
     let mut units: Vec<String> = entry
         .installed_enable_unit()
         .map(str::to_owned)
@@ -122,7 +122,7 @@ fn unit_family(entry: &UnitEntry) -> Family {
 }
 
 /// `marked`: the binaries `host-sync --install-release` builds (the crates' host-binaries marks).
-fn binary_family(entry: &BinaryEntry, marked: &BTreeSet<String>) -> Family {
+pub(crate) fn binary_family(entry: &BinaryEntry, marked: &BTreeSet<String>) -> Family {
     let name = format!("bin:{}", entry.bin);
     let outside = entry
         .install_paths

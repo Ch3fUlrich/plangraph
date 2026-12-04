@@ -9,6 +9,24 @@ pub(crate) fn valid_item(value: &str) -> bool {
     pg_spawnd::lane_guard::valid_key(value)
 }
 
+/// Reject the whole list if any key is invalid so a malformed card cannot name a partial review.
+fn review_members(card: &Value) -> Option<Vec<Value>> {
+    let keys = card["item_keys"].as_array()?;
+    if keys.is_empty()
+        || keys.len() > pg_spawnd::lane_guard::MAX_KEYS
+        || !keys.iter().all(|key| key.as_str().is_some_and(valid_item))
+    {
+        return None;
+    }
+    let mut members = Vec::new();
+    for key in keys {
+        if !members.contains(key) {
+            members.push(key.clone());
+        }
+    }
+    Some(members)
+}
+
 pub(crate) fn annotate_item(base: &mut Value, card: &Value, events: &mut Vec<Value>) {
     let item = [&card["item_key"], &card["item"]]
         .into_iter()
@@ -34,6 +52,11 @@ pub(crate) fn annotate_item(base: &mut Value, card: &Value, events: &mut Vec<Val
         }
         None => Value::Null,
     };
+    if base["role"] == "review" {
+        if let Some(members) = review_members(card) {
+            base["item_keys"] = Value::Array(members);
+        }
+    }
     let missing = json!({"event":"seat_item_missing","level":"warning"});
     if base["item_key"].is_null()
         && matches!(base["role"].as_str(), Some("review" | "judge"))
@@ -46,6 +69,26 @@ pub(crate) fn annotate_item(base: &mut Value, card: &Value, events: &mut Vec<Val
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_item_members_are_ordered_deduplicated_and_all_valid() {
+        for (keys, expected) in [
+            (
+                json!(["demo:B", "demo:A", "demo:B"]),
+                json!(["demo:B", "demo:A"]),
+            ),
+            (json!(["demo:A", "invalid"]), Value::Null),
+            (json!(["demo:A", 7]), Value::Null),
+            (json!("demo:A"), Value::Null),
+            (json!(vec!["demo:A"; 51]), Value::Null),
+        ] {
+            let card = json!({"item_key": "demo:A", "item_keys": keys});
+            let mut record = json!({"role": "review"});
+            annotate_item(&mut record, &card, &mut vec![]);
+            assert_eq!(record["item_key"], "demo:A");
+            assert_eq!(record["item_keys"], expected, "{keys}");
+        }
+    }
 
     #[test]
     fn record_item_key_shape() {

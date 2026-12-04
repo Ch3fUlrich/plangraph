@@ -1,0 +1,1 @@
+- The offline cutover supervisor delivers follow-ups and the two retained beats at window end and enforces the session cron guards.

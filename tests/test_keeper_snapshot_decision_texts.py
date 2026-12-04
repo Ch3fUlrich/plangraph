@@ -120,8 +120,8 @@ def test_anchored_read_call_pins():
             {"store_context.py"},
         r'^\s*book = src\.decision_book\(self\._adapter\("decisions"\)\)$':
             {"store_context.py"},
-        r"^\s*book = src\.decision_book\(adapter\)$":
-            {"store_context.py"},
+        # Phase-worker and regular claims both use the fresh read pinned above.
+        r"^\s*book = src\.decision_book\(adapter\)$": set(),
     }
     for pattern, expected in patterns.items():
         hits = {p.name for p in root.glob("*.py")
@@ -129,7 +129,7 @@ def test_anchored_read_call_pins():
         assert hits == expected
     source = '\n'.join(p.read_text() for p in root.glob("*.py"))
     calls = re.findall(r"\b(?:context_sources|src)\.(decision_texts|decision_book)\(", source)
-    assert sorted(calls) == ["decision_book"] * 4 + ["decision_texts"] * 2
+    assert sorted(calls) == ["decision_book"] * 3 + ["decision_texts"] * 2
 
 
 @pytest.mark.parametrize("path_kind", ["none", "text_only", "unreadable", "row", "canonical",

@@ -25,7 +25,17 @@ pub struct SeatProof {
 }
 pub(crate) fn git(path: &Path, args: &[&str]) -> Result<Vec<u8>, WriterError> {
     let out = git_command(path)
-        .args(["-c", "core.hooksPath=", "-c", "submodule.recurse=false"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args([
+            "--no-replace-objects",
+            "-c",
+            "core.hooksPath=",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "submodule.recurse=false",
+        ])
         .args(args)
         .output()?;
     if !out.status.success() {
@@ -58,10 +68,23 @@ pub(crate) fn reset(repo: &RepoEntry, path: &Path, sha: &str) -> Result<(), Writ
 }
 fn clean(repo: &RepoEntry, path: &Path, sha: &str) -> Result<String, WriterError> {
     owned(repo, path)?;
+    verify_review_head(path, sha)
+}
+
+/// Return the observed commit only when the detached review checkout is still clean.
+pub fn verify_review_head(path: &Path, sha: &str) -> Result<String, WriterError> {
+    let root = git(path, &["rev-parse", "--show-toplevel"])?;
+    let root = std::str::from_utf8(&root).map_err(|_| WriterError::Git)?;
+    if Path::new(root.trim_end_matches(['\r', '\n'])).canonicalize()? != path.canonicalize()? {
+        return Err(WriterError::Verify);
+    }
     let symbolic = git_command(path)
         .args(["symbolic-ref", "-q", "HEAD"])
         .output()?;
-    if symbolic.status.code() != Some(1) {
+    if symbolic.status.code() != Some(1)
+        || !symbolic.stdout.is_empty()
+        || !symbolic.stderr.is_empty()
+    {
         return Err(WriterError::Verify);
     }
     let bytes = git(path, &["rev-parse", "HEAD"])?;
@@ -70,7 +93,13 @@ fn clean(repo: &RepoEntry, path: &Path, sha: &str) -> Result<String, WriterError
     if head != sha
         || !git(
             path,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
         )?
         .is_empty()
     {

@@ -181,3 +181,18 @@ print(json.dumps(dict(seat_group=group,
         }
     }
 }
+
+pub(super) fn check_review_refuses_an_unexpanded_prompt(host: &mut Host, head: &str, cli: &Path) {
+    let old = std::mem::replace(
+        &mut host.brief,
+        "Plan item: plangraph:HOST-TEST-ITEM\nDone criteria: $done_criteria\n".into(),
+    );
+    write_review_transport_fixture(
+        cli,
+        "raise AssertionError('spawn must not see an unexpanded template')\n",
+    )
+    .unwrap();
+    let error = host.review(head, None).unwrap_err();
+    host.brief = old;
+    assert!(error.contains("unexpanded"), "{error}");
+}

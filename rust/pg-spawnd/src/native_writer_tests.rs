@@ -254,7 +254,9 @@ fn native_resume_cap_and_final_gates_fail_closed() {
         gates: false,
         ..fake()
     };
-    assert_eq!(run(&mut driver, json!({}), "brief")["exit_code"], 7);
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(record["exit_code"], 7);
+    assert!(record["reviews"][0]["head_acceptance"].is_null());
     assert!(driver.pushed.is_empty());
 }
 #[test]

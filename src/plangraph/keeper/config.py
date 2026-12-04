@@ -18,6 +18,7 @@ The config maps the store and its verifiers onto real paths:
 * ``bind``          — ``"host:port"`` (or ``host``/``port`` keys)
 * ``default_lease`` — seconds a claim is held without a heartbeat
 * ``claim_preflight_s`` — seconds for claim authority checks before writing
+* ``go_row_read_timeout_s`` — seconds for one decisions origin read, including GO rows
 * ``merge_close_decision`` — the operator decision id (``D-NNN``) recorded as the standing authority of automatic merge closes
 
 A config file is refused unless its mode is exactly ``0600``: it may name paths
@@ -32,6 +33,7 @@ import re
 import stat
 from pathlib import Path
 
+from .evidence_decisions import DEFAULT_GO_ROW_READ_TIMEOUT_S
 from .evidence_git import valid_ref
 from .timing import DEFAULT_CLAIM_PREFLIGHT_S
 
@@ -127,6 +129,8 @@ class Config:
         self.default_lease = self._positive_seconds(data, "default_lease", 7200)
         self.claim_preflight_s = self._positive_seconds(
             data, "claim_preflight_s", DEFAULT_CLAIM_PREFLIGHT_S)
+        self.go_row_read_timeout_s = self._positive_seconds(
+            data, "go_row_read_timeout_s", DEFAULT_GO_ROW_READ_TIMEOUT_S)
         decision = data.get("merge_close_decision")
         if decision is not None and not (isinstance(decision, str) and re.fullmatch(r"D-[0-9]+", decision)):
             raise ConfigError("merge_close_decision must look like D-NNN")

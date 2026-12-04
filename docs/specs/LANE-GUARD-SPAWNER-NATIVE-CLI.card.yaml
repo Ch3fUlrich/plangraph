@@ -1,0 +1,66 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LANE-GUARD-SPAWNER-NATIVE-CLI": {
+      "outcome": "Carry the same-host lane reservation through the native Python launcher and record the shared Rust guard's admitted keys and explicit override decision.",
+      "read_set": [
+        "docs/host-tools.md",
+        "docs/state-shadow.md",
+        "rust/pg-spawnd/Cargo.toml",
+        "rust/pg-spawnd/src/lane_guard.rs",
+        "rust/pg-spawnd/src/lifecycle_cli.rs",
+        "rust/pg-spawnd/src/native_writer_commands.rs",
+        "rust/pg-spawnd/src/placement.rs",
+        "rust/pg-spawnd/tests/native_resume_route.rs",
+        "rust/pg-spawnd/tests/native_writer_mcp.rs",
+        "rust/pg-spawnd/tests/run_lifecycle.rs",
+        "rust/plangraph-cli/src/feeder/workflow.rs",
+        "rust/worker-core/src/run/lifecycle.rs",
+        "rust/worker-core/src/run/record.rs",
+        "rust/worker-core/src/run/record_io.rs",
+        "src/plangraph/keeper/store_ops.py",
+        "src/plangraph/spawner/base_fresh.py",
+        "src/plangraph/spawner/item_key.py",
+        "tests/test_spawner_import_guard.py",
+        "tests/test_spawner_remote_ps.py"
+      ],
+      "write_set": [
+        "changelog.d/LANE-GUARD-SPAWNER-NATIVE-CLI.md",
+        "docs/SPAWNER.md",
+        "rust/pg-spawnd/src/cli.rs",
+        "rust/pg-spawnd/src/lane_admit.rs",
+        "rust/pg-spawnd/src/lane_launch.rs",
+        "rust/pg-spawnd/src/lane_reservation.rs",
+        "rust/pg-spawnd/tests/lane_admit.rs",
+        "rust/pg-spawnd/tests/native_evidence.rs",
+        "src/plangraph/spawner/cli.py",
+        "src/plangraph/spawner/notify.py",
+        "src/plangraph/spawner/overflow.py",
+        "src/plangraph/spawner/remote_ps.py",
+        "src/plangraph/spawner/seat_spawn.py",
+        "src/plangraph/spawner/service.py",
+        "tests/test_admission_overflow.py"
+      ],
+      "exports": [
+        "pg-spawnd lane-check",
+        "pg-spawnd lane-admit"
+      ],
+      "check_cmd": "selected=$(PYTHONPATH=src python3 -m pytest -q -rA -p no:cacheprovider tests/test_admission_overflow.py::test_native_queue_retains_owning_record_at_local_handoff 2>&1) || { status=$?; printf \"%s\\n\" \"$selected\"; exit \"$status\"; }; printf \"%s\\n\" \"$selected\" | grep -Fx 'PASSED tests/test_admission_overflow.py::test_native_queue_retains_owning_record_at_local_handoff' && test -n \"${CARGO_TARGET_DIR:-}\" && test -d \"$CARGO_TARGET_DIR\" && test -f \"$CARGO_TARGET_DIR.plangraph-lock\" && flock -s -n \"$CARGO_TARGET_DIR.plangraph-lock\" sh -ec 'inventory=$(cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-spawnd --test lane_admit -- --list); cases=\"test_native_spawn_cli_refuses_held_key_naming_lane test_native_spawn_cli_override_recorded test_lane_check_failure_refuses test_native_run_record_keeps_the_lane_override test_native_queue_keeps_the_lane_until_running test_saved_native_resume_does_not_reserve_again test_guarded_native_publish_preserves_lifecycle_journal\"; for case in $cases; do printf \"%s\\n\" \"$inventory\" | grep -Fx \"$case: test\" || { printf \"BASELINE-MISSING %s\\n\" \"$case\" >&2; exit 1; }; done; run=$(cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-spawnd --test lane_admit --test native_evidence -- --format terse 2>&1) || { printf \"%s\\n\" \"$run\"; exit 1; }; printf \"%s\\n\" \"$run\"; if printf \"%s\\n\" \"$run\" | grep -Eq \"[1-9][0-9]* ignored\"; then exit 1; fi; run=$(PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider tests/test_admission_overflow.py tests/test_spawner_remote_ps.py tests/test_spawner_import_guard.py 2>&1) || { printf \"%s\\n\" \"$run\"; exit 1; }; printf \"%s\\n\" \"$run\"; if printf \"%s\\n\" \"$run\" | grep -Eq \"[1-9][0-9]* (skipped|deselected)\"; then exit 1; fi'",
+      "window_class": "128k",
+      "risk_tags": [
+        "auth",
+        "public-contract",
+        "live-step"
+      ],
+      "estimate_tokens": 30000,
+      "heldout_check": "test -n \"${CARGO_TARGET_DIR:-}\" && test -d \"$CARGO_TARGET_DIR\" && test -f \"$CARGO_TARGET_DIR.plangraph-lock\" && flock -s -n \"$CARGO_TARGET_DIR.plangraph-lock\" sh -ec 'inventory=$(cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-spawnd --test native_writer_mcp -- --list); printf \"%s\\n\" \"$inventory\" | grep -Fx \"native_mcp_spawn_leaves_the_lane_check_to_the_host_that_runs_the_writer: test\"; run=$(cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-spawnd --test native_writer_mcp native_mcp_spawn_leaves_the_lane_check_to_the_host_that_runs_the_writer -- --exact 2>&1) || { printf \"%s\\n\" \"$run\"; exit 1; }; printf \"%s\\n\" \"$run\" | grep -Fx \"test native_mcp_spawn_leaves_the_lane_check_to_the_host_that_runs_the_writer ... ok\"'"
+    }
+  },
+  "ops": [
+    {
+      "op": "add_dep",
+      "key": "plangraph:LANE-GUARD-SPAWNER-NATIVE-CLI",
+      "dep": "plangraph:LANE-GUARD-MCP-DISPATCH"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+path	write	budget	entry points	new or changed
+.github/workflows/nightly-stress.yml	write	250	schedule and trusted dispatch	new
+rust/plangraph-cli/src/bin/pg-nightly-stress.rs	write	520	run, report and verify	new
+rust/plangraph-cli/tests/nightly_stress.rs	write	430	paired execution, classifier and provenance fixtures	new
+docs/nightly-stress.md	write	140	schedule, evidence and retirement	new
+changelog.d/EXPERIMENT-NIGHTLY-STRESS-SUITE-FINDS-HOST-FLAKY-TESTS.md	write	12	release fragment	new

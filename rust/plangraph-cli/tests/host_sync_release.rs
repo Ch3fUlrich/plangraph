@@ -2,8 +2,11 @@
 
 use std::{fs, path::Path, process::Command};
 
+#[path = "host_sync_release/restart_plan.rs"]
+mod restart_plan;
+
 #[test]
-fn readiness_followup_rust_release_installs_train_cli_and_spawner_together() {
+fn release_install_publishes_only_selected_artifact_records() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let repo = home.join("repo");
@@ -20,9 +23,11 @@ fn readiness_followup_rust_release_installs_train_cli_and_spawner_together() {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     };
     fs::create_dir_all(repo.join("rust")).unwrap();
+    fs::create_dir_all(repo.join("deploy")).unwrap();
     git(&["init", "-q"]);
     fs::write(repo.join("rust/test.rs"), "// before\n").unwrap();
-    git(&["add", "rust"]);
+    fs::write(repo.join("deploy/manifest.toml"), "# fixture manifest\n").unwrap();
+    git(&["add", "rust", "deploy"]);
     git(&[
         "-c",
         "user.name=Fixture",
@@ -190,6 +195,29 @@ done
     assert_eq!(receipt["rust_tree"], git(&["rev-parse", "HEAD:rust"]));
     assert_eq!(receipt["binaries"].as_object().unwrap().len(), 5);
     assert_eq!(receipt["binaries"]["pg-spawnd"].as_str().unwrap().len(), 64);
+    restart_plan::verify(home, &repo, &stamp, &head, &base);
+    let read_records = |stamp: &Path| {
+        serde_json::from_slice::<serde_json::Value>(
+            &fs::read(stamp.with_extension("json")).unwrap(),
+        )
+        .unwrap()
+    };
+    let records = read_records(&stamp);
+    assert_eq!(records["binaries"].as_object().unwrap().len(), 5);
+    for name in receipt["binaries"].as_object().unwrap().keys() {
+        assert_eq!(
+            records["binaries"][name]["sha256"],
+            receipt["binaries"][name]
+        );
+        assert_eq!(
+            records["binaries"][name]["release_stamp"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+    }
+    assert!(records["binaries"].get("pg-keeper-backup").is_none());
 
     let artifact = bin.join("pg-telemetry");
     fs::write(&artifact, "replacement").unwrap();
@@ -203,7 +231,11 @@ done
     assert_eq!(check_release(&base, &[]).status.code(), Some(1));
 
     // A legacy stamp with the right tree does not attest existing destination bytes.
-    fs::remove_file(stamp.with_extension("json")).unwrap();
+    let legacy = serde_json::json!({
+        "schema": 1, "build_head": head, "rust_tree": git(&["rev-parse", "HEAD:rust"]),
+        "binaries": receipt["binaries"],
+    });
+    fs::write(stamp.with_extension("json"), legacy.to_string()).unwrap();
     fs::write(&artifact, "unverified legacy executable").unwrap();
     assert_eq!(check_release(&head, &[]).status.code(), Some(1));
     let migrated = run(&[]);
@@ -229,6 +261,11 @@ done
     assert!(checked.status.success(), "{checked:?}");
     let receipt: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert!(receipt["binaries"]["pg-keeper-backup"].is_string());
+    let records = read_records(&stamp.with_file_name("release-keeper-built-tree"));
+    assert_eq!(
+        records["binaries"]["pg-keeper-backup"]["sha256"],
+        receipt["binaries"]["pg-keeper-backup"]
+    );
 
     let heads = home.join("heads");
     let part = git(&["rev-parse", "HEAD"]);
@@ -306,9 +343,11 @@ fn a_host_binaries_mark_of_the_wrong_type_fails_the_install_before_any_build() {
         assert!(output.status.success(), "{output:?}");
     };
     fs::create_dir_all(repo.join("rust")).unwrap();
+    fs::create_dir_all(repo.join("deploy")).unwrap();
     git(&["init", "-q"]);
     fs::write(repo.join("rust/test.rs"), "// x\n").unwrap();
-    git(&["add", "rust"]);
+    fs::write(repo.join("deploy/manifest.toml"), "# fixture manifest\n").unwrap();
+    git(&["add", "rust", "deploy"]);
     git(&["commit", "-qm", "x"]);
     fs::create_dir_all(&tools).unwrap();
     // The fake cargo answers metadata only; a build would write this marker.

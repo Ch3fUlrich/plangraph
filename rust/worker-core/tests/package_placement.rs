@@ -41,6 +41,89 @@ fn selects_admitting_host_and_explains_floor() {
     assert!(result.refusals[0].reason.contains("memory"));
     assert!(result.reason.contains("load/core"));
 }
+
+#[test]
+fn placement_pressure_report_uses_the_readings_that_drove_the_choice() {
+    use pg_worker_core::fleet_series::Rss;
+    use pg_worker_core::package_placement::choose_with_pressure;
+    use serde_json::{json, to_value};
+
+    let mut pressured = host("pressured", 2048, 1.0);
+    let sample = pressured.sample.as_mut().unwrap();
+    sample.swap_used_mb = Some(3072);
+    sample.psi_mem_avg10 = Some(12.5);
+    sample.top_rss = vec![Rss {
+        pid: 42,
+        name: "fixture compiler".into(),
+        rss_mb: 1024,
+    }];
+    let mut legacy = host("legacy", 12000, 1.0);
+    legacy.sample.as_mut().unwrap().swap_used_mb = None;
+    let mut mismatched = pressured.clone();
+    mismatched.id = "mismatched".into();
+    mismatched.readiness.as_mut().unwrap().host = mismatched.id.clone();
+    let mut missing = host("missing", 12000, 1.0);
+    missing.sample = None;
+    let hosts = [pressured, legacy, mismatched, missing];
+    let policy = Policy::default();
+
+    let report = choose_with_pressure(&hosts, &policy, 100);
+    assert_eq!(report.decision.host.as_deref(), Some("legacy"));
+    assert_eq!(
+        report.decision.refusals[0].reason,
+        "memory below floor after reservation"
+    );
+    assert_eq!(
+        report.decision.refusals[1].reason,
+        "sample identity mismatch"
+    );
+    assert_eq!(report.decision.refusals[2].reason, "missing sample");
+    assert_eq!(
+        to_value(&report.inputs["pressured"]).unwrap(),
+        json!({"sampled_at":100, "mem_available_mb":2048, "swap_used_mb":3072,
+               "psi_mem_avg10":12.5,
+               "top_rss":[{"pid":42, "name":"fixture compiler", "rss_mb":1024}]})
+    );
+    assert_eq!(
+        to_value(&report.inputs["legacy"]).unwrap(),
+        json!({"sampled_at":100, "mem_available_mb":12000, "swap_used_mb":null,
+               "psi_mem_avg10":null, "top_rss":[]})
+    );
+    assert!(report.inputs["mismatched"].is_none());
+    assert!(report.inputs["missing"].is_none());
+
+    let mut row = report.log_row("writer");
+    assert_eq!(row["class"], "writer");
+    assert_eq!(row["now"], 100);
+    let inputs = row["decision"]
+        .as_object_mut()
+        .unwrap()
+        .remove("inputs")
+        .unwrap();
+    assert_eq!(
+        row["decision"],
+        to_value(choose(&hosts, &policy, 100)).unwrap()
+    );
+    let (counters, processes) = inputs["pressured"]
+        .as_str()
+        .unwrap()
+        .split_once(" top_rss=")
+        .unwrap();
+    assert_eq!(
+        counters,
+        "sampled_at=100 mem_available_mb=2048 swap_used_mb=3072 psi_mem_avg10=12.5"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(processes).unwrap(),
+        json!([{"pid":42,"name":"fixture compiler","rss_mb":1024}])
+    );
+    assert_eq!(
+        inputs["legacy"],
+        "sampled_at=100 mem_available_mb=12000 swap_used_mb=? psi_mem_avg10=? top_rss=[]"
+    );
+    assert_eq!(inputs["mismatched"], "top_rss=null");
+    assert_eq!(inputs["missing"], "top_rss=null");
+}
 #[test]
 fn all_busy_queues_and_unreachable_is_refused() {
     let mut hosts = vec![

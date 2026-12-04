@@ -1,0 +1,111 @@
+{
+  "repository": "fixture/project",
+  "coverage_start_ms": 0,
+  "coverage_end_ms": 518400000,
+  "ci_attempts": [
+    {
+      "repository": "fixture/project", "run_id": 1, "attempt": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "started_at_ms": -10, "ended_at_ms": 0, "conclusion": "success",
+      "event": "pull_request", "base_ref": "main", "head_ref": "land/train-fixture",
+      "labels": ["land-part"], "full_selected": true, "event_pr": 90, "full_train_pr": 90,
+      "registered_train": {"repository": "fixture/project", "train_pr": 90, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "repository": "fixture/project", "run_id": 2, "attempt": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "started_at_ms": 86400000, "ended_at_ms": 86400100, "conclusion": "failure",
+      "event": "pull_request", "base_ref": "main", "head_ref": "land/train-fixture",
+      "labels": ["land-part"], "full_selected": true, "event_pr": 91, "full_train_pr": 91,
+      "registered_train": {"repository": "fixture/project", "train_pr": 91, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "repository": "fixture/project", "run_id": 3, "attempt": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "started_at_ms": 86400020, "ended_at_ms": 86400080, "conclusion": "success",
+      "event": "pull_request", "base_ref": "main", "head_ref": "land/train-fixture",
+      "labels": ["land-part"], "full_selected": true, "event_pr": 92, "full_train_pr": 92,
+      "registered_train": {"repository": "fixture/project", "train_pr": 92, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "repository": "fixture/project", "run_id": 10, "attempt": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "started_at_ms": 259199970, "ended_at_ms": 259200010, "conclusion": "failure",
+      "event": "pull_request", "base_ref": "main", "head_ref": "land/train-fixture",
+      "labels": ["land-part"], "full_selected": true, "event_pr": 101, "full_train_pr": 101,
+      "registered_train": {"repository": "fixture/project", "train_pr": 101, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "repository": "fixture/project", "run_id": 11, "attempt": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "started_at_ms": 259199980, "ended_at_ms": 259200020, "conclusion": "timed_out",
+      "event": "pull_request", "base_ref": "main", "head_ref": "land/train-fixture",
+      "labels": ["land-part"], "full_selected": true, "event_pr": 102, "full_train_pr": 102,
+      "registered_train": {"repository": "fixture/project", "train_pr": 102, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "repository": "fixture/project", "run_id": 10, "attempt": 2,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "started_at_ms": 259200002, "ended_at_ms": 259200015, "conclusion": "action_required",
+      "event": "pull_request", "base_ref": "main", "head_ref": "land/train-fixture",
+      "labels": ["land-part"], "full_selected": true, "event_pr": 101, "full_train_pr": 101,
+      "registered_train": {"repository": "fixture/project", "train_pr": 101, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "repository": "fixture/project", "run_id": 12, "attempt": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "started_at_ms": 345600000, "ended_at_ms": 345600010, "conclusion": "cancelled",
+      "event": "pull_request", "base_ref": "main", "head_ref": "land/train-fixture",
+      "labels": ["land-part"], "full_selected": true, "event_pr": 103, "full_train_pr": 103,
+      "registered_train": {"repository": "fixture/project", "train_pr": 103, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "repository": "fixture/project", "run_id": 13, "attempt": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "started_at_ms": 518399999, "ended_at_ms": 518400000, "conclusion": "failure",
+      "event": "pull_request", "base_ref": "main", "head_ref": "land/train-fixture",
+      "labels": ["land-part"], "full_selected": true, "event_pr": 104, "full_train_pr": 104,
+      "registered_train": {"repository": "fixture/project", "train_pr": 104, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "repository": "fixture/project", "run_id": 10, "attempt": 1,
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "started_at_ms": 259199970, "ended_at_ms": 259200010, "conclusion": "failure",
+      "event": "pull_request", "base_ref": "main", "head_ref": "land/train-fixture",
+      "labels": ["land-part"], "full_selected": true, "event_pr": 101, "full_train_pr": 101,
+      "registered_train": {"repository": "fixture/project", "train_pr": 101, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    }
+  ],
+  "landings": [
+    {
+      "train_pr": 90, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "merge_sha": "dddddddddddddddddddddddddddddddddddddddd", "landed_at_ms": 0,
+      "included_parts": [
+        {"batch_pr": 1, "item_keys": ["fixture:a"]}
+      ]
+    },
+    {
+      "train_pr": 101, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "merge_sha": "cccccccccccccccccccccccccccccccccccccccc", "landed_at_ms": 259200000,
+      "included_parts": [
+        {"batch_pr": 2, "item_keys": ["fixture:b", "fixture:c"]},
+        {"batch_pr": 3, "item_keys": ["fixture:c", "fixture:d"]}
+      ]
+    },
+    {
+      "train_pr": 103, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "merge_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "landed_at_ms": 518400000,
+      "included_parts": [
+        {"batch_pr": 4, "item_keys": ["fixture:e"]}
+      ]
+    },
+    {
+      "train_pr": 101, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "merge_sha": "cccccccccccccccccccccccccccccccccccccccc", "landed_at_ms": 259200000,
+      "included_parts": [
+        {"batch_pr": 2, "item_keys": ["fixture:b", "fixture:c"]},
+        {"batch_pr": 3, "item_keys": ["fixture:c", "fixture:d"]}
+      ]
+    }
+  ]
+}

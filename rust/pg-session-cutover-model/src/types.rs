@@ -1,10 +1,17 @@
 use crate::UrgentClass;
 
-/// `Off` is today's behaviour; `Active` is the digest wait.
+/// Shadow models the digest wait against synthetic inputs.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Mode {
     Off,
+    Shadow,
     Active,
+}
+
+impl Mode {
+    pub(crate) fn observes_wait(self) -> bool {
+        self != Self::Off
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -48,7 +55,8 @@ pub(crate) struct Evt {
     pub class: UrgentClass,
     pub stage: Stage,
     pub age: u8,
-    pub fallback: bool,
+    /// Age in ticks when today's wake path took over.
+    pub fallback_at: Option<u8>,
     /// Held to its deadline in every mode: it occurred while active or was pending at `Activate`.
     pub binding: bool,
     /// Age in ticks when the operator was informed.
@@ -79,7 +87,16 @@ pub enum Event {
     Nudge,
     /// The authorized recovery of an idle or dead session; its successor reads what it receives.
     Recover,
+    /// Run the urgent takeover, alarm and wake retry for one pass.
+    Supervise,
+    /// Install an idle successor after the caller has fenced the stopped owner.
+    AdoptStopped,
+    /// Queue a wake for the current live owner.
+    Signal,
+    /// Queue detected events after an addressed waiter receipt was validated.
+    AcceptWaitReceipt,
     GrantGo,
+    Shadow,
     Activate,
     Rollback,
     RevokeGo,

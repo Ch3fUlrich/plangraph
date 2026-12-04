@@ -8,6 +8,30 @@ from plangraph.spawner import stall_watchdog as w
 from conftest_watchdog import isolated_process_evidence  # noqa: F401
 
 
+def test_review_acceptance_watchdog_reads_structured_digest(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from plangraph.spawner import remote_ps
+
+    calls = []
+
+    def report(state, *args, **kwargs):
+        calls.append((state, args, kwargs))
+        return SimpleNamespace(stdout=json.dumps({"review_acceptance_digest": ["ALERT no_head_accepted at 7200"]}))
+
+    monkeypatch.setattr(remote_ps, "lifecycle_command", report)
+    assert w.review_acceptance_digest(tmp_path, now=11_000) == ["ALERT no_head_accepted at 7200"]
+    assert calls == [(tmp_path, ("health", "report", "--fleet", "--json", "--since",
+                                "1970-01-01T00:00:00Z", "--until", "1970-01-01T03:03:20Z"),
+                      dict(timeout=w.DIGEST_TIMEOUT_S, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace"))]
+    assert w.DIGEST_TIMEOUT_S <= 10
+
+    monkeypatch.setattr(remote_ps, "lifecycle_command", lambda *_args, **_kwargs: SimpleNamespace(stdout="{}"))
+    assert w.review_acceptance_digest(tmp_path, now=11_000) == [
+        "Review acceptance coverage incomplete (health report unavailable)",
+    ]
+
+
 def test_attempt_coverage_alert_is_once_per_utc_day_even_after_replay(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from plangraph.spawner import remote_ps
@@ -506,3 +530,16 @@ def test_round_watch_tick_reports_a_failing_binary_instead_of_a_healthy_pass(tmp
 
     assert w.round_watch_tick(tmp_path, run=run) == [
         {'rule': 'round-watch-failed', 'code': 2, 'detail': 'usage: unknown[31m command round-watch'}]
+
+
+def test_review_acceptance_digest_timeout_is_bounded_and_reported(tmp_path, monkeypatch):
+    from plangraph.spawner import remote_ps
+
+    def slow(state, *args, **kwargs):
+        assert kwargs["timeout"] == w.DIGEST_TIMEOUT_S <= 10
+        raise subprocess.TimeoutExpired("health", kwargs["timeout"])
+
+    monkeypatch.setattr(remote_ps, "lifecycle_command", slow)
+    assert w.review_acceptance_digest(tmp_path, now=11_000) == [
+        "Review acceptance coverage incomplete (health report unavailable)",
+    ]

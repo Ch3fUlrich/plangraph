@@ -116,6 +116,13 @@ fn copy_is_not_an_executable(path: &str, statement: &str) -> bool {
                 r#"tmp.path().join("pg-keeper-backup.timer")"#,
             )
         }
+        // The lock file is data the admission probe reads, not an executable.
+        "worker/tests/admission_policy_guard.rs" => {
+            args == (
+                r#"worker.join("Cargo.lock")"#,
+                r#"probe.path().join("Cargo.lock")"#,
+            )
+        }
         "pg-spawnd/tests/toolchain_pin.rs" => {
             args == (
                 r#"root.join("rust-toolchain.toml")"#,

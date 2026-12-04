@@ -70,17 +70,20 @@ fn python_wins_over_rust_differences_errors_panics_and_log_failures() {
 }
 
 #[test]
-fn registry_has_exactly_five_unimplemented_entries() {
+fn registry_distinguishes_bash_validation_from_pending_hooks() {
     let hooks = registry();
     assert_eq!(
         hooks.keys().copied().collect::<Vec<_>>().join(","),
         "bash_guard,ctx_guard_session,fleet_inject_post,fleet_inject_pre,fleet_report"
     );
-    for hook in hooks.values() {
-        assert_eq!(
-            observe(*hook, b"", &Env::new()),
+    let payload = br#"{"tool_name":"Write"}"#;
+    for (entry, hook) in hooks {
+        let expected = if entry == "bash_guard" {
+            serde_json::json!({"exit": 0, "stdout": "", "stderr": ""})
+        } else {
             serde_json::json!({"status": "NotImplemented"})
-        );
+        };
+        assert_eq!(observe(hook, payload, &Env::new()), expected, "{entry}");
     }
 }
 
@@ -94,7 +97,10 @@ fn pending_hooks_have_no_parity_decision() {
     )
     .unwrap();
     let log = tmp.path().join("pending.jsonl");
-    for (entry, hook) in registry() {
+    for (entry, hook) in registry()
+        .into_iter()
+        .filter(|(entry, _)| *entry != "bash_guard")
+    {
         let output = shadow(
             entry,
             b"{not json\n",
@@ -109,7 +115,7 @@ fn pending_hooks_have_no_parity_decision() {
         assert!(output.stderr.is_empty());
     }
     let text = std::fs::read_to_string(log).unwrap();
-    assert_eq!(text.lines().count(), 5);
+    assert_eq!(text.lines().count(), 4);
     for line in text.lines() {
         let record: serde_json::Value = serde_json::from_str(line).unwrap();
         assert!(record["same"].is_null(), "{record}");
@@ -120,13 +126,14 @@ fn pending_hooks_have_no_parity_decision() {
 }
 
 #[test]
-fn shadow_cli_returns_python_and_appends_not_implemented() {
+fn bash_json_parse_refusal_preserves_python_output_and_logs_no_comparison() {
     let tmp = tempfile::tempdir().unwrap();
     let script = tmp.path().join("hook.py");
     let log = tmp.path().join("shadow.jsonl");
     let executable = python_executable();
     std::fs::write(&script, "import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read())\nsys.stderr.write('python diagnostic')\nsys.exit(7)\n").unwrap();
-    for _ in 0..2 {
+    let inputs = [b"".as_slice(), b"{not json\n"];
+    for input in inputs {
         let mut child = Command::new(env!("CARGO_BIN_EXE_pg-hook"))
             .args(["shadow", "bash_guard"])
             .arg(&log)
@@ -140,19 +147,19 @@ fn shadow_cli_returns_python_and_appends_not_implemented() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let _ = child.stdin.take().unwrap().write_all(b"{not json\n");
+        child.stdin.take().unwrap().write_all(input).unwrap();
         let output = child.wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(7));
-        assert_eq!(output.stdout, b"{not json\n");
+        assert_eq!(output.stdout, input);
         assert_eq!(output.stderr, b"python diagnostic");
     }
     let text = std::fs::read_to_string(log).unwrap();
     assert_eq!(text.lines().count(), 2);
-    for line in text.lines() {
+    for (line, input) in text.lines().zip(inputs) {
         let record: serde_json::Value = serde_json::from_str(line).unwrap();
         assert_eq!(record["entry"], "bash_guard");
         assert!(record["same"].is_null(), "{record}");
-        assert_eq!(record["py"]["stdout"], "{not json\n");
+        assert_eq!(record["py"]["stdout"].as_str().unwrap().as_bytes(), input);
         assert_eq!(record["rust"]["status"], "NotImplemented");
     }
 }
@@ -328,4 +335,66 @@ fn shadow_cli_fails_open_for_stdin_read_errors() {
     assert!(record["rust"].is_null());
     assert_eq!(record["harness"]["error"], "stdin read failed");
     assert!(!script.with_extension("py.ran").exists());
+}
+
+#[test]
+fn bash_input_validation_matches_the_installed_python_guard_in_both_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/hooks/bash_guard.py");
+    let log = tmp.path().join("input.jsonl");
+    let cases: &[(&[u8], i32, i32)] = &[
+        (b"[]", 0, 1),
+        (b"null", 0, 1),
+        (br#"{"tool_name":"Write"}"#, 0, 0),
+        (br#"{"tool_name":"Bash"}"#, 0, 1),
+        (br#"{"tool_name":"Bash","tool_input":{"command":""}}"#, 0, 1),
+        (br#"{"tool_name":"Bash","tool_input":{"command":12}}"#, 0, 1),
+    ];
+    let oversized = vec![b' '; 8 * 1024 * 1024 + 1];
+    let hook = registry()["bash_guard"];
+    let executable = python_executable();
+    for strict in [false, true] {
+        let mut env = Env::from([("HOME".into(), tmp.path().as_os_str().to_owned())]);
+        if strict {
+            env.insert("PLANGRAPH_GUARD_FAIL_CLOSED".into(), "1".into());
+        }
+        for &(payload, permissive, closed) in
+            cases
+                .iter()
+                .chain(std::iter::once(&(oversized.as_slice(), 2, 2)))
+        {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_pg-hook"))
+                .args(["shadow", "bash_guard"])
+                .arg(&log)
+                .arg(&script)
+                .env_clear()
+                .envs(&env)
+                .env("PG_HOOK_PYTHON", &executable)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(payload).unwrap();
+            let py = child.wait_with_output().unwrap();
+            assert_eq!(
+                py.status.code(),
+                Some(if strict { closed } else { permissive })
+            );
+            assert!(py.stdout.is_empty());
+        }
+        let unsupported = observe(
+            hook,
+            br#"{"tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+            &env,
+        );
+        assert_eq!(unsupported["status"], "NotImplemented");
+    }
+    let records = std::fs::read_to_string(log).unwrap();
+    assert_eq!(records.lines().count(), (cases.len() + 1) * 2);
+    for line in records.lines() {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(row["same"], true, "{row}");
+    }
 }

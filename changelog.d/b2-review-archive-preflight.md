@@ -1,0 +1,1 @@
+- Check the worker shell and verify declared private test archives against exact source, producer digests and positive replay receipts before repository review.

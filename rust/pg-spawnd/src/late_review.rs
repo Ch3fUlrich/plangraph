@@ -92,7 +92,12 @@ fn response_live(record: &Value) -> bool {
 
 fn read_run(state: &Path, request: &Value) -> Result<Value, String> {
     if !request["group"].is_null() {
-        return review_group::reload(state, &request["group"]);
+        return review_group::reload(
+            state,
+            &request["group"],
+            request["head"].as_str().ok_or("late review head missing")?,
+            request["python_src"].as_str().map(Path::new),
+        );
     }
     let record = crate::records::read_record(state, &request["run_id"])
         .map_err(|e| e.into_error_data().message.into_owned())?;

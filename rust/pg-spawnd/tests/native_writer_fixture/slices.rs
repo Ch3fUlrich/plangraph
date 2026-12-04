@@ -1,3 +1,4 @@
+use plangraph_cli::slices::{self, SliceKeeper};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -16,25 +17,136 @@ const SECOND: &str = "plangraph:SECOND-SLICE";
 const GATE: &str = "plangraph:EXAMPLE-GATE";
 const PARENT: &str = "plangraph:EXAMPLE-PARENT";
 
-pub(super) const REGISTER: &str = r#"    if [ "$FIXTURE_SLICES_LOOPBACK" = 1 ]; then
-        exec "$FIXTURE_SLICES_CLI" "$@"
-    fi
-    # Run the stock CLI through validation and DONE gating without Keeper authority.
-    rc=0
-    "$FIXTURE_SLICES_CLI" "$@" 2>"$FIXTURE_DIR/slice-validation.stderr" || rc=$?
-    [ "$rc" = 0 ] && exit 0
-    if [ "$rc" != 2 ] || [ "$(cat "$FIXTURE_DIR/slice-validation.stderr")" != 'slices define: PG_TOKEN_FILE required' ]; then
-        cat "$FIXTURE_DIR/slice-validation.stderr" >&2
-        exit "$rc"
-    fi
-    if [ -f "$FIXTURE_DIR/slice-created" ]; then
-        printf '%s\n' '{"created":[],"existing":["plangraph:EXAMPLE-SLICE","plangraph:SECOND-SLICE"]}'
-    else
-        : >"$FIXTURE_DIR/slice-created"
-        printf '%s\n' '{"created":["plangraph:EXAMPLE-SLICE","plangraph:SECOND-SLICE"],"existing":[]}'
-    fi
-    exit 0
-"#;
+pub(super) fn write_stock_wrapper(path: &Path) {
+    pg_worker_core::executable_test_support::write_private_executable(
+        path,
+        r#"#!/bin/sh
+set -eu
+control=$(mktemp -d "$FIXTURE_DIR/slice-cli.XXXXXX")
+trap 'rm -rf -- "$control"' EXIT
+printf '%s\0' "$@" > "$control/args"
+rc=0
+PG_TEST_SLICE_ARGS="$control/args" "$FIXTURE_SLICES_HARNESS" --exact slices_fixture::stock_cli_child \
+    --nocapture --quiet > "$control/out" || rc=$?
+grep -Fxq 'STOCK SLICES OUTPUT' "$control/out" || {
+    cat "$control/out" >&2
+    exit 2
+}
+sed '1,/^STOCK SLICES OUTPUT$/d' "$control/out"
+exit "$rc"
+"#,
+    );
+}
+
+// Isolate the CLI's exit and console output in a fresh process. The wrapper removes
+// libtest's preamble, while the production handler controls stdout, stderr and exit code.
+#[test]
+fn stock_cli_child() {
+    let Some(path) = std::env::var_os("PG_TEST_SLICE_ARGS") else {
+        return;
+    };
+    let bytes = fs::read(path).unwrap();
+    let args = bytes
+        .strip_suffix(&[0])
+        .unwrap()
+        .split(|byte| *byte == 0)
+        .map(|arg| std::str::from_utf8(arg).unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(args[0], "slices");
+    println!("STOCK SLICES OUTPUT");
+    std::io::stdout().flush().unwrap();
+    let args = &args[1..];
+    let code = match std::env::var("FIXTURE_SLICES_LOOPBACK").unwrap().as_str() {
+        "0" => {
+            assert!(std::env::var_os("PG_URL").is_none());
+            assert!(std::env::var_os("PG_TOKEN_FILE").is_none());
+            let root = PathBuf::from(std::env::var_os("FIXTURE_DIR").unwrap());
+            slices::run_with_keeper(args, || Ok(FileKeeper::open(root)))
+        }
+        "1" => slices::run(&std::env::vars().collect(), args),
+        mode => panic!("unexpected slice fixture mode {mode}"),
+    };
+    std::process::exit(code);
+}
+
+// The command runs in separate processes, so retain the actual definitions across retries.
+struct FileKeeper {
+    root: PathBuf,
+    rows: BTreeMap<String, Value>,
+}
+
+impl FileKeeper {
+    fn open(root: PathBuf) -> Self {
+        let rows = match fs::read(root.join("slice-items.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) => panic!("cannot read slice fixture: {error}"),
+        };
+        Self { root, rows }
+    }
+
+    fn trace(&self, operation: &str) {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.root.join("slice-requests"))
+            .unwrap();
+        writeln!(file, "{operation}").unwrap();
+    }
+}
+
+impl SliceKeeper for FileKeeper {
+    fn show(&mut self, key: &str) -> Result<Option<Value>, String> {
+        self.trace(key);
+        Ok(self.rows.get(key).cloned())
+    }
+
+    fn create_items(&mut self, items: Vec<Value>) -> Result<(), String> {
+        self.trace("create_items");
+        insert_items(&items, &mut self.rows);
+        fs::write(
+            self.root.join("slice-items.json"),
+            serde_json::to_vec(&self.rows).unwrap(),
+        )
+        .unwrap();
+        Ok(())
+    }
+}
+
+pub(super) fn verify_file_keeper(root: &Path) {
+    let trace = fs::read_to_string(root.join("slice-requests")).unwrap();
+    verify_requests(&trace.lines().collect::<Vec<_>>());
+
+    let skill = include_str!("../../../../skills/batch-writer/SKILL.md");
+    let (_, example) = skill.split_once("```json\n").unwrap();
+    let input = tempfile::NamedTempFile::new_in(root).unwrap();
+    fs::write(input.path(), example.split_once("\n```").unwrap().0).unwrap();
+
+    // Exercise stock Keeper admission separately from the file-backed handoff.
+    let refusal = Command::new(root.join("fixture-slices-cli"))
+        .args(["slices", "define"])
+        .arg(input.path())
+        .env("FIXTURE_DIR", root)
+        .env("FIXTURE_SLICES_HARNESS", std::env::current_exe().unwrap())
+        .env("FIXTURE_SLICES_LOOPBACK", "1")
+        .env("PG_URL", "fixture://keeper")
+        .env_remove("PG_TOKEN_FILE")
+        .output()
+        .unwrap();
+    assert_eq!(refusal.status.code(), Some(2), "{refusal:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refusal.stderr).trim(),
+        "slices define: PG_TOKEN_FILE required"
+    );
+}
+
+fn verify_requests(requests: &[impl AsRef<str>]) {
+    assert_eq!(
+        requests.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+        [FIRST, SECOND, "create_items", FIRST, SECOND],
+        "handoff creates both lanes once, and invalid input performs no Keeper I/O"
+    );
+}
 
 pub(super) struct KeeperStub {
     address: SocketAddr,
@@ -63,12 +175,7 @@ impl KeeperStub {
     }
 
     pub(super) fn verify(mut self) {
-        let requests = self.stop().unwrap().unwrap();
-        assert_eq!(
-            requests,
-            [FIRST, SECOND, "create_items", FIRST, SECOND],
-            "handoff creates both lanes once, and invalid input performs no Keeper I/O"
-        );
+        verify_requests(&self.stop().unwrap().unwrap());
     }
 
     fn stop(&mut self) -> Option<thread::Result<Vec<String>>> {
@@ -133,7 +240,15 @@ fn serve(listener: TcpListener) -> Vec<String> {
             }
             ["POST", "/v1/create_items?fmt=json", _] => {
                 requests.push("create_items".to_owned());
-                ("200 OK", create(&body, &mut rows))
+                let payload: Value = serde_json::from_slice(&body).unwrap();
+                insert_items(payload["items"].as_array().unwrap(), &mut rows);
+                (
+                    "200 OK",
+                    json!({
+                        "created": [FIRST, SECOND],
+                        "attached": [{"key": FIRST, "under": GATE}, {"key": SECOND, "under": GATE}],
+                    }),
+                )
             }
             _ => panic!("unexpected Keeper request {request:?}"),
         };
@@ -153,9 +268,7 @@ fn serve(listener: TcpListener) -> Vec<String> {
     requests
 }
 
-fn create(body: &[u8], rows: &mut BTreeMap<String, Value>) -> Value {
-    let payload: Value = serde_json::from_slice(body).unwrap();
-    let items = payload["items"].as_array().unwrap();
+fn insert_items(items: &[Value], rows: &mut BTreeMap<String, Value>) {
     assert_eq!(items.len(), 2);
     for (item, key) in items.iter().zip([FIRST, SECOND]) {
         let (project, id) = key.split_once(':').unwrap();
@@ -171,8 +284,4 @@ fn create(body: &[u8], rows: &mut BTreeMap<String, Value>) -> Value {
         });
         assert!(rows.insert(key.to_owned(), row).is_none());
     }
-    json!({
-        "created": [FIRST, SECOND],
-        "attached": [{"key": FIRST, "under": GATE}, {"key": SECOND, "under": GATE}],
-    })
 }

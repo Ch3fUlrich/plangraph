@@ -1,0 +1,27 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-FILE-SIZE-PREFLIGHT-PRECEDES-COMPILER-ADMISSION": {
+      "outcome": "Refuse an oversized committed candidate before allocating compiler time using the existing file-size rule.",
+      "read_set": [
+        ".filesize-allow",
+        ".filesize-baseline",
+        "rust/plangraph-cli/Cargo.toml",
+        "rust/test_support/python.rs",
+        "tools/check_file_size.py"
+      ],
+      "write_set": [
+        "tools/preflight.py",
+        "rust/plangraph-cli/tests/preflight_file_size_admission.rs",
+        "changelog.d/LE-FILE-SIZE-PREFLIGHT-PRECEDES-COMPILER-ADMISSION.md"
+      ],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt"
+      ],
+      "check_cmd": "cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test preflight_file_size_admission",
+      "window_class": null,
+      "risk_tags": [],
+      "estimate_tokens": 16000
+    }
+  }
+}

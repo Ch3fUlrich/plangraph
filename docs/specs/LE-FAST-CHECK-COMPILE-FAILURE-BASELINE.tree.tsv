@@ -1,0 +1,5 @@
+path	write	budget	entry points	new or changed
+tools/preflight.py	write	at most +45 net lines within 973 combined	rust_compile_failure; rust_execution_commands; _main	changed
+rust/plangraph-cli/tests/preflight_compile_baseline.rs	write	150 added lines	preflight CLI	new
+changelog.d/LE-FAST-CHECK-COMPILE-FAILURE-BASELINE.md	write	3 added lines	release notes	new
+tools/pgtest.py	write	at most +95 net lines	compiler diagnostic classification and same-selector baseline replay	changed

@@ -245,7 +245,8 @@ class OutboxMixin:
                 " JOIN op_receipts o ON o.key=a.key AND o.verb='seat_outcome'"
                 " AND o.entry_id=substr(a.entry_id,1,length(a.entry_id)-length(':admission')) || ':outcome'"
                 " WHERE a.verb='seat_admission'", (project,)):
-            binding, outcome = json.loads(row["binding"]), json.loads(row["outcome"])
+            binding = json.loads(row["binding"])
+            outcome = self._seat_reply(json.loads(row["outcome"]))
             if (binding.get("key") == outcome.get("key") == row["key"]
                     and type(outcome.get("reviews_passed")) is int and outcome["reviews_passed"] > 0
                     and re.fullmatch(r"[0-9a-f]{40}", str(binding.get("head")))):
@@ -255,7 +256,14 @@ class OutboxMixin:
     def _seat_row(self, run, phase):
         row = self.conn.execute("SELECT result FROM op_receipts WHERE entry_id=?",
                                 (f"seat:{run}:{phase}",)).fetchone()
-        return json.loads(row["result"]) if row else None
+        if row is None:
+            return None
+        record = json.loads(row["result"])
+        return self._seat_reply(record) if phase == "outcome" else record
+
+    @staticmethod
+    def _seat_reply(record):
+        return record.get("reply", record)
 
     def _record_seat(self, run, phase, key, value):
         self._insert_receipt((f"seat:{run}:{phase}", 0, f"seat_{phase}", None, key), value)
@@ -368,10 +376,55 @@ class OutboxMixin:
             results.append({"id": eid, "result": "ok", "reply": reply})
         return {"results": results, "recovery": []}
 
-    def _seat_result(self, binding, result):
+    def _seat_result(self, binding, result, now, prior=()):
         if binding is not None:
-            self._record_seat(binding["seat_run"], "outcome", binding["key"], result)
+            saved = {"reply": result}
+            if result["state"] == "done":
+                contributors = [row["seat_run"] for row in prior
+                                if row.get("head") == binding["head"] and row.get("seat_run")]
+                runs = contributors + [binding["seat_run"]]
+                acceptance = dict(head=binding["head"], accepted_at=now, seat_runs=runs)
+                if len(runs) != result["reviews_passed"]:
+                    acceptance["partial"] = True
+                saved["acceptance"] = acceptance
+            self._record_seat(binding["seat_run"], "outcome", binding["key"], saved)
         return result
+
+    def review_receipts(self, principal, since, until):
+        """Read exact admitted seat outcomes independently of the run journal."""
+        def read(_now):
+            self._require_role(principal, "router", "spawner", "system")
+            if principal.projects:
+                raise Refused("forbidden", "review receipt coverage requires all-project access")
+            if not 0 <= since < until <= 253402300799 or until - since > 31 * 86400:
+                raise Refused("validation", "expected a receipt window of at most 31 days")
+            start, end = self._iso(since), self._iso(until)
+            rows = self.conn.execute(
+                "SELECT a.result AS binding, o.result AS outcome, o.seen_at"
+                " FROM op_receipts o JOIN op_receipts a ON a.key=o.key AND a.verb='seat_admission'"
+                " AND a.entry_id=substr(o.entry_id,1,length(o.entry_id)-length(':outcome'))||':admission'"
+                " WHERE o.verb='seat_outcome' AND o.seen_at>=? AND o.seen_at<?"
+                " ORDER BY o.seen_at,o.entry_id LIMIT 2001", (start, end)).fetchall()
+            seats, heads = [], []
+            for row in rows[:2000]:
+                binding, saved = json.loads(row["binding"]), json.loads(row["outcome"])
+                reply = self._seat_reply(saved)
+                passed = reply["reviews_passed"]
+                seats.append(dict(binding, **{"pass": passed > 0}))
+                if saved.get("acceptance") is not None:
+                    heads.append(saved["acceptance"])
+                elif reply["state"] == "done":
+                    # The prior receipt format identifies only the closing seat.
+                    heads.append(dict(head=binding["head"], accepted_at=row["seen_at"],
+                                      seat_runs=[binding["seat_run"]], partial=passed > 1))
+            train = self.conn.execute(
+                "SELECT result FROM op_receipts WHERE verb='train_head_acceptance' AND seen_at>=? AND seen_at<?"
+                " ORDER BY seen_at,entry_id LIMIT 2001", (start, end)).fetchall()
+            heads.extend(json.loads(row["result"]) for row in train[:2000])
+            return {"keeper_seats": seats, "head_acceptances": heads,
+                    "complete": len(rows) <= 2000 and len(train) <= 2000}
+
+        return self._run(principal, "review_receipts", None, read, success_message=None)
 
     # ------------------------------------------------------------- outage
     def record_outage(self, principal, gap_s, frm, to):

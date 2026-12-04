@@ -683,3 +683,13 @@ def test_rust_jobs_test_the_selected_crates_and_the_whole_workspace_without_a_li
         # The second crate also runs after the first one failed (no-fail-fast across steps), so its condition carries !cancelled().
         assert "needs.select.outputs.rust-packages == '' ||" in cond and f"' {crate} '" in cond
         assert cond.startswith("needs.") or cond.startswith("${{ !cancelled() && (needs.")
+
+
+@pytest.mark.parametrize("paths", [
+    ["docs/spawner-seats.md"], ["README.md", "CHANGELOG.md"], ["changelog.d/B2.md"],
+])
+def test_docs_only_paths_never_enable_the_pytest_job_that_requires_tests(paths):
+    # `affected_tests.py --require-tests` fails a pytest job that maps to no test; the exemption for
+    # documentation-only edits is that their selection never enables that job at all.
+    res = select(paths)
+    assert not (res["pytest"] or res["pytest-postgres"] or res["browser"]), res

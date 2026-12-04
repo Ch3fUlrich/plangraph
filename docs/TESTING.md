@@ -219,6 +219,18 @@ Python interpreter option values, Cargo toolchain selectors, and wrapper option
 values are skipped before checking the test command; quoted option values are
 not commands. An unresolvable home directory counts as an absent marker.
 
+The same guard (always on, no marker) refuses a `cargo` build, check, test, clippy
+or run whose target directory resolves inside a main checkout or a
+`.claude/worktrees` tree, through every wrapper including `pgtest` and
+`env -S`. The resolver tracks the directory, command-local environment and
+export attributes. It inspects child scopes separately and checks every known
+branch after a conditional. Cargo's target sources are `--target-dir`,
+`CARGO_TARGET_DIR`, `--config`, `CARGO_BUILD_TARGET_DIR`, Cargo config files
+found from the command directory and `CARGO_HOME`, and finally the resolved
+`<workspace>/target` path. The denial names the shared target configured by
+`PLANGRAPH_CARGO_TARGET_DIR`, defaulting to `~/.cache/plangraph/cargo-target`.
+Target values that depend on runtime expansion remain outside the static check.
+
 Git hook callers must not bind tests to their repository. The pre-push gate
 passes a clean environment to the selector, which cleans it again for pytest;
 the session guard also removes inherited bindings before collection and fixtures.

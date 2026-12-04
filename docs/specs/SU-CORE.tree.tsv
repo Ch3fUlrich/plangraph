@@ -1,0 +1,5 @@
+path	write	budget	entry points	new or changed
+.github/workflows/tests.yml	write	1002	rust-windows workflow job	changed
+rust/plangraph-cli/tests/setup_contract.rs	write	360	setup contract CLI integration and portable workflow contract	changed
+docs/setup.md	write	60	supported CI coverage	changed
+changelog.d/SU-CORE.md	write	10	release fragment	new

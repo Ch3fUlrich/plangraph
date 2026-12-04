@@ -39,6 +39,8 @@ from . import timing
 
 __all__ = ["DecisionsAdapter", "DECISION_LINE_RE"]
 
+# Origin reads can spend up to 10s on Git config and 30/60/30s on Git commands.
+DEFAULT_GO_ROW_READ_TIMEOUT_S = 130
 DECISION_LINE_RE = re.compile(r"^\| D-([0-9]+) \|")
 _ASCII_DIGITS_RE = re.compile(r"[0-9]+\Z")
 _FENCE_RE = re.compile(r"^ {0,3}(?:`{3,}|~{3,})")
@@ -52,7 +54,8 @@ _KEYWORD_RE = re.compile(r"(?<![^\s(])[A-Za-z-]+:(?=\s|$)")
 # ``Pre-closes:`` are other words, not the keyword).
 _WAIVES_RE = re.compile(r"(?i)(?<![\w-])waives\s*:")
 _CLOSES_RE = re.compile(r"(?i)(?<![\w-])closes\s*:")
-_TOKEN_SPLIT_RE = re.compile(r"[,\s]+")
+_SUPERSEDES_ITEMS_RE = re.compile(r"(?i)(?<![\w-])supersedes\s*:")
+_LIST_TOKEN_RE = re.compile(r"[^,\s]+")
 _LIST_ENTRY_RE = re.compile(r"\s+·\s+")
 _TOKEN_PUNCTUATION = ".,;:)]'\"`"
 _QUOTED_TEXT_RE = re.compile(r"""\x60[^\x60]*\x60|"[^"]*"|(?<!\w)'[^']*'""")
@@ -202,6 +205,12 @@ def _parse_closes_token(token: str) -> tuple[str, str | None] | None:
 
 def _listed_tokens(cell: str, pattern: re.Pattern):
     """Yield normalized list tokens without consuming the surrounding prose."""
+    for token, _, _ in _listed_key_entries(cell, pattern):
+        yield token
+
+
+def _listed_key_entries(cell: str, pattern: re.Pattern):
+    """Yield the normalized scoped key and its original bounds in the cell."""
     quotes = [match.span() for match in _QUOTED_TEXT_RE.finditer(cell)]
     for match in pattern.finditer(cell):
         start = match.start()
@@ -210,9 +219,12 @@ def _listed_tokens(cell: str, pattern: re.Pattern):
             continue
         boundary = _KEYWORD_RE.search(cell, match.end())
         end = boundary.start() if boundary else len(cell)
-        for entry in _LIST_ENTRY_RE.split(cell[match.end():end]):
+        left = match.end()
+        splits = [split.span() for split in _LIST_ENTRY_RE.finditer(cell, left, end)]
+        for right, next_left in [*splits, (end, end)]:
             found = False
-            for raw in _TOKEN_SPLIT_RE.split(entry):
+            for word in _LIST_TOKEN_RE.finditer(cell, left, right):
+                raw = word[0]
                 token = raw.strip(_TOKEN_PUNCTUATION)
                 if not token:
                     continue
@@ -220,13 +232,14 @@ def _listed_tokens(cell: str, pattern: re.Pattern):
                 if key.startswith(("(", "[")) or not _KEY_TOKEN_RE.fullmatch(key):
                     # A middle dot can resume the list after a parenthetical
                     # explanation attached to an entry, or after a bare key.
-                    if not (raw.startswith("(") and entry.rstrip().endswith(")")):
+                    if not (raw.startswith("(") and cell[left:right].rstrip().endswith(")")):
                         found = False
                     break
                 found = True
-                yield token
+                yield token, word.start(), word.end()
             if not found:
                 break
+            left = next_left
 
 
 def go_part_entries(statement):
@@ -298,9 +311,11 @@ def _prose_lines(text: str):
 class DecisionsAdapter:
     """Read-only view of one decisions document, injected via ``ctx.decisions``."""
 
-    def __init__(self, path: str | Path | None, *, from_origin: bool = False) -> None:
+    def __init__(self, path: str | Path | None, *, from_origin: bool = False,
+                 read_timeout_s: int = DEFAULT_GO_ROW_READ_TIMEOUT_S) -> None:
         self._path = Path(path) if path else None
         self._from_origin = from_origin
+        self._read_timeout_s = read_timeout_s
         self._local = threading.local()
 
     @contextlib.contextmanager
@@ -347,7 +362,10 @@ class DecisionsAdapter:
         if self._path is None:
             return ""
         if self._from_origin:
-            text = read_decisions_origin(self._path)
+            with timing.io_budget(timing.io_timeout(self._read_timeout_s)):
+                text = read_decisions_origin(self._path)
+                if timing.io_timeout(1) <= 0:
+                    raise DecisionsOriginUnreadable("decisions origin read timed out")
         else:
             if not self._path.is_file():
                 if _strict:
@@ -488,6 +506,12 @@ _BOOK_LOCK = threading.Lock()
 _BOOKS = {}
 _BOOK_SLOTS = 3
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_.:-]+")
+# Unkeyed prose after a confirmation could still amend the same item's scope.
+_UNCHANGED_PREMISE_RE = re.compile(
+    rf"(?P<key>{_TOKEN_RE.pattern})\s+(?:stays as planned|scope unchanged)"
+    r"(?:\s*[,.;]\s*no scope change)?"
+    r"(?=\s*(?:[.;]?\s*$|[.;]\s+(?:[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+"
+    r"|(?:closes|waives|supersedes)\s*:)))", re.IGNORECASE)
 
 
 class DecisionsUnreadable(Exception):
@@ -495,12 +519,14 @@ class DecisionsUnreadable(Exception):
 
 
 def decision_book(decisions, *, fresh=False):
-    """``{"rows", "superseded", "index"}`` for a :class:`DecisionsAdapter`.
+    """Raw rows and claim authority indexes for a :class:`DecisionsAdapter`.
 
     ``rows`` = ``{"D-n": [row lines]}``, ``superseded`` = :func:`superseded_map`
-    and ``index`` = ``{token: {D-ids}}`` over every key-like token, so naming
-    lookups cost one dict probe.  Built once per file version (path, inode,
-    mtime, size; up to three files kept); an unreadable source is an empty book.
+    and ``index`` maps key-like tokens in decision cells to their D-ids.
+    ``premise_index`` omits key tokens in operational lists and confirmations.
+    ``retired_items`` maps exact item keys to their newest active Supersedes decision.
+    Built once per file version (path, inode, mtime, size; up to three files kept).
+    An unreadable source is an empty book.
     ``fresh`` bypasses the cache for enforcement without replacing read books.
     """
     if decisions is None:
@@ -542,25 +568,42 @@ def _read_rows(decisions):
 
 
 def _build_book(rows):
-    index = {}
+    index, premise_index, retired_items = {}, {}, {}
+    superseded = superseded_map(rows)
     for did, lines in rows.items():
         for line in lines:
-            for token in _TOKEN_RE.findall(line):
-                token = token.strip(".:")
+            cell = _decision_cell(line)
+            retired = list(_listed_key_entries(cell, _SUPERSEDES_ITEMS_RE))
+            if did not in superseded:
+                for key, _, _ in retired:
+                    if _KEY_TOKEN_RE.fullmatch(key) and _did_num(did) > _did_num(retired_items.get(key)):
+                        retired_items[key] = did
+            operational = [(left, right) for _, left, right in retired]
+            for pattern in (_CLOSES_RE, _WAIVES_RE):
+                operational.extend((left, right) for _, left, right in _listed_key_entries(cell, pattern))
+            non_premise_starts = {word.start() for left, right in operational
+                                  for word in _TOKEN_RE.finditer(cell, left, right)}
+            non_premise_starts.update(match.start("key") for match in _UNCHANGED_PREMISE_RE.finditer(cell))
+            for word in _TOKEN_RE.finditer(cell):
+                token = word[0].strip(".:")
                 if "-" in token or ":" in token:     # key-like only
                     index.setdefault(token, set()).add(did)
-    return {"rows": rows, "superseded": superseded_map(rows), "index": index}
+                    if word.start() not in non_premise_starts:
+                        premise_index.setdefault(token, set()).add(did)
+    return {"rows": rows, "superseded": superseded, "index": index,
+            "premise_index": premise_index, "retired_items": retired_items}
 
 
-def decisions_naming(book, key):
+def decisions_naming(book, key, *, premise_only=False):
     """Decision ids whose row names *key*, sorted by number.
 
     The full ``project:ID`` key always counts; the bare id counts when it is
     distinctive (contains ``-`` and is at least 6 chars), since rows often
     drop the project prefix.  A longer id (``X-FU``) is a different token.
     """
+    index = book["premise_index" if premise_only else "index"]
     bare = key.split(":", 1)[-1]
-    hits = set(book["index"].get(key, ()))
+    hits = set(index.get(key, ()))
     if "-" in bare and len(bare) >= 6:
-        hits |= book["index"].get(bare, set())
+        hits |= index.get(bare, set())
     return sorted(hits, key=_did_num)

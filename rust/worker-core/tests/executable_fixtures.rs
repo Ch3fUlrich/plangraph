@@ -66,6 +66,8 @@ fn mode_is_not_a_fixture_write(path: &str, line: &str) -> bool {
             line.trim() == ".set_permissions(fs::Permissions::from_mode(0o755))?;"
         }
         "pg-spawnd/src/session/storage.rs" => line.trim() == ".mode(0o700)",
+        // The oversight inbox creates private directories, not executables.
+        "plangraph-cli/src/oversight/inbox.rs" => line.trim() == "builder.mode(0o700);",
         // A private scratch directory for the repository check binary, not a file the test executes.
         "plangraph-cli/src/fast_check_gate.rs" => {
             line.trim() == ".permissions(fs::Permissions::from_mode(0o700))"
