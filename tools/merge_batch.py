@@ -48,19 +48,92 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import merge_batch_build as build
 import merge_batch_land as land
-from merge_batch_plan import high_patterns, plan_batches, render_table
+from merge_batch_plan import WINDOWS_TIMEOUT, entry_replay, high_patterns, plan_batches, render_table
 from merge_batch_build import landing_journal, landing_lease
+import pgtest
+from preflight import run_test_process
 from merge_batch_util import (BATCH_READY, EXIT_REFUSED, MergeBatchError, check_name, drop_state, fetch_pr, gh, git, refresh_diff,
                               keeper_landing_configured, load_state, orphan_names, state_dir, state_path, worktrees,
                               ci_window, first_ready, gh_json, landing_report, parse_prs, record_landing, render_landing_report,
                               repo_info, require_landing_row, set_fix_tasks, settle_landings)
+
+
+@contextmanager
+def _postgres_replay_fixture(env):
+    env = pgtest.postgres_test_env(env)
+    dsn = os.environ.get("PG_DSN")
+    directory = pgtest.postgres_bin(env) if not dsn else None
+    if not (directory or dsn):
+        raise FileNotFoundError("postgres replay requires PG_DSN or Postgres binaries (set PG_BIN)")
+    with pgtest.disposable_postgres(directory, env) if directory else nullcontext(dsn) as target:
+        yield dict(env, PG_KEEPER_BACKEND="postgres", PG_DSN=target)
+
+
+def run_entry_set(args, entry_set, entry_commands, windows_entry_commands):
+    """Run part entry and publish independent replay and ordinary test results."""
+    root = Path(args.root).resolve()
+    failed = windows_failed = 0
+    native_entry = None
+    if args.run and args.replay and args.environment == "windows":
+        def native_entry(checkout, env, base, head):
+            nonlocal windows_failed
+            try:
+                plan, commands = windows_entry_commands(checkout, base, head)
+                print(json.dumps(plan, sort_keys=True), flush=True)
+            except (MergeBatchError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"entry-set: Windows command selection failed: {exc}", file=sys.stderr)
+                windows_failed = True
+                return
+            for command in commands:
+                try:
+                    rc = run_test_process(command, cwd=checkout / "rust", env=env, timeout=WINDOWS_TIMEOUT).returncode
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    print(f"entry-set: {type(exc).__name__}: {exc}", file=sys.stderr)
+                    rc = 1
+                if rc:
+                    print(f"entry-set: FAIL: {' '.join(command[:4])}", file=sys.stderr)
+                    windows_failed = True
+
+    if args.replay:
+        try:
+            fixture = _postgres_replay_fixture if args.environment == "postgres" else nullcontext
+            receipt = entry_replay(root, args.base, args.head, args.environment,
+                                   fixture=fixture, after_replay=native_entry)
+        except (MergeBatchError, OSError, ValueError) as exc:
+            print(f"entry-set replay: {exc}", file=sys.stderr)
+            return 1
+        if receipt is None:
+            print(f"entry-set replay: no changed tests apply in {args.environment}")
+        else:
+            print(f"entry-set replay: {receipt['record']}", flush=True)
+            for test in receipt["flaky"]:
+                print(f"FLAKY ({args.environment}): {test}", file=sys.stderr)
+            for error in receipt["errors"]:
+                print(f"entry-set replay: {error}", file=sys.stderr)
+            failed = int(not receipt["ok"])
+        if not args.run or native_entry is not None:
+            return int(failed or windows_failed)
+    plan = entry_set(root, args.base, args.head)
+    print(json.dumps(plan, sort_keys=True), flush=True)
+    # Import the part's source before any installed or inherited checkout.
+    python_path = [str(root / "src"), os.environ.get("PYTHONPATH")]
+    python_env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, python_path)))
+    for command in entry_commands(plan, args.base, args.head, root) if args.run else []:
+        is_cargo = command[0] == "cargo"
+        cwd = root / "rust" if is_cargo else root
+        if subprocess.run(command, cwd=cwd, env=None if is_cargo else python_env).returncode:
+            print(f"entry-set: FAIL: {' '.join(command[:4])}", file=sys.stderr)
+            failed = 1
+    return failed
 
 
 def cmd_plan(args):
