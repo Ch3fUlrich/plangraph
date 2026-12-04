@@ -1,0 +1,1 @@
+- Keeper reuses landing reads and completed deploy diffs for current candidates across over-budget refresh attempts, including candidates a later attempt could not reach. Failed refreshes name failed or incomplete repositories even when WARNING logging is disabled.
