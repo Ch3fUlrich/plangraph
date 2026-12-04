@@ -1,0 +1,205 @@
+use super::live::{read_live, unit_revision, HostFacts, Live, UnitProof};
+use super::systemd::Systemctl;
+use super::{Manifest, Scope};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Default)]
+struct Facts {
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    proof: Option<UnitProof>,
+}
+
+impl HostFacts for Facts {
+    fn read_file(&self, path: &Path) -> Result<Vec<u8>, String> {
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| format!("unreadable {}", path.display()))
+    }
+
+    fn unit_proof(&self, _: Scope, _: &str) -> Result<Option<UnitProof>, String> {
+        Ok(self.proof.clone())
+    }
+}
+
+#[derive(Default)]
+struct Manager {
+    user: BTreeMap<String, String>,
+    system: BTreeMap<String, String>,
+}
+
+impl Systemctl for Manager {
+    fn show(&self, scope: Scope, unit: &str) -> Result<String, String> {
+        let rows = match scope {
+            Scope::User => &self.user,
+            Scope::System => &self.system,
+        };
+        rows.get(unit)
+            .cloned()
+            .ok_or_else(|| "systemd unavailable".into())
+    }
+}
+
+fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn file(facts: &mut Facts, name: &str, content: &[u8]) {
+    facts.files.insert(name.into(), content.into());
+}
+
+fn shown(name: &str, active: &str) -> String {
+    format!("LoadState=loaded\nNeedDaemonReload=no\nFragmentPath=/units/{name}\nActiveState={active}\nInvocationID=f17e\n")
+}
+
+fn manifest(scope: &str, files: &str, installer: &str) -> Manifest {
+    Manifest::parse(&format!(
+        "[[unit]]\nname='sample'\nscope='{scope}'\nfiles={files}\nhosts=['all']\nfirst_run='sample'\n{installer}"
+    )).unwrap()
+}
+
+fn observe(manifest: &Manifest, facts: &Facts, manager: &Manager) -> Live {
+    let mut rows = read_live(
+        manifest,
+        Path::new("checkout"),
+        &Default::default(),
+        manager,
+        facts,
+    );
+    assert_eq!(rows.len(), 1);
+    rows.remove(0).state
+}
+
+#[test]
+fn loaded_fragment_hash_mismatch_is_stale_in_both_scopes() {
+    for (scope, manager_scope) in [("user", Scope::User), ("system", Scope::System)] {
+        let manifest = manifest(scope, "['sample.service']", "");
+        let mut facts = Facts::default();
+        let mut manager = Manager::default();
+        let show = shown("sample.service", "active");
+        let output = match manager_scope {
+            Scope::User => &mut manager.user,
+            Scope::System => &mut manager.system,
+        };
+        output.insert("sample.service".into(), show.clone());
+        file(
+            &mut facts,
+            "checkout/deploy/systemd/sample.service",
+            b"current",
+        );
+        file(&mut facts, "/units/sample.service", b"old");
+        assert_eq!(observe(&manifest, &facts, &manager), Live::Stale);
+
+        file(&mut facts, "/units/sample.service", b"current");
+        assert_eq!(observe(&manifest, &facts, &manager), Live::Unknown);
+        let members = BTreeMap::from([("sample.service".into(), hash(b"current"))]);
+        facts.proof = Some(UnitProof {
+            sources: members.clone(),
+            installed: members,
+            invocation: "f17e".into(),
+        });
+        assert_eq!(observe(&manifest, &facts, &manager), Live::Live);
+        let output = match manager_scope {
+            Scope::User => &mut manager.user,
+            Scope::System => &mut manager.system,
+        };
+        output.insert(
+            "sample.service".into(),
+            show.replace("Reload=no", "Reload=yes"),
+        );
+        assert_eq!(observe(&manifest, &facts, &manager), Live::Stale);
+    }
+}
+
+#[test]
+fn active_timer_requires_a_completed_successful_service_run() {
+    let manifest = manifest("user", "['sample.timer', 'sample.service']", "");
+    let mut manager = Manager::default();
+    let mut facts = Facts::default();
+    let mut hashes = BTreeMap::new();
+    for name in ["sample.timer", "sample.service"] {
+        file(
+            &mut facts,
+            &format!("checkout/deploy/systemd/{name}"),
+            name.as_bytes(),
+        );
+        file(&mut facts, &format!("/units/{name}"), name.as_bytes());
+        hashes.insert(name.to_string(), hash(name.as_bytes()));
+    }
+    facts.proof = Some(UnitProof {
+        sources: hashes.clone(),
+        installed: hashes,
+        invocation: "f17e".into(),
+    });
+    manager
+        .user
+        .insert("sample.timer".into(), shown("sample.timer", "active"));
+    for (activity, result, status, start, exit, invocation, expected) in [
+        ("activating", "success", "0", 12, 12, "f17e", Live::Inactive),
+        ("active", "success", "0", 12, 12, "f17e", Live::Inactive),
+        ("inactive", "success", "0", 12, 12, "f17e", Live::Live),
+        ("inactive", "exit-code", "0", 12, 12, "f17e", Live::Inactive),
+        ("inactive", "success", "1", 12, 12, "f17e", Live::Inactive),
+        ("inactive", "success", "0", 12, 11, "f17e", Live::Inactive),
+        ("inactive", "success", "", 12, 12, "f17e", Live::Inactive),
+        ("inactive", "success", "0", 0, 0, "f17e", Live::Inactive),
+        ("inactive", "success", "0", 12, 0, "f17e", Live::Inactive),
+        ("inactive", "success", "0", 12, 12, "bad1", Live::Stale),
+    ] {
+        let service = shown("sample.service", activity).replace("f17e", invocation);
+        manager.user.insert("sample.service".into(), format!(
+            "{service}Result={result}\nExecMainStatus={status}\nExecMainStartTimestampMonotonic={start}\nExecMainExitTimestampMonotonic={exit}\n"
+        ));
+        assert_eq!(
+            observe(&manifest, &facts, &manager),
+            expected,
+            "{activity} {result} {status} {start} {exit} {invocation}"
+        );
+    }
+}
+
+#[test]
+fn unreadable_systemd_is_counted_as_not_live() {
+    let manifest = manifest("user", "['sample.service']", "");
+    let mut facts = Facts::default();
+    file(
+        &mut facts,
+        "checkout/deploy/systemd/sample.service",
+        b"current",
+    );
+    assert_eq!(
+        observe(&manifest, &facts, &Manager::default()),
+        Live::Unknown
+    );
+}
+
+#[test]
+fn rendered_family_requires_matching_source_and_output_proof() {
+    let manifest = manifest("user", "['sample.service.in']", "[unit.installer]\nvia='deploy/bootstrap.sh'\nstep='render sample'\nrenders=['rendered.service']\nenable='rendered.service'\n");
+    let mut facts = Facts::default();
+    let mut manager = Manager::default();
+    manager.user.insert(
+        "rendered.service".into(),
+        shown("rendered.service", "active"),
+    );
+    let source = "checkout/deploy/systemd/sample.service.in";
+    let output = "/units/rendered.service";
+    file(&mut facts, source, b"template");
+    file(&mut facts, output, b"rendered");
+    let checkout = Path::new("checkout");
+    let family = &manifest.unit[0];
+    assert!(unit_revision(family, checkout, &manager, &facts).is_err());
+    facts.proof = Some(UnitProof {
+        sources: BTreeMap::from([("sample.service.in".into(), hash(b"template"))]),
+        installed: BTreeMap::from([("rendered.service".into(), hash(b"rendered"))]),
+        invocation: "f17e".into(),
+    });
+    assert!(unit_revision(family, checkout, &manager, &facts).is_ok());
+    file(&mut facts, source, b"new template");
+    assert_eq!(observe(&manifest, &facts, &manager), Live::Stale);
+    file(&mut facts, source, b"template");
+    file(&mut facts, output, b"wrong rendered content");
+    assert_eq!(observe(&manifest, &facts, &manager), Live::Stale);
+}

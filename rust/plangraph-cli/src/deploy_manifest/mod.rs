@@ -2,7 +2,7 @@
 //! builds, the host roles each belongs on, the env file names it reads and its first-run check.
 //!
 //! `deploy/manifest.toml` is read by the CI coverage test (a unit file or binary target the manifest
-//! does not name fails the build). Nothing here reads systemd, so no code in this module touches a host.
+//! does not name fails the build). The live reader uses the same inventory to inspect host evidence.
 //! An entry is either deployed (roles + first-run check) or `not_deployed = "<reason>"`; that is the
 //! only way to leave a unit or binary out. The file names roles, never host names, and only env file
 //! names, never values; a host learns its roles from `PG_HOST_ROLES` or `~/.config/plangraph/host-roles`.
@@ -11,8 +11,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 mod consumers;
+pub mod live;
+#[cfg(test)]
+mod live_tests;
 pub mod roles;
 pub mod scan;
+pub mod systemd;
 mod validate;
 
 pub use roles::{host_roles, this_host_roles};
