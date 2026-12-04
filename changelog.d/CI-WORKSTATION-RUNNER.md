@@ -1,0 +1,1 @@
+- Check for Rustup before Dell CI stages a job and record which scratch, sandbox, or cleanup step failed or timed out.

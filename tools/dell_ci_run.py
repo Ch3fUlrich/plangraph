@@ -58,6 +58,26 @@ def output_tail(output):
     return "\n".join(line[-2000:] for line in output.splitlines()[-40:])
 
 
+def record_job_output(job, stdout, stderr, step_tag):
+    job["stdout_tail"] = output_tail(stdout)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode(errors="replace")
+    stderr = stderr or ""
+    # Only the outer shell receives the tag, even though the sandbox shares its stderr.
+    marker = re.compile(rf"^DELL_CI_STEP={step_tag}:([a-z-]+)(:failed)?$\n?", re.MULTILINE)
+    events = marker.findall(stderr)
+    job["stderr_tail"] = output_tail(marker.sub("", stderr))
+    steps = [step for step, failed in events if not failed]
+    if steps:
+        job["steps"] = steps
+        if job["result"] != "success":
+            # Report an interrupted cleanup or the failure recorded before cleanup completed.
+            failed_step = (steps[-1] if steps[-1] != "cleanup-complete"
+                           else next((step for step, failed in events if failed), None))
+            if failed_step:
+                job["failed_step"] = failed_step
+
+
 def main(argv=None, *, runner=subprocess.run):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sha", required=True)
@@ -110,6 +130,11 @@ def main(argv=None, *, runner=subprocess.run):
         if checked(f"git -C {qtree} status --porcelain --untracked-files=all",
                    "worktree status failed"):
             raise RuntimeError("dirty worktree")
+        rustup = call("command -v rustup >/dev/null || exit 127")
+        if rustup.returncode == 127:
+            raise RuntimeError("scratch preflight: rustup missing from PATH")
+        if rustup.returncode:
+            raise RuntimeError("scratch preflight: rustup availability check failed")
         record["result"] = "success"
         for name in names:
             command, timeout = JOBS[name]
@@ -117,6 +142,7 @@ def main(argv=None, *, runner=subprocess.run):
                    "stdout_tail": "", "stderr_tail": ""}
             record["jobs"].append(job)
             start = time.monotonic()
+            step_tag = uuid.uuid4().hex
             try:
                 if name.startswith("rust"):
                     space = call(f"df -Pk {directory}")
@@ -160,18 +186,16 @@ def main(argv=None, *, runner=subprocess.run):
                                          postgres=name == "pytest-postgres",
                                           browser=name == "browser",
                                           python_deps=name in {"pytest", "pytest-postgres", "browser"},
-                                          cargo_deps=name.startswith("rust"))
+                                         cargo_deps=name.startswith("rust"), step_tag=step_tag)
                 result = call(f"timeout --kill-after=10s {timeout}s sh -c "
                               f"{shlex.quote(script)}", timeout + 30)
                 job["exit"] = result.returncode
-                job["stdout_tail"] = output_tail(result.stdout)
-                job["stderr_tail"] = output_tail(result.stderr)
                 job["result"] = ("timeout" if result.returncode == 124 else
                                  "success" if result.returncode == 0 else "failure")
+                record_job_output(job, result.stdout, result.stderr, step_tag)
             except subprocess.TimeoutExpired as exc:
                 job["result"] = "timeout"
-                job["stdout_tail"] = output_tail(exc.stdout)
-                job["stderr_tail"] = output_tail(exc.stderr)
+                record_job_output(job, exc.stdout, exc.stderr, step_tag)
             except OSError:
                 job["result"] = "failure"
             finally:

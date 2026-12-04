@@ -82,7 +82,7 @@ def sandbox_argv(checkout, scratch, toolchain, cargo_bin, command, *, protoc=Non
 
 
 def isolated_script(command, source, job, *, postgres=False, browser=False,
-                    python_deps=False, cargo_deps=False):
+                    python_deps=False, cargo_deps=False, step_tag=""):
     """Trusted outer lifecycle; only the inner command sees PR-controlled files."""
     def shell_path(path):
         path = str(path)
@@ -131,21 +131,38 @@ export PG_DSN
         for i, arg in enumerate(argv))
     if postgres:
         invocation += ' sh "$PG_DSN" "$password"'
+    if step_tag:
+        invocation = "step sandbox\n" + invocation
     return f'''set -eu
 scratch={shell_path(job)}
 container=dell-ci-${{scratch##*/}}-${{scratch%/*}}
 container=$(printf '%s' "$container" | tr / -)
 container_id=
+step_tag={shlex.quote(step_tag)}
+step() {{
+    phase=$1
+    if [ -n "$step_tag" ]; then
+        printf 'DELL_CI_STEP=%s:%s%s\\n' "$step_tag" "$phase" "${{2-}}" >&2
+    fi
+}}
 cleanup() {{
     code=$?
     trap - EXIT HUP INT TERM
-    if [ -n "$container_id" ]; then docker rm -f "$container_id" >/dev/null 2>&1 || code=1; fi
-    rm -rf -- "$scratch" || code=1
+    if [ "$code" -ne 0 ]; then step "$phase" :failed; fi
+    if [ -n "$container_id" ]; then
+        step postgres-cleanup
+        docker rm -f "$container_id" >/dev/null 2>&1 || {{ step "$phase" :failed; code=1; }}
+    fi
+    step scratch-cleanup
+    rm -rf -- "$scratch" || {{ step "$phase" :failed; code=1; }}
+    step cleanup-complete
     exit "$code"
 }}
+step scratch-create
 mkdir -m 700 "$scratch"
 trap cleanup EXIT
 trap 'exit 143' HUP INT TERM
+step scratch-checkout
 mkdir "$scratch/checkout" "$scratch/data"
 cp -a {shell_path(source)}/. "$scratch/checkout/"
 rm -f "$scratch/checkout/.git"
@@ -154,16 +171,19 @@ git -C {shell_path(source)} bundle create "$scratch/history.bundle" --all HEAD
 git -C "$scratch/checkout" fetch -q "$scratch/history.bundle" '+refs/*:refs/*'
 git -C "$scratch/checkout" fetch -q "$scratch/history.bundle" HEAD
 git -C "$scratch/checkout" reset --mixed FETCH_HEAD
+step rust-toolchain
 toolchain_channel=$(python3 -I -c 'import pathlib, re, sys, tomllib; channel = tomllib.loads(pathlib.Path(sys.argv[1]).read_text())["toolchain"]["channel"]; assert re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", channel), "invalid Rust release pin"; print(channel)' "$scratch/checkout/rust-toolchain.toml")
 rustup toolchain install "$toolchain_channel" --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-gnu
 toolchain=$(rustup run "$toolchain_channel" rustc --print sysroot)
 cargo_bin="$toolchain/bin"
+step scratch-prerequisites
 protoc=$(command -v protoc || command -v "${{HOME}}/.local/bin/protoc") || {{ echo 'host fault: protoc missing' >&2; exit 1; }}
 protoc=$(readlink -f "$protoc")
 {('temporal=$(command -v temporal || command -v "${HOME}/.local/bin/temporal") || { echo "host fault: Temporal CLI missing" >&2; exit 1; }' + chr(10) + 'temporal=$(readlink -f "$temporal")') if needs_temporal else ''}
 {('browsers=$(readlink -f "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}")' + chr(10) + 'test -d "$browsers"') if browser else ''}
+step dependency-staging
 {dependency_fetch(python_deps, cargo_deps)}
-{setup if postgres else ''}
+{('step postgres-readiness' + chr(10) + setup) if postgres else ''}
 {invocation}
 '''
 
