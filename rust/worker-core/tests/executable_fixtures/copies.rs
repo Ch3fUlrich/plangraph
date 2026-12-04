@@ -118,7 +118,10 @@ fn copy_is_not_an_executable(path: &str, statement: &str) -> bool {
         }
         // The lock file is data the admission probe reads, not an executable.
         "worker/tests/admission_policy_guard.rs" => {
-            args == (r#"worker.join("Cargo.lock")"#, r#"probe.path().join("Cargo.lock")"#)
+            args == (
+                r#"worker.join("Cargo.lock")"#,
+                r#"probe.path().join("Cargo.lock")"#,
+            )
         }
         "pg-spawnd/tests/toolchain_pin.rs" => {
             args == (
