@@ -1,5 +1,7 @@
 path	write	budget	entry points	new or changed
-tools/preflight.py	write	65 changed lines	_main invoke; build_policy; build_train_cli	changed
-src/plangraph/spawner/host_ready.py	write	45 changed lines	_cargo_lease_for; cargo_lease	changed
+tools/preflight.py	write	at most +35 net lines within 973 combined	_main invoke; build_policy; build_train_cli	changed
+src/plangraph/spawner/host_ready.py	write	at most +20 net lines	_cargo_lease_for	changed
 rust/plangraph-cli/tests/preflight_cargo_admission.rs	write	160 added lines	preflight CLI	new
 changelog.d/LE-CHECK-TARGET-LEASE-DOES-NOT-WAIT-ON-WAITER.md	write	3 added lines	release notes	new
+src/plangraph/spawner/probe_cleanup.py	write	at most +105 net lines	LeaseWait and preflight lease lifecycle records	changed
+tools/pgtest.py	write	at most +65 net lines	run_test_process child start, cancellation and reaping	changed

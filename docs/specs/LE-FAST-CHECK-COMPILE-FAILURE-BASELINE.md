@@ -1,9 +1,9 @@
 # LE-FAST-CHECK-COMPILE-FAILURE-BASELINE
 
 - plan_source. Controller item `plangraph:LE-FAST-CHECK-COMPILE-FAILURE-BASELINE`, C55, batches B3 and B12.
-- base commit. 34510e88476fddb3ad4bd8837b6bd8a774a6257f
-- card SHA-256. eb5056738224d82b5b0e21daad97c4bfa8a767a02274c135ec81c9eba636ee7c
-- tree SHA-256. f172ced321bae13a3b6f173a497be47a8e81e308575e57e4f4fd4033ce7b08c9
+- base commit. b8ad837be3d79e4bb41a7edc2548ef80a4538d60
+- card SHA-256. 73d4dac5b29ffffe48b773a8f6480386fc00413b41c145cbe16eee6d414084f5
+- tree SHA-256. dcfc11a9ad33f4887bbf119c92868ec84836229024af0cfe7bf7a2c09b2811b4
 - evidence_after_deploy. Retain the first authorized build-host preflight receipt with the bound commit and observed outcome.
 
 ## Objective
@@ -24,9 +24,13 @@ Apply at the final Rust compile failure boundary in `tools/preflight.py::_main`.
 
 ## Reuse
 
-Extend `tools/preflight.py::rust_compile_failure`, `first_error`, and `failing_tests` at their current call site. Follow the detached worktree ownership in `rust/worker-core/src/worktree.rs::mutation_lock` and preflight's `private_rust_target` cleanup.
+Review r1 MED-2. Treat the five overlapping preflight scopes as one writer batch under `rust/plangraph-cli/src/feeder/selection.rs::pick_batch`. At the pinned base `tools/preflight.py` is 798 lines. The respective net-growth caps for lock admission, lease admission, exact proof, compile baseline and early size checking are 40, 35, 35, 45 and 20 lines. The sum permits 973 final lines against the 1,000-line default in `tools/check_file_size.py::main`. Before compiler admission, measure the combined committed file and each helper with `FILESIZE_REQUIRE_BASE=<base> python3 tools/check_file_size.py --head <candidate>` using the resolved commit IDs. Keep the helper bodies in the listed write paths. Land the shared reservation first within the batch so lock admission and baseline replay can reuse it. If the work must run in separate batches, finish the exact-proof reservation slice before either caller and keep the same combined caps. If the measured change cannot meet a cap, split and review the proposed extraction before continuing implementation.
+
+Keep the existing `tools/preflight.py::rust_compile_failure`, `first_error` and `failing_tests` caller behavior. Put diagnostic normalization and baseline replay in the existing `tools/pgtest.py`, with the preflight caller passing the resolved selector and the existing run and target-cleanup functions. Use the exact-proof card's detached reservation from `src/plangraph/spawner/git_guard.py` and preflight's `private_rust_target` cleanup. Limit `pgtest.py` to 629 final lines across the batch.
 
 ## Tests
+
+Place every case below in `rust/plangraph-cli/tests/preflight_compile_baseline.rs`. Use `rust/test_support/python.rs::command` to run the actual preflight CLI in a disposable fixture, with fixture-controlled subprocesses.
 
 Add `compile_failure_replays_same_selector_once_on_bound_base` and `compile_baseline_does_not_reclassify_test_failures` through the actual preflight command. A fixture emits two distinct compiler diagnostics and no test starts. Assert one baseline replay of the same argv, one receipt matching the diagnostic set and zero tests, and check matching, different, successful and unavailable base cases. Assert real test failures never invoke the baseline path. The base prints a failure summary and may repeat the head on a private target, but never checks the bound base (`tools/preflight.py::_main`).
 
@@ -36,4 +40,6 @@ Keep the existing compiler diagnostic output, red exit behavior and ordinary hos
 
 ## Acceptance
 
-Run `cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test preflight_compile_baseline` on a work host. The named regression cases must fail on the pinned base and pass on the implementation head.
+Review r1 MED-1. Budget 28,000 routing tokens using the 24,000-token `LE-CI-FLAKE-ENTRY-REPLAY.card.yaml` estimate for replay binding. This slice adds compiler diagnostic normalization and routing across red, green and inconclusive base outcomes. This is a planning estimate.
+
+Run `cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test preflight_compile_baseline` on a work host. The named regression cases must fail on the pinned base and pass on the implementation head.

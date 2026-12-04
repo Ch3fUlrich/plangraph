@@ -6,6 +6,8 @@
       "read_set": [
         ".filesize-allow",
         ".filesize-baseline",
+        "rust/plangraph-cli/Cargo.toml",
+        "rust/test_support/python.rs",
         "tools/check_file_size.py"
       ],
       "write_set": [
@@ -16,10 +18,10 @@
       "forbid_paths": [
         "tools/new_code_allowlist.txt"
       ],
-      "check_cmd": "cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test preflight_file_size_admission",
+      "check_cmd": "cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test preflight_file_size_admission",
       "window_class": null,
       "risk_tags": [],
-      "estimate_tokens": null
+      "estimate_tokens": 16000
     }
   }
 }
