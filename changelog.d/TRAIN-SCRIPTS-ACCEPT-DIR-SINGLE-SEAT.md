@@ -1,0 +1,1 @@
+- Train merge-body generation and verification refuse a stale READY receipt even when every item has an explicit saved review run.

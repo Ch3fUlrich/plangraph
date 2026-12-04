@@ -1,8 +1,11 @@
 #![cfg(unix)]
 
+#[path = "land_train_merge_body/bindings.rs"]
+mod bindings;
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
+use bindings::assert_refused;
 use plangraph_cli::land::{
     build::{build, BuildInput},
     train::{Manifest, Parent, PartIn, PartReceipt},
@@ -306,14 +309,8 @@ fn merge_body_without_mapping_uses_the_single_key_ready_receipt() {
     assert!(checked.status.success(), "{}", stderr(&checked));
 
     fixture.manifest.parts[0].receipt.head = fixture.manifest.base.clone();
-    assert_refused(
-        fixture.run(None, None),
-        "has no seat run for demo:single-Key_1.2",
-    );
-    assert_refused(
-        fixture.run(Some(&body_path), None),
-        "has no seat run for demo:single-Key_1.2",
-    );
+    assert_refused(fixture.run(None, None), "receipt: part #1");
+    assert_refused(fixture.run(Some(&body_path), None), "receipt: part #1");
     assert_refused(Fixture::new().run(None, None), "has no seat run for demo:A");
 }
 
@@ -386,14 +383,4 @@ fn merge_body_refuses_missing_citations_and_unwitnessed_or_invalid_parts() {
     assert_refused(fixture.command(None), "invalid part head");
     fixture.manifest.parts[1].head = "f".repeat(40);
     assert_refused(fixture.command(None), "invalid part head");
-}
-
-fn assert_refused(output: Output, reason: &str) {
-    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
-    assert!(output.stdout.is_empty());
-    assert!(
-        stderr(&output).contains(reason),
-        "expected {reason}: {}",
-        stderr(&output)
-    );
 }

@@ -1,0 +1,1 @@
+- Native review records preserve every valid item key from a multi-item review card alongside the pinned head.
