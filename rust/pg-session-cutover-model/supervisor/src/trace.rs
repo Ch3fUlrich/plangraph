@@ -2,8 +2,8 @@ use pg_session_cutover_model::{SUPERVISOR_TAKEOVER_BOUND_SECS, URGENT_BOUND_SECS
 use serde::Deserialize;
 
 use crate::{
-    Budget, Denial, FollowUpState, Input, Mode, ParamError, Params, RolePolicy, Supervisor,
-    UrgentClass,
+    Budget, Denial, FollowUpState, Input, Mode, ParamError, Params, ReceiptState, RolePolicy,
+    Supervisor, UrgentClass,
 };
 
 pub const TRACE_VERSION: u32 = 1;
@@ -43,7 +43,11 @@ pub struct Expected {
     pub quiesced: Option<bool>,
     pub wait_attempt: Option<u64>,
     pub waiter_armed: Option<bool>,
+    pub receipt_present: Option<bool>,
+    pub receipt_owner: Option<u64>,
+    pub receipt_attempt: Option<u64>,
     pub receipt_job: Option<String>,
+    pub receipt_state: Option<String>,
     pub follow_up_at: Option<u64>,
     pub follow_up_received: Option<bool>,
     pub queued_occurrences: Option<usize>,
@@ -145,9 +149,19 @@ impl Expected {
             waiter_armed,
             Some(view.waiter.is_some_and(|w| w.died_at.is_none()))
         );
+        // A canceled predecessor and a delivered successor can name the same job.
+        let receipt = view.last_receipt;
+        expect!(receipt_present, Some(receipt.is_some()));
+        expect!(receipt_owner, receipt.map(|receipt| receipt.owner));
+        expect!(receipt_attempt, receipt.map(|receipt| receipt.attempt));
+        expect!(receipt_job, receipt.map(|receipt| receipt.job.clone()));
         expect!(
-            receipt_job,
-            view.last_receipt.map(|receipt| receipt.job.clone())
+            receipt_state,
+            receipt.map(|receipt| match receipt.state {
+                ReceiptState::Queued => "queued".to_owned(),
+                ReceiptState::Delivered => "delivered".to_owned(),
+                ReceiptState::Canceled => "canceled".to_owned(),
+            })
         );
         expect!(follow_up_at, follow_up.map(|f| f.at));
         expect!(queued_occurrences, Some(view.queued_occurrences.len()));
