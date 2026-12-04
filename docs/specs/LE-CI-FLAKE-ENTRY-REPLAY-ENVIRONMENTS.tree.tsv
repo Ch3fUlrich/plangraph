@@ -1,0 +1,8 @@
+path	disposition	budget	entry_points	status
+docs/ci-gate.md	write	one section update	Python batch entry	changed
+tools/pgtest.py	write	500 final lines	run_keeper_postgres	changed
+tools/merge_batch_plan.py	write	800 final lines	entry_replay	changed
+tools/ci_select.py	write	800 final lines	entry-set main	changed
+tools/merge_batch.py	write	400 final lines	entry-set dispatch and Windows command execution	changed
+tests/test_ci_select_entry.py	write	four targeted cases	entry-set main and ready_problems	changed
+changelog.d/LE-CI-FLAKE-ENTRY-REPLAY-ENVIRONMENTS.md	write	one fragment	entry-set main	new

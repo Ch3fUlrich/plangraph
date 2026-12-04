@@ -1,0 +1,49 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-CI-FLAKE-ENTRY-REPLAY-ENVIRONMENTS": {
+      "outcome": "Run applicable changed tests five times in isolated Postgres and native Windows part entry and block readiness on inconsistent results.",
+      "read_set": [
+        ".github/workflows/tests.yml",
+        "docs/ci-gate.md",
+        "requirements-ci.txt",
+        "tests/test_affected_tests_keeper_postgres.py",
+        "tests/test_ci_select_entry.py",
+        "tests/test_merge_batch_part_entry.py",
+        "tools/ci_select.py",
+        "tools/merge_batch.py",
+        "tools/merge_batch_build.py",
+        "tools/merge_batch_plan.py",
+        "tools/pgtest.py"
+      ],
+      "write_set": [
+        "docs/ci-gate.md",
+        "tools/pgtest.py",
+        "tools/merge_batch_plan.py",
+        "tools/ci_select.py",
+        "tools/merge_batch.py",
+        "tests/test_ci_select_entry.py",
+        "changelog.d/LE-CI-FLAKE-ENTRY-REPLAY-ENVIRONMENTS.md"
+      ],
+      "exports": [
+        "entry_replay",
+        "replay_inventory",
+        "windows_commands",
+        "run_keeper_postgres",
+        "ready_problems"
+      ],
+      "forbid_paths": [
+        ".github/workflows/tests.yml",
+        "tools/merge_batch_build.py",
+        "tools/ci_commit_gate.py"
+      ],
+      "smoke_checks": [],
+      "check_cmd": "python3 -m pytest -q tests/test_ci_select_entry.py tests/test_merge_batch_part_entry.py tests/test_affected_tests_keeper_postgres.py",
+      "window_class": null,
+      "risk_tags": [
+        "public-contract"
+      ],
+      "estimate_tokens": null
+    }
+  }
+}
