@@ -1,4 +1,4 @@
 path	disposition	budget	entry_points	status
-.github/pytest-durations-postgres.json	write	generated artifact	pytest-postgres collection	new
-.github/pytest-durations-sqlite.json	write	generated artifact	pytest collection	new
-docs/evidence/LE-CI-DURATIONS-PIN-AND-EVIDENCE.md	write	one measurement report	train CI job history	new
+.github/pytest-durations-postgres.json	write	generated artifact	pytest-postgres collection and verify_source	new
+.github/pytest-durations-sqlite.json	write	generated artifact	pytest collection and verify_source	new
+docs/evidence/LE-CI-DURATIONS-PIN-AND-EVIDENCE.md	write	one measurement report	train CI job history and verify_report	new
