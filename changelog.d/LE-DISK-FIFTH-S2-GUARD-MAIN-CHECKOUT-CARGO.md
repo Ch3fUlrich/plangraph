@@ -1,0 +1,1 @@
+The Bash guard refuses Cargo builds and tests whose target resolves into a main checkout or a .claude/worktrees tree, including targets selected by Cargo config, wrapper options and shell control flow. Its denial names the host's configured shared target.
