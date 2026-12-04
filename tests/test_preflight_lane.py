@@ -119,19 +119,19 @@ def test_standard_rust_plan_retains_selected_workspace_doctests(repo, monkeypatc
     ]
 
 
-@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cargo-nextest"),
-                    reason="requires Linux and the pinned nextest tool on PATH")
-def test_lane_nextest_reports_a_timed_out_test_and_cleans_its_child(repo, monkeypatch, capsys):
+@pytest.fixture
+def nextest_hang_repo(repo, monkeypatch):
     nextest_config(repo)
     (repo / "rust/src").mkdir()
     (repo / "rust/Cargo.toml").write_text(
         '[package]\nname = "preflight-hang-fixture"\nversion = "0.1.0"\nedition = "2021"\n')
-    (repo / "rust/src/lib.rs").write_text("""
+    (repo / "rust/src/lib.rs").write_text(r"""
 #[test]
 fn hangs_with_child() {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "sleeping_child"])
-        .spawn().unwrap();
+        .args(["--ignored", "--exact", "sleeping_child", "--nocapture"])
+        .spawn()
+        .unwrap();
     std::fs::write("child.pid", child.id().to_string()).unwrap();
     assert!(child.wait().unwrap().success());
 }
@@ -139,6 +139,12 @@ fn hangs_with_child() {
 #[test]
 #[ignore]
 fn sleeping_child() {
+    // Capture the stack in the child thread before nextest terminates the test group.
+    eprintln!(
+        "Child hang stack (pid {}):\n{}",
+        std::process::id(),
+        std::backtrace::Backtrace::force_capture(),
+    );
     std::thread::sleep(std::time::Duration::from_secs(15));
 }
 """)
@@ -158,11 +164,17 @@ fn sleeping_child() {
     monkeypatch.setattr(preflight, "run", lambda command, cwd, env: (
         real_run(command, cwd, env) if command[:3] == ["cargo", "nextest", "run"]
         else fake_run(command, cwd, env)))
+    return repo
 
-    assert preflight.main(["--base", "HEAD~1", "--lane"], repo) == 1
+
+def assert_nextest_hang(repo, capsys, mode):
+    status = preflight.main(["--base", "HEAD~1", mode], repo)
     output = capsys.readouterr().out
+    assert status == 1, output
     assert output.count("HUNG preflight-hang-fixture::hangs_with_child") == 1, output
-    elapsed = re.search(r"TIMEOUT +\[ *([\d.]+)s\]", output)
+    elapsed = re.search(
+        r"(?m)^ *TIMEOUT +\[ *([\d.]+)s\] +(?:\( *\d+/ *\d+\) +)?"
+        r"preflight-hang-fixture +hangs_with_child *$", output)
     assert elapsed and 2 <= float(elapsed[1]) <= 3, output
     pid = (repo / "rust/child.pid").read_text()
     stat = Path("/proc") / pid / "stat"
@@ -170,8 +182,23 @@ fn sleeping_child() {
     try:
         state = stat.read_text().rsplit(")", 1)[1].split()[0]
     except FileNotFoundError:
-        return
-    assert state == "Z", output
+        state = None
+    assert state in (None, "Z"), f"child pid {pid} is still in state {state}\n{output}"
+    return output, pid, state
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cargo-nextest"),
+                    reason="requires Linux and the pinned nextest tool on PATH")
+def test_preflight_nextest_reports_a_timed_out_test_and_cleans_its_child(nextest_hang_repo, capsys):
+    output, pid, state = assert_nextest_hang(nextest_hang_repo, capsys, "--fast")
+    assert any(line.startswith("FAIL rust ") for line in output.splitlines()), output
+    header = f"Child hang stack (pid {pid}):"
+    assert output.count(header) == 1, output
+    trace = output.split(header, 1)[1]
+    assert any(line.strip().partition(": ")[2] == "preflight_hang_fixture::sleeping_child"
+               for line in trace.splitlines()), output
+    print(output, end="")
+    print(f"Child cleanup (pid {pid}): {state or 'absent'}")
 
 
 def test_a_failing_lane_policy_check_still_fails_the_lane(repo, monkeypatch):
