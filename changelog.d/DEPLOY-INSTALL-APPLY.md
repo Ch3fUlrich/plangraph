@@ -1,0 +1,1 @@
+- Deployment application records pinned unit sources and the restart invocation, and resumes a failed restart from its pending journal.
