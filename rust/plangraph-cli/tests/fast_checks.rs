@@ -181,7 +181,7 @@ fn fast_checks_plan_for_a_rust_test_file_runs_the_bare_python_guard_and_affected
     );
     for required in [
         "affected-tests: python3 tools/affected_tests.py",
-        "--run --changed rust/pg-spawnd/tests/head_gate.rs",
+        "--run --require-tests --changed rust/pg-spawnd/tests/head_gate.rs",
     ] {
         assert!(plan.contains(required), "missing {required}: {plan}");
     }

@@ -60,6 +60,8 @@ RUST_INPUTS: tuple[str, ...] = (
     "pyproject.toml",  # pg-mainff verifies the keeper console-entry inventory.
     "src/plangraph/catalog_data.py",
     "src/plangraph/review/prompt.py",  # Rust checks the review output contract against Python.
+    "src/plangraph/review/review_brief.md",  # Rust review tests read the brief text.
+    "tools/hooks/bash_guard.py",  # pg-hook shadow tests replay the Python guard.
     "src/plangraph/routing_errors.py",
     ".claude/settings.json",  # pg-hook runs the SendMessage hook commands it registers.
     ".plangraph/work-mode.json",  # pg-spawnd placement_tools reads the work-mode setting.

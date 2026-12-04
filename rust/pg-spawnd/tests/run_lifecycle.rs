@@ -81,8 +81,6 @@ fn lifecycle_replays_terminal_publication_after_interruption() {
 #[cfg(unix)]
 #[test]
 fn fleet_review_alert_requires_activity_and_complete_keeper_history() {
-    use std::{fs, os::unix::fs::PermissionsExt};
-
     let remote = tempfile::tempdir().unwrap();
     publish_record(
         remote.path(),
@@ -117,8 +115,7 @@ fn fleet_review_alert_requires_activity_and_complete_keeper_history() {
         let history = json!({"keeper_seats":[], "head_acceptances":acceptances,
             "complete":mode != "keeper_unknown"});
         let adapter = state.path().join("adapter");
-        fs::write(&adapter, format!("#!/bin/sh\ncase \"$3\" in\n  runs) printf '%s\\n' '{lifecycle}';;\n  review-receipts) printf '%s\\n' '{history}';;\n  *) exit 2;;\nesac\n")).unwrap();
-        fs::set_permissions(&adapter, fs::Permissions::from_mode(0o700)).unwrap();
+        pg_worker_core::executable_test_support::write_private_executable(&adapter, format!("#!/bin/sh\ncase \"$3\" in\n  runs) printf '%s\\n' '{lifecycle}';;\n  review-receipts) printf '%s\\n' '{history}';;\n  *) exit 2;;\nesac\n"));
         let output = command(state.path())
             .env("PG_SPAWND_ADAPTER", adapter)
             .args([
