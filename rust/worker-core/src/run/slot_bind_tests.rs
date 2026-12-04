@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     hosts::Role,
-    slots::{self, ActiveSlot, GroupLiveness, GroupState, ProcessState, SlotClass, SlotTable},
+    slots::{self, ActiveSlot, SlotClass, SlotTable},
 };
 use serde_json::json;
 use std::{
