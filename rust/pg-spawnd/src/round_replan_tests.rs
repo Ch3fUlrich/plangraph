@@ -99,27 +99,19 @@ fn refusal_enqueues_one_job_and_a_replayed_trigger_changes_nothing() {
     let jobs: Vec<_> = std::fs::read_dir(job_dir(dir.path())).unwrap().collect();
     assert_eq!(jobs.len(), 1);
     assert!(
-        !enqueue(
-            dir.path(),
-            "p:I",
-            "p:I",
-            "https://forge/p/1",
-            "no_progress"
-        )
-        .ok()
-        .unwrap()
+        !enqueue(dir.path(), "p:I", "p:I", "https://forge/p/1", "no_progress")
+            .ok()
+            .unwrap()
     );
-    assert!(
-        !enqueue(
-            dir.path(),
-            "p:I",
-            "p:I",
-            "https://forge/p/1",
-            "round_accepted"
-        )
-        .ok()
-        .unwrap()
-    );
+    assert!(!enqueue(
+        dir.path(),
+        "p:I",
+        "p:I",
+        "https://forge/p/1",
+        "round_accepted"
+    )
+    .ok()
+    .unwrap());
 }
 
 #[test]

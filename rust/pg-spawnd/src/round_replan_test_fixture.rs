@@ -45,9 +45,7 @@ impl Ports for Fixture {
         Ok("Why: w\nHow: h".into())
     }
     fn open_findings(&self, item: &str, pr: &str) -> Result<Vec<String>, ToolError> {
-        self.findings_for
-            .borrow_mut()
-            .push(format!("{item} {pr}"));
+        self.findings_for.borrow_mut().push(format!("{item} {pr}"));
         Ok(vec![
             "HIGH a/one.rs:3 keep\nverbatim".into(),
             "MED b/three.rs: two".into(),

@@ -253,9 +253,7 @@ fn finish(
 }
 pub(crate) fn check_disk_floor(free_gb: u64) -> Result<(), String> {
     if free_gb < DISK_FLOOR_GB {
-        return Err(format!(
-            "disk_low: need {DISK_FLOOR_GB} GB free to start"
-        ));
+        return Err(format!("disk_low: need {DISK_FLOOR_GB} GB free to start"));
     }
     Ok(())
 }

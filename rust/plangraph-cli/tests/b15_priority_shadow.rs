@@ -270,10 +270,7 @@ fn holds_lower_work_when_a_high_priority_item_is_ready_at_zero_slots() {
     let out = priority::replay(input).unwrap();
     assert_eq!(out["new_batches"], json!([]));
     assert_eq!(out["ready_unbatched_by_priority"]["10"], 1);
-    assert_eq!(
-        out["priority_held_unbatched"],
-        json!(["sample:UNBATCHED"])
-    );
+    assert_eq!(out["priority_held_unbatched"], json!(["sample:UNBATCHED"]));
 }
 
 #[test]

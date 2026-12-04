@@ -351,7 +351,10 @@ fn installer_family_applies_renders_and_resumes_failed_restart() {
             installed: expected.clone()
         }
     );
-    assert_eq!(pending.last_error.as_deref(), Some("fixture restart failed"));
+    assert_eq!(
+        pending.last_error.as_deref(),
+        Some("fixture restart failed")
+    );
     for name in RENDERS {
         assert_eq!(
             fs::read(fixture.runner.installed.join(name)).unwrap(),
@@ -428,7 +431,10 @@ fn installer_family_resumes_a_failed_install() {
     let state = fixture.state();
     let pending = state.pending.unwrap();
     assert_eq!(pending.phase, PendingPhase::Installing);
-    assert_eq!(pending.last_error.as_deref(), Some("fixture install failed"));
+    assert_eq!(
+        pending.last_error.as_deref(),
+        Some("fixture install failed")
+    );
     assert_eq!(fixture.runner.calls, ["install"]);
 
     assert_eq!(fixture.run("--apply").exit_code(), 0);

@@ -19,7 +19,14 @@ mod tests {
             fs::write(home.path().join(".config/plangraph/feeder.off"), "").unwrap();
         }
         let policy = home.path().join("missing-policy.toml");
-        let args = ["--once", "--dry-run", "--policy", policy.to_str().unwrap(), "--repo", "/"];
+        let args = [
+            "--once",
+            "--dry-run",
+            "--policy",
+            policy.to_str().unwrap(),
+            "--repo",
+            "/",
+        ];
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         run(home.path(), &Default::default(), &args)
     }
