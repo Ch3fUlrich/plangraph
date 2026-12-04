@@ -2,6 +2,14 @@
 import re
 
 
+class Refused(Exception):
+    """A clear, user-facing refusal: nothing was sent, nothing was queued."""
+
+
+class TransportError(Exception):
+    """The peer could not be reached or is unavailable; the spool keeps it."""
+
+
 def peer_endpoints(registry, status):
     """Mirror Registry.refresh, including Self precedence and loopback binding.
 

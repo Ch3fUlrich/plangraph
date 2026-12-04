@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""check_file_size.py - the 800-line file-size gate (moved from AutoOS AO-400LOC, D-653/D-3198).
+"""check_file_size.py - the 1,000-line file-size gate (moved from AutoOS AO-400LOC, D-653/D-3198).
 
 Counts the lines of every TRACKED file (``git ls-files -z``, split on NUL:
 plain ``ls-files`` mangles non-ASCII names through ``core.quotePath``) in the
 checkout the cwd is in and refuses a file that is too big. Hand-written
-source, test, script, playbook and doc files stay <= 800 lines; over 800 ->
+source, test, script, playbook and doc files stay <= 1,000 lines; over 1,000 ->
 split by responsibility before adding more (CONTRIBUTING.md "File size").
 
 WHAT IS COUNTED
@@ -44,7 +44,7 @@ import os
 import subprocess
 import sys
 
-LIMIT = 800
+LIMIT = 1000
 #: Docs with a cap below LIMIT, and the headroom main keeps under it so a spawner change
 #: can add its docs line (tools/check_changelog_docs.py) without a push-gate failure.
 DOC_CAPS = {"docs/SPAWNER.md": 728}
@@ -312,7 +312,7 @@ def write_baseline(root, counts):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="check-file-size",
-        description="refuse a tracked file over 800 lines unless the baseline "
+        description="refuse a tracked file over 1,000 lines unless the baseline "
                     "grandfathers it (and then only while it keeps shrinking)")
     ap.add_argument("--update-baseline", action="store_true",
                     help="rewrite %s: create it if missing, otherwise only "

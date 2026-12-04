@@ -60,6 +60,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import discovery
+from .client_endpoints import Refused, TransportError
 from .client_endpoints import peer_endpoints as _peer_endpoints
 from .contract import BODY_MAX, TEXT_MAX, canonical_post, sign
 from .wake import SessionTarget, WakeHook, WakeState
@@ -73,14 +74,6 @@ PROBE_TIMEOUT_S = 2.0
 RETRYABLE_CODES = frozenset({"skew", "msg_rate_limited", "replay_window_full"})
 #: The msg_id doubles as a spool file name, so only uuid4 hex may pass.
 MSG_ID_RE = re.compile(r"[0-9a-f]{32}")
-
-
-class Refused(Exception):
-    """A clear, user-facing refusal: nothing was sent, nothing was queued."""
-
-
-class TransportError(Exception):
-    """The peer could not be reached or is unavailable; the spool keeps it."""
 
 
 def _log(message):
@@ -699,7 +692,8 @@ def _parser():
     parser = argparse.ArgumentParser(
         prog="fleet-msg",
         description="Signed fleet-bus client: write to an agent, read the"
-                    " local inbox.")
+                    " local inbox.",
+        epilog="Delivery commands: ack, status, unanswered.")
     commands = parser.add_subparsers(dest="command", required=True)
     send = commands.add_parser("send", help="fleet-msg send <agent> <text> [--json]")
     send.add_argument("agent", help="agent alias or host name (discovery)")
@@ -755,9 +749,7 @@ def main(argv=None, *, client=None):
                 print(f"sent {result['msg_id']} seq={result['seq']}")
         else:
             active = client if client is not None else build_client()
-            rows = active.read(args.since)
-            print(json.dumps({"rows": rows}, sort_keys=True,
-                             ensure_ascii=False))
+            print(json.dumps({"rows": active.read(args.since)}, sort_keys=True, ensure_ascii=False))
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2

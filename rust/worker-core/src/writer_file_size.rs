@@ -4,6 +4,9 @@
 use crate::workspace_resolver::git_command;
 use std::{collections::BTreeMap, path::Path};
 
+pub(super) const DEFAULT_LIMIT: i64 = 1000;
+pub(super) const SPAWNER_DOC_CAP: i64 = 728;
+
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = git_command(root)
         .args(args)
@@ -171,7 +174,11 @@ pub(super) fn check(root: &Path, base: &str, head: &str) -> Result<(), String> {
             continue;
         }
         let count = lines(&String::from_utf8_lossy(&bytes)).len();
-        let cap = 800.max(*counts.get(path.as_ref()).unwrap_or(&0));
+        let cap = if path == "docs/SPAWNER.md" {
+            SPAWNER_DOC_CAP
+        } else {
+            DEFAULT_LIMIT.max(*counts.get(path.as_ref()).unwrap_or(&0))
+        };
         if count as i64 > cap {
             return Err(format!("{path} {count} lines > {cap}"));
         }

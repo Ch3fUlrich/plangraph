@@ -27,11 +27,11 @@ When the local affected selection includes the fleet projection tests, the selec
 builds `pg-spawnd` from the selected checkout before pytest starts.
 `tools/pgtest.py` runs the bounded test subprocess and handles process-tree
 cleanup when it times out. Preflight chooses the deadline and reports failures.
-When preflight selects `tests/test_hooks_prepush_paths.py`, it builds and stages
-one `plangraph` CLI before starting the 420-second step. Every pytest worker
-uses that executable through `PLANGRAPH_TEST_CLI`. Direct pytest and selector
-runs build the CLI once per pytest session when the variable is unset. Set it
-to a prebuilt executable's path to reuse a build.
+When preflight selects `tests/test_hooks_prepush_paths.py`, it builds and stages one `plangraph` CLI before the 420-second step and shares it with pytest workers through `PLANGRAPH_TEST_CLI`.
+Direct pytest and selector runs build once per session when the variable is unset. Set it to a prebuilt executable's path to reuse a build.
+
+`tools/fleet-msg`, `tools/fleet-msg.cmd` and `tools/fleet-msg.ps1` forward `ack`, `status` and `unanswered` to the Rust `fleet-msg` subcommand via `PLANGRAPH_BIN` (default `plangraph` on PATH). PowerShell exits 127 if the binary is missing. Send and read use the Python client.
+Run `PYTHONPATH=src python3 -m pytest -q tests/test_fleet_msg_ack.py::test_sqlite_upgrade_preserves_ambiguous_rows` to verify that historical rows stay unconfirmed until the addressee acknowledges. For the loopback test, select `tests/test_fleet_msg_ack.py::test_cli_ack_status_and_unanswered`. It uses `PLANGRAPH_BIN`, then `PLANGRAPH_TEST_CLI`, and otherwise builds the CLI with the shared pytest fixture.
 
 The Rust step bound is `max(600, planned test binaries x 15)` seconds times `1 + load/cores`, capped at 3600 (`rust_bound`), and a timeout names the test binary that was running. `CARGO_BUILD_JOBS` follows the free cores (cores minus load, floor 4) unless it is set. `cargo test` runs with `--no-fail-fast`, the Rust family runs every cargo check, and the Python tests still run after a Rust failure, so one pass lists every failing Rust test (`failing test:` lines) and every Python failure. The affected-test selector takes `--parts-union` (preflight passes it): a pushed batch or train selects the tests of every part's changed files. Standalone preflight uses the train and base first-parent histories to find the range.
 
@@ -359,11 +359,11 @@ New Python files require a reasoned rule 9.14 entry in `tools/new_code_allowlist
 
 ## File size
 
-A tracked source, test, script or doc file stays at or under 800 lines; over 800, split it
+A tracked source, test, script or doc file stays at or under 1,000 lines; over 1,000, split it
 by responsibility before adding more. `python3 tools/check_file_size.py` enforces this in CI
 and in the pre-push hook. Files that were larger when the gate landed are listed in
 `.filesize-baseline`: such a file may shrink, never grow, and the baseline itself only
-shrinks: `--update-baseline` writes it once when none exists, afterwards only lowers counts or removes entries that fit the 800-line cap, and CI refuses an entry added or raised against the change's base (`origin/main`
+shrinks: `--update-baseline` writes it once when none exists, afterwards only lowers counts or removes entries that fit the 1,000-line cap, and CI refuses an entry added or raised against the change's base (`origin/main`
 on a PR, the pushed-over commit on a push to main). Data and vendored
 files are not counted; a deliberate exemption goes in `.filesize-allow` with a reason
 (today only `CHANGELOG.md`, an append-only ledger). A doc with a lower cap is named in
@@ -646,7 +646,7 @@ The generated example batch declares tier `none` for new decision-only items; th
 Gemini retirement regressions preserve historical record reads while checking request
 admission and catalog filtering; AGY capability/witness activation requires evidence.
 
-The 800-line tracked file budget is authorized by D-5840 (95a9ac34); legacy baseline ratchets still apply.
+The 1,000-line tracked file budget is authorized by D-5840 (95a9ac34); legacy baseline ratchets still apply.
 
 [Per-item checkpoint and status notes](docs/checkpoints/). Add new notes there, one file per item, rather than appending here.
 

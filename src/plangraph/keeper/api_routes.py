@@ -50,7 +50,7 @@ READ_VERBS |= _inbox.READ_VERBS      # RT-P1-INBOX-CODE: questions
 READ_VERBS.add("messages")
 READ_VERBS |= {"host_samples", "host_samples_range", "apply_grants"}
 WRITE_VERBS |= {"ingest_host_sample", "mint_host_token", "revoke_host_token"}
-WRITE_VERBS |= {"post_message", "land", "write_receipt", "admit_seat_verdict", "bind_seat_verdict"}
+WRITE_VERBS |= {"post_message", "ack_message", "land", "write_receipt", "admit_seat_verdict", "bind_seat_verdict"}
 WRITE_VERBS |= _inbox.WRITE_VERBS    # ask_question, answer_question, resignal_question
 TEXT_DEFAULT = {"ready", "show", "alerts", "blocked", "aliases", "changelog",
                 "audit-meta"}
@@ -365,8 +365,8 @@ class MergeRefresh:
     """Publish a complete scan to HTTP close calls, including partial-scan errors.
 
     States: ``idle``, ``running``, ``ready`` and ``failed``. A scan that outlives
-    SCAN_BUDGET_SECONDS ends ``failed``: nothing is published and ``consume`` refuses
-    until a new ``start`` (or ``resume``) releases it.
+    SCAN_BUDGET_SECONDS ends ``failed`` and ``consume`` refuses until a fresh scan is ready.
+    Completed lookups can seed the next scan privately.
     """
 
     MAX_AGE_SECONDS = 300
@@ -385,6 +385,7 @@ class MergeRefresh:
         self._lock = threading.Lock()
         self._generation = 0
         self._bundle = None
+        self._retry_cache = {}, {}
 
     def control(self, action):
         server = self.server
@@ -446,20 +447,51 @@ class MergeRefresh:
         scan.__dict__.pop("_frozen_lanes", None)
         return candidates, scan
 
+    @staticmethod
+    def _seed_retry(scan, landings, deployments):
+        if landings:
+            now = scan.now()
+            for key, value in landings.items():
+                if not scan._landing_cached(scan._landings.get(key), now):
+                    scan._landings[key] = deepcopy(value)
+        if deployments:
+            scan.__dict__.setdefault("_deploy_warm", {}).update(deepcopy(deployments))
+
+    @staticmethod
+    def _log_budget_repos(generation, published):
+        projects = set(published["_merge_scan_errors"])
+        projects.update(project for (project, _), result in published["_deploy_warm"].items()
+                        if result["changes"] is None)
+        names = [re.sub(r"[^a-zA-Z0-9_.-]", "?", name[:64]) for name in sorted(projects)[:10]]
+        line = (f"merge_index_refresh_repos generation={generation} "
+                f"failed_repos={','.join(names) or '-'} omitted={len(projects) - len(names)}")
+        log = logging.getLogger("plangraph.keeper")
+        if log.isEnabledFor(logging.WARNING):
+            log.warning(line)
+        else:
+            timing._output(f"keeper: {line}")
+
     def _build(self, generation, started):
         deadline = started + self.SCAN_BUDGET_SECONDS
         counters = timing.MergeRefreshTiming(started, monotonic)
         outcome, published = "scan_error", None
+        retry_landings, retry_deployments = self._retry_cache
         try:
             with counters.active(), timing.io_budget(max(0, deadline - monotonic())):
                 try:
                     with counters.stage("candidate_snapshot"):
                         candidates, scan = self._read_candidates()
+                        if retry_deployments:
+                            # A candidate may have landed outside its home repository.
+                            active_keys = {key for key, _ in candidates}
+                            retry_deployments = {pair: value for pair, value in retry_deployments.items()
+                                                 if pair[1] in active_keys}
                         # Warm reuses these inputs. Take owned copies so a failed scan cannot leak changes.
                         for field in self._FIELDS:
                             value = scan.__dict__.get(field)
                             if isinstance(value, dict):
                                 scan.__dict__[field] = deepcopy(value.copy())
+                        self._seed_retry(scan, retry_landings, retry_deployments)
                     scan.warm_merge_scan(candidates)
                     published = {field: scan.__dict__[field] for field in self._FIELDS}
                 except Exception:
@@ -475,11 +507,22 @@ class MergeRefresh:
                     self.state = "ready" if self._bundle is not None else "failed"
                     if over:
                         outcome = "budget_exceeded"
-                    elif published is not None:
-                        outcome = "ready"
+                        if published is not None:
+                            # The next scan validates these inputs against its own candidates and refs.
+                            observed = {**retry_deployments, **published["_deploy_warm"]}
+                            retry_deployments = {pair: value for pair, value in observed.items()
+                                                 if value["changes"] is not None}
+                            retry_landings = published["_landings"]
+                        self._retry_cache = retry_landings, retry_deployments
+                    else:
+                        self._retry_cache = {}, {}
+                        if published is not None:
+                            outcome = "ready"
         finally:
             counters.emit(generation, outcome, published)
-            if outcome == "ready":
+            if outcome == "budget_exceeded" and published is not None:
+                self._log_budget_repos(generation, published)
+            elif outcome == "ready":
                 for project, reason in published["_merge_scan_errors"].items():
                     if reason.startswith("merge_scan_failed: "):
                         logging.getLogger("plangraph.keeper").warning(

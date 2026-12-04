@@ -349,6 +349,17 @@ errors as `failed`. Ready and superseded records use INFO or the Keeper
 diagnostic stream when INFO is disabled. Scan failures use WARNING or the
 diagnostic stream when WARNING is disabled.
 
+After an over-budget scan, the next generation can reuse private landing
+observations that pass the normal cache checks and completed deploy diffs for
+unchanged deliveries of current candidates. The in-memory retry cache starts
+empty on Keeper startup. A later budget failure keeps completed diffs for
+current candidates the scan did not reach and discards departed candidates and
+unreadable diffs. Close requests remain refused until a new scan is ready. If
+the failed scan assembled a snapshot, its
+`merge_index_refresh_repos` record lists up to ten repositories with scan failures
+or incomplete deploy reads in `failed_repos` and counts additional repositories
+in `omitted`. It uses WARNING or the diagnostic stream when WARNING is disabled.
+
 Each of `candidate_snapshot`, `decision_snapshot`, `default_ref`, `work_index`,
 `delivery_lookup`, `landing_warm`, `open_lanes`, `deploy_snapshot` and
 `publish_wait` has a `_ms` duration and an `_attempts` count. Attempts include
@@ -365,33 +376,7 @@ Stage durations sum work across threads, so they can exceed elapsed wall time.
 `residual_ms` subtracts the wall time covered by any top-level stage before
 rounding. It includes project enumeration and work inside the publication mutex.
 
-For a production readback, save the queries and their exact UTC bounds.
-Collect the preceding six hours of unit receipts before the approved restart.
-After restart, collect six hours of Keeper records and unit receipts during
-normal work. Run the unit query with each window's bounds.
-
-```sh
-journalctl --user --utc -o json --since "$FROM_UTC" --until "$UNTIL_UTC" \
-  -u pg-merge-close.service -u pg-merge-close-continue.service
-journalctl --user --utc -o json --since "$FROM_UTC" --until "$UNTIL_UTC" \
-  -u plangraph-keeper.service --grep '^(keeper: )?merge_index_refresh '
-```
-
-Keep timestamps, output receipts, sample counts, workload, concurrent
-rollouts and omissions. Deduplicate by Keeper invocation ID and generation.
-Match unit waits to generation intervals using the terminal timestamp minus
-`elapsed_ms` for the start. Treat ambiguous or missing matches as
-unclassified. Compare terminal passes, pending streaks and service failures by
-reason with the baseline. Report separate sample counts, stage shares and
-attempt counts for successful generations and slow generations
-(`budget_exceeded` or confidently matched to a pending unit pass). Report the
-nested forge counters separately and leave the residual unclassified. For
-concurrent generations, use summed top-level work to calculate stage shares
-and elapsed wall time to compare against the budget. Name a dominant stage
-only when one top-level stage accounts for at least half the comparison total
-across the slow group. With no slow samples,
-incomplete coverage, a tie or no dominant stage, report the readback as
-inconclusive.
+See [Merge refresh readback](keeper-operations.md#merge-refresh-readback) for the production queries and comparison method.
 
 Computed [train delta admission](landing-train.md) reads the keeper mirror and requires an authenticated serving attempt bound to the reviewed artifact and a completed response.
 
@@ -418,6 +403,18 @@ To preview a particular close, include the item's `key` and `decision_id` with
 `GET /v1/audit-meta?project=&stale_days=` (router/L1 only), `GET /v1/changelog?since=` and the [principal-scoped event replay route](contract/keeper-contract-v1-routes.md#get-v1events).
 The shadow collector also reads `GET /v1/messages?since=SEQ` for bus messages and
 `GET /v1/hosts` for current host levels.
+`POST /v1/ack_message {"seq": N}` appends a `bus-ack` row and its server-owned receipt in one transaction.
+The message row and its hash stay intact. The principal named in `to` or the host the registry maps that alias to
+may acknowledge. A retry returns the existing receipt. Ordinary posts to `bus-ack` are refused.
+The schema upgrade preserves historical rows and starts the receipt table empty because their fields cannot establish
+which verb wrote them. An addressee can acknowledge a historical message again to create a verified receipt.
+`GET /v1/messages` projects `delivery` as `confirmed` for messages with a receipt and `unconfirmed` otherwise.
+The stored `ack_state` is returned as hashed. The `unanswered_s=S` filter lists unconfirmed messages older than S
+seconds on the keeper clock and skips internal `bus-ack` rows. A response holds at most 1000 rows in sequence order.
+The Rust `plangraph` binary backs `fleet-msg ack <seq>...`, `fleet-msg status <msg_id|seq> (--to AGENT | --local)`,
+and `fleet-msg unanswered [--older-than SECONDS]`. The sender uses `--to` to locate the addressee's keeper.
+The receiver uses `--local`. Unanswered follows every page and defaults to 600 seconds. The shims find
+`plangraph` on PATH or through `PLANGRAPH_BIN`.
 The spawner's `record_run` call can include `native_launch_refusal` for a finished run with a nonzero exit. Keeper publishes a `native_launch_refused` finding when it records that run for the first time.
 An automatic merge close records the terminal verdict for the claimant and
 delegate whose claim it released.
@@ -450,7 +447,9 @@ index is older than ten seconds (or was never built); a recent one is served as
 built. The keys of one `claim-batch` and claims running at the same time share
 those refreshes, so a batch costs one origin refresh per repository; a later
 claim refreshes repository authority again, even when a previous work index is
-recent. `GET /v1/health` reports
+recent. Only the item's own repository can refuse its claim or mark its `ready` row unknown for an
+unverified open-PR inventory; a failed fetch in another repository is ignored.
+`GET /v1/health` reports
 `claim_preflight_s`; the CLI bounds `claim` and `claim-batch` by that budget plus
 15 seconds instead of a fixed 15 seconds.
 

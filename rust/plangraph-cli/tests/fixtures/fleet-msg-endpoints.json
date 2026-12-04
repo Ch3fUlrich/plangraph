@@ -1,0 +1,23 @@
+{
+  "inventory": {
+    "hosts": [
+      {"host":"local","node_id":"node-local","key_id":"kid-local","key_file":"local.key"},
+      {"host":"peer","node_id":"node-peer","key_id":"kid-peer","key_file":"peer.key"},
+      {"host":"other","node_id":"node-other","key_id":"kid-other","key_file":"other.key"}
+    ],
+    "agents": {"worker":"peer"}
+  },
+  "cases": [
+    {"name":"self wins","target":"local","status":{"Self":{"PublicKey":"node-local","Online":true,"DNSName":"self"},"Peer":{"node-local":{"Online":true,"DNSName":"stale"}}},"url":"http://127.0.0.1:8765","health":{"key_id":"kid-local"},"accept":true},
+    {"name":"malformed self rejects peer twin","target":"local","status":{"Self":{},"Peer":{"node-local":{"Online":true,"DNSName":"stale"}}},"url":null,"health":{"status":"ok"},"accept":false},
+    {"name":"alias and zero DNSName","target":"worker","status":{"Peer":{"node-peer":{"Online":true,"DNSName":0,"HostName":"fixture."}}},"url":"http://fixture:8765","health":{"key_id":{"peer":"kid-peer"}},"accept":true},
+    {"name":"empty DNSName array","target":"peer","status":{"Peer":{"node-peer":{"Online":true,"DNSName":[],"HostName":"fixture"}}},"url":"http://fixture:8765","health":{"status":"ok","key_id":null},"accept":true},
+    {"name":"empty DNSName object","target":"peer","status":{"Peer":{"node-peer":{"Online":true,"DNSName":{},"HostName":"fixture"}}},"url":"http://fixture:8765","health":{"status":"ok"},"accept":true},
+    {"name":"truthy non-string DNSName refused","target":"peer","status":{"Peer":{"node-peer":{"Online":true,"DNSName":1,"HostName":"fixture"}}},"url":null,"health":{"status":"ok"},"accept":false},
+    {"name":"wrong identity string","target":"peer","status":{"Peer":{"node-peer":{"Online":true,"DNSName":"fixture"}}},"url":"http://fixture:8765","health":{"status":"ok","key_id":"kid-other"},"accept":false},
+    {"name":"malformed identity","target":"peer","status":{"Peer":{"node-peer":{"Online":true,"DNSName":"fixture"}}},"url":"http://fixture:8765","health":{"status":"ok","key_id":true},"accept":false},
+    {"name":"legacy claim needs keeper status","target":"peer","status":{"Peer":{"node-peer":{"Online":true,"DNSName":"fixture"}}},"url":"http://fixture:8765","health":{},"accept":false},
+    {"name":"shared endpoint requires both claims","target":"worker","status":{"Peer":{"node-peer":{"Online":true,"DNSName":"fixture"},"node-other":{"Online":true,"DNSName":"fixture"}}},"url":"http://fixture:8765","health":{"key_id":{"peer":"kid-peer"}},"accept":false},
+    {"name":"shared endpoint accepts matching map","target":"worker","status":{"Peer":{"node-peer":{"Online":true,"DNSName":"fixture"},"node-other":{"Online":true,"DNSName":"fixture"}}},"url":"http://fixture:8765","health":{"key_id":{"peer":"kid-peer","other":"kid-other"}},"accept":true}
+  ]
+}

@@ -1,5 +1,10 @@
 #!/bin/sh
-# fleet-msg: thin POSIX shim for the Python bus client; forwards every argument.
+# fleet-msg forwards the delivery commands to the native CLI.
+case "${1-}" in
+  ack|status|unanswered)
+    exec "${PLANGRAPH_BIN:-plangraph}" fleet-msg "$@"
+    ;;
+esac
 #
 # Isolation: the interpreter runs with -P, so an untrusted working directory
 # (a stray ./plangraph package) can never shadow the real client on sys.path.
