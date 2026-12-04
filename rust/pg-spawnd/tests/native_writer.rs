@@ -156,25 +156,16 @@ fn native_writer_spawn_finds_nvm_codex_outside_systemd_path() {
 }
 
 #[test]
-#[ignore = "requires the plangraph-cli binary via PLANGRAPH_SLICES_FIXTURE_CLI"]
 fn native_writer_defines_deferred_slices_before_review() {
-    native_slice_fixture(true);
+    native_writer_fixture(false, true, Some(true));
 }
 
 #[test]
-#[ignore = "requires the plangraph-cli binary via PLANGRAPH_SLICES_FIXTURE_CLI"]
 fn native_writer_defines_deferred_slices_without_tcp() {
-    native_slice_fixture(false);
+    native_writer_fixture(false, true, Some(false));
 }
 
-fn native_slice_fixture(loopback: bool) {
-    let cli = std::env::var_os("PLANGRAPH_SLICES_FIXTURE_CLI").unwrap();
-    let cli = Path::new(&cli);
-    assert!(cli.is_absolute() && cli.is_file(), "{cli:?}");
-    native_writer_fixture(false, true, Some((cli, loopback)));
-}
-
-fn native_writer_fixture(hostile_policy: bool, systemd_path: bool, slices: Option<(&Path, bool)>) {
+fn native_writer_fixture(hostile_policy: bool, systemd_path: bool, slices: Option<bool>) {
     let fixture = tempfile::Builder::new()
         .prefix("native-writer-e2e-")
         .tempdir()
@@ -318,7 +309,7 @@ print(json.dumps({'run_id':run_id,'status':'completed','head_sha':head,'host':'f
         [
             "#!/bin/sh\n",
             "if [ \"$1\" = slices ] && [ -n \"${FIXTURE_SLICES_CLI:-}\" ]; then\n",
-            slices_fixture::REGISTER,
+            "    exec \"$FIXTURE_SLICES_CLI\" \"$@\"\n",
             "fi\n",
             include_str!("fixtures/fake-plangraph-fast-checks.txt"),
         ]
@@ -341,6 +332,7 @@ print(json.dumps({'run_id':run_id,'status':'completed','head_sha':head,'host':'f
             || name.starts_with("PLANGRAPH_")
             || name.starts_with("XDG_")
             || name.starts_with("GIT_CONFIG")
+            || name.starts_with("FIXTURE_SLICES_")
             || matches!(
                 name.as_ref(),
                 "PYTHONHOME" | "PYTHONUSERBASE" | "PYTHONSTARTUP" | "PG_URL" | "PG_TOKEN_FILE"
@@ -349,18 +341,18 @@ print(json.dumps({'run_id':run_id,'status':'completed','head_sha':head,'host':'f
             python.env_remove(&key);
         }
     }
-    python
-        .env_remove("FIXTURE_SLICES_CLI")
-        .env_remove("FIXTURE_SLICES_LOOPBACK");
     let keeper = slices
-        .filter(|(_, loopback)| *loopback)
+        .filter(|loopback| *loopback)
         .map(|_| slices_fixture::KeeperStub::start(&dir));
-    if let Some((cli, loopback)) = slices {
+    if let Some(loopback) = slices {
         if let Some(keeper) = &keeper {
             keeper.configure(&mut python);
         }
+        let wrapper = dir.join("fixture-slices-cli");
+        slices_fixture::write_stock_wrapper(&wrapper);
         python
-            .env("FIXTURE_SLICES_CLI", cli)
+            .env("FIXTURE_SLICES_HARNESS", std::env::current_exe().unwrap())
+            .env("FIXTURE_SLICES_CLI", wrapper)
             .env("FIXTURE_SLICES_LOOPBACK", if loopback { "1" } else { "0" })
             .env(
                 "FIXTURE_SLICES_SKILL",
@@ -434,12 +426,7 @@ def verify_slice_retry(record, cli):
         gated = subprocess.run([cli, 'slices', 'define', str(path), '--status',
             str(untouched), '--head', head], capture_output=True, text=True)
         assert gated.returncode == 0 and json.loads(gated.stdout) == {'created':[], 'existing':[]}, gated
-    client = cli
-    if os.environ['FIXTURE_SLICES_LOOPBACK'] == '0':
-        validated = subprocess.run([cli, 'slices', 'define', str(path)], capture_output=True, text=True)
-        assert validated.returncode == 2 and validated.stderr.strip() == 'slices define: PG_TOKEN_FILE required', validated
-        client = str(root/'bin'/'plangraph')
-    retry = subprocess.run([client, 'slices', 'define', str(path)], capture_output=True, text=True)
+    retry = subprocess.run([cli, 'slices', 'define', str(path)], capture_output=True, text=True)
     assert retry.returncode == 0 and json.loads(retry.stdout) == {'created':[], 'existing':keys}, retry
     incomplete = json.loads(path.read_text())
     incomplete['items'].append({'title':'Titles-only slice'})
@@ -510,6 +497,13 @@ def check_slice_handoff():
         else:
             verify_slice_retry(record, cli)
 
+def assert_checked_head(record):
+    head, base = record['final_head'], record['base_sha']
+    basis = dict(head=head, base=base, upstream_floor=base, diff_base=base,
+                 main=base, observed_main=base, mode='current')
+    assert record['review_base'] == basis, record
+    assert record['fast_checks'] == dict(head=head, status='passed', review_base=basis), record
+
 async def check():
     service = SpawnService(state=root/'state')
     card = dict(run_kind='native-codex', repo=str(root/'checkout'), base_ref='refs/heads/main', item_key='demo:FIXTURE',
@@ -543,7 +537,7 @@ async def check():
     assert [line for line in review_text.splitlines() if line.startswith('TESTS:')] == [
         'TESTS: cargo test -p fixture — 1 passed'], review_text
     assert record['review']['leg'] == 'claude-sonnet-5-5-high' and record['review']['harness'] == 'claude' and record['status_line'] == 'DONE', record
-    assert record['fast_checks'] == {'head': record['final_head'], 'status': 'passed'}, record
+    assert_checked_head(record)
     assert pathlib.Path(record['cwd']).is_dir(), record
     if os.environ['FIXTURE_SYSTEMD_PATH'] == '1':
         brief = record['manifest']['brief']
@@ -585,7 +579,7 @@ async def check():
     assert fixed['review']['head'] == fixed['final_head'], fixed
     assert fixed['review']['run_id'] != record['review']['run_id'], fixed
     assert fixed['resume_from']['head'] == record['final_head'], fixed
-    assert fixed['fast_checks'] == {'head': fixed['final_head'], 'status': 'passed'}, fixed
+    assert_checked_head(fixed)
     assert fixed['review_test_status'] == 'reported', fixed
     ledger = pathlib.Path(fixed['cwd']).parent/'ledger.jsonl'
     rows = [json.loads(line) for line in ledger.read_text().splitlines()]
@@ -660,8 +654,12 @@ async def check():
             assert pathlib.Path(final['review']['path']).read_text() == final['review']['text'], final
         else:
             head = final['final_head']
-            pending = pathlib.Path(final['review_dir']) / f'late-review-{head}.json'
+            # The pending receipt is keyed by the checked review basis as well as the head.
+            receipts = list(pathlib.Path(final['review_dir']).glob(f'late-review-{head}-*.json'))
+            assert len(receipts) == 1, (head, receipts)
+            pending = receipts[0]
             receipt = json.loads(pending.read_text())
+            assert receipt['head'] == head and receipt['expected_leg'] == 'claude-sonnet-5-5-high', receipt
             assert final['exit_code'] == 4 and receipt['run_id'] in final['reason'], final
             assert 'expected end' in final['reason'], final
             run_file = root/'state'/'runs'/receipt['run_id']/'record.json'
@@ -718,6 +716,9 @@ else:
     );
     if let Some(keeper) = keeper {
         keeper.verify();
+    }
+    if slices == Some(false) {
+        slices_fixture::verify_file_keeper(&dir);
     }
     let mut completed = Vec::new();
     for entry in fs::read_dir(dir.join("state/runs")).unwrap() {

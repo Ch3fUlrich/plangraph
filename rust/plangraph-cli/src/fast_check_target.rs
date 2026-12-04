@@ -84,8 +84,27 @@ fn run_step_with_state(
     if Path::new(program).file_name().and_then(|n| n.to_str()) != Some("cargo") {
         return spawn_retrying(command)?.wait();
     }
+    let tests = is_cargo_test(command);
+    if tests {
+        if let Some(singles) = split_packages(command) {
+            for mut single in singles {
+                let status = run_step_with_state(&mut single, program, lease, state)?;
+                if !status.success() {
+                    return Ok(status);
+                }
+            }
+            return Ok(zero_exit_status());
+        }
+    }
+    if tests {
+        command.stdout(Stdio::piped());
+    }
     let started = Instant::now();
     let mut child = spawn_retrying(command.stderr(Stdio::piped()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .map(|stdout| std::thread::spawn(move || observe_tests(std::io::BufReader::new(stdout))));
     let stderr = child.stderr.take().expect("piped stderr");
     let reader = std::thread::spawn(move || {
         observe_stderr(std::io::BufReader::new(stderr), || {
@@ -114,7 +133,154 @@ fn run_step_with_state(
             },
         );
     }
+    let positive_tests = stdout.is_some_and(|reader| reader.join().unwrap_or(false));
+    if tests && status.success() && !positive_tests {
+        eprintln!("fast-checks: Cargo test step reported no passing tests");
+        return Ok(zero_test_status());
+    }
     Ok(status)
+}
+
+/// Cargo options that take a separate value and may precede the verb.
+const VALUE_FLAGS: [&str; 6] = [
+    "-C",
+    "--config",
+    "-Z",
+    "--color",
+    "--manifest-path",
+    "--target-dir",
+];
+
+/// The cargo verb: the first argument that is neither a flag (with its value) nor a `+toolchain`.
+fn cargo_verb<'a>(args: &[&'a std::ffi::OsStr]) -> Option<&'a std::ffi::OsStr> {
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().unwrap_or("");
+        if VALUE_FLAGS.contains(&text) {
+            args.next();
+        } else if !text.starts_with('-') && !text.starts_with('+') {
+            return Some(arg);
+        }
+    }
+    None
+}
+
+fn is_cargo_test(command: &Command) -> bool {
+    let args: Vec<_> = command.get_args().collect();
+    cargo_verb(&args).is_some_and(|verb| verb == "test")
+        || args
+            .windows(3)
+            .any(|words| words == ["--", "cargo", "test"])
+}
+
+/// One command per selected package when a cargo test names several, so a package without any test
+/// cannot hide behind a sibling that ran tests. Packages after `--` belong to another program.
+fn split_packages(command: &Command) -> Option<Vec<Command>> {
+    let args: Vec<String> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let end = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let mut packages = Vec::new();
+    let mut slots = Vec::new();
+    let mut index = 0;
+    while index < end {
+        let arg = args[index].as_str();
+        let (name, width) = match arg {
+            "-p" | "--package" => (args.get(index + 1).cloned(), 2),
+            _ => match arg.strip_prefix("--package=") {
+                Some(name) => (Some(name.to_owned()), 1),
+                None => (None, 1),
+            },
+        };
+        if let Some(name) = name {
+            packages.push(name);
+            slots.push((index, width));
+        }
+        index += width;
+    }
+    if packages.len() < 2 {
+        return None;
+    }
+    Some(
+        packages
+            .iter()
+            .map(|package| {
+                let mut single = Command::new(command.get_program());
+                let mut skip = 0;
+                for (i, arg) in args.iter().enumerate() {
+                    if skip > 0 {
+                        skip -= 1;
+                        continue;
+                    }
+                    match slots.iter().find(|(at, _)| *at == i) {
+                        Some((at, width)) if *at == slots[0].0 => {
+                            single.args(["-p", package]);
+                            skip = width - 1;
+                        }
+                        Some((_, width)) => skip = width - 1,
+                        None => {
+                            single.arg(arg);
+                        }
+                    }
+                }
+                for (key, value) in command.get_envs() {
+                    match value {
+                        Some(value) => single.env(key, value),
+                        None => single.env_remove(key),
+                    };
+                }
+                if let Some(dir) = command.get_current_dir() {
+                    single.current_dir(dir);
+                }
+                single
+            })
+            .collect(),
+    )
+}
+
+fn observe_tests(mut reader: impl BufRead) -> bool {
+    let mut positive = false;
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
+        let _ = std::io::stdout().write_all(&line);
+        if let Some(summary) = String::from_utf8_lossy(&line).strip_prefix("test result: ok. ") {
+            let mut fields = summary.split_whitespace();
+            positive |= fields
+                .next()
+                .is_some_and(|count| count.parse::<u64>().is_ok_and(|n| n > 0))
+                && fields.next() == Some("passed;");
+        }
+        line.clear();
+    }
+    positive
+}
+
+#[cfg(unix)]
+fn zero_exit_status() -> std::process::ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    std::process::ExitStatus::from_raw(0)
+}
+
+#[cfg(windows)]
+fn zero_exit_status() -> std::process::ExitStatus {
+    use std::os::windows::process::ExitStatusExt;
+    std::process::ExitStatus::from_raw(0)
+}
+
+#[cfg(unix)]
+fn zero_test_status() -> std::process::ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    std::process::ExitStatus::from_raw(1 << 8)
+}
+
+#[cfg(windows)]
+fn zero_test_status() -> std::process::ExitStatus {
+    use std::os::windows::process::ExitStatusExt;
+    std::process::ExitStatus::from_raw(1)
 }
 
 fn observe_stderr(mut reader: impl BufRead, mut now_ms: impl FnMut() -> u64) -> LockWaitTracker {
@@ -331,6 +497,107 @@ fn symlinked_ancestor_of_the_cache_is_allowed_but_a_symlinked_slot_is_not() {
     std::os::unix::fs::symlink(&real, &primary).unwrap();
     let err = resolve_cargo_target(&worktree, &primary, "fc-slot", TEST_WAIT, &None).unwrap_err();
     assert!(err.contains("symlink"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_test_steps_require_a_positive_test_summary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let worktree = tmp.path().join("wt");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let lease = resolve_cargo_target(
+        &worktree,
+        &tmp.path().join("cache/cargo-target"),
+        "fc-test-count",
+        TEST_WAIT,
+        &None,
+    )
+    .unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = executable_test_support::write_script(
+        &bin,
+        "cargo",
+        "#!/bin/sh\nprintf '%s\\n' \"$TEST_OUTPUT\"\n",
+    );
+    for args in [
+        &["test"][..],
+        &["run", "--", "cargo", "test"][..],
+        &["+stable", "test"][..],
+        &["--locked", "test"][..],
+        &["-C", "dir", "test"][..],
+    ] {
+        for (text, succeeds) in [
+            ("test result: ok. 0 passed; 0 failed; 6 ignored", false),
+            ("cargo finished successfully", false),
+            (
+                "test result: ok. 0 passed; 0 failed\ntest result: ok. 2 passed; 0 failed",
+                true,
+            ),
+        ] {
+            let status = run_step_with_state(
+                Command::new(&fake).args(args).env("TEST_OUTPUT", text),
+                fake.to_str().unwrap(),
+                &lease,
+                None,
+            )
+            .unwrap();
+            assert_eq!(status.success(), succeeds, "{args:?} {text}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_package_without_tests_cannot_hide_behind_a_sibling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let worktree = tmp.path().join("wt");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let lease = resolve_cargo_target(
+        &worktree,
+        &tmp.path().join("cache/cargo-target"),
+        "fc-test-packages",
+        TEST_WAIT,
+        &None,
+    )
+    .unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = executable_test_support::write_script(
+        &bin,
+        "cargo",
+        "#!/bin/sh\ncase \"$*\" in *empty*) echo 'test result: ok. 0 passed; 0 failed';; *) echo 'test result: ok. 3 passed; 0 failed';; esac\n",
+    );
+    let run = |packages: &[&str]| {
+        let mut command = Command::new(&fake);
+        command.arg("test");
+        for package in packages {
+            command.args(["-p", package]);
+        }
+        run_step_with_state(&mut command, fake.to_str().unwrap(), &lease, None).unwrap()
+    };
+    assert!(run(&["busy-a", "busy-b"]).success());
+    assert!(!run(&["busy-a", "empty-b"]).success());
+    assert!(!run(&["empty-a", "busy-b"]).success());
+    let mut command = Command::new("cargo");
+    command.args(["test", "-p", "a", "--package=b", "--", "-p", "c"]);
+    let singles = split_packages(&command).unwrap();
+    let rendered: Vec<Vec<_>> = singles
+        .iter()
+        .map(|single| {
+            single
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        rendered,
+        [
+            ["test", "-p", "a", "--", "-p", "c"],
+            ["test", "-p", "b", "--", "-p", "c"]
+        ]
+    );
 }
 
 #[cfg(unix)]

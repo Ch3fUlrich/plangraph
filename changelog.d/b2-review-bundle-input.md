@@ -1,0 +1,1 @@
+- Review declared exact-head Git bundles on a registered worker without a controller checkout or an origin fetch. Verify the prompt and bundle digests and require the worker's cached default reference.

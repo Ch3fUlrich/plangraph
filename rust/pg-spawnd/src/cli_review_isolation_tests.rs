@@ -161,6 +161,76 @@ fn review_completion_requires_the_dispatched_diff() {
 }
 
 #[test]
+fn cli_completion_refuses_mutated_seats_without_a_diff_binding() {
+    for mutation in ["none", "untracked", "tracked", "attached"] {
+        let (repo, head) = repository();
+        let state = tempfile::tempdir().unwrap();
+        let leg = json!({"harness":"agy","model":"gemini-4-hydrogen-high"});
+        let mut launch = LaunchSpec {
+            max_request_tokens: None,
+            split_inline_diff: false,
+            argv: vec!["agy".into()],
+            cwd: repo.path().into(),
+            env: Default::default(),
+            stdin: Some("review".into()),
+            prompt: Some("review".into()),
+            warnings: None,
+            events: None,
+        };
+        let args = json!({"card":{"head_sha":head}});
+        let dispatch = prepare(args.as_object().unwrap(), &mut launch, &leg)
+            .ok()
+            .flatten()
+            .unwrap();
+        let checkout = isolate(&mut launch, &leg, Some(&head))
+            .ok()
+            .flatten()
+            .unwrap();
+        match mutation {
+            "untracked" => std::fs::write(checkout.path().join("untracked.rs"), "changed").unwrap(),
+            "tracked" => std::fs::write(checkout.path().join("caller.rs"), "changed").unwrap(),
+            "attached" => {
+                git(checkout.path(), &["switch", "-c", "review-mutated"])
+                    .ok()
+                    .unwrap();
+            }
+            _ => {}
+        }
+        let mut metadata = json!({"role":"review","cwd":checkout.path(),"review_checkout":checkout.path(),
+            "attempts":[{"leg":leg,"status":"running"}]});
+        dispatch.apply(&mut metadata);
+        assert!(metadata["review_binding"].is_null());
+        let id = pg_worker_core::run::record::new_run_id();
+        let mut record =
+            crate::runs::create(state.path(), &id, "fixture", metadata, Status::Running)
+                .ok()
+                .unwrap();
+        let log = record.path().with_file_name("live.log");
+        let answer = "Reviewed caller.rs:1.\nVERDICT: PASS\nTEST_GAMING: no\n";
+        std::fs::write(
+            &log,
+            format!(
+                "{}\n",
+                json!({"event":"result","result":{"status":"SUCCESS","response":answer}})
+            ),
+        )
+        .unwrap();
+        record.set("live_log", json!(log));
+        crate::runs::finish(&mut record, Status::Completed, &leg, 1);
+        let receipt = record.to_value();
+        if mutation == "none" {
+            assert_eq!(receipt["completion"]["head_sha"], head, "{receipt}");
+        } else {
+            assert!(receipt["completion"].is_null(), "{mutation}: {receipt}");
+            assert!(
+                receipt["review_binding_error"].is_string(),
+                "{mutation}: {receipt}"
+            );
+        }
+    }
+}
+
+#[test]
 fn agy_review_commands_run_in_remote_free_clone_at_stamped_detached_head() {
     let (repo, head) = repository();
     // Detached worktrees need not match the source repository's default branch.

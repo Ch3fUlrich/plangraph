@@ -219,6 +219,9 @@ def admit(service, options, *, card=None, preview=False):
     refuse_card_sandbox(card)   # before the dry-run preview, placement or forwarding
     role = options.get('role', 'implement')
     review_workspace = workspace_review(card, role)
+    declared_bundle = isinstance(card, dict) and 'review_bundle' in card
+    if declared_bundle and not review_workspace:
+        raise SpawnRefused('declared review bundle needs a repository review workspace')
     if options.get('dry_run'):
         if not preview and review_workspace:
             options['_placement'] = admit(service, dict(options, dry_run=False), card=card, preview=True) or {}
@@ -247,6 +250,8 @@ def admit(service, options, *, card=None, preview=False):
     # A repository review without a diff still needs orchestration fallback health.
     if placed and not local_repository_review:
         remote_first = False
+    if declared_bundle:
+        remote_first = True
     local_host = overflow.host_config(registry, local)
     local_worker = not orchestration_only and (bool(local_host) or bool(native_writer_review(card)))
     if preview and not (remote_first or compare_local):
@@ -260,6 +265,8 @@ def admit(service, options, *, card=None, preview=False):
     from .host_ready import local_disk_admission
     def disk_admission():
         options.pop('_cargo_build', None)
+        if declared_bundle:
+            return None, 'declared review bundle needs a registered remote worker'
         refusal = overflow.worker_host_refusal(local, state)
         if refusal:
             return None, refusal
@@ -271,6 +278,8 @@ def admit(service, options, *, card=None, preview=False):
     selected, disk = disk_admission()
 
     def use_local():
+        if declared_bundle:
+            raise SpawnRefused('declared review bundle needs a registered remote worker')
         if selected is not None:
             options['cwd'] = selected
 
@@ -418,6 +427,8 @@ def admit(service, options, *, card=None, preview=False):
             if result is not None:
                 if queued is not None:
                     _close_queue(service, queued)
+                if 'seat_group' in result:
+                    return dict(result, overflow_reason=decision.reason, placement=placement)
                 record = native_receipt(dict(result, host=name, overflow_reason=decision.reason, overflow_remote=True))
                 record.setdefault('status', 'unknown')
                 break
@@ -463,7 +474,10 @@ class SeatSpawnMixin:
     def admit_spawn(self, options, *, card=None):
         """Check admission and persist any queued or remote run through the service."""
         record = admit(self, options, card=card)
-        if record is not None:
+        if record is not None and 'seat_group' in record:
+            from .seat_artifact import save_remote_review_group
+            save_remote_review_group(self, record)
+        elif record is not None:
             self._save(record)
         return record
 
@@ -773,12 +787,5 @@ class SeatSpawnMixin:
         return envelope
 
     def _save_seat_group(self, envelope):
-        """Persist the seat set next to the run records (``<state>/seat-groups/<id>.json``)."""
-        from .private_io import atomic_write_private
-        payload = {'seat_group': envelope['seat_group'], 'runs': [r.get('run_id') for r in envelope['seats']],
-                   'seat_coverage': envelope['seat_coverage']}
-        for key in ('reasons', 'replaced_run', 'pending_replacement'):
-            if key in envelope:
-                payload[key] = envelope[key]
-        atomic_write_private(self.state / 'seat-groups' / (envelope['seat_group'] + '.json'),
-                             json.dumps(payload, sort_keys=True))
+        from .seat_artifact import save_group_receipt
+        save_group_receipt(self.state, envelope)

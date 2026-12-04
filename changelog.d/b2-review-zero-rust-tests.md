@@ -1,0 +1,1 @@
+- Mark direct and wrapped Cargo test fast-check steps red when a successful process reports no passing tests.

@@ -1,10 +1,14 @@
 """Fetched-origin ancestry admission; only a named card decision waives an old base."""
 import asyncio
+import hashlib
+import json
 import os
 import re
 import subprocess
+import stat
 import time
 from contextvars import ContextVar
+from pathlib import Path
 
 ADMISSION_TIMEOUT = 180
 #: time.monotonic() at the start of the admission wait of the current spawn (set by admitted_spawn).
@@ -12,10 +16,11 @@ ADMISSION_STARTED = ContextVar('admission_started', default=None)
 def _git_env():
     from .prompt_input import checkout_env
     return checkout_env()
-def _check(repo, default=None, fetch=True, timeout=60, ref='HEAD', *, native_review=None):
+def _check(repo, default=None, fetch=True, timeout=60, ref='HEAD', *, native_review=None, native_run_id=None):
     repo = os.fspath(repo)
+    git_options = ['--no-replace-objects'] if native_run_id else []
     def git(*args, check=True):
-        return subprocess.run(['git', '-C', repo, *args], env=_git_env(), check=check,
+        return subprocess.run(['git', *git_options, '-C', repo, *args], env=_git_env(), check=check,
             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
     result = dict(ok=False, reason='base_stale: git_failed', repo=repo,
                   default_branch=default, origin_sha=None, behind=None, base_sha=None)
@@ -41,6 +46,20 @@ def _check(repo, default=None, fetch=True, timeout=60, ref='HEAD', *, native_rev
                 git('fetch', '-q', 'origin', refspec)
             fetching = False
         origin = git('rev-parse', '--verify', 'refs/remotes/origin/' + default + '^{commit}').stdout.strip()
+        if native_run_id:
+            if (origin != native_review['observed_main']
+                    or git('merge-base', '--all', native_review['base'], origin).stdout.splitlines()
+                    != [native_review['upstream_floor']]):
+                result['reason'] = 'base_stale: native review upstream floor changed'
+                return result
+            pin = f'refs/plangraph/native/{native_run_id}/base^{{commit}}'
+            destination = git('rev-parse', '--verify', pin, check=False)
+            if (destination.returncode or destination.stdout.strip() != native_review['base']
+                    or git('merge-base', '--is-ancestor', native_review['base'], native_review['diff_base'],
+                           check=False).returncode
+                    or git('merge-base', '--is-ancestor', native_review['diff_base'], ref, check=False).returncode):
+                result['reason'] = 'base_stale: native review destination base or delta changed'
+                return result
         if native_review and native_review['mode'] == 'conflict':
             admitted, observed = native_review['main'], native_review['observed_main']
             if git('merge-base', '--is-ancestor', admitted, observed, check=False).returncode:
@@ -162,37 +181,120 @@ def _native_review_base(service, record, card):
     review = writer.get('review_base') or {}
     checks = writer.get('fast_checks') or {}
     previous = writer.get('review') or {}
+    witnessed = isinstance(review, dict) and 'upstream_floor' in review
+    if not isinstance(checks, dict):
+        if witnessed:
+            raise ValueError('head receipt is invalid')
+        return None
+    has_receipt = witnessed or 'review_base' in checks
     if not isinstance(review, dict) or not isinstance(previous, dict):
+        if has_receipt:
+            raise ValueError('head receipt has invalid review basis')
         return None
     head, base = diff.get('head'), review.get('base')
     if not all(isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha)
                for sha in (head, base, review.get('main'), review.get('observed_main'))):
+        if has_receipt:
+            raise ValueError('head receipt has invalid commit identity')
         return None
-    delta = previous.get('head') if previous.get('verdict') == 'REQUEST_CHANGES' else None
+    if has_receipt:
+        delta = review.get('diff_base')
+        if (checks.get('review_base') != review or diff.get('base') != delta
+                or not all(isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha)
+                           for sha in (review.get('upstream_floor'), delta))):
+            raise ValueError('head receipt does not bind the review basis and delta')
+    else:
+        delta = previous.get('head') if previous.get('verdict') == 'REQUEST_CHANGES' else None
     if (head != writer.get('final_head') or head != review.get('head')
-            or checks != {'head': head, 'status': 'passed'}
+            or checks.get('head') != head or checks.get('status') != 'passed'
             or base != writer.get('base_sha')
             or diff.get('base') not in (base, delta) or not diff.get('base')
             or review.get('mode') not in ('current', 'rebased', 'conflict', 'clean')
             or (review['mode'] == 'clean' and review['main'] != review['observed_main'])):
+        if has_receipt:
+            raise ValueError('head receipt does not match the writer and checked head')
         return None
-    if not all(isinstance(path, str) and os.path.isabs(path)
-               for path in (diff.get('repo'), writer.get('repo'))):
-        return None
-    if os.path.normcase(os.path.realpath(diff['repo'])) != os.path.normcase(os.path.realpath(writer['repo'])):
+    if (not all(isinstance(path, str) and os.path.isabs(path) for path in (diff.get('repo'), writer.get('repo')))
+            or os.path.normcase(os.path.realpath(diff['repo'])) != os.path.normcase(os.path.realpath(writer['repo']))):
+        if has_receipt:
+            raise ValueError('head receipt does not match the repository')
         return None
     return review
+
+def _verified_bundle_input(diff):
+    """Recover verified material only on a placed worker and for the exact submitted diff."""
+    from .prompt_input import _check_bundle_heads
+
+    raw = os.environ.get('PLANGRAPH_REVIEW_BUNDLE_INPUT')
+    if not raw or not os.environ.get('PLANGRAPH_PLACED_HOST'):
+        return None
+    proof = json.loads(raw)
+    if not isinstance(proof, dict) or any(proof.get(field) != diff[field] for field in ('repo', 'base', 'head')):
+        raise ValueError('verified bundle names another review input')
+    directory = Path(proof['directory'])
+    for filename, field in (('review.bundle', 'sha256'), ('prompt.txt', 'prompt_sha256')):
+        path = directory / filename
+        if not directory.is_absolute() or not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError('verified review material is not a regular file')
+        with path.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != proof[field]:
+                raise ValueError('verified review material digest changed')
+    _check_bundle_heads(directory / 'review.bundle', diff)
+    _verify_bundle_objects(Path(proof['repo']), directory / 'review.bundle', diff)
+    return {field: proof[field] for field in ('repo', 'base', 'head', 'sha256', 'prompt_sha256', 'origin')
+            if field in proof}
+
+
+def _verify_bundle_objects(repo, bundle, diff):
+    """The environment proof is self-attested: check the bundle against the worker's own object store."""
+    from .prompt_input import checkout_env
+    git = lambda *args: subprocess.run(['git', '-C', os.fspath(repo), *args], env=checkout_env(),
+                                       capture_output=True, text=True, encoding='utf-8',
+                                       errors='replace', timeout=60)
+    if git('bundle', 'verify', os.fspath(bundle)).returncode:
+        raise ValueError('review bundle does not verify against the worker object store')
+    for name in ('base', 'head'):
+        found = git('rev-parse', '--verify', '--end-of-options', diff[name] + '^{commit}')
+        if found.returncode or found.stdout.strip() != diff[name]:
+            raise ValueError('review commit is missing from the worker object store')
+
 
 async def admit_base(service, record, card, *, launch=False):
     """Check the worker checkout and any reviewed diff at both admission boundaries."""
     card = card or {}
     repo = record.get('review_source') or record.get('cwd') or getattr(service.runner, 'default_cwd', None) or os.getcwd()
-    native = await asyncio.to_thread(_native_review_base, service, record, card)
+    diff = card.get('diff_ref') if record.get('role') in ('review', 'judge') else None
+    try:
+        native = await asyncio.to_thread(_native_review_base, service, record, card)
+    except ValueError as error:
+        reason = f'base_stale: native review {error}'
+        record.update(status='failed', exit_code=1, reason=reason, error=reason, ended=time.time())
+        service._save(record)
+        return False
     if native is not None:
+        native_run_id = card['native_writer_run'] if 'upstream_floor' in native else None
         result = await asyncio.to_thread(_check, card['diff_ref']['repo'], default='main',
-                                         ref=native['head'], native_review=native)
+                                         ref=native['head'], native_review=native, native_run_id=native_run_id)
     else:
-        result = await asyncio.to_thread(base_fresh, repo)
+        verified = None
+        if record.get('role') == 'review' and isinstance(diff, dict):
+            try:
+                verified = record.get('review_input') or await asyncio.to_thread(_verified_bundle_input, diff)
+                if verified and any(verified[field] != diff[field] for field in ('repo', 'base', 'head')):
+                    raise ValueError('verified review input changed')
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                record.update(status='refused', exit_code=2,
+                              reason='review_bundle_unverified', error='review bundle proof did not verify')
+                service._save(record)
+                return False
+        if verified:
+            record['review_input'] = verified
+            result = await asyncio.to_thread(base_fresh, repo, fetch=False)
+            # An ancestry waiver is scoped to the origin observed by the controller.
+            if verified.get('origin') and result.get('origin_sha') != verified['origin']:
+                result.update(ok=False, reason='base_stale: cached origin differs from the controller tip')
+        else:
+            result = await asyncio.to_thread(base_fresh, repo)
     decision = card.get('base_decision')
     decisions = {}
     async def accepted(check):
@@ -205,7 +307,6 @@ async def admit_base(service, record, card, *, launch=False):
         if key not in decisions:
             decisions[key] = await asyncio.to_thread(_decision_waives, decision, check)
         return decisions[key]
-    diff = card.get('diff_ref') if record.get('role') in ('review', 'judge') else None
     if native is None and await accepted(result) and diff is not None:
         diff_repo = diff.get('repo') or repo
         same_repo = os.path.normcase(os.path.realpath(diff_repo)) == os.path.normcase(os.path.realpath(repo))
@@ -296,11 +397,17 @@ async def settle_runs(service, record, wait):
         from .seat_artifact import refresh_seat_group
 
         while record.get('pending_replacement'):
-            refresh_seat_group(service, record)
+            if record.get('overflow_remote'):
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.to_thread(refresh_seat_group, service, record)
+            else:
+                refresh_seat_group(service, record)
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not record.get('pending_replacement'):
                 break
-            await asyncio.sleep(min(.02, remaining))
+            interval = 2 if record.get('overflow_remote') else .02
+            await asyncio.sleep(min(interval, remaining))
     for run in spawn_runs(record):
         if run_settled(run):
             continue

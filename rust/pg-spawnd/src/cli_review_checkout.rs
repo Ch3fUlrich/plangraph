@@ -1,5 +1,5 @@
 //! Disposable checkout and headless command permissions for native agy reviews.
-use super::{clean_head, git, json, parameter, LaunchSpec, ToolError, Value};
+use super::{binding, clean_head, git, json, parameter, LaunchSpec, Path, ToolError, Value};
 
 /// Keep the checkout alive until the finish hook has checked provenance and
 /// prepared any quota fallthrough. Dropping it also cleans up failed launches.
@@ -30,7 +30,9 @@ pub(crate) fn isolate(
     )?;
     git(clone.path(), &["checkout", "--detach", head])?;
     git(clone.path(), &["remote", "remove", "origin"])?;
-    if clean_head(clone.path())? != head || !git(clone.path(), &["remote"])?.is_empty() {
+    if pg_worker_core::seat_pool::verify_review_head(clone.path(), head).is_err()
+        || !git(clone.path(), &["remote"])?.is_empty()
+    {
         return Err(parameter("review clone does not match stamped HEAD"));
     }
     // D-6054: headless permission globs cannot reliably constrain commands.
@@ -59,4 +61,28 @@ pub(crate) fn isolate(
     launch.argv = isolated;
     launch.cwd = clone.path().into();
     Ok(Some(clone))
+}
+
+pub(super) fn verify_completion(
+    cwd: &Path,
+    checkout: Option<&Path>,
+    head: &str,
+    binding: &Value,
+) -> Result<(), &'static str> {
+    if let Some(checkout) = checkout {
+        let local_dir =
+            |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+        if !local_dir(checkout)
+            || !local_dir(&checkout.join(".git"))
+            || pg_worker_core::seat_pool::verify_review_head(checkout, head).is_err()
+        {
+            return Err("review checkout is dirty, detached at another head, or unreadable");
+        }
+    }
+    if clean_head(cwd).ok().as_deref() != Some(head)
+        || (!binding.is_null() && !binding::matches(checkout.unwrap_or(cwd), head, binding))
+    {
+        return Err("review diff does not match dispatch");
+    }
+    Ok(())
 }

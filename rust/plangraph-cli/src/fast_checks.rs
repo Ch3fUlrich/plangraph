@@ -13,6 +13,8 @@ const WALL_BUDGET: Duration = Duration::from_secs(300);
 
 #[path = "fast_check_fleet.rs"]
 mod fleet;
+#[path = "fast_check_full.rs"]
+mod full;
 #[path = "fast_check_gate.rs"]
 mod gate;
 #[path = "fast_check_worktree.rs"]
@@ -151,6 +153,12 @@ fn exit_code(result: &Result<()>) -> i32 {
 }
 
 fn execute(args: &[String]) -> Result<()> {
+    if args
+        .first()
+        .is_some_and(|action| matches!(action.as_str(), "--record-full" | "--verify-full"))
+    {
+        return full::run(&args[0], &args[1..]);
+    }
     if args.first().map(String::as_str) == Some("--dispatch") {
         return fleet::run(&args[1..]);
     }

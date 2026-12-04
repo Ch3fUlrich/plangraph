@@ -1,0 +1,1 @@
+- Exercise deferred slice validation, creation and retry in the same-source CLI handler with either a disposable file store or an isolated loopback Keeper fixture.

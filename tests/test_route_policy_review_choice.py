@@ -311,9 +311,12 @@ def test_route_card_danger_full_access_is_refused():
 
 
 @pytest.mark.parametrize("bounded_stop", ["timeout", "stalled"])
+@pytest.mark.parametrize("contaminated", [False, True])
+@pytest.mark.parametrize("card_minutes", [5, 60])
 def test_f10_native_workspace_uses_the_weak_pair_after_a_bounded_stop(
-        tmp_path, monkeypatch, bounded_stop):
+        tmp_path, monkeypatch, bounded_stop, contaminated, card_minutes):
     import asyncio
+    import time
 
     from plangraph.spawner.runner import spawn_service
     from plangraph.spawner.service import SpawnService
@@ -324,9 +327,12 @@ def test_f10_native_workspace_uses_the_weak_pair_after_a_bounded_stop(
             job = await super().spawn(**kwargs)
             model = kwargs["model_or_combo"]
             if "gemini-4" in model:
+                self.primary_launched_at = time.time()
                 stopped = "timeout" if bounded_stop == "timeout" else "stalled"
                 job.status, job.exit_code = stopped, 124 if stopped == "timeout" else 6
                 job.stdout = ""
+                if contaminated:
+                    (Path(kwargs["cwd"]) / "review-output").write_text("untracked")
                 job.events = [dict(event=f"watchdog_{stopped}", rule="max" if stopped == "timeout" else "stuck")]
             else:
                 job.exit_code = 0
@@ -336,20 +342,36 @@ def test_f10_native_workspace_uses_the_weak_pair_after_a_bounded_stop(
 
     repo, base, head = _repo(tmp_path)
     monkeypatch.setattr(SpawnService, "_leg_prompt", lambda *args, **kwargs: "review")
-    monkeypatch.setattr("plangraph.spawner.prompt_input.checkout_review", lambda *_: head)
     runner = Runner()
     service = spawn_service(runner, state=tmp_path / "state",
                             leg_reader=lambda *_args, **_kwargs: {"state": "available", "evidence": None})
-    card = {"estimate_tokens": 1000, "review_workspace": True, "max_min": 60,
+    card = {"estimate_tokens": 1000, "review_workspace": True, "max_min": card_minutes,
             "diff_ref": {"repo": str(repo), "base": base, "head": head}}
 
     answer = asyncio.run(service._spawn(card=card, prompt="review this change", role="review",
                                         writer_families=["claude"], seats=True, wait_seconds=None))
-    assert {row["chosen_leg"]["id"] for row in answer["seats"]} == set(REVIEW_REQUIRED)
-    first = service.result(answer["replaced_run"])
-    assert first["attempts"][0]["status"] == bounded_stop
-    assert len([call for call in runner.calls if "gemini-4" in call["model_or_combo"]]) == 1
-    assert all(row["head_sha"] == head for row in answer["seats"])
+    if contaminated:
+        first, = answer["seats"]
+        assert first["status"] == "failed", first
+        assert first["reason"] == "review_checkout_dirty", first
+        assert len(runner.calls) == 1
+        assert "replaced_run" not in answer
+    else:
+        assert {row["chosen_leg"]["id"] for row in answer["seats"]} == set(REVIEW_REQUIRED)
+        first = service.result(answer["replaced_run"])
+        assert first["attempts"][0]["status"] == bounded_stop
+        assert len([call for call in runner.calls if "gemini-4" in call["model_or_combo"]]) == 1
+        assert all(row["head_sha"] == head for row in answer["seats"])
+
+    watchdog = runner.calls[0]["watchdog"]
+    assert watchdog["hard_max"] is True and watchdog["max_s"] == card_minutes * 60
+    assert first["expected_end"] == first["started"] + card_minutes * 60
+    deadline = watchdog["deadline"]
+    if card_minutes == 5:
+        assert deadline == first["expected_end"]
+    else:
+        assert first["started"] + 1200 <= deadline <= runner.primary_launched_at + 1200
+        assert deadline < first["expected_end"]
 
 
 def test_f10_group_launch_uses_smart_alternates_then_both_weak_seats(tmp_path, monkeypatch):

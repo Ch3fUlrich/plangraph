@@ -2529,6 +2529,7 @@ dependencies = [
  "fancy-regex",
  "libc",
  "pg-worker-core",
+ "plangraph-cli",
  "regex",
  "rmcp",
  "saphyr",

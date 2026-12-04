@@ -45,6 +45,29 @@ def test_local_fleet_selection_builds_pg_spawnd_before_pytest(tmp_path, monkeypa
         assert calls[2][:3] == [sys.executable, '-m', 'pytest']
 
 
+@pytest.mark.parametrize('outcome', ['passed', 'skipped', 'no-selection'])
+def test_require_tests_cannot_green_without_positive_execution(tmp_path, monkeypatch, capsys, outcome):
+    import sys
+
+    module = selector()
+    path = tmp_path / 'tests' / 'test_selected.py'
+    path.parent.mkdir()
+    path.write_text('import pytest\ndef test_selected():\n    ' +
+                    ('pytest.skip("fixture")\n' if outcome == 'skipped' else 'assert True\n'))
+    monkeypatch.setattr(module, 'test_environment', lambda root, env: dict(env))
+    monkeypatch.setattr(module, 'tree_hash', lambda root: 'fixture')
+    changed = 'docs/guide.md' if outcome == 'no-selection' else 'tests/test_selected.py'
+    arguments = ['affected_tests', '--base', 'HEAD', '--changed', changed, '--run', '--local',
+                 '--files-only', '--workers', '0']
+    monkeypatch.setattr(sys, 'argv', [*arguments, '--require-tests'])
+    expected = 0 if outcome == 'passed' else 1
+    assert module.main(root=tmp_path) == expected
+    assert f'AFFECTED rc={expected}' in capsys.readouterr().out
+    if outcome != 'passed':
+        monkeypatch.setattr(sys, 'argv', arguments)
+        assert module.main(root=tmp_path) == 0
+
+
 @pytest.mark.parametrize("changed,expected", [
     (["src/pkg/core.py"], ["tests/test_api.py"]),
     (["tests/test_api.py"], ["tests/test_api.py"]),

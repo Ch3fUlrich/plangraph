@@ -4,8 +4,10 @@ use std::{collections::BTreeMap, io::Write};
 
 #[path = "review_acceptance.rs"]
 mod review_acceptance;
+#[path = "review_fleet.rs"]
+mod review_fleet;
 
-const HELP: &str = "health [--state PATH] --json | health report [--state PATH] --since RFC3339 --until RFC3339 [--baseline] [--json] | health sample-placement [--state PATH]";
+const HELP: &str = "health [--state PATH] --json | health report [--state PATH] --since RFC3339 --until RFC3339 [--baseline] [--fleet] [--json] | health sample-placement [--state PATH]";
 pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), String> {
     let report = args.first().is_some_and(|a| a == "report");
     let sample = args.first().is_some_and(|a| a == "sample-placement");
@@ -22,7 +24,7 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
         }
         let value = match flag.as_str() {
             "--json" => String::new(),
-            "--baseline" if report => String::new(),
+            "--baseline" | "--fleet" if report => String::new(),
             "--state" | "--since" | "--until" if report || flag == "--state" => args
                 .next()
                 .filter(|a| !a.starts_with("--"))
@@ -65,7 +67,16 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
     let mut result = crate::health_report::build_report(&records, &evidence, since, until)
         .map_err(|e| e.to_string())?;
     result["review_legs"] = crate::review_health::report(&state, &records, since, until);
-    if report {
+    if flags.contains_key("--fleet") {
+        if until > now {
+            return Err("review fleet report requires a closed window".into());
+        }
+        let fleet = review_fleet::collect(&state, since, until);
+        let acceptance = review_acceptance::fleet_report(&records, &fleet, since, until);
+        result["review_acceptance_digest"] =
+            serde_json::json!(review_acceptance::digest(&acceptance));
+        result["review_acceptance"] = acceptance;
+    } else if report {
         result["review_acceptance"] = review_acceptance::report(&records, since, until);
     }
     let samples = crate::placement_admission::read(&state, since, until)?;
@@ -94,8 +105,14 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
                 writeln!(out, "{line}").map_err(|e| e.to_string())?;
             }
         }
-        for alert in review_acceptance::alert_lines(&result["review_acceptance"]) {
-            writeln!(out, "{alert}").map_err(|e| e.to_string())?;
+        if let Some(digest) = result["review_acceptance_digest"].as_array() {
+            for line in digest.iter().filter_map(Value::as_str) {
+                writeln!(out, "{line}").map_err(|e| e.to_string())?;
+            }
+        } else {
+            for alert in review_acceptance::alert_lines(&result["review_acceptance"]) {
+                writeln!(out, "{alert}").map_err(|e| e.to_string())?;
+            }
         }
     }
     Ok(())

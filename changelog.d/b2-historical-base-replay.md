@@ -1,0 +1,1 @@
+- Accept ancestral Fails-at-Base claims only when the named pytest case reproduces a behavioral failure on the integration base.

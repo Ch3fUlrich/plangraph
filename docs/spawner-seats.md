@@ -109,3 +109,62 @@ The view reads published merge evidence and runs the local Plangraph reducer.
 A cold or moved index needs the next merge scan. A missing native binary is
 reported as unavailable. The Plan-order dispatcher selects seats and applies
 the existing review admission checks.
+
+A repository review verifies the disposable checkout after its process ends.
+The checkout must still be detached at the pinned commit and clean, including
+untracked files. A moved or contaminated checkout fails the attempt before its
+answer can count or another seat can reuse the checkout. Both repository review
+entry points check the worker shell before launch. The Rust native writer and
+CLI reject unresolved review template fields.
+
+A controller may declare a `review_archive` for an exact disposable repository
+review. Give the worker-local absolute `archive` and `receipt` paths, the
+controller-pinned `receipt_sha256`, and the ordered `selectors`. The producer
+receipt binds the base, head, tree, archive bytes and SHA-256, toolchain and
+nextest versions, binary and Cargo metadata digests, one archive build, and
+positive replay counts for every selector. The selected worker checks those
+bindings before launch and records the verified digests with the run. The seat
+receives the path to the archive and can use it without rebuilding the candidate.
+
+For a review whose source checkout is absent on the controller, declare
+`review_bundle` with the absolute bundle `path`, its `sha256`, and the
+`prompt_sha256` of the exact review prompt. Supply immutable `diff_ref.base`
+and `diff_ref.head` commits and the registered source path as `diff_ref.repo`.
+The worker verifies the bundle and both digests before launcher admission, checks
+both commits again, and checks freshness against its existing remote-tracking
+default ref. The worker also runs `git bundle verify` against its own object store. The declaration may carry
+`origin`, the default-branch tip the controller observed; the worker refuses a cached ref that differs. A worker missing the bundle prerequisites or the cached default ref
+refuses the review without fetching from origin.
+
+### Full host-suite evidence for integration
+
+The coordinator admits the integration SHA, registered host, and run and job IDs.
+The required suite IDs are read from the tracked `configuration/full-host-suites.json`
+at that SHA and the host registry from `PG_LANDING_HOSTS`; neither is an argument.
+It obtains the SHA256 of the report through the
+trusted host delivery channel. Use the admitted values and delivered digest
+for both commands.
+
+    plangraph fast-checks --record-full --repo REPO --head SHA \
+      --host HOST --run-id RUN --job-id JOB \
+      --sha256 DIGEST --receipt REPORT
+
+    plangraph fast-checks --verify-full --repo REPO --head SHA \
+      --host HOST --run-id RUN --job-id JOB \
+      --sha256 DIGEST
+
+The producer checks and atomically stores the original report bytes under the
+Git common directory at `plangraph-state/fast-checks/<head>.full.json`.
+The report has `kind: "full"`, `version: 1`, `source: "registered_host"`,
+`head`, `tree`, `host`, `run_id`, `job_id`, `exit`, `finished_at`,
+optional `expires_at`, `required_suites`, and `suites`. Times are Unix seconds.
+The landing check is `plangraph land-train require-full-stamp --repo DIR --repo-id ID --head SHA
+--host HOST --run-id RUN --job-id JOB --sha256 DIGEST`; it refuses a head without a verified stamp.
+The stamp proves that a trusted runner claimed a registered host name for this head and the policy
+suites, not more.
+Each required suite has exactly one `{id, cases, exit}` row. Verification requires
+positive case counts, zero exits for the suites and the overall run, and a
+registered non-inventory host carrying the admitted repository.
+
+Require this verified host evidence at the integration head before offering it
+for landing. Lane fast-check receipts and hosted CI reports cannot satisfy it.

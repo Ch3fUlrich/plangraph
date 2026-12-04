@@ -61,6 +61,37 @@ def test_verified_landing_records_unmet_dependency_and_can_settle(tmp_path, depe
         w.close()
 
 
+def test_train_receipts_cover_only_verified_heads_with_every_manifest_item(batch):
+    router = batch.p("router")
+    repo = "example/repo"
+    lease = batch.store.land(router, dict(repo=repo, action="acquire", owner="fixture"))
+    start = int(batch.clock()) - 1
+    head = batch.parts["A"]
+    run = "run-train-a"
+    part = dict(pr=1, head=head, items=["demo:A"], review_runs={"demo:A": run})
+
+    def prepare(parts):
+        return batch.store.land(router, dict(lease, repo=repo, pr=100, action="prepare",
+                                           base="0" * 40, head=batch.batch_head, parts=parts))
+
+    seat_record(batch.mirror, run, "demo:A", batch.parts["B"])
+    with pytest.raises(Refused, match="no explicit ACCEPT"):
+        prepare([part])
+    assert batch.store.review_receipts(router, start, int(batch.clock()) + 1)["head_acceptances"] == []
+
+    seat_record(batch.mirror, run, "demo:A", head)
+    prepare([dict(part, items=["demo:A", "demo:B"])])
+    assert batch.store.review_receipts(router, start, int(batch.clock()) + 1)["head_acceptances"] == []
+
+    prepare([part])
+    accepted_at = batch.clock()
+    batch.clock.advance(1)
+    prepare([part])
+    assert batch.store.review_receipts(router, start, int(batch.clock()) + 1)["head_acceptances"] == [
+        dict(head=head, seat_runs=[run], accepted_at=accepted_at),
+    ]
+
+
 @pytest.fixture
 def batch(tmp_path):
     """Parts A, B and C (standard) and the batch item BATCH (tier none), all in review, landed as one batch PR."""

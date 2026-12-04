@@ -444,6 +444,34 @@ def install(host, destination, *, python=None, root=None, run=subprocess.run, di
     else:
         raise ValueError('unsupported watchdog host')
 
+# The digest runs inside the watchdog tick, so a slow health report may hold it up for this long at most.
+DIGEST_TIMEOUT_S = 10
+
+
+def review_acceptance_digest(state, *, now=None):
+    """Use the same bounded fleet reports as the health replay command."""
+    from datetime import UTC, datetime
+    from .remote_ps import lifecycle_command
+
+    until = int(time.time() if now is None else now)
+    since = (until // 10800 - 1) * 10800
+
+    def stamp(seconds):
+        return datetime.fromtimestamp(seconds, UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    try:
+        result = lifecycle_command(state, 'health', 'report', '--fleet', '--json',
+                                   '--since', stamp(since), '--until', stamp(until),
+                                   timeout=DIGEST_TIMEOUT_S, capture_output=True, text=True,
+                                   encoding='utf-8', errors='replace')
+        lines = json.loads(result.stdout)['review_acceptance_digest']
+        if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+            raise ValueError('invalid review acceptance digest')
+        return lines
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
+        return ['Review acceptance coverage incomplete (health report unavailable)']
+
+
 def main(argv=None, *, hung_config=None):
     # Host integrations supply structured sampling and leg-scoped actions;
     # old callers remain disabled rather than guessing process ownership.
@@ -539,7 +567,11 @@ def main(argv=None, *, hung_config=None):
     if error:
         text += ('\n' if text else '') + '! stall watchdog error ' + error
     from plangraph.spawner.private_io import atomic_write_private
+    # The tick status is on disk before the bounded digest is asked for, so a slow report never hides it.
     atomic_write_private(state / 'watchdog/status.txt', text + ('\n' if text else ''))
+    if os.environ.get('PLANGRAPH_REVIEW_ACCEPTANCE') == '1':
+        text = '\n'.join(line for line in (text, *review_acceptance_digest(state)) if line)
+        atomic_write_private(state / 'watchdog/status.txt', text + ('\n' if text else ''))
     print(text)
     return 1 if error else 0
 

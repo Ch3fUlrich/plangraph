@@ -37,6 +37,7 @@ mod deploy_timer_block_tests;
 pub mod deploy_train;
 mod docs_fold;
 mod docs_fold_git;
+mod full_stamp;
 pub mod git;
 pub mod go_verify;
 #[cfg(test)]

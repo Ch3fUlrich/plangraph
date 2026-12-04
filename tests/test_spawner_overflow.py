@@ -74,6 +74,110 @@ def test_remote_outer_receipt(monkeypatch, stdout, expected):
     assert o.remote_spawn('invented', host, {}, 'prompt', [], automatic=True) == expected
 
 
+def grouped_review_record(run_id, group, head, *, status='running'):
+    return dict(run_id=run_id, role='review', host='worker', head_sha=head, status=status,
+                ended=None if status == 'running' else 1.0,
+                plan={'seat_coverage': [{'seat_group': group}]})
+
+
+@pytest.mark.parametrize('broken', [None, 'wrong-head', 'duplicate', 'foreign-group', 'wrong-role', 'malformed'])
+def test_remote_review_group_acknowledgement_preserves_or_refuses_exact_seats(monkeypatch, broken):
+    group, head = 'seats-' + 'e' * 32, 'b' * 40
+    first = grouped_review_record('run-primary', group, head)
+    rows = [first]
+    if broken == 'wrong-head':
+        first['head_sha'] = 'c' * 40
+    if broken == 'duplicate':
+        rows.append(first.copy())
+    if broken == 'foreign-group':
+        first['plan']['seat_coverage'][0]['seat_group'] = 'seats-' + 'f' * 32
+    if broken == 'wrong-role':
+        first['role'] = 'implement'
+    if broken == 'malformed':
+        first['plan']['seat_coverage'] = ['not a slot']
+    envelope = dict(seat_group=group, pending_replacement=True, seats=rows)
+    def run(argv, **kwargs):
+        output = '/fixture-stage'
+        if argv[0] == 'ssh' and 'plangraph.spawner.cli' in argv[-1]:
+            output = bracket(argv[-1], json.dumps(envelope))
+        return SimpleNamespace(returncode=0, stdout=output)
+    monkeypatch.setattr(o.subprocess, 'run', run)
+    host = dict(ssh='fixture', repo='/fixture', spawner_src='/fixture/src')
+    card = {'diff_ref': {'repo': '/fixture', 'base': 'a' * 40, 'head': head}}
+    result = o.remote_spawn('worker', host, card, 'fixture', ['--role', 'review', '--seats'], automatic=True)
+    if broken:
+        assert result['status'] == 'unknown' and result['acknowledged_unknown'], result
+        assert 'seats' not in result
+    else:
+        assert result['seat_group'] == group, result
+        assert result['pending_replacement'] is True
+        assert [row['run_id'] for row in result['seats']] == ['run-primary']
+
+
+@pytest.mark.parametrize('mode', ['replacement', 'same-seat', 'wrong-head'])
+def test_pending_remote_review_group_reads_worker_replacement(tmp_path, monkeypatch, mode):
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from plangraph.spawner import cli, remote_ps, seat_artifact
+    from plangraph.spawner.service import SpawnService
+
+    group, head = 'seats-' + 'e' * 32, 'b' * 40
+    primary = 'run-primary'
+    worker = SpawnService(state=tmp_path / 'worker')
+    origin = SpawnService(state=tmp_path / 'origin')
+    anchor = grouped_review_record(primary, group, head, status='completed')
+    def write(state, row):
+        path = state / 'runs' / row['run_id'] / 'record.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(row))
+    write(worker.state, anchor)
+    members = [anchor]
+    if mode != 'same-seat':
+        members = [
+            grouped_review_record('run-first', group, head, status='completed'),
+            grouped_review_record('run-second', group, 'c' * 40 if mode == 'wrong-head' else head,
+                                  status='completed'),
+        ]
+        for row in members:
+            write(worker.state, row)
+    decided = dict(seat_group=group, seats=members, seat_coverage=[], reasons=[])
+    if mode != 'same-seat':
+        decided['replaced_run'] = primary
+    worker._save_seat_group(decided)
+    pending = dict(seat_group=group, pending_replacement=True, overflow_remote=True,
+                   host='worker', expected_head=head,
+                   seats=[dict(grouped_review_record(primary, group, head), overflow_remote=True)],
+                   seat_coverage=[], reasons=[])
+    seat_artifact.save_remote_review_group(origin, pending)
+    host = dict(ssh='fixture', repo=str(tmp_path), spawner_src=str(tmp_path), state_dir=str(worker.state))
+    monkeypatch.setattr(o, 'registry_caps', lambda: {})
+    monkeypatch.setattr(o, 'placement_config', lambda _: {'hosts': {'worker': host}})
+    requests = []
+    def run(argv, **kwargs):
+        assert argv[0] == 'ssh'
+        command = argv[-1]
+        args = shlex.split(command.split('plangraph.spawner.cli', 1)[1].split(';', 1)[0])
+        requests.append(args)
+        result = StringIO()
+        with redirect_stdout(result):
+            cli.main(args)
+        return SimpleNamespace(returncode=0, stdout=bracket(command, result.getvalue().strip()))
+    monkeypatch.setattr(remote_ps.subprocess, 'run', run)
+    seat_artifact.refresh_seat_group(origin, pending)
+    assert requests == [['--state', str(worker.state), 'result', primary, '--seat-group', group]]
+    if mode == 'wrong-head':
+        assert pending['pending_replacement'] is True
+        assert [row['run_id'] for row in pending['seats']] == [primary]
+        assert not (origin.state / 'runs' / 'run-second').exists()
+    else:
+        assert 'pending_replacement' not in pending
+        assert [row['run_id'] for row in pending['seats']] == [row['run_id'] for row in members]
+        for row in members:
+            saved = origin.result(row['run_id'])
+            assert saved['head_sha'] == head and saved['overflow_remote'] is True
+    assert (origin.state / 'runs' / primary / 'record.json').is_file()
+
+
 @pytest.mark.parametrize('error,expected', [
     ('lane_collision: demo:HELD is held by live lane run-held (run)',
      'lane_collision: demo:HELD is held by live lane run-held (run)'),

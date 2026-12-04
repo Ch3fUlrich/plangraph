@@ -134,11 +134,36 @@ fn check_items(items: &[Item]) -> Result<(), String> {
         if !single_line(&item.key) || !single_line(&item.title) || item.brief.trim().is_empty() {
             return Err("batch writer input requires an item key, title and brief".into());
         }
+        ensure_expanded(&item.brief)?;
         if !crate::lane_guard::valid_key(&item.key) {
             return Err(format!(
                 "batch writer input item key is not a valid item key: {:?}",
                 item.key
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Reject a context field still carrying its own template token. Source excerpts can contain code.
+pub fn ensure_expanded(brief: &str) -> Result<(), String> {
+    let template = include_str!("../../../src/plangraph/review/review_brief.md");
+    for (label, token) in template.lines().filter_map(|line| line.split_once(": $")) {
+        for line in brief.lines().map(str::trim) {
+            if let Some(value) = line
+                .strip_prefix(label)
+                .and_then(|line| line.strip_prefix(':'))
+            {
+                let value = value.trim();
+                if value.strip_prefix('$') == Some(token)
+                    || value
+                        .strip_prefix("${")
+                        .and_then(|value| value.strip_suffix('}'))
+                        == Some(token)
+                {
+                    return Err(format!("unexpanded review context field: {label}"));
+                }
+            }
         }
     }
     Ok(())

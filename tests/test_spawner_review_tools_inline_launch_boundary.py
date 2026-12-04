@@ -1,4 +1,6 @@
 """Launch-boundary reasoning retries, terminal records, and cancellation guards."""
+import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +11,6 @@ from plangraph.spawner.seat_spawn import SeatSpawnMixin
 @pytest.fixture
 def launch_leg_case(tmp_path):
     """Observe the shared launch boundary independently of caller final saves."""
-    import json
     from plangraph.planner.legs import DEFAULT_LEGS
     from plangraph.spawner.runner import JobInfo
 
@@ -37,9 +38,6 @@ def launch_leg_case(tmp_path):
 
 @pytest.mark.parametrize('scenario', ['no-cap', 'already-retried', 'twice', 'render-refused'])
 def test_reasoning_terminal_saved_at_launch_boundary(launch_leg_case, monkeypatch, scenario):
-    import asyncio
-    import json
-
     seat, record, chosen, jobs, calls = launch_leg_case
     monkeypatch.setattr('plangraph.spawner.seat_spawn.time', SimpleNamespace(time=lambda: 101))
     if scenario == 'no-cap':
@@ -59,8 +57,6 @@ def test_reasoning_terminal_saved_at_launch_boundary(launch_leg_case, monkeypatc
 
 @pytest.mark.parametrize('remaining', [0, 0.01, 30, 30.01])
 def test_reasoning_retry_needs_useful_budget(launch_leg_case, monkeypatch, remaining):
-    import asyncio
-
     seat, record, chosen, jobs, calls = launch_leg_case
     monkeypatch.setattr('plangraph.spawner.seat_spawn.time',
                         SimpleNamespace(time=lambda: 200 - remaining))
@@ -72,8 +68,6 @@ def test_reasoning_retry_needs_useful_budget(launch_leg_case, monkeypatch, remai
 
 @pytest.mark.parametrize('guard', ['timeout', 'timed_out', 'stalled', 'cancelled', 'watchdog'])
 def test_reasoning_retry_respects_late_terminal_mapping(launch_leg_case, monkeypatch, guard):
-    import asyncio
-
     seat, record, chosen, jobs, calls = launch_leg_case
     monkeypatch.setattr('plangraph.spawner.seat_spawn.time', SimpleNamespace(time=lambda: 101))
     if guard == 'watchdog':
@@ -86,8 +80,6 @@ def test_reasoning_retry_respects_late_terminal_mapping(launch_leg_case, monkeyp
 
 @pytest.mark.parametrize('guard', ['cancelled', 'timed_out', 'kill_incomplete'])
 def test_retry_render_refusal_cannot_override_terminal_guard(launch_leg_case, monkeypatch, guard):
-    import asyncio
-
     seat, record, chosen, jobs, calls = launch_leg_case
     monkeypatch.setattr('plangraph.spawner.seat_spawn.time', SimpleNamespace(time=lambda: 101))
     jobs[1].events = [dict(event='render_refused', reason='reasoning_output_limit: unavailable')]
@@ -111,8 +103,6 @@ def test_retry_render_refusal_cannot_override_terminal_guard(launch_leg_case, mo
 
 @pytest.mark.parametrize('exhausted', [False, True])
 def test_cancel_marker_only_changes_exhausted_leg(launch_leg_case, exhausted):
-    import asyncio
-
     seat, record, chosen, jobs, calls = launch_leg_case
     if not exhausted:
         jobs[0].events = []
@@ -123,8 +113,6 @@ def test_cancel_marker_only_changes_exhausted_leg(launch_leg_case, exhausted):
 
 
 def test_normal_base_launch_keeps_original_schema(launch_leg_case):
-    import asyncio
-
     seat, record, chosen, jobs, calls = launch_leg_case
     record['role'], jobs[0].events = 'orchestrate', []
     seat.runner._owned['first'] = dict(pid=1, pid_start=2, job_object=True,
@@ -139,8 +127,6 @@ def test_normal_base_launch_keeps_original_schema(launch_leg_case):
 
 @pytest.mark.parametrize('cancel', ['outer', 'inner'])
 def test_base_launch_preserves_shield_cancellation(launch_leg_case, cancel):
-    import asyncio
-
     seat, record, chosen, jobs, calls = launch_leg_case
     record['role'], jobs[0].events = 'orchestrate', []
 
@@ -172,7 +158,6 @@ def test_base_launch_preserves_shield_cancellation(launch_leg_case, cancel):
 
 @pytest.mark.parametrize('writer', ['codex', 'cx-gpt-6.2-sol', 'gpt'])
 def test_review_launch_sends_resolved_author_family(launch_leg_case, writer):
-    import asyncio
     seat, record, chosen, jobs, calls = launch_leg_case
     record['given_writer_families'] = [writer]
     asyncio.run(seat._launch_leg(record, chosen, prompt_record=None))
@@ -183,7 +168,6 @@ def test_review_launch_sends_resolved_author_family(launch_leg_case, writer):
 
 
 def test_review_launch_refuses_placeholder_author(launch_leg_case):
-    import asyncio
     from plangraph.routing_errors import SpawnRefused
     seat, record, chosen, jobs, calls = launch_leg_case
     record['given_writer_families'] = ['author']
@@ -192,13 +176,27 @@ def test_review_launch_refuses_placeholder_author(launch_leg_case):
     assert calls == []
 
 
+_DIRTY_REVIEW_OUTCOMES = ('moved_head', 'attached_branch', 'unstaged_file', 'staged_file',
+                          'untracked_file', 'unreadable_checkout', 'dirty_fallthrough')
+_PREFLIGHT_REFUSALS = {
+    'shell_missing': 'review shell unavailable',
+    'archive_zero': 'positive replay',
+    'archive_wrong_tree': 'exact checkout',
+    'archive_wrong_digest': 'digest or size mismatch',
+    'archive_wrong_selector': 'selection mismatch',
+    'archive_unrelated_base': 'not an ancestor',
+    'archive_link': 'archive evidence unavailable',
+}
+
+
 @pytest.mark.parametrize('outcome', [
     'completed', 'sonnet_completed', 'launch_failed', 'cancelled', 'ordinary_review', 'orchestration_only',
-    'disk_low', 'memory_low',
+    'disk_low', 'memory_low', 'clean_fallthrough', *_DIRTY_REVIEW_OUTCOMES,
+    'archive_verified', *_PREFLIGHT_REFUSALS,
 ])
 def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkeypatch, outcome):
-    import asyncio
     from pathlib import Path
+    import hashlib
     import subprocess
     from plangraph.planner.legs import DEFAULT_LEGS, EXPLICIT_LEGS, REVIEW_SONNET
     from plangraph.planner.routing import SpawnPlan
@@ -211,8 +209,8 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
     receiver = tmp_path / 'receiver'
     receiver.mkdir()
 
-    def git(*args):
-        return subprocess.check_output(['git', '-C', str(receiver), *args],
+    def git(*args, cwd=receiver):
+        return subprocess.check_output(['git', '-C', str(cwd), *args],
                                        env=checkout_env(), text=True).strip()
 
     git('init', '-qb', 'main')
@@ -224,13 +222,21 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
     git('add', 'source')
     git(*identity, 'commit', '-qm', 'head')
     head = git('rev-parse', 'HEAD')
+    tree = git('rev-parse', 'HEAD^{tree}')
     git('checkout', '--detach', base)
     assert not (receiver / 'source').exists()
-    leg_id = REVIEW_SONNET if outcome == 'sonnet_completed' else 'opencode-go-deepseek-v4-flash'
-    leg = next(leg for leg in (*DEFAULT_LEGS, *EXPLICIT_LEGS) if leg.id == leg_id)
-    monkeypatch.delenv('PG_URL', raising=False)
-    monkeypatch.delenv('PG_TOKEN_FILE', raising=False)
-    monkeypatch.delenv('PLANGRAPH_PLACED_HOST', raising=False)
+    review_base = base
+    if outcome == 'archive_unrelated_base':
+        git('checkout', '-q', '--orphan', 'unrelated')
+        git(*identity, 'commit', '--allow-empty', '-qm', 'unrelated root')
+        review_base = git('rev-parse', 'HEAD')
+        git('checkout', '-q', '--detach', base)
+    legs = {leg.id: leg for leg in (*DEFAULT_LEGS, *EXPLICIT_LEGS)}
+    primary, alternate = legs['opencode-go-deepseek-v4-flash'], legs[REVIEW_SONNET]
+    fallthrough = outcome in ('dirty_fallthrough', 'clean_fallthrough')
+    planned = (primary, alternate) if fallthrough else (alternate if outcome == 'sonnet_completed' else primary,)
+    for name in ('PG_URL', 'PG_TOKEN_FILE', 'PLANGRAPH_PLACED_HOST', 'PLANGRAPH_SPAWN_NOTIFY_CMD'):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv('PLANGRAPH_HOST_NAME', 'worker')
     monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '0')
     monkeypatch.setattr(overflow, 'registry_caps', lambda: {'hosts': []})
@@ -246,21 +252,60 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
     async def admit(*args, **kwargs):
         return True
     monkeypatch.setattr('plangraph.spawner.service.admit_base', admit)
-    monkeypatch.setattr('plangraph.spawner.service.writer_launch',
-                        lambda prompt, *_: (prompt, {'FIXTURE_HARNESS_ENV': 'keep'}))
+    launch_env = {'FIXTURE_HARNESS_ENV': 'keep'}
+    if outcome == 'shell_missing':
+        launch_env['PATH'] = str(tmp_path / 'no-shell')
+    monkeypatch.setattr('plangraph.spawner.service.writer_launch', lambda prompt, *_: (prompt, launch_env))
     monkeypatch.setattr(service, '_annotate_spawn', lambda *args: None)
     async def prompt(*args, **kwargs):
         return 'fixture'
     monkeypatch.setattr(service, '_prepare_leg_prompt', prompt)
     monkeypatch.setattr(service, '_continue_writer', admit)
     ready = asyncio.Event()
-    paths = []
+    paths, launches = [], []
+    archive_request = None
+    if outcome.startswith('archive_'):
+        selector = 'test(=checks_candidate_head)'
+        archive, receipt = tmp_path / 'candidate.tar.zst', tmp_path / 'receipt.json'
+        archive.write_bytes(b'hermetic archive stand-in')
+        archive.chmod(0o600)
+        archive_hash = hashlib.sha256(archive.read_bytes()).hexdigest()
+        data = dict(version=1, head=head, base=review_base, tree=tree, archive_sha256=archive_hash,
+                    archive_size=archive.stat().st_size, selectors=[selector], toolchain='cargo fixture',
+                    nextest='nextest fixture', binaries_metadata_sha256='a' * 64,
+                    cargo_metadata_sha256='b' * 64, archive_builds=1,
+                    replay=[dict(selector=selector, passed=1, failed=0)])
+        if outcome == 'archive_zero':
+            data['replay'][0]['passed'] = 0
+        if outcome == 'archive_wrong_tree':
+            data['tree'] = 'c' * 40
+        if outcome == 'archive_wrong_digest':
+            archive.write_bytes(b'tampered after producer seal')
+        receipt.write_text(json.dumps(data))
+        receipt.chmod(0o600)
+        if outcome == 'archive_link':
+            if not hasattr(Path, 'symlink_to') or __import__('os').name == 'nt':
+                pytest.skip('fixture requires symlink creation')
+            moved = archive.with_suffix('.immutable')
+            archive.rename(moved)
+            archive.symlink_to(moved)
+        archive_request = dict(archive=str(archive), receipt=str(receipt),
+                               receipt_sha256=hashlib.sha256(receipt.read_bytes()).hexdigest(),
+                               selectors=['test(=other)' if outcome == 'archive_wrong_selector' else selector])
 
     async def launch(chosen, cwd, **options):
+        launches.append(chosen.id)
         checkout = Path(cwd)
         assert checkout != receiver
         assert (checkout / 'source').read_text() == 'head'
+        assert git('rev-parse', 'HEAD', cwd=checkout) == head
+        assert git('branch', '--show-current', cwd=checkout) == ''
+        # Let the regressed second launch observe the first leg's untracked file.
+        dirt = '?? review-output' if outcome == 'dirty_fallthrough' and chosen.id == alternate.id else ''
+        assert git('status', '--porcelain=v1', '--untracked-files=all', cwd=checkout) == dirt
         assert options['extra_env']['FIXTURE_HARNESS_ENV'] == 'keep'
+        if outcome == 'archive_verified':
+            assert options['extra_env']['PLANGRAPH_REVIEW_TEST_ARCHIVE'] == archive_request['archive']
         target = Path(options['extra_env']['CARGO_TARGET_DIR'])
         assert target == checkout.parent / 'build' / 'target'
         if chosen.id == REVIEW_SONNET:
@@ -269,25 +314,46 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
         assert checkout.parent.is_relative_to(service.state)
         target.mkdir(exist_ok=True)
         (target / 'build-output').touch()
-        paths.extend([checkout, target])
+        paths.extend(path for path in (checkout, target) if path not in paths)
         ready.set()
         if outcome == 'launch_failed':
             raise OSError('fixture launch failed')
         if outcome == 'cancelled':
             await asyncio.Future()
-        return JobInfo('fixture', 'completed', 'review', chosen.model, role='review', exit_code=0,
-                       cwd=cwd, stdout='Reviewed source.\nFILES READ: ./source\nVERDICT: ACCEPT\n')
+        if outcome == 'moved_head':
+            git('checkout', '--detach', base, cwd=checkout)
+        elif outcome == 'attached_branch':
+            git('checkout', '-qb', 'review-fixture', cwd=checkout)
+        elif outcome in ('unstaged_file', 'staged_file'):
+            (checkout / 'source').write_text('edited by review')
+            if outcome == 'staged_file':
+                git('add', 'source', cwd=checkout)
+        elif outcome == 'untracked_file' or (outcome == 'dirty_fallthrough' and chosen.id == primary.id):
+            (checkout / 'review-output').touch()
+        elif outcome == 'unreadable_checkout':
+            (checkout / '.git').rename(checkout / 'git-disabled')
+        if fallthrough and chosen.id == primary.id:
+            return JobInfo('fixture-first', 'failed', 'review', chosen.model, role='review', exit_code=1,
+                           cwd=cwd, stderr='not_served_on_host: fixture')
+        job = JobInfo('fixture', 'completed', 'review', chosen.model, role='review', exit_code=0, cwd=cwd,
+                      served_model=chosen.model, served_family=chosen.family,
+                      stdout='Reviewed source.\nFILES READ: ./source\nTEST-GAMING: no - searched source: 0 hits\nVERDICT: ACCEPT\n')
+        job.response_finish_reason, job.prompt_sha256 = 'stop', 'a' * 64
+        service.runner.jobs[job.job_id] = job
+        return job
 
     monkeypatch.setattr(service.runner, 'spawn', launch)
     async def run():
         card = {'review_workspace': True, 'repository_review_required': True, 'item_key': 'demo:ITEM',
-                'diff_ref': {'repo': str(receiver), 'base': base, 'head': head}}
+                'diff_ref': {'repo': str(receiver), 'base': review_base, 'head': head}}
         if outcome != 'ordinary_review':
             card['native_writer_run'] = 'run-writer'
+        if archive_request is not None:
+            card['review_archive'] = archive_request
         record = await service.spawn(
             card=card,
             prompt='fixture', role='review', writer_families=('openai',),
-            _plan=SpawnPlan((leg,), (), 'fixture', (), ()))
+            _plan=SpawnPlan(planned, (), 'fixture', (), ()))
         refusal = {
             'ordinary_review': 'review workspace requires a registered worker host',
             'orchestration_only': 'review workspace requires a registered worker host',
@@ -306,15 +372,21 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
             await service.cancel(record['run_id'])
         await asyncio.gather(task, return_exceptions=True)
         final = service.result(record['run_id'])
-        assert final['status'] == {'launch_failed': 'failed', 'sonnet_completed': 'completed'}.get(
-            outcome, outcome), final.get('error')
         assert final['head_sha'] == head
-        if outcome in ('completed', 'sonnet_completed'):
+        if outcome in _PREFLIGHT_REFUSALS:
+            assert final['status'] == 'refused' and _PREFLIGHT_REFUSALS[outcome] in final['error'], final
+            assert not launches and not paths
+            assert not Path(final['review_checkout']).exists()
+            return
+        if outcome == 'archive_verified':
+            assert final['review_archive']['receipt_sha256'] == archive_request['receipt_sha256']
+            assert final['review_archive']['head'] == head
+            assert final['review_archive']['passed'] == 1
+        if outcome in ('completed', 'sonnet_completed', 'clean_fallthrough'):
             assert final['cwd'] == str(paths[0])
         assert final['host'] == 'worker'
         assert final['item_key'] == 'demo:ITEM'
         journal = service.state / 'runs' / record['run_id'] / 'verdict.json'
-        import json
         delivery = json.loads(journal.read_text())
         assert delivery['status'] == 'skipped'
         assert delivery['reason'] == 'native writer review precedes Keeper seat admission'
@@ -322,14 +394,26 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
         assert len(paths) == 2 and all(not path.exists() for path in paths)
         assert completion_event(final, paths[0])['head_sha'] == head
         assert git('rev-parse', 'HEAD') == base
+        assert git('status', '--porcelain=v1', '--untracked-files=all') == ''
+        artifacts = [journal.with_name(name) for name in ('evidence.json', 'review.txt')]
+        if outcome in _DIRTY_REVIEW_OUTCOMES:
+            assert final['status'] == 'failed', final.get('error')
+            assert (final['reason'], final['exit_code']) == ('review_checkout_dirty', 1)
+            assert not any(path.exists() for path in artifacts)
+        else:
+            assert final['status'] == {'launch_failed': 'failed', 'sonnet_completed': 'completed',
+                                       'clean_fallthrough': 'completed', 'archive_verified': 'completed'}.get(
+                outcome, outcome), final.get('error')
+            if final['status'] == 'completed':
+                assert (final['chosen_leg']['id'], final['finish_reason']) == (planned[-1].id, 'stop')
+                assert all(path.is_file() for path in artifacts)
+        assert launches == [leg.id for leg in (planned if outcome == 'clean_fallthrough' else planned[:1])]
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("case", ["admitted", "missing-cwd", "refused", "down", "dry-run", "native-writer"])
 def test_seat_admission_at_launch_boundary(launch_leg_case, monkeypatch, case):
-    import asyncio
-    import json
     from urllib.error import HTTPError, URLError
 
     from plangraph.routing_errors import SpawnRefused

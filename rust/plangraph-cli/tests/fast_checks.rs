@@ -240,6 +240,7 @@ test "${PG_FAST_CHECK_FIXTURES_ONLY-}|${PG_RECORD_DIR+x}|${PG_TEMPORAL_CLI+x}" =
 prefix='[run][--manifest-path][rust/Cargo.toml][-p][pg-spawnd][--bin][ci-temporal][--]'
 test "$(printf '[%s]' "$@")" = "$prefix"'[cargo][test][--manifest-path][rust/worker/Cargo.toml][-p][pg-worker][--][--show-output]' || exit 8
 echo worker-fixture-command-verified
+printf '%s\n' 'test result: ok. 1 passed; 0 failed; 0 ignored'
 "#;
     write_script(bin.path(), "python3", selector);
     write_script(bin.path(), "cargo", cargo);

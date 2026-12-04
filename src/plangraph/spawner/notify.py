@@ -176,6 +176,9 @@ class KeeperSink:
     def attempt_coverage(self, day):
         return self._get("spawn_attempt_coverage", {"day": day})
 
+    def review_receipts(self, since, until):
+        return self._get("review_receipts", {"since": since, "until": until})
+
     def _get(self, verb, query):
         from urllib.parse import urlencode
         token = Path(self.token_file).read_text(encoding='utf-8').strip()

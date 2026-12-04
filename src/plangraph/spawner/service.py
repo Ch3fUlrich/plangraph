@@ -2,7 +2,8 @@
 from __future__ import annotations
 from .env_redact import allow_shas_for_run, first_reason, harness_limit_line, redact, unavailable_reason
 from .gateway_witness import witness_order, witness_gate_legs
-from .exit_outcome import failure_reason, fallthrough_reason, refusal_record, release_attempts, terminal_reason
+from .exit_outcome import (REVIEW_CHECKOUT_DIRTY, failure_reason, fallthrough_reason,
+                           refusal_record, release_attempts, terminal_reason)
 from .git_guard import annotate_tree, prepare_worktree, selected_checkout, writer_launch, run_tree
 from .stderr_capture import clean_attempts, write_stderr_log
 from plangraph.routing_errors import ParameterRefused
@@ -404,6 +405,8 @@ class SpawnService(SeatSpawnMixin):
         if not card: raise ParameterRefused('spawn by card; card required')
         from .prompt_input import workspace_review
         disposable = workspace_review(card, role)
+        if 'review_archive' in card and not disposable:
+            raise SpawnRefused('review archive requires a disposable repository review')
         if seats:
             return await self._spawn_seats(card=card, prompt=prompt, role=role,
                 writer_families=writer_families, review_of=review_of, model=model, leg=leg,
@@ -538,7 +541,8 @@ class SpawnService(SeatSpawnMixin):
             try:
                 if disposable and not dry_run:
                     import tempfile
-                    from .prompt_input import checkout_review
+                    from .prompt_input import (checkout_review, require_review_shell,
+                                               review_archive_preflight, review_checkout_dirt)
                     lease = tempfile.TemporaryDirectory(prefix='review-', dir=self._path(record['run_id']).parent)
                     checkout = Path(lease.name) / 'checkout'
                     target = Path(lease.name) / 'build' / 'target'
@@ -546,12 +550,20 @@ class SpawnService(SeatSpawnMixin):
                     diff = card.get('diff_ref') or {}
                     creating = asyncio.create_task(asyncio.to_thread(checkout_review, diff, checkout))
                     try:
-                        head = await asyncio.shield(creating)
+                        review_head = await asyncio.shield(creating)
                     except asyncio.CancelledError:
                         await asyncio.gather(creating, return_exceptions=True)
                         raise
                     record.update(review_source=diff['repo'], review_checkout=str(checkout),
-                                  review_target=str(target), head_sha=head)
+                                  review_target=str(target), head_sha=review_head)
+                    if 'review_archive' in card:
+                        archive = asyncio.create_task(asyncio.to_thread(review_archive_preflight,
+                            checkout, diff, review_head, card['review_archive']))
+                        try:
+                            record['review_archive'] = await asyncio.shield(archive)
+                        except asyncio.CancelledError:
+                            await asyncio.gather(archive, return_exceptions=True)
+                            raise
                     self._save(record)
                     review_launch['cwd'] = str(checkout)
                 from .run_watchdog import leg_limits, prepare_run, terminal_record, watchdog_reason
@@ -589,6 +601,13 @@ class SpawnService(SeatSpawnMixin):
                     if lease is not None:
                         worktree = review_launch
                         writer_env = dict(writer_env, CARGO_TARGET_DIR=record['review_target'])
+                        require_review_shell(checkout, chosen, writer_env)
+                        if 'review_archive' in record:
+                            archive_path = card['review_archive']['archive']
+                            writer_env['PLANGRAPH_REVIEW_TEST_ARCHIVE'] = archive_path
+                            leg_prompt += ('\n\nThe worker verified the exact-head producer receipt and '
+                                           'prebuilt nextest archive at ' + json.dumps(archive_path) +
+                                           '. Use the archived tests for this review without rebuilding the candidate.\n')
                     if bounded_seat:
                         watchdog = review_seat_limits(watchdog, time.time())
                     job = await self._launch_leg(record, chosen, prompt=leg_prompt, model_or_combo=chosen.model,
@@ -605,18 +624,34 @@ class SpawnService(SeatSpawnMixin):
                     bounded_stop = bounded_seat and bounded_review_stop(
                         job.status, job.exit_code, reason, job.events, getattr(job, 'survivors', ()), job.stdout)
                     refused = refusal_record(record, job)
-                    terminal = refused or terminal_record(record, job)
+                    dirt = None
+                    if (lease is not None and not refused and job.status != 'cancelled'
+                            and not getattr(job, 'survivors', ())):
+                        checking = asyncio.create_task(asyncio.to_thread(review_checkout_dirt, checkout, review_head))
+                        try:
+                            dirt = await asyncio.shield(checking)
+                        except asyncio.CancelledError:
+                            # Let Git finish reading before the lease removes the checkout.
+                            await asyncio.gather(checking, return_exceptions=True)
+                            raise
+                        if dirt:
+                            record.update(status='failed', exit_code=1, chosen_leg=None,
+                                          reason=REVIEW_CHECKOUT_DIRTY,
+                                          error='review checkout verification failed: ' + dirt,
+                                          events=record.get('events', []) + job.events)
+                    terminal = refused or dirt or terminal_record(record, job)
                     if terminal or bounded_stop:
                         if not terminal:
                             record.update(status=job.status, exit_code=job.exit_code, reason=reason,
-                                          events=record['events'] + job.events)
+                                          events=record.get('events', []) + job.events)
                         if getattr(job, 'survivors', ()):
                             record.update(reason='kill_incomplete', survivors=job.survivors)
-                        record['attempts'].append(dict(leg=asdict(chosen), status=job.status if job.status in ('stalled', 'timeout') else 'failed', skip_reason=record['reason'],
+                        attempt_status = job.status if not dirt and job.status in ('stalled', 'timeout') else 'failed'
+                        record['attempts'].append(dict(leg=asdict(chosen), status=attempt_status, skip_reason=record['reason'],
                             served_model=job.served_model, served_family=job.served_family,
                             served_witness_reason=job.served_witness_reason,
                             stdout_tail=job.stdout, stderr_tail=job.stderr, events=job.events, provider_response=stop))
-                        if bounded_stop and not refused:
+                        if bounded_stop and not refused and not dirt:
                             if self._path(record['run_id']).with_name('cancelled').exists():
                                 record.update(status='cancelled', exit_code=1, reason='cancelled')
                                 break

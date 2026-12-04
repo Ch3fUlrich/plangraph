@@ -1,0 +1,1 @@
+- Reject repository review attempts when their disposable checkout moves or becomes dirty, including after a timeout or stall. Refuse native CLI review preflight when a required shell or expanded review context is missing.

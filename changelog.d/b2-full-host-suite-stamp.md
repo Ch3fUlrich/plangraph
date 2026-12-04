@@ -1,0 +1,1 @@
+- Publish and verify exact-head full host-suite receipts using the admitted suite set and a trusted runner report digest.

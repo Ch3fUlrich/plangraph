@@ -1,14 +1,20 @@
 """Resolve caller-owned spawn inputs without copying them to disk."""
 from importlib import resources
 from pathlib import Path
+import hashlib
 import json
 import re
 import os
 import subprocess
+import shlex
+import shutil
+import stat
 from typing import Sequence
 
 from plangraph.planner.routing import SpawnRefused
 from plangraph.routing_errors import ParameterRefused
+
+_REVIEW_GIT_TIMEOUT_S = 30
 
 
 def checkout_env():
@@ -37,23 +43,237 @@ def review_source_cwd(card, role, cwd=None):
                                     and Path(path).resolve() == Path(repo).resolve() for path in paths))
 
 
+def _review_git(repo, *args):
+    return subprocess.check_output(['git', '-C', repo, *args], env=checkout_env(),
+                                   stderr=subprocess.PIPE, encoding='utf-8', errors='replace',
+                                   timeout=_REVIEW_GIT_TIMEOUT_S).strip()
+
+
 def checkout_review(diff, checkout):
     """Materialize the transferred head in a disposable clone with no remote."""
-    def git(repo, *args):
-        return subprocess.check_output(['git', '-C', repo, *args], env=checkout_env(),
-                                       stderr=subprocess.PIPE, encoding='utf-8', errors='replace', timeout=30).strip()
-
     try:
         source = diff['repo']
-        head = git(source, 'rev-parse', '--verify', '--end-of-options', diff['head'] + '^{commit}')
-        git(source, 'clone', '--shared', '--no-checkout', '--', source, str(checkout))
-        git(checkout, 'checkout', '--detach', head)
-        git(checkout, 'remote', 'remove', 'origin')
-        if git(checkout, 'rev-parse', 'HEAD') == head:
+        head = _review_git(source, 'rev-parse', '--verify', '--end-of-options', diff['head'] + '^{commit}')
+        _review_git(source, 'clone', '--shared', '--no-checkout', '--', source, str(checkout))
+        _review_git(checkout, 'checkout', '--detach', head)
+        _review_git(checkout, 'remote', 'remove', 'origin')
+        if _review_git(checkout, 'rev-parse', 'HEAD') == head:
             return head
     except (KeyError, OSError, ValueError, subprocess.SubprocessError, TypeError):
         pass
     raise SpawnRefused('review workspace could not check out the exact head')
+
+
+_MAX_REVIEW_BUNDLE = 64 * 1024 * 1024
+_MAX_ARCHIVE_RECEIPT_BYTES = 64 * 1024
+
+
+def _open_review_file(path, *, private=False):
+    if private and Path(path).is_symlink():
+        raise OSError('review material is a symlink')
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    stream = os.fdopen(fd, 'rb')
+    try:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode) or (private and os.name == 'posix' and mode & 0o077):
+            raise OSError('review material is not a private regular file' if private else
+                          'review material is not a regular file')
+    except BaseException:
+        stream.close()
+        raise
+    return stream
+
+
+def _sha256_text(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
+
+
+def review_archive_preflight(checkout, diff, head, declaration):
+    """Verify the worker-local archive against the controller-pinned producer receipt."""
+    if (not isinstance(declaration, dict)
+            or set(declaration) != {'archive', 'receipt', 'receipt_sha256', 'selectors'}
+            or any(not isinstance(declaration[key], str) or not Path(declaration[key]).is_absolute()
+                   for key in ('archive', 'receipt')) or not _sha256_text(declaration['receipt_sha256'])):
+        raise SpawnRefused('invalid review archive declaration')
+    selectors = declaration['selectors']
+    if (not isinstance(selectors, list) or not 1 <= len(selectors) <= 64
+            or any(not isinstance(selector, str) or not 1 <= len(selector) <= 256 for selector in selectors)
+            or len(set(selectors)) != len(selectors)):
+        raise SpawnRefused('invalid review archive selection')
+    try:
+        with _open_review_file(declaration['receipt'], private=True) as stream:
+            body = stream.read(_MAX_ARCHIVE_RECEIPT_BYTES + 1)
+        if len(body) > _MAX_ARCHIVE_RECEIPT_BYTES or hashlib.sha256(body).hexdigest() != declaration['receipt_sha256']:
+            raise SpawnRefused('review archive receipt digest or size mismatch')
+        receipt = json.loads(body)
+        if (not isinstance(receipt, dict) or type(receipt.get('version')) is not int or receipt['version'] != 1
+                or type(receipt.get('archive_builds')) is not int or receipt['archive_builds'] != 1
+                or not all(isinstance(receipt.get(field), str) and receipt[field].strip()
+                           for field in ('toolchain', 'nextest'))
+                or not all(_sha256_text(receipt.get(field)) for field in (
+                    'archive_sha256', 'binaries_metadata_sha256', 'cargo_metadata_sha256'))):
+            raise SpawnRefused('malformed review archive producer receipt')
+        if receipt.get('selectors') != selectors:
+            raise SpawnRefused('review archive selection mismatch')
+        if review_checkout_dirt(checkout, head) is not None:
+            raise SpawnRefused('review archive does not bind the exact checkout')
+        base = _review_git(checkout, 'rev-parse', '--verify', '--end-of-options', diff['base'] + '^{commit}')
+        tree = _review_git(checkout, 'rev-parse', 'HEAD^{tree}')
+        # A replay is only proof for the reviewed change when its base is an ancestor of the head.
+        if subprocess.run(['git', '-C', checkout, 'merge-base', '--is-ancestor', base, head],
+                          env=checkout_env(), capture_output=True,
+                          timeout=_REVIEW_GIT_TIMEOUT_S).returncode != 0:
+            raise SpawnRefused('review archive base is not an ancestor of the head')
+        if (receipt.get('head'), receipt.get('base'), receipt.get('tree')) != (head, base, tree):
+            raise SpawnRefused('review archive does not bind the exact checkout')
+        replay = receipt.get('replay')
+        if (not isinstance(replay, list) or len(replay) != len(selectors)
+                or any(not isinstance(row, dict) or row.get('selector') != selector
+                       or type(row.get('passed')) is not int or row['passed'] <= 0
+                       or type(row.get('failed')) is not int or row['failed'] != 0
+                       for selector, row in zip(selectors, replay))):
+            raise SpawnRefused('review archive requires a positive replay for each selector')
+        size = receipt.get('archive_size')
+        with _open_review_file(declaration['archive'], private=True) as stream:
+            before = os.fstat(stream.fileno())
+            if (type(size) is not int or size <= 0 or before.st_size != size
+                    or hashlib.file_digest(stream, 'sha256').hexdigest() != receipt['archive_sha256']):
+                raise SpawnRefused('review archive digest or size mismatch')
+            after = os.fstat(stream.fileno())
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise SpawnRefused('review archive changed during verification')
+    except SpawnRefused:
+        raise
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+        raise SpawnRefused(f'review archive evidence unavailable: {type(exc).__name__}') from None
+    return dict(head=head, base=base, tree=tree, archive_sha256=receipt['archive_sha256'],
+                archive_size=size, receipt_sha256=declaration['receipt_sha256'], selectors=selectors,
+                binaries_metadata_sha256=receipt['binaries_metadata_sha256'],
+                cargo_metadata_sha256=receipt['cargo_metadata_sha256'],
+                passed=sum(row['passed'] for row in replay))
+
+
+def require_review_shell(checkout, chosen, launch_env):
+    if chosen.tool_mode in TOOLLESS_MODES:
+        return
+    from .clients import build_child_env
+    from .host_ready import harness_path
+
+    shell = 'cmd.exe' if os.name == 'nt' else 'sh'
+    if chosen.harness == 'claude' and os.name != 'nt':
+        from .claude_env import AGENT_SHELL
+        shell = AGENT_SHELL[1]
+    worker_path = harness_path(build_child_env(launch_env))
+    path = os.pathsep.join(str(checkout / entry) for entry in worker_path.split(os.pathsep))
+    if shutil.which(shell, path=path) is None:
+        raise SpawnRefused('review shell unavailable in the worker launch environment')
+
+
+def review_bundle_input(diff, directory, declaration, prompt):
+    """Stage a declared bundle without opening the controller's registered source checkout."""
+    if (not isinstance(declaration, dict)
+            or not {'path', 'sha256', 'prompt_sha256'} <= set(declaration) <= {'path', 'sha256', 'prompt_sha256', 'origin'}
+            or ('origin' in declaration and not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', str(declaration['origin'])))
+            or not isinstance(declaration['path'], str) or not Path(declaration['path']).is_absolute()
+            or any(not _sha256_text(declaration[name])
+                   for name in ('sha256', 'prompt_sha256'))
+            or any(not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', diff[rev]) for rev in ('base', 'head'))):
+        raise ValueError('invalid review bundle declaration')
+    if hashlib.sha256(prompt.encode('utf-8')).hexdigest() != declaration['prompt_sha256']:
+        raise ValueError('review prompt digest mismatch')
+    with _open_review_file(declaration['path']) as stream:
+        data = stream.read(_MAX_REVIEW_BUNDLE + 1)
+    if len(data) > _MAX_REVIEW_BUNDLE or hashlib.sha256(data).hexdigest() != declaration['sha256']:
+        raise ValueError('review bundle digest or size mismatch')
+    bundle = directory / 'review.bundle'
+    fd = os.open(bundle, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(data)
+    _check_bundle_heads(bundle, diff)
+    # `origin` is the default-branch tip the controller observed; the worker refuses a cached ref that differs.
+    return [bundle], {name: declaration[name] for name in ('sha256', 'prompt_sha256', 'origin') if name in declaration}
+
+
+def _check_bundle_heads(bundle, diff):
+    listed = subprocess.check_output(['git', 'bundle', 'list-heads', str(bundle)],
+                                     cwd=bundle.parent, env=checkout_env(), stderr=subprocess.PIPE,
+                                     encoding='utf-8', timeout=_REVIEW_GIT_TIMEOUT_S)
+    base = f"{diff['base']} refs/review/base"
+    head = f"{diff['head']} refs/review/head"
+    if set(listed.splitlines()) not in ({head}, {base, head}):
+        raise ValueError('review bundle does not name the exact base and head')
+
+
+def review_transfer_steps(checkout, directory, diff, bundled, proof):
+    """Receive the bundle into the worker's existing object store and verify both pinned commits."""
+    prepare = ['cd ' + shlex.quote(checkout)]
+    steps = []
+
+    def step(argv):
+        prepare.append(shlex.join(argv))
+        steps.append({'argv': argv})
+
+    if bundled:
+        bundle = directory + '/review.bundle'
+        if proof:
+            verify = """import hashlib, sys
+bundle, bundle_hash, prompt, prompt_hash = sys.argv[1:]
+for path, expected in ((bundle, bundle_hash), (prompt, prompt_hash)):
+    with open(path, 'rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != expected:
+            sys.exit(1)
+"""
+            step(['python3', '-c', verify, bundle, proof['sha256'],
+                  directory + '/prompt.txt', proof['prompt_sha256']])
+        step(['git', 'bundle', 'verify', bundle])
+        step(['git', 'fetch', '--no-write-fetch-head', '--no-tags', '--',
+              bundle, 'refs/review/head'])
+    for rev in ('base', 'head'):
+        check = ['git', 'cat-file', '-e', diff[rev] + '^{commit}']
+        if bundled:
+            step(check)
+        else:
+            present = shlex.join(check)
+            fetch = ['git', 'fetch', '--no-write-fetch-head', '-q', 'origin', '--', diff[rev]]
+            prepare.append(f'({present} || ({shlex.join(fetch)} && {present}))')
+            steps.append({'ensure_commit': {'sha': diff[rev], 'fetch_argv': fetch}})
+    return prepare, steps
+
+
+def review_checkout_dirt(checkout, head):
+    """Return why the disposable checkout is no longer clean, detached and pinned, or None."""
+    checkout = Path(checkout)
+    git_dir = checkout / '.git'
+    env = dict(checkout_env(), GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1')
+
+    def git(*args):
+        return subprocess.run(
+            ['git', '-C', str(checkout), '--git-dir=.git', '--work-tree=.', '-c', 'core.fsmonitor=false', *args],
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding='utf-8', errors='replace',
+            timeout=_REVIEW_GIT_TIMEOUT_S)
+
+    try:
+        # The disposable clone owns its Git directory. Do not follow a replacement link or find a parent repo.
+        if checkout.is_symlink() or git_dir.is_symlink() or not git_dir.is_dir():
+            return 'checkout unreadable'
+        at = git('rev-parse', '--verify', 'HEAD^{object}')
+        if at.returncode or at.stderr:
+            return 'checkout HEAD unreadable'
+        if at.stdout.splitlines() != [head]:
+            return 'HEAD moved off the pinned head'
+        branch = git('symbolic-ref', '-q', 'HEAD')
+        if branch.returncode == 0:
+            return 'HEAD is attached to a branch'
+        if branch.returncode != 1 or branch.stdout or branch.stderr:
+            return 'checkout branch state unreadable'
+        status = git('status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none')
+        if status.returncode or status.stderr:
+            return 'checkout status unreadable'
+        if status.stdout:
+            return 'working tree is not clean'
+    except (OSError, subprocess.SubprocessError):
+        return 'checkout unreadable'
+    return None
 
 
 def resolve_cwd(cwd, card):

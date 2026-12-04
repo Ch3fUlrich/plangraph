@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """Run tests in a bounded Linux slice or a Windows kill-on-close job."""
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import importlib.util
 from itertools import count
 import json
 import os
 import re
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import tomllib
+from urllib.parse import urlencode
 
 
 def nextest_policy_error(text):
@@ -204,6 +206,8 @@ def affected_pytest():
 
 KEEPER_TEST_RE = re.compile(r"^tests/test_keeper_[^/]+\.py$")
 POSTGRES_BIN_GLOBS = ("/usr/lib/postgresql/*/bin", "/usr/local/pgsql/bin", "/opt/homebrew/opt/postgresql@16/bin")
+POSTGRES_TEST_DSN = "PLANGRAPH_TEST_PG_DSN"
+KEEPER_POSTGRES_ENV = (POSTGRES_TEST_DSN, "PG_DSN", "PG_KEEPER_BACKEND")
 
 
 def keeper_postgres_files(root, changed):
@@ -225,49 +229,122 @@ def postgres_bin(env, search=POSTGRES_BIN_GLOBS):
     return None
 
 
-def run_keeper_postgres(root, changed, env, *, runner=subprocess.run, search=POSTGRES_BIN_GLOBS):
-    """Run the changed keeper test files with PG_KEEPER_BACKEND=postgres, as the CI job does.
+@contextmanager
+def disposable_postgres(directory, env):
+    """Use an owner-only Unix socket directory for the trust-authenticated fixture."""
+    def tool(name, *args):
+        binary = shutil.which(name, path=str(directory))
+        subprocess.run([binary, *args], env=env, check=True, capture_output=True, timeout=60)
 
-    An existing PG_DSN is used as is. The optional throwaway cluster needs both
-    the Postgres binaries and the psycopg driver in this Python environment."""
+    with tempfile.TemporaryDirectory(prefix="pgkeeper-") as scratch:
+        data = Path(scratch) / "data"
+        tool("initdb", "-D", str(data), "-U", "postgres", "--auth=trust")
+        # PostgreSQL parses -k as a directory list. pg_ctl passes -o via a shell.
+        socket_setting = '"' + scratch.replace('"', '""') + '"'
+        running = False
+        try:
+            tool("pg_ctl", "-D", str(data), "-w", "-o",
+                 f"-c listen_addresses='' -k {shlex.quote(socket_setting)}", "-l",
+                 str(Path(scratch) / "log"), "start")
+            running = True
+            tool("createdb", "-h", scratch, "-U", "postgres", "keeper")
+            yield "postgresql://postgres@/keeper?" + urlencode({"host": scratch})
+        finally:
+            if running or (data / "postmaster.pid").is_file():
+                tool("pg_ctl", "-D", str(data), "-m", "immediate", "-w", "stop")
+
+
+POSTGRES_REFERENCE_REQUEST = """
+import os
+import psycopg
+from psycopg.conninfo import conninfo_to_dict
+
+dsn = os.environ['PG_DSN']
+target = conninfo_to_dict(dsn)
+hosts = (target.get('host') or '').split(',')
+if not all(hosts) or not target.get('dbname') or target.get('service') or target.get('hostaddr'):
+    raise SystemExit(2)
+with psycopg.connect(dsn, connect_timeout=5) as connection:
+    if connection.execute('SELECT 1').fetchone() != (1,):
+        raise SystemExit(1)
+"""
+
+
+def keeper_postgres_head(root, env):
+    """A dirty or unverifiable checkout can only report a workspace result."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.DEVNULL,
+                                       env=dict(env, GIT_OPTIONAL_LOCKS="0"), text=True, timeout=10).strip()
+
+    try:
+        return "workspace" if git("status", "--porcelain", "--untracked-files=all") else git("rev-parse", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        return "workspace"
+
+
+def run_keeper_postgres(root, changed, env, *, runner=subprocess.run, search=POSTGRES_BIN_GLOBS):
+    """Run changed keeper files on a disposable or explicitly authorized test database."""
     files = keeper_postgres_files(root, changed)
     if not files:
         return 0
-    command = [sys.executable, "-m", "pytest", *files]
-    pg_env = dict(env, PG_KEEPER_BACKEND="postgres")
-    if env.get("PG_DSN"):
-        return runner(command, cwd=root, env=pg_env).returncode
-    directory = postgres_bin(env, search)
-    if directory is None:
-        print("keeper-postgres: SKIPPED: no Postgres binaries on this host (set PG_BIN or PG_DSN); "
-              f"{len(files)} keeper test file(s) run on Postgres first in CI", flush=True)
-        return 0
-    if importlib.util.find_spec("psycopg") is None:
-        print("keeper-postgres: SKIPPED: Python cannot find psycopg (install 'psycopg[binary]'); "
-              f"{len(files)} keeper test file(s) run on Postgres first in CI", flush=True)
-        return 0
-    scratch = Path(tempfile.mkdtemp(prefix="pgkeeper-"))
-    tool = lambda name: str(Path(shutil.which(name, path=str(directory))))  # noqa: E731
-    try:
-        subprocess.run([tool("initdb"), "-D", str(scratch / "data"), "-U", "postgres", "--auth=trust"],
-                       check=True, capture_output=True)
-        subprocess.run([tool("pg_ctl"), "-D", str(scratch / "data"), "-w", "-o",
-                        f"-c listen_addresses='' -c unix_socket_directories='{scratch}'", "-l",
-                        str(scratch / "log"), "start"], check=True, capture_output=True)
-        try:
-            subprocess.run([tool("createdb"), "-h", str(scratch), "-U", "postgres", "keeper"],
-                           check=True, capture_output=True)
-            pg_env["PG_DSN"] = f"postgresql://postgres@/keeper?host={scratch}"
-            print(f"keeper-postgres: {len(files)} keeper test file(s) on a throwaway cluster", flush=True)
+    head = keeper_postgres_head(root, env)
+    authorized = env.get(POSTGRES_TEST_DSN)
+    directory = postgres_bin(env, search) if not authorized and os.name == "posix" else None
+    # Discard libpq defaults, including PGHOSTADDR, which can override a socket host.
+    pg_env = {key: value for key, value in env.items() if key not in KEEPER_POSTGRES_ENV
+              and (not key.startswith("PG") or key.startswith("PG_"))}
+
+    def probe(script):
+        return subprocess.run([sys.executable, "-c", script], cwd=root, env=pg_env,
+                              capture_output=True, timeout=15).returncode
+
+    def run():
+        if not authorized and directory is None:
+            reason = ("no Postgres binaries on this host" if os.name == "posix"
+                      else "private Unix socket fixture unavailable on this platform")
+            print(f"keeper-postgres: SKIPPED: {reason} (set PG_BIN or {POSTGRES_TEST_DSN})", flush=True)
+            return None
+        if probe("import psycopg; from psycopg.conninfo import conninfo_to_dict"):
+            status = "FAIL" if authorized else "SKIPPED"
+            print(f"keeper-postgres: {status}: Python cannot import psycopg with {sys.executable}", flush=True)
+            return 1 if authorized else None
+        fixture = nullcontext(authorized) if authorized else disposable_postgres(directory, pg_env)
+        with fixture as dsn:
+            pg_env.update(PG_DSN=dsn, PG_KEEPER_BACKEND="postgres")
+            preflight = probe(POSTGRES_REFERENCE_REQUEST)
+            if preflight:
+                reason = ("test DSN requires explicit host and database without service or hostaddr" if preflight == 2
+                          else "reference request failed")
+                print(f"keeper-postgres: FAIL: {reason}", flush=True)
+                return 1
+            command = [sys.executable, "-m", "pytest", *files]
             return runner(command, cwd=root, env=pg_env).returncode
-        finally:
-            subprocess.run([tool("pg_ctl"), "-D", str(scratch / "data"), "-m", "immediate", "stop"],
-                           capture_output=True)
-    except subprocess.CalledProcessError as exc:
-        print(f"keeper-postgres: FAIL: cannot start a throwaway cluster: {exc.cmd[0]}", flush=True)
-        return 1
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+
+    try:
+        code = run()
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"keeper-postgres: FAIL: fixture setup, preflight, or teardown failed ({type(exc).__name__})", flush=True)
+        code = 1
+    if head != keeper_postgres_head(root, env):
+        head = "workspace"
+    result = "skipped" if code is None else "failed" if code else "passed"
+    print(f"KEEPER_POSTGRES head={head} result={result}", flush=True)
+    return code
+
+
+def affected_postgres_runner(pytest):
+    """Use the affected-test recorder to recognize PostgreSQL batches with no executed tests."""
+    def recorded(command, *, cwd, env):
+        code, outcomes, _ = pytest(command[3:], test_env=env)
+        if not code and not outcomes:
+            print("keeper-postgres: FAIL: no test outcomes recorded", flush=True)
+            code = 1
+        elif code == 5 or (not code and set(outcomes.values()) == {"skipped"}):
+            print("keeper-postgres: SKIPPED: no selected PostgreSQL tests executed", flush=True)
+            code = None
+        return subprocess.CompletedProcess(command, code)
+
+    return recorded
 
 
 if __name__ == "__main__":
@@ -276,6 +353,7 @@ if __name__ == "__main__":
 
 def affected_summary(batches):
     """(exit code, final line) of a run: the first failing batch's code, one line a machine can read."""
+    batches = [(label, code) for label, code in batches if code is not None]
     failed = [code for _, code in batches if code]
     code = failed[0] if failed else 0
     return code, f"AFFECTED rc={code} batches={len(batches)} failed={len(failed)}"
@@ -342,6 +420,7 @@ def affected_parser(description):
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", help="committed comparison endpoint; exclude local changes")
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--require-tests", action="store_true", help="refuse a successful run with no executed tests")
     parser.add_argument("--fleet-spawnd-prebuilt", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--collect-only", action="store_true", help="validate the unsharded selection without running tests")
     parser.add_argument("--local", action="store_true", help="follow shared-asset consumers; refuse full-suite execution")

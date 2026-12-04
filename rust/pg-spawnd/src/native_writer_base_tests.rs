@@ -297,6 +297,36 @@ for launch in (False, True):
     );
 }
 
+#[test]
+fn review_delta_keeps_accepted_caps_outside_the_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = local_base_fixture(dir.path());
+    host.base_ref = "refs/heads/main".into();
+    let floor = host.prepare().unwrap();
+    let commit = |message| {
+        git_in(&host.cwd, &["commit", "-qm", message, "--allow-empty"]);
+        git_in(&host.cwd, &["rev-parse", "HEAD"])
+    };
+    let destination = commit("side destination");
+    let cap = commit("accepted cap");
+    let previous = commit("head requesting changes");
+    let head = commit("fix");
+    let record = serde_json::json!({
+        "review": {"head":previous, "verdict":"REQUEST_CHANGES"},
+        "reviews": [{"head":cap, "verdict":"ACCEPT", "head_acceptance":{"head":cap,
+                     "accepted_at":1, "seat_runs":["run-seat"]}}],
+    });
+    std::fs::create_dir_all(host.record_path.parent().unwrap()).unwrap();
+    std::fs::write(&host.record_path, record.to_string()).unwrap();
+    for (base, expected_delta) in [(&destination, &destination), (&cap, &previous)] {
+        git_in(&host.cwd, &["update-ref", &host.base_pin(), base]);
+        let binding = serde_json::to_value(host.prepare_review_base(&head).unwrap()).unwrap();
+        assert_eq!(binding["upstream_floor"], floor);
+        assert_eq!(binding["base"], base.as_str());
+        assert_eq!(binding["diff_base"], expected_delta.as_str());
+    }
+}
+
 #[path = "native_writer_moving_main_tests.rs"]
 mod moving_main;
 

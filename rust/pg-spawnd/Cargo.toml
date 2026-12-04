@@ -28,6 +28,7 @@ saphyr = "0.3.4"
 syn = { version = "2", features = ["full", "visit"] }
 
 [target.'cfg(unix)'.dev-dependencies]
+plangraph-cli = { path = "../plangraph-cli" }
 socket2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]

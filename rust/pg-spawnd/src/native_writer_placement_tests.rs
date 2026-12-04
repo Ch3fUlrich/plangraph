@@ -68,6 +68,8 @@ fn repository_review_overflow_launches_at_the_unpublished_head() {
     let executable = python.get_program().to_string_lossy();
     let script = r#"from pathlib import Path
 import asyncio, json, os, subprocess, sys
+if sys.argv[1:2] == ["-c"]:
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 from unittest.mock import patch
 from plangraph.planner.legs import DEFAULT_LEGS
 from plangraph.planner.routing import SpawnPlan
@@ -113,10 +115,11 @@ with (
 ):
     result = asyncio.run(service.spawn(card=card, role='review', prompt='fixture',
         writer_families=('openai',), _plan=SpawnPlan((leg,), (), 'fixture', (), ()), wait_seconds=None))
-assert result['status'] == 'completed', result
-assert result['head_sha'] == diff['head'] and result['host'] == 'worker', result
-assert result['cwd'] == result['review_checkout'] and not Path(result['cwd']).exists(), result
+if result['status'] == 'completed':
+    assert result['head_sha'] == diff['head'] and result['host'] == 'worker', result
+    assert result['cwd'] == result['review_checkout'] and not Path(result['cwd']).exists(), result
 print(json.dumps(result))
+sys.exit(result['exit_code'])
 "#;
     pg_worker_core::executable_test_support::write_private_executable(
         folder.path().join("python3"),
@@ -135,7 +138,7 @@ print(json.dumps(result))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", r#"
 from pathlib import Path
-import os, shlex, shutil, subprocess, sys, tempfile
+import hashlib, os, shlex, shutil, subprocess, sys, tempfile
 from unittest.mock import patch
 from plangraph.spawner import host_ready, overflow, seat_spawn
 from plangraph.spawner.prompt_input import checkout_env
@@ -223,6 +226,49 @@ with tempfile.TemporaryDirectory() as directory:
         assert receipt['overflow_remote'] and receipt['placement']['host'] == 'worker', receipt
     assert git(target, 'merge-base', base, head) == base
     assert git(target, 'show', head + ':change.txt') == 'reviewed exactly'
+    assert git(target, 'rev-parse', 'HEAD') == public
+
+    git(source, 'update-ref', 'refs/review/base', base)
+    git(source, 'update-ref', 'refs/review/head', head)
+    bundle = root / 'published-review.bundle'
+    git(source, 'bundle', 'create', str(bundle), 'refs/review/base', 'refs/review/head', '^' + public)
+    bundle_hash = hashlib.sha256(bundle.read_bytes()).hexdigest()
+    prompt_hash = hashlib.sha256(b'fixture').hexdigest()
+    target = root / 'bundle-worker'
+    git(root, 'clone', '-q', '--no-local', str(origin), str(target))
+    git(target, 'remote', 'remove', 'origin')
+    git(target, 'update-ref', 'refs/remotes/origin/main', public)
+    host['repo'] = host['repos']['plangraph'] = str(target)
+    source.rename(root / 'offline-source')
+    del card['cwd']
+    card['review_bundle'] = dict(path=str(bundle), sha256=bundle_hash, prompt_sha256=prompt_hash)
+    with (
+        patch('subprocess.run', side_effect=transport),
+        patch.dict(os.environ, PLANGRAPH_HOST='origin', PLANGRAPH_HOST_NAME='origin',
+                   PLANGRAPH_PLACED_HOST='', PLANGRAPH_ADMISSION_WAIT_S='0'),
+        patch.object(overflow, 'registry_caps', return_value=registry),
+        patch.object(overflow, 'placement_config', side_effect=lambda *_: dict(config)),
+        patch.object(overflow, 'read_readiness', side_effect=readiness),
+        patch.object(seat_spawn, 'resources', return_value=(0, 10000)),
+        patch.object(host_ready, 'local_disk_admission', return_value=(None, None)),
+    ):
+        result = service.admit_spawn({'role':'review', 'prompt':'fixture'}, card=dict(card))
+        assert result and result['status'] == 'completed', result
+        assert result['head_sha'] == head and not source.exists(), result
+        assert result['review_input'] == dict(base=base, head=head,
+            sha256=bundle_hash, prompt_sha256=prompt_hash), result
+        for change in ({'sha256':'0' * 64}, {'prompt_sha256':'0' * 64}):
+            broken = dict(card, review_bundle=dict(card['review_bundle'], **change))
+            result = service.admit_spawn({'role':'review', 'prompt':'fixture'}, card=broken)
+            assert result and result['status'] == 'refused', result
+        git(target, 'update-ref', '-d', 'refs/remotes/origin/main')
+        missing = service.admit_spawn({'role':'review', 'prompt':'fixture'}, card=dict(card))
+        assert missing['reason'] == 'base_stale: git_failed', missing
+        tree = git(target, 'rev-parse', public + '^{tree}')
+        newer = git(target, 'commit-tree', tree, '-p', public, '-m', 'newer default')
+        git(target, 'update-ref', 'refs/remotes/origin/main', newer)
+        stale = service.admit_spawn({'role':'review', 'prompt':'fixture'}, card=dict(card))
+        assert stale['reason'] == 'base_stale: behind=1', stale
     assert git(target, 'rev-parse', 'HEAD') == public
 "#])
         .output()

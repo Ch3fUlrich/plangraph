@@ -371,7 +371,7 @@ def target_checkout(host, card):
 
 def stage_review_diff(diff, directory):
     """Pin the exact commits in a disposable clone for review without a push."""
-    from .prompt_input import checkout_env
+    from .prompt_input import checkout_env, _MAX_REVIEW_BUNDLE
     def git(repo, *args):
         return subprocess.run(['git', '-C', repo, *args], capture_output=True, check=True,
                               text=True, encoding='utf-8', errors='replace',
@@ -387,8 +387,8 @@ def stage_review_diff(diff, directory):
         return []
     bundle = directory / 'review.bundle'
     git(clone, 'bundle', 'create', str(bundle), 'refs/review/base', 'refs/review/head', '^' + boundary)
-    if bundle.stat().st_size > 64 * 1024 * 1024:
-        raise RemoteRefusal('review bundle exceeds transfer limit')
+    if bundle.stat().st_size > _MAX_REVIEW_BUNDLE:
+        raise ValueError('review bundle exceeds transfer limit')
     return [bundle]
 
 
@@ -400,6 +400,7 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
     if 'cwd' in card or any(v == '--cwd' or v.startswith('--cwd=') for v in options):
         raise RemoteRefusal('explicit cwd cannot overflow to another checkout')
     from .remote_ps import invocation
+    from .prompt_input import review_bundle_input, review_transfer_steps
     if not automatic and (refusal := named_spawn_refusal(name)) is not None:
         raise RemoteRefusal(refusal)
     alias = host['ssh']
@@ -423,7 +424,7 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
     if not directory.startswith('/') or '\n' in directory:
         raise RemoteRefusal('remote staging path invalid')
     q = shlex.quote
-    bundle_files = []
+    bundle_files, bundle_proof = [], None
     try:
         with tempfile.TemporaryDirectory() as local:
             rewritten = json.loads(json.dumps(card))
@@ -431,14 +432,22 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
             if rewritten.get('run_kind') == 'native-codex':
                 rewritten['repo'] = checkout
             diff = rewritten.get('diff_ref')
+            declared = 'review_bundle' in rewritten
+            bundle = rewritten.pop('review_bundle', None)
+            if declared and (not diff or not host.get('registry')):
+                raise RemoteRefusal('declared review bundle needs registered worker placement')
             if diff:
                 from plangraph.planner.seats import _check_diff_ref
                 _check_diff_ref(diff)
                 if host.get('registry'):
                     try:
-                        bundle_files = stage_review_diff(diff, Path(local))
-                    except (OSError, subprocess.SubprocessError):
-                        raise RemoteRefusal('could not prepare exact review commits') from None
+                        if declared:
+                            bundle_files, bundle_proof = review_bundle_input(diff, Path(local), bundle, prompt)
+                        else:
+                            bundle_files = stage_review_diff(diff, Path(local))
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        raise RemoteRefusal('could not verify review bundle and prompt' if declared else
+                                            'could not prepare exact review commits') from None
                 diff['repo'] = checkout
             atomic_write_private(Path(local) / 'card.json', json.dumps(rewritten))
             atomic_write_private(Path(local) / 'prompt.txt', prompt)
@@ -462,21 +471,8 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
             commands.append('set -a && . ' + q(host['env_file']) + ' && set +a')
         commands.append('cd ' + q(checkout))
         if diff:
-            prepare = [f'cd {q(checkout)}']
-            prepare_steps = []
-            if bundle_files:
-                fetch_main = ['git', 'fetch', '--no-write-fetch-head', '-q', 'origin', 'main']
-                fetch_bundle = ['git', 'fetch', '--no-write-fetch-head', '--no-tags',
-                                '--', directory + '/review.bundle', 'refs/review/head']
-                prepare.extend(shlex.join(argv) for argv in (fetch_main, fetch_bundle))
-                prepare_steps.extend({'argv': argv} for argv in (fetch_main, fetch_bundle))
-            for rev in ('base', 'head'):
-                object_ref = diff[rev] + '^{commit}'
-                present = shlex.join(['git', 'cat-file', '-e', object_ref])
-                fetch_argv = ['git', 'fetch', '--no-write-fetch-head', '-q', 'origin', '--', diff[rev]]
-                fetch = shlex.join(fetch_argv)
-                prepare.append(f'({present} || ({fetch} && {present}))')
-                prepare_steps.append({'ensure_commit': {'sha': diff[rev], 'fetch_argv': fetch_argv}})
+            prepare, prepare_steps = review_transfer_steps(
+                checkout, directory, diff, bool(bundle_files), bundle_proof)
             if ssh(' && '.join(prepare), steps=prepare_steps, plan={'cwd': checkout}).returncode:
                 raise RemoteRefusal('remote checkout cannot resolve the reviewed commits')
         command = ['python3', '-m', 'plangraph.spawner.cli']
@@ -491,6 +487,10 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
         env = dict(PLANGRAPH_HOST_NAME=name, PLANGRAPH_HOST=name,
                    PLANGRAPH_PLACED_HOST=name, PYTHONPATH=host['spawner_src'],
                    PLANGRAPH_PLACEMENT_REASON=host.get('placement_reason') or 'registry placement')
+        if bundle_proof:
+            env['PLANGRAPH_REVIEW_BUNDLE_INPUT'] = json.dumps(dict(
+                bundle_proof, directory=directory, repo=checkout,
+                base=diff['base'], head=diff['head']))
         assignments = ' '.join(f'{key}={q(value)}' for key, value in env.items())
         commands.append('{ ' + assignments + ' ' + spawn
                         + "; rc=$?; printf '\n%s\n' " + q(end) + ' ; exit "$rc"; }')
@@ -519,8 +519,17 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
             reason, retained = remote_refusal_fields(
                 receipt, card.get('run_kind') == 'native-codex', SANDBOX_UNAVAILABLE)
             raise RemoteRefusal(reason, receipt=retained)
+        if '--seats' in options and isinstance(receipt, dict) and 'seat_group' in receipt:
+            from .seat_artifact import remote_group_receipt
+            try:
+                return remote_group_receipt(receipt, name, (diff or {}).get('head'))
+            except (TypeError, ValueError, KeyError):
+                return dict(run_id='run-' + uuid.uuid4().hex, status='unknown',
+                            host=name, acknowledged_unknown=True, reason='remote_review_group_unverified')
         if (isinstance(receipt, dict) and isinstance(receipt.get('run_id'), str)
                 and receipt['run_id'].strip()):
+            if bundle_proof and receipt.get('head_sha') == diff['head']:
+                receipt['review_input'] = dict(bundle_proof, base=diff['base'], head=diff['head'])
             return receipt
         return {'run_id': 'run-' + uuid.uuid4().hex, 'status': 'unknown',
                 'host': name, 'acknowledged_unknown': True}

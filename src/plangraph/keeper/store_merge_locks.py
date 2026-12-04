@@ -204,6 +204,8 @@ class MergeLocksMixin:
                 previous_data = _landing_data(previous) if previous else None
                 if previous_data is None or previous_data["parts"] != parts:
                     self._verify_train_reviews(parts)
+                    for part in parts:
+                        self._record_train_head_acceptance(part, now)
                 batch = _text("batch_key", body.get("batch_key", f"train-{identity[1]}"), required=True, cap=256)
                 mode = body.get("mode", "train-pr-merge")
                 if mode not in LANDING_MODES:
@@ -289,6 +291,15 @@ class MergeLocksMixin:
             else:
                 raise Refused("conflict", "invalid landing journal transition")
             return _landing_data(self.conn.execute(select, identity).fetchone())
+
+    def _record_train_head_acceptance(self, part, now):
+        reviews = part.get("review_runs", {})
+        if reviews and set(reviews) == set(part["items"]):
+            identity = "train-head:" + part["head"]
+            if not self.conn.execute("SELECT 1 FROM op_receipts WHERE entry_id=?", (identity,)).fetchone():
+                self._insert_receipt((identity, 0, "train_head_acceptance", None, None),
+                                     dict(head=part["head"], accepted_at=now,
+                                          seat_runs=sorted(set(reviews.values()))))
 
     def _verify_train_reviews(self, parts):
         adapter = self._adapter("spawner_records")

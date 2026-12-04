@@ -608,6 +608,7 @@ print(json.dumps({'run_id': 'run-rv1', 'status': 'completed', 'host': 'fixture-w
     check_late_review_reuses_completed_run(&mut host, &head, &cli);
     check_review_replaces_unreadable_run(&mut host, &head, &cli);
     check_review_reads_fallback_seat_results(&mut host, &head, &cli);
+    check_review_refuses_an_unexpanded_prompt(&mut host, &head, &cli);
     write_review_transport_fixture(
         &cli,
         "import sys\nprint('wrapper failure', file=sys.stderr)\nsys.exit(10)\n",

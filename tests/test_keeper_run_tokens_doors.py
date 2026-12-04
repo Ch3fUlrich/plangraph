@@ -246,6 +246,39 @@ def test_seat_payload_immutable_and_unbound_ingresses_refused(d):
     assert d.http("reviewer", "POST", "/v1/verdict", bound) == (200, verdict)
 
 
+def test_review_receipts_distinguish_seat_pass_from_head_acceptance(d):
+    from evidence_fakes import FakeGit
+
+    w = d.world
+    key = "demo:A"
+    epoch = to_claimed(w, key)
+    head = "a" * 40
+    w.store.ctx["git"] = FakeGit(trailers_by_sha={head: {"Writer": "openai/gpt-5 run-writer"}})
+    w.store.conn.execute("UPDATE items SET review_tier='high' WHERE key=?", (key,))
+    w.store.add_evidence(w.p("l1main"), key, epoch, "commit+ci", {"commit": head})
+    w.store.submit(w.p("l1main"), key, epoch)
+    start = int(w.clock())
+    query = f"/v1/review_receipts?since={start - 1}&until={start + 10}"
+    assert d.http("reader", "GET", query)[0] == 403
+    expected_seats = []
+    for index, reviewer in enumerate(("reviewer", "reviewer2"), 1):
+        binding = dict(key=key, epoch=epoch, round=1, head=head, seat_run=f"run-seat{index}")
+        assert d.http("router", "POST", "/v1/admit_seat_verdict", binding) == (200, binding)
+        seat = dict(key=key, ok=True, reason="seat witnessed result", binding=binding)
+        assert d.http(reviewer, "POST", "/v1/bind_seat_verdict", seat)[0] == 200
+        w.clock.advance(1)
+        status, result = d.http(reviewer, "POST", "/v1/verdict", seat)
+        assert status == 200 and result["reviews_passed"] == index
+        expected_seats.append(dict(binding, **{"pass": True}))
+        expected_heads = [] if index == 1 else [dict(head=head, accepted_at=w.clock(),
+                                                     seat_runs=["run-seat1", "run-seat2"])]
+        assert d.http("router", "GET", query) == (200, {
+            "keeper_seats": expected_seats, "head_acceptances": expected_heads, "complete": True,
+        })
+        assert d.http(reviewer, "POST", "/v1/verdict", seat) == (200, result)
+    assert w.store._counted_seat_heads("demo") == {(key, head)}
+
+
 def test_repost_sending_seat_reads_original_receipt(d, monkeypatch):
     from pathlib import Path
     from evidence_fakes import FakeGit

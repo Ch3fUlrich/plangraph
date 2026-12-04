@@ -5,6 +5,7 @@ use crate::{late_review, native_writer::Driver};
 use pg_worker_core::review_split::REVIEW_OUTPUT_SECTION;
 use pg_worker_core::run::record_io::atomic_write_private;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
@@ -82,7 +83,7 @@ fn skipped_items(brief: &str, log: &str) -> Vec<String> {
 }
 
 impl Host {
-    fn review_delta_base<'a>(
+    pub(super) fn review_delta_base<'a>(
         &self,
         base: &'a str,
         head: &str,
@@ -302,14 +303,15 @@ impl Host {
     /// previous review's head when it is an ancestor) and the required closing lines.
     pub(super) fn review_prompt(
         &mut self,
-        base: &str,
+        (base, diff_base): (&str, &str),
         head: &str,
         previous: Option<(&str, &str)>,
         families: &[String],
         versioned: &str,
         skill: &str,
     ) -> Result<String, String> {
-        let diff_base = self.review_delta_base(base, head, previous);
+        pg_spawnd::batch_writer_brief::ensure_expanded(versioned)?;
+        pg_spawnd::batch_writer_brief::ensure_expanded(&self.brief)?;
         let skill_block = if skill.is_empty() {
             String::new()
         } else {
@@ -333,7 +335,7 @@ impl Host {
         match previous {
             Some((prev, text)) if prev == head => prompt.push_str(&format!("This is a later round on the same head {head}: the previous review (its text follows) judged it and the writer answered its findings with evidence. Review the whole change {base}..{head} and check that every earlier HIGH and MED finding is fixed or refuted with evidence.\n----- previous review -----\n{text}\n----- end of previous review -----\n")),
             Some((prev, text)) if prev == diff_base => prompt.push_str(&format!("This is a later round: the previous review judged head {prev} (its text follows). Review the delta {prev}..{head}, check that every earlier HIGH and MED finding is fixed or refuted with evidence, and judge the whole change {base}..{head} where the delta touches it.\n----- previous review -----\n{text}\n----- end of previous review -----\n")),
-            Some((prev, text)) => prompt.push_str(&format!("The previous review judged head {prev} before the base changed. Review the whole change {base}..{head} and check that every earlier HIGH and MED finding is fixed or refuted with evidence.\n----- previous review -----\n{text}\n----- end of previous review -----\n")),
+            Some((prev, text)) => prompt.push_str(&format!("The previous review judged head {prev}. Review the whole change {base}..{head} from the recorded destination and check that every earlier HIGH and MED finding is fixed or refuted with evidence.\n----- previous review -----\n{text}\n----- end of previous review -----\n")),
             None => prompt.push_str(&format!("The diff is base {base}..head {head}.\n")),
         }
         prompt.push_str(&format!("{REVIEW_OUTPUT_SECTION}Name each finding as file:line. Include one TEST-GAMING: line and a FILES READ: line using the seat's required formats. End with the line HEAD: {head} and then the line VERDICT: ACCEPT or VERDICT: REQUEST_CHANGES.\n"));
@@ -347,16 +349,44 @@ impl Host {
         previous: Option<&Value>,
     ) -> Result<Value, String> {
         let base = self.git(&["rev-parse", &format!("{}^{{commit}}", self.base_pin())])?;
-        let pending = self.reviews.join(format!("late-review-{head}.json"));
+        let base = base.as_str();
+        let prev =
+            previous.and_then(|review| Some((review["head"].as_str()?, review["text"].as_str()?)));
+        let writer = crate::records::read_record_file(&self.record_path).unwrap_or(Value::Null);
+        let checked = &writer["fast_checks"]["review_base"];
+        let (diff_base, pending) =
+            if checked.is_null() && writer["review_base"]["upstream_floor"].is_null() {
+                (
+                    self.review_delta_base(base, head, prev),
+                    self.reviews.join(format!("late-review-{head}.json")),
+                )
+            } else {
+                if checked != &writer["review_base"]
+                    || checked["head"] != head
+                    || checked["base"] != base
+                    || checked["observed_main"]
+                        != self.git(&["rev-parse", "--verify", "refs/remotes/origin/main"])?
+                {
+                    return Ok(json!({"status":"base_stale", "head":head,
+                    "reason":"base_stale: native review basis changed after fast checks"}));
+                }
+                let diff_base = checked["diff_base"]
+                    .as_str()
+                    .ok_or("checked review delta missing")?;
+                // A late verdict for the same head may have reviewed a different basis.
+                let digest = Sha256::digest(checked.to_string().as_bytes());
+                (
+                    diff_base,
+                    self.reviews
+                        .join(format!("late-review-{head}-{digest:x}.json")),
+                )
+            };
         if let Some(result) = late_review::recover(&self.state, &pending, head)? {
             return Ok(result);
         }
         self.reviews_started += 1;
         let tag = format!("{}-{}", &head[..8.min(head.len())], self.reviews_started);
         fs::create_dir_all(&self.reviews).map_err(|e| e.to_string())?;
-        let base = base.as_str();
-        let prev =
-            previous.and_then(|review| Some((review["head"].as_str()?, review["text"].as_str()?)));
         let skill = self.skill("review").unwrap_or_default();
         let trusted_python = || {
             let mut python =
@@ -373,7 +403,6 @@ impl Host {
             &trusted_python,
         )?;
         let max_min = 60;
-        let writer = crate::records::read_record_file(&self.record_path).unwrap_or(Value::Null);
         let brief_keys = context::item_keys(&self.brief);
         let item = writer["item_key"].as_str().or(match brief_keys.as_slice() {
             [key] => Some(key.as_str()),
@@ -382,7 +411,7 @@ impl Host {
         let mut card = json!({"estimate_tokens":300000, "max_min":max_min, "stall_min":20,
             "repository_review_required":true, "review_workspace":true,
             "native_writer_run":self.run_id,
-            "diff_ref":{"repo":self.repo, "base":self.review_delta_base(base, head, prev), "head":head}});
+            "diff_ref":{"repo":self.repo, "base":diff_base, "head":head}});
         if let Some(item) = item {
             card["item_key"] = json!(item);
         }
@@ -425,7 +454,8 @@ impl Host {
         });
         let versioned =
             pg_worker_core::writer_families::render_review_brief(&context, "", &trusted_python)?;
-        let prompt = self.review_prompt(base, head, prev, &families, &versioned, &skill)?;
+        let prompt =
+            self.review_prompt((base, diff_base), head, prev, &families, &versioned, &skill)?;
         let prompt_path = self.reviews.join(format!("review-{tag}.prompt.txt"));
         atomic_write_private(&prompt_path, prompt.as_bytes()).map_err(|e| e.to_string())?;
         let serialized_card = card.to_string();
@@ -521,7 +551,6 @@ impl Host {
                 request["writer_families"] = json!(families);
                 request["python_src"] = json!(self.python_src);
             }
-            let pending = self.reviews.join(format!("late-review-{head}.json"));
             late_review::save_pending(&pending, &request)?;
             let mut result = late_review::pending_result(&request);
             if let Err(error) = late_review::start(&self.state, &pending) {
