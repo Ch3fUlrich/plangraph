@@ -244,7 +244,10 @@ fn native_batch_steps_replays_join_after_write_review_and_fix() {
             .collect::<Vec<_>>()
     };
     assert_eq!(calls("journal").len(), rows.len() * ITEMS.len());
-    for (index, entries) in calls("journal").chunks_exact(ITEMS.len()).enumerate() {
+    let journal = calls("journal");
+    let (chunks, rest) = journal.as_chunks::<{ ITEMS.len() }>();
+    assert!(rest.is_empty());
+    for (index, entries) in chunks.iter().enumerate() {
         for (entry, item) in entries.iter().zip(ITEMS) {
             assert_eq!(entry["row"]["batch_key"], item);
             assert_eq!(entry["row"]["attempt"], index + 1);
