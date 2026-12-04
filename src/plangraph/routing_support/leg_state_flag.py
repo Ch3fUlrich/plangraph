@@ -11,8 +11,10 @@ def enabled():
 
 def _needs_fallback(status):
     reason = status.get('reason') or ''
-    # An unreachable provider in a usable snapshot is an explicit exclusion.
-    return (reason in ('unknown', 'stale') or reason.startswith('leg_state_snapshot_error:')
+    # An unreachable provider in a usable snapshot is an explicit exclusion, and
+    # a stale row is the provider's recorded health, not a failed read.
+    return (reason == 'unknown' or (reason == 'stale' and status['state'] != 'unknown')
+            or reason.startswith('leg_state_snapshot_error:')
             or (reason == 'unreachable' and status['state'] != 'down'))
 
 
