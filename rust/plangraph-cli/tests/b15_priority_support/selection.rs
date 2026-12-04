@@ -114,13 +114,16 @@ fn propose_batches<'a>(
     }
 
     let policy = Policy::default();
+    // Each proposed batch becomes a simulated run so later picks see the family and
+    // write-set claims the feeder would have after launching it.
+    let mut simulated = runs.to_vec();
     let mut proposed = Vec::new();
     // The shared picker orders by PR and CI class first. Reserve higher-priority scopes
     // before offering lower-priority rows to it.
     for mut tier in by_priority.into_values().rev() {
         loop {
             tier.retain(|item| valid_scope(&item.files) && !scope_conflict(&item.files, held));
-            let picked = pick_batch(&json!({"items": tier}), runs, &policy);
+            let picked = pick_batch(&json!({"items": tier}), &simulated, &policy);
             if picked.is_empty() {
                 break;
             }
@@ -128,6 +131,7 @@ fn propose_batches<'a>(
             if slots == 0 {
                 return (true, proposed);
             }
+            let files: Vec<String> = picked.iter().flat_map(|task| task.files.clone()).collect();
             let keys: Vec<_> = picked.into_iter().map(|task| task.key).collect();
             tier.retain(|item| {
                 if keys.contains(&item.key) {
@@ -136,6 +140,14 @@ fn propose_batches<'a>(
                 } else {
                     true
                 }
+            });
+            simulated.push(Run {
+                item_key: keys[0].clone(),
+                item_keys: keys.clone(),
+                files,
+                status: "running".into(),
+                role: "implement".into(),
+                ..Run::default()
             });
             proposed.push(keys);
             if proposed.len() == slots {

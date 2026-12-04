@@ -237,6 +237,46 @@ fn archived_b23_overlap_counts_and_owns_each_complete_key_once() {
 }
 
 #[test]
+fn proposes_only_one_batch_for_an_unbatched_item_family() {
+    let mut input = fixture();
+    for i in 1..=8 {
+        let key = format!("sample:CI-FIX-NEW-{i}");
+        input["items"].as_array_mut().unwrap().push(json!({
+            "key":key, "priority":9, "state":"open",
+            "files":[format!("src/ci_fix_new_{i}.rs")]
+        }));
+        input["ready"].as_array_mut().unwrap().push(json!(key));
+    }
+
+    let out = priority::replay(input).unwrap();
+    let batches = out["new_batches"].as_array().unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn holds_lower_work_when_a_high_priority_item_is_ready_at_zero_slots() {
+    let mut input = fixture();
+    input["quota_available"] = json!(false);
+    input["items"].as_array_mut().unwrap().push(json!({
+        "key":"sample:NEW-P10", "priority":10, "state":"open",
+        "files":["src/p10-new.rs"]
+    }));
+    input["ready"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("sample:NEW-P10"));
+
+    let out = priority::replay(input).unwrap();
+    assert_eq!(out["new_batches"], json!([]));
+    assert_eq!(out["ready_unbatched_by_priority"]["10"], 1);
+    assert_eq!(
+        out["priority_held_unbatched"],
+        json!(["sample:UNBATCHED"])
+    );
+}
+
+#[test]
 fn deduplicates_unowned_ready_keys_before_counting_and_proposing() {
     let mut input = fixture();
     let unbatched = input["items"]
