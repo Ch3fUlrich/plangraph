@@ -20,9 +20,10 @@ def codex_limit_reason(leg, state):
 
 
 def unavailable(state):
-    # An unknown state with a reason is a recorded exclusion (e.g. a stale provider row).
+    # Of the unknown states only a stale provider row is a recorded exclusion; a failed or
+    # missing read stays launchable as before.
     return state['state'] in ('limited', 'down', 'expired') or (
-        state['state'] == 'unknown' and state.get('reason'))
+        state['state'] == 'unknown' and state.get('reason') == 'stale')
 
 
 def provider_exhausted(skipped):
