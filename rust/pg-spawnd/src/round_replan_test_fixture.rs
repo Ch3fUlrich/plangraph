@@ -10,6 +10,8 @@ pub(super) struct Fixture {
     pub(super) sent_keys: RefCell<Vec<String>>,
     pub(super) validate_wire: bool,
     pub(super) claim_epochs: RefCell<std::collections::BTreeMap<String, u64>>,
+    pub(super) findings_for: RefCell<Vec<String>>,
+    pub(super) text_for: RefCell<Vec<String>>,
 }
 impl Fixture {
     pub(super) fn count(&self, prefix: &str) -> usize {
@@ -38,10 +40,14 @@ impl Ports for Fixture {
             change("x/types.generated.rs", 4000),
         ])
     }
-    fn item_text(&self, _item: &str) -> Result<String, ToolError> {
+    fn item_text(&self, item: &str) -> Result<String, ToolError> {
+        self.text_for.borrow_mut().push(item.to_string());
         Ok("Why: w\nHow: h".into())
     }
-    fn open_findings(&self, _item: &str, _pr: &str) -> Result<Vec<String>, ToolError> {
+    fn open_findings(&self, item: &str, pr: &str) -> Result<Vec<String>, ToolError> {
+        self.findings_for
+            .borrow_mut()
+            .push(format!("{item} {pr}"));
         Ok(vec![
             "HIGH a/one.rs:3 keep\nverbatim".into(),
             "MED b/three.rs: two".into(),

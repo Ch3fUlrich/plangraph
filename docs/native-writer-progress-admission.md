@@ -78,7 +78,9 @@ a plan and an acknowledged report, even if a retry reports fewer failing
 checks. The next admitted fix records the new level and starts its miss streak
 there. Refusals leave a run record. Dry runs skip enqueueing.
 
-Terminal PR replans still define slices under the parent item and close the PR
+Terminal PR replans are queued by the same batch ledger and PR, so one batch
+has one terminal job per PR; the job keeps the triggering member as the Keeper
+item for item text. They define slices under that parent item and close the PR
 unmerged. The strongest available planning leg groups counted files into
 slices targeting about 1,500 changed lines each. The plan excludes lockfiles and
 generated files and covers every counted file once. Saved steps let retries

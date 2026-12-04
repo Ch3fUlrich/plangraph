@@ -99,15 +99,67 @@ fn refusal_enqueues_one_job_and_a_replayed_trigger_changes_nothing() {
     let jobs: Vec<_> = std::fs::read_dir(job_dir(dir.path())).unwrap().collect();
     assert_eq!(jobs.len(), 1);
     assert!(
-        !enqueue(dir.path(), "p:I", "https://forge/p/1", "no_progress")
-            .ok()
-            .unwrap()
+        !enqueue(
+            dir.path(),
+            "p:I",
+            "p:I",
+            "https://forge/p/1",
+            "no_progress"
+        )
+        .ok()
+        .unwrap()
     );
     assert!(
-        !enqueue(dir.path(), "p:I", "https://forge/p/1", "round_accepted")
-            .ok()
-            .unwrap()
+        !enqueue(
+            dir.path(),
+            "p:I",
+            "p:I",
+            "https://forge/p/1",
+            "round_accepted"
+        )
+        .ok()
+        .unwrap()
     );
+}
+
+#[test]
+fn a_batch_terminal_refusal_queues_one_job_by_the_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = json!({"card":{"item_key":"p:A","batch_key":"p:BATCH",
+        "pr":"https://forge/p/1"}});
+    let args = args.as_object().unwrap().clone();
+    let first = crate::round_progress::record_refusal(
+        dir.path(),
+        "fixture",
+        &args,
+        crate::placement::parameter("no_progress: writer round admission refused"),
+    )
+    .ok()
+    .unwrap();
+    assert_eq!(first["replan"], "queued");
+    let mut second = args.clone();
+    second["card"]["item_key"] = json!("p:B");
+    let again = crate::round_progress::record_refusal(
+        dir.path(),
+        "fixture",
+        &second,
+        crate::placement::parameter("no_progress: writer round admission refused"),
+    )
+    .ok()
+    .unwrap();
+    assert!(again.get("replan").is_none(), "one terminal job per PR");
+    let jobs: Vec<_> = std::fs::read_dir(job_dir(dir.path())).unwrap().collect();
+    assert_eq!(jobs.len(), 1);
+    let job = load(&jobs[0].as_ref().unwrap().path()).ok().unwrap();
+    assert_eq!(job["batch_key"], "p:BATCH");
+    assert_eq!(job["item"], "p:A");
+    let ports = Fixture::default();
+    assert_eq!(run_pending(dir.path(), &ports)[0].1, "done");
+    assert_eq!(
+        *ports.findings_for.borrow(),
+        vec!["p:BATCH https://forge/p/1".to_string()]
+    );
+    assert_eq!(*ports.text_for.borrow(), vec!["p:A".to_string()]);
 }
 
 #[test]

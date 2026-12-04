@@ -104,19 +104,27 @@ fn load(path: &Path) -> Result<Value, ToolError> {
         .ok_or_else(|| parameter("replan_state_invalid: job file unreadable"))
 }
 
-/// Queue the replan of `pr` of `item` after a refusal with `reason`. Returns true when this call
-/// created the job; a repeated trigger finds the file and changes nothing.
-pub(crate) fn enqueue(state: &Path, item: &str, pr: &str, reason: &str) -> Result<bool, ToolError> {
+/// Queue the terminal replan of `pr` of batch `batch` after a refusal with `reason`; `item` keeps
+/// the Keeper item used for the plan text. The job is keyed by the batch ledger, so members of one
+/// batch share a single terminal job per PR. Returns true when this call created the job; a
+/// repeated trigger finds the file and changes nothing.
+pub(crate) fn enqueue(
+    state: &Path,
+    batch: &str,
+    item: &str,
+    pr: &str,
+    reason: &str,
+) -> Result<bool, ToolError> {
     if !TRIGGERS.contains(&reason) || pr.trim().is_empty() {
         return Ok(false);
     }
     std::fs::create_dir_all(job_dir(state))
         .map_err(|_| parameter("replan_state_unavailable: job directory missing"))?;
-    let path = job_path(state, item, pr);
+    let path = job_path(state, batch, pr);
     if path.exists() {
         return Ok(false);
     }
-    let job = json!({"item":item, "pr":pr, "reason":reason, "plan":null,
+    let job = json!({"item":item, "batch_key":batch, "pr":pr, "reason":reason, "plan":null,
         "defined":[], "closed":false, "report":"pending", "error":null});
     save(&path, &job)?;
     Ok(true)

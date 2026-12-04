@@ -332,7 +332,7 @@ pub(crate) fn record_refusal(
         } else if let Some(item) = base["item_key"].as_str() {
             let batch = card["batch_key"].as_str().unwrap_or(item);
             let queued = match card["pr"].as_str() {
-                Some(pr) => crate::round_replan::enqueue(state, item, pr, reason),
+                Some(pr) => crate::round_replan::enqueue(state, batch, item, pr, reason),
                 None if crate::round_replan::TRIGGERS.contains(&reason) => {
                     crate::round_replan_ports::last_round_findings(state, batch, None).and_then(
                         |findings| {
