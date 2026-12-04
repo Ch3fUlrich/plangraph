@@ -1,0 +1,40 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-TRAIN-PUSH-GATE-LIVE-NEEDS-CLI-AND-HARNESS-TRAILER": {
+      "outcome": "Prove the installed train push entry, manifest and resolver attribution work together on every required host before releasing a new push gate.",
+      "read_set": [
+        "deploy/manifest.toml",
+        "rust/plangraph-cli/src/host_sync_release.rs",
+        "rust/plangraph-cli/src/land/chain.rs",
+        "rust/plangraph-cli/src/land/push.rs",
+        "tools/hooks/pre-push",
+        "tests/test_hooks_prepush_paths.py",
+        "rust/plangraph-cli/tests/host_sync_release.rs",
+        "rust/worker-core/src/hosts.rs",
+        "rust/plangraph-cli/src/host_sync.rs"
+      ],
+      "write_set": [
+        "rust/plangraph-cli/src/landing_hosts.rs",
+        "rust/plangraph-cli/tests/landing_hosts.rs",
+        "rust/plangraph-cli/tests/train_push_release.rs",
+        "deploy/systemd/README.md",
+        "docs/landing-train.md",
+        "changelog.d/train-push-release-proof.md"
+      ],
+      "exports": [],
+      "forbid_paths": [],
+      "smoke_checks": [
+        "git diff --check"
+      ],
+      "check_cmd": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test landing_hosts --test host_sync_release --test train_push_release && cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --lib landing_hosts::tests::a_lagging_roster_host_is_synced_and_three_receipts_are_returned -- --exact",
+      "heldout_check": "PYTHONPATH=src:tools python3 -m pytest -q tests/test_hooks_prepush_paths.py",
+      "window_class": "128k",
+      "risk_tags": [
+        "public-contract",
+        "live-step"
+      ],
+      "estimate_tokens": 44000
+    }
+  }
+}

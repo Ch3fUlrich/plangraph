@@ -1,0 +1,37 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-CLASS-SEARCH-SINGULAR-HIT-REFUSED": {
+      "outcome": "Make the writer commit hook reject malformed Class-Search lines using the same parser as the range gate, with both singular and plural forms accepted.",
+      "read_set": [
+        "tools/check_new_code_lang.py",
+        "tools/ci_commit_gate.py",
+        "rust/pg-policy/tests/plan_item_trailers.rs",
+        "rust/plangraph-cli/tests/fast_checks.rs",
+        "tools/preflight.py"
+      ],
+      "write_set": [
+        "rust/pg-policy/src/lib.rs",
+        "rust/pg-policy/src/main.rs",
+        "rust/pg-hook/Cargo.toml",
+        "rust/Cargo.lock",
+        "rust/pg-hook/src/commit_msg.rs",
+        "rust/pg-hook/tests/commit_message.rs",
+        "rust/pg-hook/tests/class_search_commit_message.rs",
+        "changelog.d/class-search-commit-hook.md"
+      ],
+      "exports": [],
+      "forbid_paths": [],
+      "smoke_checks": [
+        "git diff --check"
+      ],
+      "check_cmd": "pg_policy_artifacts=$(cargo build --offline --locked --manifest-path rust/Cargo.toml -p pg-policy --bin pg-policy --message-format=json) && pg_policy_bin=$(printf '%s\\n' \"$pg_policy_artifacts\" | python3 -c 'import json, sys; records = [json.loads(line) for line in sys.stdin]; paths = {row[\"executable\"] for row in records if row.get(\"reason\") == \"compiler-artifact\" and row.get(\"executable\") and row[\"target\"][\"name\"] == \"pg-policy\" and row[\"target\"][\"kind\"] == [\"bin\"]}; sys.exit(\"expected one pg-policy binary artifact\") if len(paths) != 1 else print(paths.pop())') && test -x \"$pg_policy_bin\" && PG_POLICY_BIN=\"$pg_policy_bin\" cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-hook --test class_search_commit_message real_commits_and_range_agree_on_class_search_grammar -- --exact && cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-hook --test commit_message",
+      "heldout_check": "cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-policy --test plan_item_trailers && cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli --test fast_checks",
+      "window_class": "128k",
+      "risk_tags": [
+        "public-contract"
+      ],
+      "estimate_tokens": 28000
+    }
+  }
+}

@@ -1,0 +1,7 @@
+path	write	budget	entry points	new or changed
+rust/plangraph-cli/src/landing_hosts.rs	write	85	Request, verify, agent, request, converge	changed
+rust/plangraph-cli/tests/landing_hosts.rs	write	125	worker PATH request and executable fixtures	changed
+rust/plangraph-cli/tests/train_push_release.rs	write	290	real hook and bare remote fixture	new
+deploy/systemd/README.md	write	45	binary-first rollout	changed
+docs/landing-train.md	write	30	resolver and push drivers	changed
+changelog.d/train-push-release-proof.md	write	8	rollout evidence	new
