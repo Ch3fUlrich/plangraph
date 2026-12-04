@@ -1,0 +1,7 @@
+path	disposition	budget	entry points	status
+rust/plangraph-cli/src/fast_checks.rs	write	unknown	fast_checks::execute	changed
+rust/plangraph-cli/src/fast_check_target.rs	write	unknown	fast checks target lease and child runner	changed
+rust/plangraph-cli/src/fast_check_readiness.rs	write	unknown	Rust cache readiness and phase recording	new
+rust/plangraph-cli/src/fast_check_dispatch.rs	write	unknown	dispatch host retry	changed
+rust/plangraph-cli/tests/fast_check_readiness.rs	write	unknown	fast-checks owned worktree and dispatch	new
+changelog.d/LE-FAST-CHECK-COLD-TARGET-ADMISSION-RECORDS-TEST-START.md	write	unknown	fast-check phase admission	new

@@ -1,0 +1,6 @@
+path	disposition	budget	entry points	status
+rust/plangraph-cli/src/land/chain.rs	write	unknown	land::chain::check_push	changed
+rust/plangraph-cli/src/land/new_ci_jobs.rs	write	unknown	trusted Git blob inventory and forge job proof	new
+rust/plangraph-cli/src/fast_check_gate.rs	write	unknown	Gate::plan nextest inventory step	changed
+rust/plangraph-cli/tests/new_ci_job_admission.rs	write	unknown	check-chain and fast-checks CLI	new
+changelog.d/LE-NEW-CI-JOB-RUNS-GREEN-BEFORE-A-TRAIN.md	write	unknown	train job gate and nextest inventory	new

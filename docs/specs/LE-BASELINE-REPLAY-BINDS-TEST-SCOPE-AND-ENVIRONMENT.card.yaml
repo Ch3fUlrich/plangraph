@@ -1,0 +1,38 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-BASELINE-REPLAY-BINDS-TEST-SCOPE-AND-ENVIRONMENT": {
+      "outcome": "Classify a test failure only after base and candidate run the same recorded suite in equivalent execution contexts.",
+      "read_set": [
+        "rust/pg-telemetry/src/main.rs",
+        "rust/plangraph-cli/src/fast_check_replay.rs",
+        "rust/plangraph-cli/src/fast_check_selector.rs",
+        "rust/plangraph-cli/src/fast_checks.rs",
+        "rust/plangraph-cli/src/land/git.rs",
+        "rust/plangraph-cli/src/land/mod.rs",
+        "rust/plangraph-cli/src/lib.rs",
+        "rust/plangraph-cli/src/main.rs",
+        "rust/worker-core/src/run/record_io.rs"
+      ],
+      "write_set": [
+        "rust/plangraph-cli/src/baseline.rs",
+        "rust/plangraph-cli/src/baseline_test_replay.rs",
+        "rust/plangraph-cli/tests/baseline_test_replay.rs",
+        "changelog.d/LE-BASELINE-REPLAY-BINDS-TEST-SCOPE-AND-ENVIRONMENT.md"
+      ],
+      "exports": [],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt",
+        ".github/workflows/tests.yml"
+      ],
+      "smoke_checks": [],
+      "check_cmd": "cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test baseline_test_replay",
+      "heldout_check": null,
+      "window_class": "128k",
+      "risk_tags": [
+        "public-contract"
+      ],
+      "estimate_tokens": 16564
+    }
+  }
+}

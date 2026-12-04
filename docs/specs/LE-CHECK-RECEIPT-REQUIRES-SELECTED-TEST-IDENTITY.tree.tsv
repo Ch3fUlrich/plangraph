@@ -1,0 +1,9 @@
+path	disposition	budget	entry points	status
+rust/pg-spawnd/src/runs.rs	write	unknown	runs::start_prepared after checkout isolation	changed
+rust/pg-spawnd/src/review_retry.rs	write	unknown	review_retry::advance after checkout isolation	changed
+rust/pg-spawnd/src/review_check_receipt.rs	write	unknown	selected test proof	new
+rust/pg-spawnd/src/review_check_receipt_tests.rs	write	unknown	review admission fixtures	new
+changelog.d/LE-CHECK-RECEIPT-REQUIRES-SELECTED-TEST-IDENTITY.md	write	unknown	selected test receipt	new
+rust/pg-spawnd/src/main.rs	write	unknown	binary module registration	changed
+rust/pg-spawnd/Cargo.toml	write	unknown	JUnit XML parser dependency and explicit review_check_receipt test target	changed
+rust/Cargo.lock	write	unknown	workspace XML parser resolution	changed

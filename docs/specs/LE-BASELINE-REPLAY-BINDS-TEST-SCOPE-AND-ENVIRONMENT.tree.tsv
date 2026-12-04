@@ -1,0 +1,5 @@
+path	disposition	budget	entry points	status
+rust/plangraph-cli/src/baseline.rs	write	unknown	baseline::run	changed
+rust/plangraph-cli/src/baseline_test_replay.rs	write	unknown	capture and replay	new
+rust/plangraph-cli/tests/baseline_test_replay.rs	write	unknown	plangraph baseline capture-test and replay-test	new
+changelog.d/LE-BASELINE-REPLAY-BINDS-TEST-SCOPE-AND-ENVIRONMENT.md	write	unknown	baseline test replay	new
