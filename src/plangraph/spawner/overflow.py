@@ -764,7 +764,12 @@ def main(argv=None):
         if not cwd and diff and Path(diff.get('repo')).resolve() != repo:
             public = False
         prompt = Path(args.prompt).read_text()
+        from .host_ready import NO_BUILD_ROLES
         records = apply_worker_refusals(ready_records(config, args.role), args.state)
+        needs_cargo = args.role not in NO_BUILD_ROLES
+        for row in records.values():
+            if refusal := startup_refusal(row, needs_cargo):
+                row.setdefault('refusal', refusal)
         attempts = 0
         while True:
             decision = decide(memory, role_mb, floor_mb, records, public, local_refusal=disk)

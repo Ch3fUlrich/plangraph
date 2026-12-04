@@ -626,6 +626,47 @@ def test_placed_run_respects_only_its_fresh_startup_capabilities(
         assert result is None
 
 
+def test_remote_startup_capability_refuses_implement_but_not_review(monkeypatch, tmp_path):
+    from plangraph.spawner import host_ready
+
+    row = dict(ssh='invented-alias', ok=True, fresh=True, run_root_ok=True, target_dir_ok=False,
+               live_runs=0, mem_available_mb=6000, role_mb=2048, floor_mb=3000)
+    monkeypatch.setattr(o, 'registry_caps', lambda: {})
+    monkeypatch.setattr(o, 'placement_config', lambda *_: {
+        'registry': True, 'public_repos': [str(tmp_path)],
+        'hosts': {'worker': {'ssh': 'invented-alias', 'registry': True, 'remote_placement': True}}})
+    monkeypatch.setattr(o, 'placement_policy', lambda *_: ('local', False))
+    monkeypatch.setattr(o, 'local_limits', lambda *_: (2048, 3000))
+    monkeypatch.setattr(o, 'worker_host_refusal', lambda *_: None)
+    monkeypatch.setattr(o, 'read_readiness', lambda _: dict(row))
+    monkeypatch.setattr(o, 'ready_records', lambda config, role: {'worker': dict(row)})
+    monkeypatch.setattr(o, 'repos_public', lambda *_: True)
+    monkeypatch.setattr(host_ready, 'local_disk_admission',
+                        lambda *_, **__: (None, 'disk_low: need 5 GB free to start'))
+    monkeypatch.setattr(o, 'remote_spawn', lambda *a, **kw: {'status': 'running'})
+    monkeypatch.setattr(seat_spawn, 'resources', lambda _: (0, 16000))
+
+    card = {'repo': str(tmp_path)}
+    refused = seat_spawn.admit(SimpleNamespace(runner=SimpleNamespace()), {'role': 'implement'}, card=card)
+    assert refused['status'] == 'refused'
+    assert 'target_dir_unwritable' in refused['reason']
+
+    placed = seat_spawn.admit(SimpleNamespace(runner=SimpleNamespace()), {'role': 'review'}, card=card)
+    assert placed['status'] == 'running'
+
+
+def test_overflow_cli_refuses_remote_without_fresh_cargo_target(inputs, monkeypatch, capsys):
+    root, path, args = inputs
+    path.write_text(json.dumps({'public_repos': [str(root)],
+                                'hosts': {'ash': {'ssh': 'invented-alias'}}}))
+    monkeypatch.setattr(o, 'ready_records', lambda config, role: {
+        'ash': healthy(run_root_ok=True, target_dir_ok=False)})
+    monkeypatch.setattr(o, 'remote_spawn', lambda *a, **kw: pytest.fail('unwritable target launched'))
+    assert o.main(args) == 2
+    record = json.loads(capsys.readouterr().out)
+    assert 'target_dir_unwritable' in record['error']
+
+
 WIDE = {'sandbox': 'danger-full-access'}
 
 
