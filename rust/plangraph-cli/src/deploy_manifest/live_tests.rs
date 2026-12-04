@@ -1,14 +1,17 @@
 use super::live::{read_live, unit_revision, HostFacts, Live, UnitProof};
+use super::stamp::ArtifactRecord;
 use super::systemd::Systemctl;
 use super::{Manifest, Scope};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 struct Facts {
     files: BTreeMap<PathBuf, Vec<u8>>,
     proof: Option<UnitProof>,
+    artifacts: BTreeMap<String, ArtifactRecord>,
+    executable: BTreeSet<PathBuf>,
 }
 
 impl HostFacts for Facts {
@@ -21,6 +24,25 @@ impl HostFacts for Facts {
 
     fn unit_proof(&self, _: Scope, _: &str) -> Result<Option<UnitProof>, String> {
         Ok(self.proof.clone())
+    }
+
+    fn home(&self) -> &Path {
+        Path::new("/fixture-home")
+    }
+
+    fn release_stamp(&self) -> Option<&str> {
+        Some("current")
+    }
+
+    fn artifact_record(&self, name: &str) -> Option<&ArtifactRecord> {
+        self.artifacts.get(name)
+    }
+
+    fn executable_hash(&self, path: &Path) -> Result<String, String> {
+        if !self.executable.contains(path) {
+            return Err(format!("{} is missing or not executable", path.display()));
+        }
+        self.read_file(path).map(|bytes| hash(&bytes))
     }
 }
 
@@ -202,4 +224,91 @@ fn rendered_family_requires_matching_source_and_output_proof() {
     file(&mut facts, source, b"template");
     file(&mut facts, output, b"wrong rendered content");
     assert_eq!(observe(&manifest, &facts, &manager), Live::Stale);
+}
+
+fn binary_status(paths: &str, roles: &[&str], facts: &Facts) -> Live {
+    let manifest = Manifest::parse(&format!(
+        "[[binary]]\npackage='sample'\nbin='sample'\nhosts=['all']\nfirst_run='sample'\n{paths}"
+    ))
+    .unwrap();
+    let roles = roles.iter().map(|role| role.to_string()).collect();
+    let rows = read_live(
+        &manifest,
+        Path::new("checkout"),
+        &roles,
+        &Manager::default(),
+        facts,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, "binary:sample/sample");
+    rows[0].state
+}
+
+fn installed_sample() -> (Facts, PathBuf) {
+    let artifact = crate::host_sync::release::executable("sample");
+    let path = Path::new("/fixture-home/.local/bin").join(&artifact);
+    let mut facts = Facts::default();
+    facts.files.insert(path.clone(), b"current binary".to_vec());
+    facts.executable.insert(path.clone());
+    facts.artifacts.insert(
+        artifact,
+        ArtifactRecord {
+            sha256: hash(b"current binary"),
+            release_stamp: "current".into(),
+        },
+    );
+    (facts, path)
+}
+
+#[test]
+fn binary_without_explicit_paths_checks_the_release_user_copy() {
+    let (mut facts, path) = installed_sample();
+    assert_eq!(binary_status("", &[], &facts), Live::Live);
+    assert_eq!(
+        binary_status(
+            "install_paths=[{path='/fixture/bin/sample',hosts=['wsl']}]",
+            &["worker"],
+            &facts
+        ),
+        Live::Unknown
+    );
+    facts.files.insert(path.clone(), b"changed".to_vec());
+    assert_eq!(binary_status("", &[], &facts), Live::Stale);
+    facts.files.remove(&path);
+    assert_eq!(binary_status("", &[], &facts), Live::Stale);
+    facts.files.insert(path.clone(), b"current binary".to_vec());
+    facts.executable.remove(&path);
+    assert_eq!(binary_status("", &[], &facts), Live::Stale);
+}
+
+#[test]
+fn current_user_copy_and_stale_system_copy_are_stale() {
+    let (mut facts, path) = installed_sample();
+    let system = PathBuf::from("/fixture/bin/sample");
+    let paths = format!(
+        "install_paths=[{{path='~/.local/bin/{}',hosts=['all']}},{{path='/fixture/bin/sample',hosts=['wsl']}}]",
+        path.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(binary_status(&paths, &["worker"], &facts), Live::Live);
+    assert_eq!(binary_status(&paths, &["wsl"], &facts), Live::Stale);
+    facts
+        .files
+        .insert(system.clone(), b"current binary".to_vec());
+    assert_eq!(binary_status(&paths, &["wsl"], &facts), Live::Stale);
+    facts.executable.insert(system.clone());
+    assert_eq!(binary_status(&paths, &["wsl"], &facts), Live::Live);
+    facts.files.insert(system, b"old binary".to_vec());
+    assert_eq!(binary_status(&paths, &["wsl"], &facts), Live::Stale);
+}
+
+#[test]
+fn missing_artifact_record_is_stale() {
+    let (mut facts, _) = installed_sample();
+    let name = crate::host_sync::release::executable("sample");
+    let mut record = facts.artifacts.remove(&name).unwrap();
+    facts.artifacts.insert("unrelated".into(), record.clone());
+    assert_eq!(binary_status("", &[], &facts), Live::Stale);
+    record.release_stamp = "old".into();
+    facts.artifacts.insert(name, record);
+    assert_eq!(binary_status("", &[], &facts), Live::Stale);
 }

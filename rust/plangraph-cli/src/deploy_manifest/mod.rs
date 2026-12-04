@@ -16,6 +16,9 @@ pub mod live;
 mod live_tests;
 pub mod roles;
 pub mod scan;
+pub mod stamp;
+#[cfg(test)]
+mod stamp_tests;
 pub mod systemd;
 mod validate;
 

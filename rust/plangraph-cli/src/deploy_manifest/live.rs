@@ -1,8 +1,9 @@
 //! Deployment status from observed host facts and installer evidence.
+use super::stamp::{sha256_bytes, ArtifactRecord};
 use super::systemd::{Properties, Systemctl};
-use super::{Manifest, Scope, UnitEntry};
+use super::{on_roles, BinaryEntry, Manifest, Scope, UnitEntry};
+use crate::host_sync::release::{binary_dir, executable};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -45,6 +46,10 @@ pub struct UnitProof {
 pub trait HostFacts {
     fn read_file(&self, path: &Path) -> Result<Vec<u8>, String>;
     fn unit_proof(&self, scope: Scope, enabled: &str) -> Result<Option<UnitProof>, String>;
+    fn home(&self) -> &Path;
+    fn release_stamp(&self) -> Option<&str>;
+    fn artifact_record(&self, name: &str) -> Option<&ArtifactRecord>;
+    fn executable_hash(&self, path: &Path) -> Result<String, String>;
 }
 
 #[derive(Debug)]
@@ -146,7 +151,7 @@ fn unknown(reason: String) -> UnitIssue {
 
 fn digest(facts: &dyn HostFacts, path: &Path) -> Result<String, UnitIssue> {
     let bytes = facts.read_file(path).map_err(unknown)?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(sha256_bytes(&bytes))
 }
 
 fn require_active(props: &Properties<'_>, unit: &str) -> Result<(), UnitIssue> {
@@ -222,7 +227,60 @@ fn unit_live(
     Ok(())
 }
 
-/// Report one row for every deployed unit family applicable to the host roles.
+/// Check the recorded binary at every applicable consumer path.
+pub fn binary_live(
+    entry: &BinaryEntry,
+    roles: &BTreeSet<String>,
+    facts: &dyn HostFacts,
+) -> Result<(), UnitIssue> {
+    let name = executable(&entry.bin);
+    let paths = if entry.install_paths.is_empty() {
+        vec![binary_dir(facts.home()).join(&name)]
+    } else {
+        entry
+            .install_paths_on(roles)
+            .into_iter()
+            .map(|path| match path.strip_prefix("~/") {
+                Some(relative) => facts.home().join(relative),
+                None => Path::new(path).to_path_buf(),
+            })
+            .collect()
+    };
+    if paths.is_empty() {
+        return Err(unknown(format!(
+            "{name} has no install path for the host roles"
+        )));
+    }
+    let stamp = facts
+        .release_stamp()
+        .ok_or_else(|| unknown("checkout release stamp is unavailable".into()))?;
+    let record = facts
+        .artifact_record(&name)
+        .filter(|record| record.release_stamp == stamp)
+        .ok_or_else(|| {
+            UnitIssue(
+                Live::Stale,
+                format!("{name} has no artifact record for this release"),
+            )
+        })?;
+    let failures: Vec<_> = paths
+        .iter()
+        .filter_map(|path| match facts.executable_hash(path) {
+            Ok(hash) if hash == record.sha256 => None,
+            Ok(_) => Some(format!(
+                "{} differs from the artifact record",
+                path.display()
+            )),
+            Err(reason) => Some(reason),
+        })
+        .collect();
+    if !failures.is_empty() {
+        return Err(UnitIssue(Live::Stale, failures.join(", ")));
+    }
+    Ok(())
+}
+
+/// Report one row for every deployed unit family or binary applicable to the host roles.
 pub fn read_live(
     manifest: &Manifest,
     checkout: &Path,
@@ -235,9 +293,25 @@ pub fn read_live(
         .into_iter()
         .map(|entry| {
             Entry::new(
-                entry.name.clone(),
+                unit_key(&entry.name),
                 unit_live(entry, checkout, manager, facts),
             )
         })
+        .chain(
+            manifest
+                .binary
+                .iter()
+                .filter(|entry| entry.not_deployed.is_none() && on_roles(&entry.hosts, roles))
+                .map(|entry| {
+                    Entry::new(
+                        format!("binary:{}/{}", entry.package, entry.bin),
+                        binary_live(entry, roles, facts),
+                    )
+                }),
+        )
         .collect()
+}
+
+pub(crate) fn unit_key(name: &str) -> String {
+    format!("unit:{name}")
 }
