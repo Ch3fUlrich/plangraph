@@ -153,6 +153,10 @@ RUST_INPUTS: tuple[str, ...] = (
     "src/plangraph/keeper/store.py",
     "src/plangraph/keeper/evidence_spawner.py",
     "src/plangraph/routing_support/leg_state.py",
+    "src/plangraph/routing_support/leg_state_flag.py",  # recorded_route_health reads the leg flag.
+    "src/plangraph/routing_support/quota_snapshots.py",  # recorded_route_health seeds provider state.
+    "src/plangraph/fleet_bus/client.py",  # round_replan_ports sends on the fleet bus.
+    "src/plangraph/fleet_bus/contract.py",  # round_replan_wire_tests sign bus posts.
     "tests/fixtures/doctor_sources.json",
     "tests/fixtures/files_read.json",
     "src/plangraph/config/role_headers.json",

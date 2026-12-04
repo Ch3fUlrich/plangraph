@@ -157,12 +157,16 @@ fn a_slice_the_keeper_already_knows_is_not_defined_again() {
 
 #[test]
 fn the_spawn_server_starts_the_replan_runner() {
-    // Production wiring: both serve entry points start the runner before they accept a client.
+    // Production wiring: both serve entry points (unix and windows `run`) prepare the supervisor,
+    // and that shared step starts the runner before either accepts a client.
     let source =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/serve.rs")).unwrap();
+    let (_, prepare) = source.split_once("fn prepare_supervisor(").unwrap();
+    let prepare = prepare.split("\n}\n").next().unwrap();
+    assert!(prepare.contains("round_replan_ports::start(state.into())"));
     assert_eq!(
         source
-            .matches("round_replan_ports::start(state.clone())")
+            .matches("= prepare_supervisor(&state, cfg)?;")
             .count(),
         2
     );
