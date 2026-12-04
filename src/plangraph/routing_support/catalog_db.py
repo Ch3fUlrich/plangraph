@@ -7,6 +7,7 @@ and OmniRoute combo generation for the Plangraph spawner catalog.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -37,6 +38,17 @@ BENCHMARK_BACKUPS = (
 
 class CatalogDB:
     """SQLite-backed model, provider, quota-pool, and routing catalog."""
+
+    @classmethod
+    def seeded_in_memory(cls) -> CatalogDB:
+        """Seed an in-memory catalog and capture the digest of that snapshot."""
+        catalog = cls(":memory:")
+        catalog.init_and_seed()
+        seed = json.dumps(catalog.export_json(), sort_keys=True, separators=(",", ":"))
+        catalog.loaded_seed_sha = hashlib.sha256(
+            b"plangraph-catalog-seed-v1\n" + seed.encode("utf-8")
+        ).hexdigest()
+        return catalog
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         self.is_memory = str(db_path) == ":memory:"
