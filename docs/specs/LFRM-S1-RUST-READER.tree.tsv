@@ -1,0 +1,5 @@
+rust/plangraph-cli/src/land/main_state.rs	write	35 changed lines	Source; signature; pass; observe	changed
+rust/plangraph-cli/src/land/main_state_tests.rs	write	2 changed lines	ref-movement unit fixture comment	changed
+rust/plangraph-cli/tests/main_state_ref_bracket.rs	write	170 changed lines	observe via scripted Source and in-memory TipLedger	new
+docs/landing-train.md	write	5 changed lines	main-state admission observation	changed
+changelog.d/LFRM-S1-RUST-READER.md	write	4 changed lines	main-state observation	new
