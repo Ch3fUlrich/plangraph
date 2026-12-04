@@ -8,6 +8,7 @@ subprocess with ``run_hook``: a hook that behaves when called but not when run
 is not proven.
 """
 import json
+import os
 import subprocess
 import sys
 import types
@@ -54,3 +55,34 @@ def run_hook(stdin, *, cwd=None):
 
 def run_bash(command, *, cwd=None):
     return run_hook(payload(command), cwd=cwd)
+
+
+def _git(path, *args):
+    subprocess.run(["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                   check=True, capture_output=True)
+
+
+@pytest.fixture
+def cargo_env(tmp_path, monkeypatch):
+    """A main checkout, a plain project, a shared target and a hook env without a target variable."""
+    for name in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_HOME", "XDG_CACHE_HOME",
+                 "PLANGRAPH_CARGO_TARGET_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    if "RUSTUP_HOME" not in os.environ:
+        monkeypatch.setenv("RUSTUP_HOME", str(Path.home() / ".rustup"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PWD", str(tmp_path))
+    main = tmp_path / "code" / "proj"
+    (main / "rust").mkdir(parents=True)
+    (main / "rust" / "Cargo.toml").write_text("[workspace]\n")
+    (main / "Cargo.toml").write_text("[workspace]\n")
+    _git(main, "init", "-q")
+    _git(main, "add", "-A")
+    _git(main, "commit", "-qm", "init")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "Cargo.toml").write_text("[package]\nname = 'p'\nversion = '0.1.0'\n[lib]\npath = 'lib.rs'\n")
+    (plain / "lib.rs").touch()
+    shared = tmp_path / "home" / ".cache" / "plangraph" / "cargo-target"
+    shared.mkdir(parents=True)
+    return types.SimpleNamespace(main=main, rust=main / "rust", plain=plain, shared=shared, tmp=tmp_path)

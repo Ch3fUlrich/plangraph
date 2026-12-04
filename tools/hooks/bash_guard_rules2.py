@@ -1,18 +1,8 @@
-"""Scanning primitives for the Bash PreToolUse guard.
+"""Scan shell command words, heredocs, and optional scope and control boundaries.
 
-``scan(command)`` lexes a command string the way the shell does and returns
-every simple command as a list of ``Word`` objects and every heredoc with its
-body. One scanner answers both questions, so quote state is one thing: it
-persists across newlines, ``$'..'`` escapes are decoded, and ``$( )``,
-backticks and ``<<`` inside double quotes are seen - the places the old
-per-line scanners lost track.
-
-The scanner descends into every place the shell runs a command list: the top
-level, ``( )`` subshells, ``{ }`` groups, compound-keyword bodies, ``case``
-clauses, ``$( )``, ``<( )`` and backticks (a child scan of the unescaped
-text). What it cannot read to the end - an unterminated quote, an unbalanced
-``$(``, nesting past ``_MAX_NEST`` - raises ``ParseError``; the caller fails
-closed. Not modelled: variable values, aliases, functions, brace expansion.
+A single lexer handles quote removal, redirects, nested substitutions, and
+compound commands. Unbalanced quotes or parentheses and excessive nesting
+raise ParseError. Runtime expansions, aliases and functions need a real shell.
 """
 import re
 
@@ -70,19 +60,20 @@ def _ansi_c(body):
     return _ANSI.sub(one, body)
 
 
-def scan(command):
+def scan(command, *, flow=None):
     """Scan `command`; returns (commands, heredocs): one list of ``Word`` per
-    simple command (nested ones included) and a (delimiter, quoted, body)
-    tuple per heredoc. Raises ParseError when it cannot be read to the end."""
+    simple command and (delimiter, quoted, body) per heredoc. With `flow`,
+    also emit operators and nested command lists in lexical order."""
     commands, heredocs = [], []
-    _Scanner(command, commands, heredocs).parse()
+    _Scanner(command, commands, heredocs, flow=flow).parse()
     return commands, heredocs
 
 
 class _Scanner:
-    def __init__(self, text, commands, heredocs, nest=0):
+    def __init__(self, text, commands, heredocs, nest=0, flow=None):
         self.s, self.n, self.i = text, len(text), 0
         self.commands, self.heredocs, self.nest = commands, heredocs, nest
+        self.flow = flow
         self.pending = []  # heredocs (delimiter, quoted, dash) whose body starts at the next newline
         self.shift = 0     # > 0 inside (( )) and $(( )): `<<` is a shift, not a heredoc
         if nest > _MAX_NEST:
@@ -94,7 +85,9 @@ class _Scanner:
             i += 2 if s[i] == "\\" else 1
         self.i = i
 
-    # ─── statement level ──────────────────────────────────────────────────
+    def emit(self, item):
+        if self.flow is not None:
+            self.flow.append(item)
 
     def parse(self, closer=None):
         """Read commands until the `closer` (")" or "))") or the end of text."""
@@ -103,8 +96,10 @@ class _Scanner:
 
         def flush():
             if cmd:
-                self.commands.append(cmd[:])
-                del cmd[:]
+                words = cmd.copy()
+                self.commands.append(words)
+                self.emit(words)
+                cmd.clear()
 
         while True:
             self.blanks()
@@ -120,6 +115,7 @@ class _Scanner:
                 self.i = n if j < 0 else j
             elif c == "\n":
                 flush()
+                self.emit("\n")
                 self.i += 1
                 self.gather()
             elif c in "<>" or s.startswith("&>", i):
@@ -128,6 +124,7 @@ class _Scanner:
                 m = _OP.match(s, i)
                 self.i = m.end()
                 flush()
+                self.emit(m.group())
                 if m.group() in (";;", ";&", ";;&") and cases and cases[-1] == "body":
                     cases[-1] = "pat"
             elif c == "(":
@@ -136,7 +133,7 @@ class _Scanner:
                 elif not (s.startswith("((", i) and lead(cmd, ("for",)) == len(cmd) and self.arith(i + 2)):
                     flush()
                     self.i += 1
-                    self.sub(")")
+                    self.sub(")", "subshell")
             elif c == ")":
                 flush()
                 if closer == "))":
@@ -157,6 +154,7 @@ class _Scanner:
                 if cases and (cases[-1] == "pat" or (not cmd and is_esac)):
                     if is_esac:
                         cases.pop()
+                        self.emit("esac")
                     continue  # case patterns are not commands
                 if w.plain and w.text == "{" and cmd and cmd[0].plain and cmd[0].text in ("function", "coproc"):
                     flush()  # `function f { ...; }`: the group opens a command list
@@ -167,11 +165,16 @@ class _Scanner:
                         flush()
                         cases.append("pat")
 
-    def sub(self, closer):
+    def sub(self, closer, kind="substitution"):
         if self.nest >= _MAX_NEST:
             raise ParseError("nesting deeper than %d levels" % _MAX_NEST)
         self.nest += 1
+        parent = self.flow
+        if parent is not None:
+            self.flow = []
+            parent.append((kind, self.flow))
         self.parse(closer)
+        self.flow = parent
         self.nest -= 1
 
     def gather(self):
@@ -218,8 +221,6 @@ class _Scanner:
             w.redir = True
             cmd.append(w)
 
-    # ─── arithmetic ───────────────────────────────────────────────────────
-
     def arith(self, j):
         """Parse an arithmetic body that starts at j; False when the text is
         really nested subshells (`((a); b)` and `$((a); b)`)."""
@@ -251,8 +252,6 @@ class _Scanner:
                 depth -= 1
             j += 1
         return None
-
-    # ─── words ────────────────────────────────────────────────────────────
 
     def word(self):
         """Read one word at self.i (an empty one when a metacharacter is there)."""
@@ -379,7 +378,9 @@ class _Scanner:
             raise ParseError("unterminated backtick")
         text.append(s[self.i:j + 1])
         self.i = j + 1
-        _Scanner("".join(buf), self.commands, self.heredocs, self.nest + 1).parse()
+        flow = [] if self.flow is not None else None
+        self.emit(("substitution", flow))
+        _Scanner("".join(buf), self.commands, self.heredocs, self.nest + 1, flow).parse()
 
     def dollar(self, text):
         """Read `$(...)` or `$((...))` at self.i; the source text stays in the word."""
