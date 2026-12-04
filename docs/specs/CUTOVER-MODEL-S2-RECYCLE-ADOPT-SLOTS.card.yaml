@@ -1,0 +1,47 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "CUTOVER-MODEL-S2-RECYCLE-ADOPT-SLOTS": {
+      "outcome": "Preserve pending work when replacing the current model session, alarm on exhausted recovery slots, and enforce elapsed time before a quiet window fires.",
+      "read_set": [
+        ".docs-map",
+        "rust/Cargo.toml",
+        "rust/pg-session-cutover-model/Cargo.toml",
+        "rust/pg-session-cutover-model/tests/scenarios_timing.rs"
+      ],
+      "write_set": [
+        "rust/pg-session-cutover-model/src/types.rs",
+        "rust/pg-session-cutover-model/src/params.rs",
+        "rust/pg-session-cutover-model/src/model.rs",
+        "rust/pg-session-cutover-model/src/recycle.rs",
+        "rust/pg-session-cutover-model/src/time.rs",
+        "rust/pg-session-cutover-model/src/invariants.rs",
+        "rust/pg-session-cutover-model/src/transition.rs",
+        "rust/pg-session-cutover-model/src/lib.rs",
+        "rust/pg-session-cutover-model/tests/scenarios_recycle.rs",
+        "changelog.d/CUTOVER-MODEL-S2-RECYCLE-ADOPT-SLOTS.md"
+      ],
+      "exports": [
+        "Model::apply",
+        "Model::violations",
+        "Params::production"
+      ],
+      "forbid_paths": [
+        "rust/pg-spawnd/",
+        "rust/pg-session-resume/",
+        "deploy/"
+      ],
+      "check_cmd": "cargo test --locked --manifest-path rust/Cargo.toml -p pg-session-cutover-model",
+      "risk_tags": [],
+      "window_class": null,
+      "estimate_tokens": 32000
+    }
+  },
+  "ops": [
+    {
+      "op": "add_dep",
+      "key": "plangraph:CUTOVER-MODEL-S2-RECYCLE-ADOPT-SLOTS",
+      "dep": "plangraph:CUTOVER-MODEL-S1-URGENT-TIMING"
+    }
+  ]
+}
