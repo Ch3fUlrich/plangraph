@@ -1,0 +1,1 @@
+- Check keeper memory before moving its tree and again before restart during rollout and rollback. Bind merge verification and each host-sync tree move to the trusted upstream tip.

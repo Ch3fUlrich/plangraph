@@ -274,28 +274,38 @@ fn excluded_alias_or_pinned_checkout_is_reported_without_fetch() {
 #[cfg(unix)]
 #[test]
 fn systemd_optional_and_home_directories_do_not_disable_sync() {
-    for value in ["!", "~", "!/no-such-pg-repo-sync-directory"] {
+    for value in ["!", "~", "!missing"] {
         let tmp = fixture();
-        let value = if value == "!" {
-            format!("!{}", tmp.path().display())
-        } else {
-            value.into()
+        let value = match value {
+            "!" => format!("!{}", tmp.path().display()),
+            "!missing" => {
+                // A working directory can contain a token that looks like an ExecStart path.
+                let missing = tmp
+                    .path()
+                    .join(format!("path={}", tmp.path().display()))
+                    .join("missing");
+                format!("!{}", missing.display())
+            }
+            _ => value.into(),
         };
-        pg_worker_core::executable_test_support::write_executable(tmp.path().join("bin/systemctl"), format!("#!/bin/sh\ncase \"$*\" in --user*list-units*) echo 'other.service loaded active running Other';; *show*) echo '{}';; esac\n", value));
+        pg_worker_core::executable_test_support::write_executable(
+            tmp.path().join("bin/systemctl"),
+            r#"#!/bin/sh
+case "$1:$2:$3" in
+    --user:list-units:*) echo 'other.service loaded active running Other';;
+    --user:show:--property=WorkingDirectory) printf '%s\n' "$PG_TEST_WORKING_DIRECTORY";;
+esac
+"#,
+        );
         let out = sync_command(tmp.path())
             .args(["--repo", "checkout"])
-            .env("HOME", tmp.path())
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    tmp.path().join("bin").display(),
-                    std::env::var("PATH").unwrap()
-                ),
-            )
+            .env("PG_TEST_WORKING_DIRECTORY", &value)
             .output()
             .unwrap();
-        assert!(out.status.success() && out.stdout.is_empty(), "{:?}", out);
+        assert!(
+            out.status.success() && out.stdout.is_empty(),
+            "{value}: {out:?}"
+        );
         assert_eq!(
             git(&tmp.path().join("checkout"), &["rev-parse", "HEAD"]),
             git(&tmp.path().join("source"), &["rev-parse", "HEAD"])
