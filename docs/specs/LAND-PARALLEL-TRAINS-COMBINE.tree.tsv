@@ -1,0 +1,6 @@
+path	disposition	budget_lines	entry_points	status
+rust/plangraph-cli/src/land/cli.rs	write	45	build_train, run_inner	changed
+rust/plangraph-cli/src/land/combine.rs	write	110	build_combined_train, parts_from_manifests	new
+rust/plangraph-cli/src/land/combine_tests.rs	write	165	build_combined_train	new
+docs/landing-train.md	write	20	land-train build	changed
+changelog.d/LAND-PARALLEL-TRAINS-COMBINE.md	write	5	land-train build	new
