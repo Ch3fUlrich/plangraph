@@ -1,0 +1,49 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "WORKTREE-REAPER": {
+      "outcome": "Quarantine and reap clean, abandoned worktrees with a verified archive of each unmerged head and exact approval.",
+      "read_set": [
+        "rust/worker-core/src/disk_hygiene.rs",
+        "rust/worker-core/src/reap_run_dirs.rs",
+        "rust/worker-core/src/sweep_facts.rs",
+        "rust/worker-core/src/sweep_runs.rs",
+        "rust/worker-core/src/worktree.rs",
+        "rust/worker-core/src/bin/pg-worktree-sweep.rs",
+        "deploy/systemd/pg-worktree-sweep.service",
+        "deploy/systemd/pg-worktree-sweep.timer"
+      ],
+      "write_set": [
+        "rust/pg-reap/src/lib.rs",
+        "rust/worker-core/src/reaper.rs",
+        "rust/worker-core/src/reap_worktree_policy.rs",
+        "rust/worker-core/src/reap_journal.rs",
+        "rust/worker-core/tests/reaper.rs",
+        "rust/worker-core/tests/reaper/evidence.rs",
+        "rust/worker-core/tests/reaper/abandoned.rs",
+        "docs/pg-reap.md",
+        "changelog.d/WORKTREE-REAPER.md"
+      ],
+      "exports": [
+        "pg_reap::classify_reap_worktree",
+        "pg_worker_core::reaper::run"
+      ],
+      "forbid_paths": [
+        "rust/worker-core/src/merged_sweep.rs",
+        "rust/worker-core/src/reap_run_dirs.rs",
+        "deploy/systemd/pg-worktree-sweep.service",
+        "deploy/systemd/pg-worktree-sweep.timer"
+      ],
+      "smoke_checks": [
+        "git diff --check"
+      ],
+      "check_cmd": "sh -ec 'for case in abandoned::abandoned_clean_worktree_reports_archives_and_deletes_after_fresh_approval abandoned::abandoned_worktree_rechecks_protections_and_archive_at_apply abandoned::abandoned_report_keeps_protected_and_dirty_paths_and_excludes_young_worktrees reaper_requires_exact_approval_and_quarantines_without_removing_the_branch evidence::approved_run_directory_deletion_leaves_creation_unlocked; do status=0; output=$(cargo test --offline --manifest-path rust/Cargo.toml --locked -p pg-worker-core --features test-support --test reaper -- --exact \"$case\") || status=$?; printf \"%s\\n\" \"$output\"; test \"$status\" -eq 0; printf \"%s\\n\" \"$output\" | grep -Eq \"^test result: ok[.] 1 passed; 0 failed; 0 ignored;\"; done'",
+      "heldout_check": "cargo test --offline --manifest-path rust/Cargo.toml --locked -p pg-reap && cargo test --offline --manifest-path rust/Cargo.toml --locked -p pg-worker-core --features test-support --test sweep_live_run",
+      "window_class": "128k",
+      "risk_tags": [
+        "live-step"
+      ],
+      "estimate_tokens": 23000
+    }
+  }
+}

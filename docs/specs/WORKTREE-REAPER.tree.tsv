@@ -1,0 +1,10 @@
+path	disposition	max_changed_lines	entry_points	label
+rust/pg-reap/src/lib.rs	write	38	classify_reap_worktree	changed
+rust/worker-core/src/reaper.rs	write	115	run_using	changed
+rust/worker-core/src/reap_worktree_policy.rs	write	155	check, old_enough, ensure_archive, verify_archive	new
+rust/worker-core/src/reap_journal.rs	write	15	Row::new	changed
+rust/worker-core/tests/reaper.rs	write	8	reaper_requires_exact_approval_and_quarantines_without_removing_the_branch and test module registration	changed
+rust/worker-core/tests/reaper/evidence.rs	write	30	mature_slot, approved_run_directory_deletion_leaves_creation_unlocked	changed
+rust/worker-core/tests/reaper/abandoned.rs	write	315	report, quarantine, deletion and refusal cases	new
+docs/pg-reap.md	write	24	Approved quarantine and deletion	changed
+changelog.d/WORKTREE-REAPER.md	write	6	release and deployment note	changed
