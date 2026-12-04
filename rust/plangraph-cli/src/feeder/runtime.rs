@@ -333,6 +333,7 @@ pub fn run(home: &Path, env: &Env, args: &[String]) -> i32 {
             let code = exit_code(&row);
             (row, code)
         }
+        Err(e) if feeder_off(home) => super::kill_switch::refusal(e),
         Err(e) => {
             let reasons = if check_work().is_err() {
                 &[DEADLINE][..]

@@ -198,7 +198,9 @@ JSON refuse. Runtime overwrites `now`, `running_writers` and `kill_switch` from
 the actual clock, live runs and `~/.config/plangraph/feeder.off`. The feeder checks
 the marker before reconciling receipts. A present marker or a filesystem error
 checking it stops admission and preserves pending receipts and their claim epochs.
-Removing the marker permits subsequent ticks. Capacity uses active writers on
+While the marker is present, a tick that fails to gather its facts (for example an
+unreadable Windows RAM probe) still refuses with `kill_switch` and exits 0, with the
+error in `detail`. Removing the marker permits subsequent ticks. Capacity uses active writers on
 the facts host. Overlap and duplicate detection use all runs.
 
 Quota prefers the existing read-only

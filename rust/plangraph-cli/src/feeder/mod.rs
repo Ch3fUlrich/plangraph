@@ -5,6 +5,7 @@ mod attempts;
 pub use attempts::Fleet;
 mod capacity;
 mod deadline;
+mod kill_switch;
 mod lanes;
 pub(crate) mod pool;
 pub(crate) mod quota;
