@@ -40,7 +40,7 @@ class Operator1000LineLimitTests(file_size.RepoFixture):
 
     def test_update_prunes_entries_that_fit_the_new_cap(self):
         self.file('legacy.py', 1000)
-        self.baseline('legacy.py 900\nold.py 600\n')
+        self.baseline('legacy.py 1001\nold.py 600\n')
         self.assertPasses(self.check('--update-baseline'))
         self.assertEqual(self.baseline_map(), {})
 
