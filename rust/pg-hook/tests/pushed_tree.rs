@@ -52,6 +52,15 @@ fn fixture() -> (tempfile::TempDir, String) {
     (dir, base)
 }
 
+fn declare_source_limit(root: &Path) {
+    fs::create_dir(fixture_path(root, "tools")).unwrap();
+    fs::write(
+        fixture_path(root, "tools/check_file_size.py"),
+        "LIMIT = 1000\n",
+    )
+    .unwrap();
+}
+
 fn hook(root: &Path, heads: &[&str], preflight: bool) -> Output {
     let mut command = test_python::command();
     command
@@ -101,6 +110,7 @@ fn push_other_branch_ignores_checkout_only_oversize_file() {
 fn push_other_branch_refuses_oversize_blob_even_with_checkout_exemption() {
     let (dir, _) = fixture();
     let root = dir.path();
+    declare_source_limit(root);
     fs::write(fixture_path(root, "oversize.txt"), "line\n".repeat(1001)).unwrap();
     let head = commit(root);
     git(root, &["switch", "main"]);
@@ -112,7 +122,7 @@ fn push_other_branch_refuses_oversize_blob_even_with_checkout_exemption() {
     let output = hook(root, &[&head], false);
     assert!(!output.status.success(), "{output:?}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("FAIL oversize.txt: 1001"),
+        String::from_utf8_lossy(&output.stderr).contains("FAIL oversize.txt: 1001 lines > 1000"),
         "{output:?}"
     );
 }
@@ -121,6 +131,7 @@ fn push_other_branch_refuses_oversize_blob_even_with_checkout_exemption() {
 fn push_allows_a_1000_line_blob_through_the_real_hook() {
     let (dir, _) = fixture();
     let root = dir.path();
+    declare_source_limit(root);
     fs::write(fixture_path(root, "edge.txt"), "line\n".repeat(1000)).unwrap();
     let head = commit(root);
     let output = hook(root, &[&head], false);

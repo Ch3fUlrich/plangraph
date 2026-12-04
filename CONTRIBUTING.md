@@ -360,24 +360,25 @@ New Python files require a reasoned rule 9.14 entry in `tools/new_code_allowlist
 
 ## File size
 
-A tracked source, test, script or doc file stays at or under 1,000 lines; over 1,000, split it
-by responsibility before adding more. `python3 tools/check_file_size.py` enforces this in CI
-and in the pre-push hook. Files that were larger when the gate landed are listed in
-`.filesize-baseline`: such a file may shrink, never grow, and the baseline itself only
-shrinks: `--update-baseline` writes it once when none exists, afterwards only lowers counts or removes entries that fit the 1,000-line cap, and CI refuses an entry added or raised against the change's base (`origin/main`
-on a PR, the pushed-over commit on a push to main). Data and vendored
-files are not counted; a deliberate exemption goes in `.filesize-allow` with a reason
-(today only `CHANGELOG.md`, an append-only ledger). A doc with a lower cap is named in
-`DOC_CAPS` of `tools/check_file_size.py` (today `docs/SPAWNER.md`, 728 lines); the check refuses it
-over its cap, naming the file and the cap, and main keeps `DOC_HEADROOM` (60) lines under it: move a
-self-contained section into `docs/operations/` and link it.
-The file-size gate refuses malformed Git batch headers with a single reason line.
-Pre-push uses `--head` for each pushed ref, reading its blobs, `.filesize-allow`
-and `.filesize-baseline` from Git. Public scrub rules also come from that head.
-Preflight runs in a temporary detached worktree of the pushed head and removes
-it after success or failure; another checked-out branch or dirty files cannot
-change the policy inputs or tests. `--head` is read-only and cannot be combined
-with `--update-baseline`.
+Tracked source, tests, scripts and playbooks default to 1,000 lines. Files under `docs/`
+and files ending in `.md`, `.markdown`, `.rst` or `.adoc` keep their 800-line cap.
+`DOC_CAPS` sets a 728-line cap for `docs/SPAWNER.md`, with `DOC_HEADROOM` reserving
+60 of those lines when preflight uses `--doc-headroom`. Split oversize files by responsibility.
+The checker skips excluded data, vendored and binary files, plus paths with reasoned
+`.filesize-allow` entries. `.filesize-baseline` grandfathers checked counts. After its first
+write, `--update-baseline` only lowers counts or prunes entries within their caps. CI refuses
+added or raised entries against the change base (`origin/main` on a PR, the pushed-over
+commit on a push to main).
+
+Pre-push and its file-size preflight invoke the installed checker with `--head`. For each
+pushed tree, the checker resolves one immutable Git tree and reads its file contents,
+allow-list, baseline and source cap from it, ignoring Git replacement objects. It parses
+one top-level literal integer `LIMIT` from that tree's `tools/check_file_size.py` as data.
+The installed checker refuses declarations outside 1–1,000 and invalid or non-regular
+policy files. A tree without the policy file uses the historical 800-line source cap.
+Public scrub rules also come from the pushed head. Preflight removes its temporary detached
+worktree after success or failure. The file-size gate refuses malformed Git batch headers
+with a single reason line. `--head` is read-only and incompatible with `--update-baseline`.
 
 New Python source outside tests needs a `path | reason (D-id)` line in
 `tools/new_code_allowlist.txt`, which `python3 tools/check_new_code_lang.py` reads; for

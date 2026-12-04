@@ -338,6 +338,8 @@ class GateHookTests(RepoFixture):
     checker on the pushing checkout and refuses the push on a violation."""
 
     def push(self):
+        self.write("tools/check_file_size.py", "LIMIT = 1000\n")
+        self.git("add", "--", "tools/check_file_size.py")
         self.git("commit", "-q", "-m", "fixture")
         head = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("update-ref", "refs/remotes/origin/main", head)
