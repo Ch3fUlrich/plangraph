@@ -141,6 +141,10 @@ fn tree_entry(repo: &Path, head: &str, path: &str) -> io::Result<Option<(String,
 }
 
 fn blob_hash(repo: &Path, head: &str, path: &str) -> io::Result<Option<String>> {
+    committed_blob(repo, head, path).map(|bytes| bytes.map(|bytes| sha256_bytes(&bytes)))
+}
+
+pub(super) fn committed_blob(repo: &Path, head: &str, path: &str) -> io::Result<Option<Vec<u8>>> {
     let Some((mode, kind, id)) = tree_entry(repo, head, path)? else {
         return Ok(None);
     };
@@ -149,5 +153,5 @@ fn blob_hash(repo: &Path, head: &str, path: &str) -> io::Result<Option<String>> 
             "{path} must be a regular Git blob"
         )));
     }
-    git_bytes(repo, &["cat-file", "blob", &id]).map(|bytes| Some(sha256_bytes(&bytes)))
+    git_bytes(repo, &["cat-file", "blob", &id]).map(Some)
 }

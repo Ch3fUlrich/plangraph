@@ -178,12 +178,11 @@ def build(request: dict) -> dict:
         raise LaunchRefused('web_access_unavailable', leg.id)
     service = SpawnService(state=request['state'])
     reader = getattr(service, 'leg_reader', None)
-    if leg.harness in ('agy', 'codex'):
-        from plangraph.routing_support.liveness import require_available
-        try:
-            require_available(leg, reader, request['card'])
-        except SpawnRefused as exc:
-            raise LaunchRefused('leg_unavailable', str(exc)) from None
+    from plangraph.routing_support.liveness import require_available
+    try:
+        require_available(leg, reader, request['card'])
+    except SpawnRefused as exc:
+        raise LaunchRefused('leg_unavailable', str(exc)) from None
     from plangraph.routing_support.quota_snapshots import pool_of, skip_reason
     if reader is not None and leg.harness != 'codex' and pool_of(leg.model):
         card = request['card']

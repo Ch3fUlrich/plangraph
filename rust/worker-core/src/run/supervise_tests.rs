@@ -52,6 +52,8 @@ fn validation_and_creation() {
         "reason",
         "error",
         "survivors",
+        "peak_rss_mb",
+        "cpu_seconds",
     ] {
         let mut s = spec();
         s.base.insert(key.into(), json!(null));

@@ -1,18 +1,25 @@
-//! Durable replan job for a writer loop the round stop rule ended (`no_progress`, `round_cap`).
+//! Durable jobs for a writer loop that has stalled or reached the round cap.
 //!
-//! `enqueue` writes one job file per item and PR when the admission refuses. `run_pending`
-//! walks the job files and drives each through four persisted steps: plan the slices (the
-//! strongest planning leg of the route groups the PR's changed files, `SLICE_TARGET_LINES`
-//! changed lines per slice, `Cargo.lock` and generated files excluded, every open finding
-//! verbatim on every slice), define the slice items, close the PR unmerged, send one routing
-//! line (under a key that stays the same on every retry). Every step is saved before the next
-//! one starts and skipped when saved, so a replayed trigger or a retry after a crash never
-//! repeats a close or a definition, and the report is retried until its delivery is acknowledged.
+//! A stalled batch keeps its PR open and resumes after its replan is acknowledged. A terminal
+//! PR replan defines slices and closes the PR. A return without a PR settles the original
+//! claim epochs before reporting. Each job saves its steps before progressing and retries
+//! the routing report under the same delivery identity.
 use crate::{errors::ToolError, placement::parameter};
 use pg_worker_core::run::record_io::atomic_write_private;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+
+#[path = "round_replan_plan.rs"]
+mod plan;
+pub(crate) use plan::{counted, group_files, strongest_leg};
+
+#[path = "round_replan_report.rs"]
+mod report;
+#[path = "round_replan_return.rs"]
+mod returns;
+pub(super) use report::TOO_LARGE;
+pub(crate) use returns::enqueue_return;
 
 #[cfg(test)]
 #[path = "round_replan_tests.rs"]
@@ -21,7 +28,7 @@ pub(crate) mod tests;
 /// Rule 3.35: the target size of one slice in changed lines; a target, not a gate.
 pub(crate) const SLICE_TARGET_LINES: u64 = 1500;
 /// Refusal reasons of the admission that start a replan.
-pub(crate) const TRIGGERS: [&str; 2] = ["no_progress", "round_cap"];
+pub(crate) const TRIGGERS: [&str; 3] = ["no_progress", "slow_progress", "round_cap"];
 
 /// One leg of the spawner route as the job sees it.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,58 +79,11 @@ pub(crate) trait Ports {
     fn plan(&self, leg: &Leg, input: &PlanInput) -> Result<Vec<Vec<String>>, ToolError>;
     fn define_slice(&self, slice: &Slice) -> Result<(), ToolError>;
     fn close_pr_unmerged(&self, pr: &str) -> Result<(), ToolError>;
+    /// Settle only the given epoch. An already absent or replaced claim is settled.
+    fn release_claim(&self, item: &str, epoch: u64) -> Result<(), ToolError>;
     /// Deliver `line`; `key` is the same on every retry of this job's report, so a receiver can
     /// drop a repeat. Return Ok only after the receiver or its durable spool took the line.
     fn send_routing(&self, key: &str, line: &str) -> Result<(), ToolError>;
-}
-
-/// The strongest available planning leg; the name decides a tie so the choice is stable.
-pub(crate) fn strongest_leg(legs: &[Leg]) -> Option<&Leg> {
-    legs.iter()
-        .filter(|l| l.planning && l.available)
-        .max_by(|a, b| {
-            a.intelligence
-                .total_cmp(&b.intelligence)
-                .then_with(|| b.name.cmp(&a.name))
-        })
-}
-
-fn generated(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    name == "Cargo.lock"
-        || name.ends_with(".lock")
-        || name.contains(".generated.")
-        || name.contains("_generated.")
-        || path.split('/').any(|part| part == "generated")
-}
-
-/// Changed files that count toward the slice size.
-pub(crate) fn counted(files: &[FileChange]) -> Vec<FileChange> {
-    let mut kept: Vec<_> = files
-        .iter()
-        .filter(|f| !generated(&f.path))
-        .cloned()
-        .collect();
-    kept.sort_by(|a, b| a.path.cmp(&b.path));
-    kept
-}
-
-/// Greedy grouping by path order: a group closes before it would pass `target` lines; a file
-/// above the target stands alone.
-pub(crate) fn group_files(files: &[FileChange], target: u64) -> Vec<Vec<String>> {
-    let (mut groups, mut current, mut lines) = (vec![], vec![], 0u64);
-    for file in files {
-        if !current.is_empty() && lines + file.lines > target {
-            groups.push(std::mem::take(&mut current));
-            lines = 0;
-        }
-        current.push(file.path.clone());
-        lines += file.lines;
-    }
-    if !current.is_empty() {
-        groups.push(current);
-    }
-    groups
 }
 
 fn job_dir(state: &Path) -> PathBuf {
@@ -144,22 +104,74 @@ fn load(path: &Path) -> Result<Value, ToolError> {
         .ok_or_else(|| parameter("replan_state_invalid: job file unreadable"))
 }
 
-/// Queue the replan of `pr` of `item` after a refusal with `reason`. Returns true when this call
-/// created the job; a repeated trigger finds the file and changes nothing.
-pub(crate) fn enqueue(state: &Path, item: &str, pr: &str, reason: &str) -> Result<bool, ToolError> {
+/// Queue the terminal replan of `pr` of batch `batch` after a refusal with `reason`; `item` keeps
+/// the Keeper item used for the plan text. The job is keyed by the batch ledger, so members of one
+/// batch share a single terminal job per PR. Returns true when this call created the job; a
+/// repeated trigger finds the file and changes nothing.
+pub(crate) fn enqueue(
+    state: &Path,
+    batch: &str,
+    item: &str,
+    pr: &str,
+    reason: &str,
+) -> Result<bool, ToolError> {
     if !TRIGGERS.contains(&reason) || pr.trim().is_empty() {
         return Ok(false);
     }
     std::fs::create_dir_all(job_dir(state))
         .map_err(|_| parameter("replan_state_unavailable: job directory missing"))?;
-    let path = job_path(state, item, pr);
+    let path = job_path(state, batch, pr);
     if path.exists() {
         return Ok(false);
     }
-    let job = json!({"item":item, "pr":pr, "reason":reason, "plan":null,
+    let job = json!({"item":item, "batch_key":batch, "pr":pr, "reason":reason, "plan":null,
         "defined":[], "closed":false, "report":"pending", "error":null});
     save(&path, &job)?;
     Ok(true)
+}
+
+fn stall_path(state: &Path, batch: &str, pr: &str, level: u64) -> PathBuf {
+    job_path(state, batch, &format!("{pr}\nstall\n{level}"))
+}
+
+/// A batch is held until its next saved replan has a plan and an acknowledged report.
+pub(crate) fn stall_status(
+    state: &Path,
+    batch: &str,
+    pr: &str,
+    level: u64,
+) -> Result<Option<bool>, ToolError> {
+    let path = stall_path(state, batch, pr, level);
+    match path.try_exists() {
+        Ok(false) => Ok(None),
+        Ok(true) => {
+            let job = load(&path)?;
+            Ok(Some(job["report"] == "sent" && job["plan"].is_object()))
+        }
+        Err(_) => Err(parameter(
+            "replan_state_unavailable: could not inspect stall job",
+        )),
+    }
+}
+
+/// Queue a reported replan for the next admission of the same batch and PR.
+pub(crate) fn enqueue_stall(
+    state: &Path,
+    batch: &str,
+    item: &str,
+    pr: &str,
+    level: u64,
+    reason: &str,
+) -> Result<(), ToolError> {
+    let path = stall_path(state, batch, pr, level);
+    std::fs::create_dir_all(job_dir(state))
+        .map_err(|_| parameter("replan_state_unavailable: job directory missing"))?;
+    save(
+        &path,
+        &json!({"item":item,"batch_key":batch,"pr":pr,"level":level,
+        "kind":"stall","reason":reason,"queued_at":pg_worker_core::run::finalize::now(),
+        "plan":null,"defined":[],"closed":false,"report":"pending","error":null}),
+    )
 }
 
 fn plan_step(job: &mut Value, ports: &dyn Ports) -> Result<(), ToolError> {
@@ -171,7 +183,8 @@ fn plan_step(job: &mut Value, ports: &dyn Ports) -> Result<(), ToolError> {
     let leg = strongest_leg(&legs)
         .ok_or_else(|| parameter("replan_no_planning_leg: no available planning leg"))?;
     let files = counted(&ports.pr_files(&pr)?);
-    let findings = ports.open_findings(&item, &pr)?;
+    let ledger = job["batch_key"].as_str().unwrap_or(&item);
+    let findings = ports.open_findings(ledger, &pr)?;
     let text = ports.item_text(&item)?;
     let proposal = group_files(&files, SLICE_TARGET_LINES);
     let groups = ports.plan(
@@ -215,9 +228,18 @@ fn plan_step(job: &mut Value, ports: &dyn Ports) -> Result<(), ToolError> {
 /// The idempotency key of the job's routing line: 32 lowercase hex characters, stable per item
 /// and PR, so every retry of the same report carries the same key.
 fn report_key(job: &Value) -> String {
+    let identity = job["batch_key"]
+        .as_str()
+        .unwrap_or_else(|| job["item"].as_str().unwrap_or(""));
+    let suffix = if job["kind"] == "return" {
+        format!("\nreturn\n{}", job["reason"].as_str().unwrap_or(""))
+    } else {
+        job["level"]
+            .as_u64()
+            .map_or_else(String::new, |level| format!("\nstall\n{level}"))
+    };
     let id = Sha256::digest(format!(
-        "replan-report\n{}\n{}",
-        job["item"].as_str().unwrap_or(""),
+        "replan-report\n{identity}\n{}{suffix}",
         job["pr"].as_str().unwrap_or("")
     ));
     format!("{id:x}")[..32].to_string()
@@ -242,7 +264,10 @@ fn slice_of(value: &Value) -> Slice {
     }
 }
 
-fn drive(path: &Path, job: &mut Value, ports: &dyn Ports) -> Result<(), ToolError> {
+fn drive(state: &Path, path: &Path, job: &mut Value, ports: &dyn Ports) -> Result<(), ToolError> {
+    if job["kind"] == "return" {
+        return returns::drive(state, path, job, ports);
+    }
     if job["plan"].is_null() {
         plan_step(job, ports)?;
         save(path, job)?;
@@ -251,7 +276,8 @@ fn drive(path: &Path, job: &mut Value, ports: &dyn Ports) -> Result<(), ToolErro
         .as_array()
         .cloned()
         .unwrap_or_default();
-    for slice in &slices {
+    let stalled = job["kind"] == "stall";
+    for slice in slices.iter().filter(|_| !stalled) {
         let key = slice["key"].clone();
         if job["defined"].as_array().is_some_and(|d| d.contains(&key)) {
             continue;
@@ -260,38 +286,32 @@ fn drive(path: &Path, job: &mut Value, ports: &dyn Ports) -> Result<(), ToolErro
         job["defined"].as_array_mut().unwrap().push(key);
         save(path, job)?;
     }
-    if job["closed"] != true {
+    if !stalled && job["closed"] != true {
         ports.close_pr_unmerged(job["pr"].as_str().unwrap_or(""))?;
         job["closed"] = json!(true);
         save(path, job)?;
     }
-    if job["report"] == "pending" {
+    let line = || {
         let keys: Vec<_> = slices.iter().filter_map(|s| s["key"].as_str()).collect();
-        let line = format!(
-            "REPLAN {} {} | PR {} closed unmerged | slices {}",
+        let action = if stalled {
+            "kept open"
+        } else {
+            "closed unmerged"
+        };
+        format!(
+            "REPLAN {} {} | PR {} {action} | slices {}",
             job["item"].as_str().unwrap_or(""),
             job["reason"].as_str().unwrap_or(""),
             job["pr"].as_str().unwrap_or(""),
             keys.join(" ")
-        );
-        // Saved before the send and kept when the process dies in between: the next run sends
-        // the same line under the same key and the receiver drops the repeat.
-        job["report_line"] = json!(line);
-        job["report"] = json!("sending");
-        save(path, job)?;
-    }
-    if job["report"] == "sending" {
-        let line = job["report_line"].as_str().unwrap_or("").to_string();
-        ports.send_routing(&report_key(job), &line)?;
-        // `sent` only after the delivery was acknowledged.
-        job["report"] = json!("sent");
-        save(path, job)?;
-    }
-    Ok(())
+        )
+    };
+    let pending_line = (job["report"] == "pending").then(line);
+    report::deliver(path, job, ports, pending_line)
 }
 
 /// Drive one job to its end; on failure the step and the reason stay in the file for the next run.
-fn run_job(path: &Path, ports: &dyn Ports) -> String {
+fn run_job(state: &Path, path: &Path, ports: &dyn Ports) -> String {
     let message = |e: ToolError| e.into_error_data().message.to_string();
     let lock = match pg_worker_core::lockfile::try_lock(&path.with_extension("lock")) {
         Ok(Some(lock)) => lock,
@@ -302,10 +322,10 @@ fn run_job(path: &Path, ports: &dyn Ports) -> String {
         Ok(job) => job,
         Err(e) => return message(e),
     };
-    if job["report"] == "sent" {
+    if job["report"] == "sent" && (job["kind"] != "return" || job["release_verified"] == true) {
         return "done".into();
     }
-    let outcome = drive(path, &mut job, ports);
+    let outcome = drive(state, path, &mut job, ports);
     let text = outcome.err().map(message);
     job["error"] = text.as_deref().map_or(Value::Null, |t| json!(t));
     let saved = save(path, &job);
@@ -331,7 +351,7 @@ pub(crate) fn run_pending(state: &Path, ports: &dyn Ports) -> Vec<(String, Strin
         .iter()
         .map(|path| {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            (name, run_job(path, ports))
+            (name, run_job(state, path, ports))
         })
         .collect()
 }

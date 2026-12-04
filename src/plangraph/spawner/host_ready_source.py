@@ -467,7 +467,10 @@ def probe_host(name, config, state, runner, timeout, *, persist):
     reachability_failed = False
 
     def fail(check, reason):
-        record['failures'].append(clean(f'{check}: {reason}'))
+        if check == 'startup-writability':
+            record['startup_writability_error'] = clean(reason)
+        else:
+            record['failures'].append(clean(f'{check}: {reason}'))
 
     def command(check, script, steps=None, outputs=None, **plan):
         remaining = deadline - time.monotonic()
@@ -542,9 +545,9 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                     if readiness is not None:
                         fail('trust', 'invalid_response')
             repo = shlex.quote(config['repo'])
-            prefix = 'cd ' + shlex.quote(config['spawner_src']) + ' && '
-            if config.get('env_file'):
-                prefix += 'set -a && . ' + shlex.quote(config['env_file']) + ' >/dev/null 2>&1 && '
+            env_file = config.get('env_file')
+            env_prefix = f'set -a && . {shlex.quote(env_file)} >/dev/null 2>&1 && ' if env_file else ''
+            prefix = 'cd ' + shlex.quote(config['spawner_src']) + ' && ' + env_prefix
             if config.get('state_dir'):
                 prefix += 'PLANGRAPH_SPAWN_STATE=' + shlex.quote(config['state_dir']) + ' '
             prefix += 'PYTHONPATH=src python3 -m plangraph.spawner.'
@@ -565,6 +568,28 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                 plan = {'env_file': config['env_file']} if config.get('env_file') else {}
                 record['cargo_build'] = measure('build-target', shlex.join(words), placement_reply,
                                                 steps=[{'argv': words}], **plan)
+                words = ['pg-spawnd', 'host', 'startup-writability']
+                if config.get('state_dir'):
+                    words.extend(('--state', config['state_dir']))
+
+                def startup_paths(output):
+                    values = json.loads(output)
+                    flags = {key: values[key] for key in ('run_root_ok', 'target_dir_ok')}
+                    if any(type(value) is not bool for value in flags.values()):
+                        raise ValueError()
+                    return flags
+
+                # A failed target selection stays failed in the startup probe.
+                pin = json.dumps(record['cargo_build'])
+                script = f'{env_prefix}{BUILD_PIN}={shlex.quote(pin)} {shlex.join(words)}'
+                paths = measure('startup-writability', script, startup_paths,
+                                steps=[{'argv': words, 'env': {BUILD_PIN: pin}}], **plan)
+                if paths is not None:
+                    record.update(paths)
+                    for key, reason in (('run_root_ok', 'run_root_unwritable'),
+                                        ('target_dir_ok', 'target_dir_unwritable')):
+                        if not paths[key]:
+                            record[key.replace('_ok', '_error')] = reason
                 record['python_ok'] = python_test_tools(
                     measure, fail, prefix, config['repo'],
                     session if session.endswith('.service') else None, spawner)

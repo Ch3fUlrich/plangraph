@@ -157,12 +157,16 @@ fn a_slice_the_keeper_already_knows_is_not_defined_again() {
 
 #[test]
 fn the_spawn_server_starts_the_replan_runner() {
-    // Production wiring: both serve entry points start the runner before they accept a client.
+    // Production wiring: both serve entry points (unix and windows `run`) prepare the supervisor,
+    // and that shared step starts the runner before either accepts a client.
     let source =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/serve.rs")).unwrap();
+    let (_, prepare) = source.split_once("fn prepare_supervisor(").unwrap();
+    let prepare = prepare.split("\n}\n").next().unwrap();
+    assert!(prepare.contains("round_replan_ports::start(state.into())"));
     assert_eq!(
         source
-            .matches("round_replan_ports::start(state.clone())")
+            .matches("= prepare_supervisor(&state, cfg)?;")
             .count(),
         2
     );
@@ -280,14 +284,86 @@ fn findings_come_from_the_latest_validated_round_of_the_pr() {
         json!({}),
         dir.path().join("missing.json"),
     );
-    let found = last_round_findings(dir.path(), "p:I", "https://forge/p/1")
+    let found = last_round_findings(dir.path(), "p:I", Some("https://forge/p/1"))
         .ok()
         .unwrap();
     assert_eq!(found, vec!["HIGH t"; 5]);
-    assert!(last_round_findings(dir.path(), "p:I", "https://forge/p/2")
+    assert!(
+        last_round_findings(dir.path(), "p:I", Some("https://forge/p/2"))
+            .ok()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_batch_replan_uses_the_keeper_item_and_leaves_the_pr_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let pr = "https://forge/p/1";
+    replan::enqueue_stall(dir.path(), "p:LEDGER", "p:I", pr, 1, "no_progress")
         .ok()
-        .unwrap()
-        .is_empty());
+        .unwrap();
+    let exec = Recorder::default();
+    assert_eq!(pass(dir.path(), &exec)[0].1, "done");
+    assert_eq!(exec.count("Keeper --json show p:I"), 1);
+    assert_eq!(exec.count("Keeper --json show p:LEDGER"), 0);
+    assert_eq!(exec.count("Gh pr close"), 0);
+    assert_eq!(
+        replan::stall_status(dir.path(), "p:LEDGER", pr, 1).ok(),
+        Some(Some(true))
+    );
+}
+
+#[test]
+fn command_port_settles_only_the_supplied_keeper_epoch() {
+    struct Release {
+        reply: Result<String, &'static str>,
+    }
+    impl Exec for Release {
+        fn run(&self, tool: Tool, args: &[String]) -> Result<String, ToolError> {
+            assert_eq!(tool, Tool::KeeperRelease(7));
+            assert_eq!(args, ["--json", "release", "--", "p:I"]);
+            self.reply.clone().map_err(parameter)
+        }
+    }
+    for (reply, settles) in [
+        (Ok(r#"{"key":"p:I"}"#.into()), true),
+        (Ok(r#"{"key":"p:OTHER"}"#.into()), false),
+        (
+            Err("replan_keeper_release_refused: epoch_stale: epoch 7 != current 99"),
+            true,
+        ),
+        (
+            Err("replan_keeper_release_refused: epoch_stale: epoch 7 != current 6"),
+            false,
+        ),
+        (
+            Err("replan_keeper_release_refused: bad_state: p:I is open, not claimed"),
+            true,
+        ),
+        (
+            Err("replan_keeper_release_refused: bad_state: p:I is in_review, not claimed"),
+            false,
+        ),
+        (
+            Err("replan_keeper_release_refused: bad_state: p:OTHER is open, not claimed"),
+            false,
+        ),
+        (
+            Err(
+                "replan_keeper_release_refused: forbidden: only the claimant or router may release",
+            ),
+            false,
+        ),
+        (Err("replan_keeper_failed: keeper unreachable"), false),
+    ] {
+        let exec = Release { reply };
+        let ports = CommandPorts {
+            exec: &exec,
+            state: Path::new("unused"),
+        };
+        assert_eq!(ports.release_claim("p:I", 7).is_ok(), settles);
+    }
 }
 
 /// The generated slice definitions are the golden file `tests/fixtures/replan_slice_definition.json`;

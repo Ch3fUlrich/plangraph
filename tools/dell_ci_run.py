@@ -26,7 +26,8 @@ JOBS = {
     "select": ("python3 tools/ci_select.py select --full", 600),
     "scrub": ("python3 tools/split/scrub_check.py . --rules tools/split/manifest.toml "
               "--rules tools/split/scrub_ci.toml", 900),
-    "file-size": ("FILESIZE_REQUIRE_BASE=origin/main python3 tools/check_file_size.py", 600),
+    # Materialized from the comparison base at run time; the checkout is data.
+    "file-size": ("trusted-base-checker --head HEAD", 600),
     "changelog-docs": ("CHANGELOG_BASE=origin/main python3 tools/check_changelog_docs.py", 600),
     "pytest": ("PG_DELL_CI_HOST=1 python3 -m pytest -q -n auto --dist loadgroup --durations=30 tests", 1200),
     "pytest-postgres": ("service", 2400),
@@ -56,6 +57,25 @@ def output_tail(output):
     output = re.sub(r"(?i)\b\S*(?:secret|password|token)\S*", "[REDACTED]", output)
     output = re.sub(r"(://[^\s:/]+:)[^@\s]+@", r"\1[REDACTED]@", output)
     return "\n".join(line[-2000:] for line in output.splitlines()[-40:])
+
+
+def base_guard(base):
+    """Resolve the comparison base; a base that is HEAD falls back to HEAD^."""
+    return (f"base=$(git rev-parse --verify {shlex.quote(base + '^{commit}')}) && "
+            'if [ "$base" = "$(git rev-parse HEAD)" ]; then '
+            'base=$(git rev-parse HEAD^); fi && ')
+
+
+def file_size_command(base="origin/main"):
+    """Materialize the trusted base checker, then run it against the tested HEAD.
+
+    The pushed tree is data only: neither its checker nor its LIMIT runs.
+    """
+    return (base_guard(base)
+            + 'checker=$(mktemp) && trap \'rm -f "$checker"\' EXIT && '
+            + 'git show "$base:tools/check_file_size.py" > "$checker" && '
+            + 'test -s "$checker" && '
+            + 'FILESIZE_REQUIRE_BASE="$base" python3 -I "$checker" --head HEAD')
 
 
 def main(argv=None, *, runner=subprocess.run):
@@ -139,11 +159,13 @@ def main(argv=None, *, runner=subprocess.run):
                                if name == "pytest-postgres" else
                                service_script(name, "/scratch/job"))
                 if name in {"file-size", "changelog-docs"}:
-                    variable = "FILESIZE_REQUIRE_BASE" if name == "file-size" else "CHANGELOG_BASE"
-                    command = (f"base=$(git rev-parse --verify {shlex.quote(args.base + '^{commit}')}) && "
-                               'if [ "$base" = "$(git rev-parse HEAD)" ]; then '
-                               'base=$(git rev-parse HEAD^); fi && '
-                               f'{variable}="$base" python3 tools/check_{name.replace("-", "_")}.py')
+                    if name == "file-size":
+                        # Materialize the checker from the trusted base: the
+                        # tested tree supplies data (--head), never the gate.
+                        command = file_size_command(args.base)
+                    else:
+                        command = (base_guard(args.base) +
+                                   'CHANGELOG_BASE="$base" python3 tools/check_changelog_docs.py')
                 if command == "gate":
                     needs = {j["job"]: {"result": j["result"]}
                              for j in record["jobs"] if j["job"] != "ci-gate"}

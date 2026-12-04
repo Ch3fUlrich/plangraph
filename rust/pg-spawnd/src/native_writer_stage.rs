@@ -20,6 +20,9 @@ pub(super) fn record(record: &mut Value, stage: &str, head: &str, started: i64) 
         .as_array_mut()
         .unwrap()
         .push(row.clone());
+    if record["batch_steps_file"].is_string() {
+        return;
+    }
     let Ok(repo) = std::env::var("PG_LANDING_REPO") else {
         return;
     };

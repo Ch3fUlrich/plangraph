@@ -119,3 +119,7 @@ pub(crate) fn admit_lane(state: &Path, args: &Args) -> Result<Args, ToolError> {
     card.insert("lane_admitted".into(), Value::Bool(true));
     Ok(admitted)
 }
+
+#[cfg(test)]
+#[path = "lane_admit_tests.rs"]
+mod tests;

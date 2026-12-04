@@ -48,6 +48,7 @@ mod native_writer_remote_resume;
 mod native_writer_sandbox;
 mod native_writer_tool;
 mod native_writer_tools;
+mod place;
 mod placement;
 mod placement_admission;
 mod pre_review;
@@ -60,6 +61,8 @@ mod reconcile_attach;
 #[cfg(unix)]
 #[allow(dead_code)] // Callable bridges; locked startup ownership follows separately.
 mod reconcile_backend;
+#[cfg(any(target_os = "linux", windows))]
+mod reconcile_scope_proof;
 mod reconcile_serve;
 mod reconcile_store;
 mod reconcile_time;

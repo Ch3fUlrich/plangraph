@@ -1,5 +1,49 @@
 use std::process::Command;
 
+#[test]
+fn readiness_rejects_a_cargo_target_blocked_by_a_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let blocker = temp.path().join("blocker");
+    std::fs::write(&blocker, b"keep this file").unwrap();
+    let blocked = blocker.join("target");
+    let available = temp.path().join("cache").join("target");
+    let readiness = |target: &std::path::Path, state: &std::path::Path, pin| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"));
+        command
+            .current_dir(temp.path())
+            .args(["host", "startup-writability", "--state"])
+            .arg(state)
+            .env("PLANGRAPH_CARGO_TARGET_DIR", target)
+            .env("PLANGRAPH_SPAWN_STATE", &blocker)
+            .env_remove("PLANGRAPH_BUILD_MOUNTS")
+            .env_remove("PLANGRAPH_ADMITTED_CARGO_TARGET");
+        if let Some(pin) = pin {
+            command.env("PLANGRAPH_ADMITTED_CARGO_TARGET", pin);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    let cargo_refused = readiness(&blocked, std::path::Path::new("new-state"), None);
+    assert_eq!(cargo_refused["run_root_ok"], true);
+    assert_eq!(cargo_refused["target_dir_ok"], false);
+    let state_refused = readiness(&available, &blocked, None);
+    assert_eq!(state_refused["run_root_ok"], false);
+    assert_eq!(state_refused["target_dir_ok"], true);
+    let pin = pg_worker_core::cargo_build_target::Placement::legacy(blocked);
+    let pinned = readiness(
+        &available,
+        &available,
+        Some(serde_json::to_string(&pin).unwrap()),
+    );
+    assert_eq!(pinned["run_root_ok"], true);
+    assert_eq!(pinned["target_dir_ok"], false);
+    assert_eq!(std::fs::read(&blocker).unwrap(), b"keep this file");
+    assert!(!available.parent().unwrap().exists());
+    assert!(!temp.path().join("new-state").exists());
+}
+
 #[cfg(unix)]
 #[path = "../../test_support/python.rs"]
 mod test_python;

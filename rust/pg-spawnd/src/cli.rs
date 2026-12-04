@@ -6,10 +6,10 @@ use std::io::Write;
 
 #[cfg(target_os = "linux")]
 pub(crate) const USAGE: &str =
-    "Usage: pg-spawnd <probe|serve|shim|steps|host|health|agents-view|ledger-report|check-manage-key|check-install|resume|resume-local|writer-stop|writer-resume|steer-local|session|hand-run|settings-web> [args]";
+    "Usage: pg-spawnd <probe|place|serve|shim|steps|batch-steps|host|health|agents-view|ledger-report|check-manage-key|check-install|resume|resume-local|writer-stop|writer-resume|steer-local|session|hand-run|settings-web> [args]";
 #[cfg(not(target_os = "linux"))]
 pub(crate) const USAGE: &str =
-    "Usage: pg-spawnd <probe|serve|shim|steps|host|health|agents-view|ledger-report|check-manage-key|check-install|worker-liveness|worker-maintenance|resume|writer-stop|writer-resume|steer-local|settings-web> [args]";
+    "Usage: pg-spawnd <probe|place|serve|shim|steps|host|health|agents-view|ledger-report|check-manage-key|check-install|worker-liveness|worker-maintenance|resume|writer-stop|writer-resume|steer-local|settings-web> [args]";
 
 /// `--help`/`-h` print usage and exit 0 only as the CLI's first argument or a
 /// verb's first argument; anywhere else they are unknown flags and fail. As a
@@ -147,6 +147,9 @@ pub(crate) fn execute(
     }
     let verb = first;
     let rest: Vec<String> = args.collect();
+    if verb.as_deref() == Some("place") {
+        return crate::place::execute(&rest, out);
+    }
     #[cfg(target_os = "linux")]
     if verb.as_deref() == Some("hand-run") {
         let code = crate::hand_run::execute(&rest)?;
@@ -163,6 +166,10 @@ pub(crate) fn execute(
     }
     if let Some(name @ ("attempt-coverage-input" | "attempt-coverage")) = verb.as_deref() {
         return crate::attempt_coverage::execute(name, &rest, out);
+    }
+    #[cfg(target_os = "linux")]
+    if verb.as_deref() == Some("batch-steps") {
+        return crate::native_writer_host::execute_batch_steps(&rest, out);
     }
     if verb.as_deref() == Some("steps") {
         // The plan arrives on stdin; the exit code is the plan's, not a usage error's.
@@ -278,6 +285,9 @@ mod tests {
             load1: None,
             load5: None,
             load15: None,
+            psi_mem_avg10: None,
+            psi_cpu_avg10: None,
+            swap_in_pages: None,
             ts_ms: 0,
         })
     }

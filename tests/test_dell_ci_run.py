@@ -17,6 +17,48 @@ def test_explicit_base_and_main_first_parent(tmp_path):
         assert "origin/custom" in command
         assert 'base=$(git rev-parse HEAD^)' in command
         assert '"$base" = "$(git rev-parse HEAD)"' in command
+
+
+def test_file_size_job_runs_the_trusted_base_checker_on_head(tmp_path):
+    fake = Fake()
+    assert ci.main(["--sha", SHA, "--jobs", "file-size", "--out", str(tmp_path)],
+                   runner=fake) == 0
+    command = next(c for c in fake.calls if c.startswith("timeout "))
+    # The tested tree supplies only data: never its own checker or LIMIT.
+    assert 'git show "$base:tools/check_file_size.py" > "$checker"' in command
+    assert 'python3 -I "$checker" --head HEAD' in command
+    assert "python3 tools/check_file_size.py" not in command
+
+
+def test_file_size_command_refuses_a_head_limit_over_the_trusted_ceiling(tmp_path):
+    """Run the materialized checker for real: a pushed LIMIT above the trusted
+    ceiling must be refused by the base checker, not merely asserted as text."""
+    policy = (Path(__file__).parents[1] / "tools/check_file_size.py").read_text()
+    repo = tmp_path / "repo"
+    (repo / "tools").mkdir(parents=True)
+    (repo / "tools/check_file_size.py").write_text(policy)
+    identity = ["-c", "user.name=file-size test",
+                "-c", "user.email=filesize@example.invalid"]
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *identity, *args],
+                              capture_output=True, text=True, check=True)
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "trusted base")
+    base = git("rev-parse", "HEAD").stdout.strip()
+    git("update-ref", "refs/remotes/origin/main", base)
+    (repo / "tools/check_file_size.py").write_text(
+        policy.replace("\nLIMIT = 1000\n", "\nLIMIT = 1001\n", 1))
+    git("add", ".")
+    git("commit", "-qm", "head raises the cap past the ceiling")
+
+    result = subprocess.run(["bash", "-c", ci.file_size_command()],
+                            cwd=str(repo), capture_output=True, text=True)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "invalid source limit" in result.stdout + result.stderr
+
 @pytest.mark.parametrize("name", ["pytest", "pytest-postgres", "browser"])
 def test_python_jobs_private_venv(tmp_path, name):
     fake = Fake()
@@ -234,7 +276,7 @@ def test_default_jobs_success_lists_omissions(tmp_path):
     expected = {
         "select": "python3 tools/ci_select.py select --full",
         "scrub": "python3 tools/split/scrub_check.py .",
-        "file-size": "python3 tools/check_file_size.py",
+        "file-size": 'git show "$base:tools/check_file_size.py" > "$checker"',
         "changelog-docs": "python3 tools/check_changelog_docs.py",
         "pytest": "python3 -m pytest -q -n auto --dist loadgroup --durations=30 tests",
         "pytest-postgres": "tests/contract tests/test_keeper_pg_unit.py",

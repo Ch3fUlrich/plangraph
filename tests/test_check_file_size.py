@@ -202,6 +202,15 @@ class LineLimitTests(RepoFixture):
         self.file("edge_module.py", 1000)
         self.assertPasses(self.check())
 
+    def test_documentation_uses_the_default_limit(self):
+        # The base raised every tracked file, docs included, to 1,000 lines;
+        # only DOC_CAPS names a tighter documentation cap.
+        self.file("README.md", 900)
+        self.file("docs/KEEPER.md", 1000)
+        self.assertPasses(self.check())
+        self.file("README.md", 1001)
+        self.assertFails(self.check(), "README.md")
+
     def test_an_untracked_file_is_not_counted(self):
         self.write("loose_module.py", blob(901))  # never `git add`-ed
         self.assertPasses(self.check())
@@ -338,6 +347,8 @@ class GateHookTests(RepoFixture):
     checker on the pushing checkout and refuses the push on a violation."""
 
     def push(self):
+        self.write("tools/check_file_size.py", "LIMIT = 1000\n")
+        self.git("add", "--", "tools/check_file_size.py")
         self.git("commit", "-q", "-m", "fixture")
         head = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("update-ref", "refs/remotes/origin/main", head)

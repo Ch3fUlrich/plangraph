@@ -2,6 +2,7 @@
 use super::adapters::{Adapters, Env, Keeper, Transport};
 use super::deadline::{check_work, Deadlines, DEADLINE};
 use super::{capacity, sources, *};
+use pg_worker_core::host_launch::feeder_off;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -69,14 +70,6 @@ fn options(home: &Path, args: &[String]) -> Result<Options, String> {
     }
     o.dry |= o.readback;
     Ok(o)
-}
-
-fn feeder_off(home: &Path) -> bool {
-    // The marker is the directory entry itself. Preserve the hold if the lookup fails.
-    !matches!(
-        fs::symlink_metadata(home.join(".config/plangraph/feeder.off")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    )
 }
 
 fn decision(home: &Path, env: &Env, o: &Options, state: &Path) -> Result<Value, String> {
@@ -340,6 +333,7 @@ pub fn run(home: &Path, env: &Env, args: &[String]) -> i32 {
             let code = exit_code(&row);
             (row, code)
         }
+        Err(e) if feeder_off(home) => super::kill_switch::refusal(e),
         Err(e) => {
             let reasons = if check_work().is_err() {
                 &[DEADLINE][..]

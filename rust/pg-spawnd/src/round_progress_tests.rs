@@ -2,6 +2,16 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn typed_first_dispatch_does_not_number_the_initial_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let prompt = include_str!("../tests/fixtures/feeder-batch-input.txt");
+    let args = json!({"prompt":prompt});
+    let admitted = admit(dir.path(), args.as_object().unwrap()).ok().unwrap();
+    assert_eq!(admitted.fields["round_cause"], "initial");
+    assert!(admitted.fields["writer_round"].is_null());
+}
+
+#[test]
 fn three_rounds_without_a_new_best_stop_and_progress_goes_on() {
     // 3 rounds in a row no lower than the best so far (round 1 has nothing to beat).
     assert_eq!(stop_reason(&[5, 5, 5], 4, false), Some("no_progress"));

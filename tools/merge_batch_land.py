@@ -257,30 +257,61 @@ def full_job_problems(jobs):
 
 
 def require_full_run(repo, head, branch, batch_key=None):
-    """Use Actions evidence at the batch SHA, independent of branch protection/--checks."""
+    """Use Actions evidence at the batch SHA, independent of branch protection/--checks.
+
+    A pull request run proves the full suite when every full-workflow job ran. A run that reused a
+    verified workflow_dispatch full run on the same head skips the heavy suites, so that dispatch
+    (green with the whole job set) is accepted in its place."""
     endpoint = f"repos/{repo}/actions"
-    runs = gh_json("api", f"{endpoint}/workflows/tests.yml/runs?head_sha={head}&event=pull_request&per_page=100")["workflow_runs"]
-    runs = [row for row in runs if not non_test_tests_run(repo, row, gh_json)]
-    if not runs:
+
+    def runs(event):
+        rows = gh_json("api", f"{endpoint}/workflows/tests.yml/runs?head_sha={head}&event={event}&per_page=100")["workflow_runs"]
+        return [row for row in rows if row.get("event") == event and not non_test_tests_run(repo, row, gh_json)]
+
+    def green(row, branch_bound):
+        return (row.get("head_sha") == head and row.get("status") == "completed"
+                and row.get("conclusion") == "success"
+                and (not branch_bound or row.get("head_branch") == branch))
+
+    def jobs_for(number, run_id):
+        return workflow_attempt_jobs(endpoint, run_id, number, gh_json)
+
+    pr_runs, dispatch_runs = runs("pull_request"), runs("workflow_dispatch")
+    if not pr_runs and not dispatch_runs:
         raise MergeBatchError("full_ci: no tests run on exact batch head " + head)
-    run = max(runs, key=lambda r: r["id"])
-    if (run.get("head_sha") != head or run.get("head_branch") != branch
-            or run.get("event") != "pull_request" or not branch.startswith("batch/")
-            or run.get("status") != "completed" or run.get("conclusion") != "success"):
-        raise MergeBatchError(f"full_ci: tests run {run['id']} is not green on exact batch head {head}")
-    attempt = run.get("run_attempt", 1)
-    def jobs_for(number, run_id=None):
-        return workflow_attempt_jobs(endpoint, run_id or run["id"], number, gh_json)
-    if problems := full_job_problems(jobs_for(attempt)):
+    candidates = []
+    if pr_runs:
+        run = max(pr_runs, key=lambda r: r["id"])
+        if not branch.startswith("batch/") or not green(run, True):
+            raise MergeBatchError(f"full_ci: tests run {run['id']} is not green on exact batch head {head}")
+        candidates.append(run)
+    # A dispatch is bound by the exact head only: reuse does not require the ref it ran on.
+    candidates.extend(row for row in sorted(dispatch_runs, key=lambda r: r["id"], reverse=True)
+                      if branch.startswith("batch/") and green(row, False))
+    if not candidates:
+        raise MergeBatchError("full_ci: no green tests run on exact batch head " + head)
+    run, attempt, problems = None, 1, None
+    for candidate in candidates:
+        candidate_attempt = candidate.get("run_attempt", 1)
+        candidate_problems = full_job_problems(jobs_for(candidate_attempt, candidate["id"]))
+        if not candidate_problems:
+            run, attempt, problems = candidate, candidate_attempt, []
+            break
+        problems = candidate_problems  # the last candidate's failure: a dispatch may hold the real one
+    if problems is None:
+        raise MergeBatchError("full_ci: no green tests run on exact batch head " + head)
+    if run is None:
         raise MergeBatchError("full_ci: " + ", ".join(problems))
     reruns = []
-    for previous in runs:
-        if previous["id"] != run["id"]:
-            names = ", ".join(sorted(j["name"] for j in jobs_for(previous.get("run_attempt", 1), previous["id"])))
-            reruns.append(f"tests run {run['id']} replaces run {previous['id']} at {head}: {names}")
-    for number in range(2, attempt + 1):
-        names = ", ".join(sorted(j["name"] for j in jobs_for(number)))
-        reruns.append(f"tests run {run['id']} attempt {number} at {head}: {names}")
+    if run.get("event") in ("pull_request", "workflow_dispatch"):
+        same_event = pr_runs if run.get("event") == "pull_request" else dispatch_runs
+        for previous in same_event:
+            if previous["id"] != run["id"]:
+                names = ", ".join(sorted(j["name"] for j in jobs_for(previous.get("run_attempt", 1), previous["id"])))
+                reruns.append(f"tests run {run['id']} replaces run {previous['id']} at {head}: {names}")
+        for number in range(2, attempt + 1):
+            names = ", ".join(sorted(j["name"] for j in jobs_for(number, run["id"])))
+            reruns.append(f"tests run {run['id']} attempt {number} at {head}: {names}")
     if batch_key:
         run_timing_import(repo, batch_key, head, run, attempt)
     return reruns

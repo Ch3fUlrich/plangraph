@@ -79,6 +79,16 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
     } else if report {
         result["review_acceptance"] = review_acceptance::report(&records, since, until);
     }
+    if report {
+        result["placement_refusals"] = Value::Array(
+            crate::health_report_placement::read_refusals(
+                &state.join("decisions.jsonl"),
+                since,
+                until,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+    }
     let samples = crate::placement_admission::read(&state, since, until)?;
     let (placement, alerts) =
         crate::health_report_placement::report(&records, &samples, since, until);

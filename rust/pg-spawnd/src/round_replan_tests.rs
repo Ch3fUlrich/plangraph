@@ -1,5 +1,10 @@
 use super::*;
-use std::cell::RefCell;
+#[path = "round_replan_test_fixture.rs"]
+mod fixture;
+use fixture::Fixture;
+
+#[path = "round_replan_wire_tests.rs"]
+mod wire_tests;
 
 fn leg(name: &str, intelligence: f64, planning: bool, available: bool) -> Leg {
     Leg {
@@ -13,90 +18,6 @@ fn change(path: &str, lines: u64) -> FileChange {
     FileChange {
         path: path.into(),
         lines,
-    }
-}
-
-#[derive(Default)]
-struct Fixture {
-    calls: RefCell<Vec<String>>,
-    fail_define_at: RefCell<Option<String>>,
-    fail_send: RefCell<bool>,
-    keys: RefCell<Vec<String>>,
-    sent_keys: RefCell<Vec<String>>,
-}
-impl Fixture {
-    fn count(&self, prefix: &str) -> usize {
-        self.calls
-            .borrow()
-            .iter()
-            .filter(|c| c.starts_with(prefix))
-            .count()
-    }
-}
-impl Ports for Fixture {
-    fn legs(&self) -> Result<Vec<Leg>, ToolError> {
-        Ok(vec![
-            leg("weak", 30.0, true, true),
-            leg("strong-down", 90.0, true, false),
-            leg("strong", 70.0, true, true),
-            leg("not-planning", 99.0, false, true),
-        ])
-    }
-    fn pr_files(&self, _pr: &str) -> Result<Vec<FileChange>, ToolError> {
-        Ok(vec![
-            change("a/one.rs", 900),
-            change("a/two.rs", 800),
-            change("b/three.rs", 100),
-            change("Cargo.lock", 5000),
-            change("x/types.generated.rs", 4000),
-        ])
-    }
-    fn item_text(&self, _item: &str) -> Result<String, ToolError> {
-        Ok("Why: w\nHow: h".into())
-    }
-    fn open_findings(&self, _item: &str, _pr: &str) -> Result<Vec<String>, ToolError> {
-        Ok(vec![
-            "HIGH a/one.rs:3 keep\nverbatim".into(),
-            "MED b/three.rs: two".into(),
-        ])
-    }
-    fn plan(&self, leg: &Leg, input: &PlanInput) -> Result<Vec<Vec<String>>, ToolError> {
-        self.calls.borrow_mut().push(format!(
-            "plan {} {} files={} findings={} target={} text={}",
-            leg.name,
-            input.item,
-            input.files.len(),
-            input.findings.len(),
-            input.target_lines,
-            input.item_text.len()
-        ));
-        Ok(input.proposal.to_vec())
-    }
-    fn define_slice(&self, slice: &Slice) -> Result<(), ToolError> {
-        if self.fail_define_at.borrow().as_deref() == Some(slice.key.as_str()) {
-            return Err(parameter("keeper_down: define refused"));
-        }
-        self.calls
-            .borrow_mut()
-            .push(format!("define {}", slice.key));
-        Ok(())
-    }
-    fn close_pr_unmerged(&self, pr: &str) -> Result<(), ToolError> {
-        self.calls.borrow_mut().push(format!("close {pr}"));
-        Ok(())
-    }
-    fn send_routing(&self, key: &str, line: &str) -> Result<(), ToolError> {
-        self.sent_keys.borrow_mut().push(key.to_string());
-        if *self.fail_send.borrow() {
-            return Err(parameter("routing_down: send refused"));
-        }
-        // A receiver drops a repeat of a key it has already taken.
-        if self.keys.borrow().iter().any(|k| k == key) {
-            return Ok(());
-        }
-        self.keys.borrow_mut().push(key.to_string());
-        self.calls.borrow_mut().push(format!("route {line}"));
-        Ok(())
     }
 }
 
@@ -178,15 +99,86 @@ fn refusal_enqueues_one_job_and_a_replayed_trigger_changes_nothing() {
     let jobs: Vec<_> = std::fs::read_dir(job_dir(dir.path())).unwrap().collect();
     assert_eq!(jobs.len(), 1);
     assert!(
-        !enqueue(dir.path(), "p:I", "https://forge/p/1", "no_progress")
+        !enqueue(dir.path(), "p:I", "p:I", "https://forge/p/1", "no_progress")
             .ok()
             .unwrap()
     );
-    assert!(
-        !enqueue(dir.path(), "p:I", "https://forge/p/1", "round_accepted")
-            .ok()
-            .unwrap()
+    assert!(!enqueue(
+        dir.path(),
+        "p:I",
+        "p:I",
+        "https://forge/p/1",
+        "round_accepted"
+    )
+    .ok()
+    .unwrap());
+}
+
+#[test]
+fn a_batch_terminal_refusal_queues_one_job_by_the_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = json!({"card":{"item_key":"p:A","batch_key":"p:BATCH",
+        "pr":"https://forge/p/1"}});
+    let args = args.as_object().unwrap().clone();
+    let first = crate::round_progress::record_refusal(
+        dir.path(),
+        "fixture",
+        &args,
+        crate::placement::parameter("no_progress: writer round admission refused"),
+    )
+    .ok()
+    .unwrap();
+    assert_eq!(first["replan"], "queued");
+    let mut second = args.clone();
+    second["card"]["item_key"] = json!("p:B");
+    let again = crate::round_progress::record_refusal(
+        dir.path(),
+        "fixture",
+        &second,
+        crate::placement::parameter("no_progress: writer round admission refused"),
+    )
+    .ok()
+    .unwrap();
+    assert!(again.get("replan").is_none(), "one terminal job per PR");
+    let jobs: Vec<_> = std::fs::read_dir(job_dir(dir.path())).unwrap().collect();
+    assert_eq!(jobs.len(), 1);
+    let job = load(&jobs[0].as_ref().unwrap().path()).ok().unwrap();
+    assert_eq!(job["batch_key"], "p:BATCH");
+    assert_eq!(job["item"], "p:A");
+    let ports = Fixture::default();
+    assert_eq!(run_pending(dir.path(), &ports)[0].1, "done");
+    assert_eq!(
+        *ports.findings_for.borrow(),
+        vec!["p:BATCH https://forge/p/1".to_string()]
     );
+    assert_eq!(*ports.text_for.borrow(), vec!["p:A".to_string()]);
+}
+
+#[test]
+fn the_third_round_below_target_progress_queues_a_replan() {
+    let state = tempfile::tempdir().unwrap();
+    let args = history(state.path(), &[8, 7, 6]);
+    let error = match crate::round_progress::admit(state.path(), &args) {
+        Ok(_) => panic!("expected slow progress to stop the round"),
+        Err(error) => error,
+    };
+    let record = crate::round_progress::record_refusal(state.path(), "fixture", &args, error)
+        .ok()
+        .unwrap();
+    assert_eq!(record["reason"], "slow_progress");
+    assert_eq!(record["replan"], "queued");
+
+    let ports = Fixture::default();
+    *ports.fail_send.borrow_mut() = true;
+    assert!(run_pending(state.path(), &ports)[0]
+        .1
+        .contains("routing_down"));
+    assert_eq!(ports.count("close "), 1);
+    assert_eq!(ports.count("route "), 0);
+    *ports.fail_send.borrow_mut() = false;
+    assert_eq!(run_pending(state.path(), &ports)[0].1, "done");
+    assert_eq!(ports.count("close "), 1);
+    assert_eq!(ports.count("route "), 1);
 }
 
 #[test]
@@ -306,6 +298,9 @@ fn a_plan_that_drops_a_file_is_refused_and_nothing_is_closed() {
         }
         fn close_pr_unmerged(&self, p: &str) -> Result<(), ToolError> {
             self.0.close_pr_unmerged(p)
+        }
+        fn release_claim(&self, item: &str, epoch: u64) -> Result<(), ToolError> {
+            self.0.release_claim(item, epoch)
         }
         fn send_routing(&self, k: &str, l: &str) -> Result<(), ToolError> {
             self.0.send_routing(k, l)

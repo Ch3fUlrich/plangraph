@@ -21,7 +21,9 @@ Read before a landing, a close, or a keeper verb.
 - When the owner says merge: `python3 tools/merge_batch.py push --name <name>` opens the batch
   PR to main; `python3 tools/merge_batch.py land --name <name> --batch-pr <n> --approval <file>`
   labels it `ci-full` when its head has no green full run (CI then runs the full suite once) and
-  refuses until it is green; run land again when it is.
+  refuses until it is green; run land again when it is. A green full `workflow_dispatch` run on the
+  exact head is accepted in place of the pull request run's jobs, so land does not label or wait for
+  `ci-full` when that dispatch proof exists.
 - `land` refuses a single PR while another is ready (`train_required`): fold it in instead.
 - Never merge main into a part to keep it current; the train head merges main once.
 - After the merge: tell routing the main sha in one line; delete your worktrees.

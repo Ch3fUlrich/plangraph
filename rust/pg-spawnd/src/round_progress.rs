@@ -3,8 +3,24 @@ use crate::{errors::ToolError, placement::Args};
 use pg_worker_core::{lockfile::LockGuard, run::record::run_dir};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{io::Read, path::Path};
+use std::path::Path;
 
+#[path = "round_progress_history.rs"]
+mod history;
+use history::numbered_rounds;
+pub(crate) use history::{batch_runs, ledger_identity, recorded_item, released, round_history};
+
+#[path = "round_progress_work.rs"]
+mod work;
+pub(crate) use work::{finish_round, work_fingerprint};
+
+#[path = "round_progress_verdict.rs"]
+mod verdict;
+pub(crate) use verdict::{read_json, summarize};
+
+#[cfg(test)]
+#[path = "round_progress_batch_tests.rs"]
+mod batch_tests;
 #[cfg(test)]
 #[path = "round_progress_tests.rs"]
 mod tests;
@@ -25,9 +41,13 @@ pub(crate) fn stop_reason(counts: &[u64], next: u64, used_exception: bool) -> Op
     if next > MAX_ROUNDS || used_exception {
         return Some("round_cap");
     }
+    stall_reason(counts, 0)
+}
+
+fn stall_reason(counts: &[u64], since: usize) -> Option<&'static str> {
     // Round 1 has no earlier count to beat: it is a miss until a later round is strictly lower.
     let (mut best, mut misses) = (None, 0);
-    for &count in counts {
+    for (index, &count) in counts.iter().enumerate() {
         match best {
             Some(b) if count < b => (best, misses) = (Some(count), 0),
             _ => {
@@ -35,113 +55,40 @@ pub(crate) fn stop_reason(counts: &[u64], next: u64, used_exception: bool) -> Op
                 misses += 1;
             }
         }
+        if index < since {
+            misses = 0;
+        }
         if misses >= STALL_ROUNDS {
             return Some("no_progress");
         }
     }
     match (counts.first(), counts.last()) {
-        (Some(&first), Some(&last)) if counts.len() as u64 >= STALL_ROUNDS && last * 2 > first => {
+        (Some(&first), Some(&last))
+            if since == 0 && counts.len() as u64 >= STALL_ROUNDS && last > first / 2 =>
+        {
             Some("slow_progress")
         }
         _ => None,
     }
 }
-pub(crate) fn summarize(
-    value: &Value,
-    run: &str,
-    item: &str,
-    pr: &Value,
-) -> Result<Value, ToolError> {
-    let invalid = || refused("round_verdict_invalid");
-    if value["writer_run_id"] != run || value["item_key"] != item || &value["pr"] != pr {
-        return Err(invalid());
-    }
-    if !matches!(
-        value["verdict"].as_str(),
-        Some("ACCEPT" | "REQUEST_CHANGES")
-    ) {
-        return Err(invalid());
-    }
-    let findings = value["findings"].as_array().ok_or_else(invalid)?;
-    let (mut high, mut med, mut clear) = (0, 0, true);
-    for finding in findings {
-        let severity = finding["severity"].as_str().ok_or_else(invalid)?;
-        let confirmed = finding["confirmed"].as_bool().ok_or_else(invalid)?;
-        if !matches!(severity, "HIGH" | "MED" | "LOW")
-            || finding["text"].as_str().is_none_or(|s| s.trim().is_empty())
-            || finding.get("clear_fix").is_some_and(|v| !v.is_boolean())
-        {
-            return Err(invalid());
-        }
-        if confirmed {
-            match severity {
-                "HIGH" => high += 1,
-                "MED" => {
-                    med += 1;
-                    clear &= finding["clear_fix"] == true;
-                }
-                _ => {}
-            }
-        }
-    }
-    if value["verdict"] == "ACCEPT" && high + med != 0 {
-        return Err(invalid());
-    }
-    Ok(json!({"confirmed_blockers":high + med,
-        "narrow_fix_eligible":high == 0 && (1..=2).contains(&med) && clear,
-        "verdict":value}))
-}
-pub(crate) fn read_json(path: &Path) -> Result<Value, ToolError> {
-    let read = || -> std::io::Result<Value> {
-        // Reuse the record reader's no-follow, regular-file checks, including FIFOs.
-        let file = crate::records::open_record(path)?;
-        let mut bytes = Vec::new();
-        file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > 1024 * 1024 {
-            return Err(std::io::Error::other("verdict too large"));
-        }
-        Ok(serde_json::from_slice(&bytes)?)
-    };
-    read().map_err(|_| refused("round_verdict_invalid"))
-}
+const INITIAL: &str = "initial";
+const REVIEW: &str = "review_finding";
 
-/// The writer rounds of `item` that count toward the stop rule (voided and refused attempts
-/// excluded), ordered by round.
-pub(crate) fn round_history(state: &Path, item: &str) -> Result<Vec<Value>, ToolError> {
-    let mut history = Vec::new();
-    match std::fs::read_dir(state.join("runs")) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(|_| refused("round_history_unavailable"))?;
-                let name = entry.file_name();
-                let Some(id) = name.to_str().filter(|s| s.starts_with("run-")) else {
-                    continue;
-                };
-                if let Err(error) = std::fs::symlink_metadata(entry.path().join("record.json")) {
-                    if error.kind() == std::io::ErrorKind::NotFound {
-                        continue; // Prompt storage precedes creation of the run record.
-                    }
-                    return Err(refused("round_history_unavailable"));
-                }
-                let record = crate::records::read_record(state, &json!(id))
-                    .map_err(|_| refused("round_history_unavailable"))?;
-                if record["role"] == "implement"
-                    && record["item_key"] == item
-                    && record["writer_round"].is_u64()
-                    && !(record["round_void"] == true
-                        && crate::runs::terminal(&record)
-                        && record["status"] != "completed")
-                    && !matches!(record["status"].as_str(), Some("dry_run" | "refused"))
-                {
-                    history.push(record);
-                }
-            }
+fn identify_writer(args: &Args, record: &mut Value) -> Result<bool, ToolError> {
+    let card = args.get("card").unwrap_or(&Value::Null);
+    crate::records::annotate_item(record, card, &mut vec![]);
+    let members = args
+        .get("prompt")
+        .and_then(Value::as_str)
+        .and_then(pg_spawnd::batch_writer_brief::typed_keys)
+        .transpose()
+        .map_err(|_| refused("round_batch_key_invalid"))?;
+    if record["item_key"].is_null() {
+        if let Some(seed) = members.as_ref().and_then(|keys| keys.first()) {
+            record["item_key"] = json!(seed);
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(refused("round_history_unavailable")),
     }
-    history.sort_by_key(|r| r["writer_round"].as_u64().unwrap());
-    Ok(history)
+    Ok(members.is_some())
 }
 
 pub(crate) struct Admission {
@@ -157,12 +104,25 @@ pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
     if args.get("role").is_some_and(|v| v != "implement") {
         return Ok(untracked());
     }
+    let card = args.get("card").unwrap_or(&Value::Null);
     let mut identity = json!({"role":"implement"});
-    crate::records::annotate_item(&mut identity, &args["card"], &mut vec![]);
+    let typed_batch = identify_writer(args, &mut identity)?;
     let Some(item) = identity["item_key"].as_str() else {
         return Ok(untracked());
     };
-    let card = &args["card"];
+    let batch = match card.get("batch_key").filter(|key| !key.is_null()) {
+        Some(key) => key
+            .as_str()
+            .filter(|s| crate::records::valid_item(s))
+            .ok_or_else(|| refused("round_batch_key_invalid"))?,
+        None => item,
+    };
+    let batched = card.get("batch_key").is_some_and(|key| !key.is_null())
+        || typed_batch
+        || args
+            .get("prompt")
+            .and_then(Value::as_str)
+            .is_some_and(|text| crate::role_header::skill_name(text) == "batch-writer");
     let pr = card.get("pr").cloned().unwrap_or(Value::Null);
     if !pr.is_null() && pr.as_str().is_none_or(|s| s.trim().is_empty()) {
         return Err(refused("round_pr_invalid"));
@@ -178,49 +138,105 @@ pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
         return Err(refused("round_exception_invalid"));
     }
     std::fs::create_dir_all(state).map_err(|_| refused("round_history_unavailable"))?;
-    let lock_name = format!("writer-rounds-{:x}.lock", Sha256::digest(item.as_bytes()));
+    let lock_name = format!("writer-rounds-{:x}.lock", Sha256::digest(batch.as_bytes()));
     let lock = pg_worker_core::lockfile::try_lock(&state.join(lock_name))
         .map_err(|_| refused("round_history_unavailable"))?
         .ok_or_else(|| refused("round_admission_busy"))?;
-    let history = round_history(state, item)?;
+    let runs = batch_runs(state, batch)?;
+    let mut initials = runs.iter().filter(|r| r["round_cause"] == INITIAL);
+    let has_initial = initials.clone().next().is_some();
+    let batched = batched || has_initial;
+    if initials.any(|r| !released(r)) {
+        return Err(refused("round_in_flight"));
+    }
+    let history = numbered_rounds(runs);
+    let first = history.is_empty() && !has_initial;
+    let cause = match card.get("round_cause").filter(|v| !v.is_null()) {
+        None if first && batched => INITIAL,
+        None => REVIEW,
+        Some(v) => match v.as_str() {
+            Some(cause @ (INITIAL | REVIEW | "red_ci" | "rebase_main" | "fast_check")) => cause,
+            _ => return Err(refused("round_cause_invalid")),
+        },
+    };
+    let checks = match card.get("failing_checks").filter(|v| !v.is_null()) {
+        Some(value) => Some(
+            value
+                .as_u64()
+                .ok_or_else(|| refused("round_failing_checks_invalid"))?,
+        ),
+        None => None,
+    };
+    if cause == INITIAL {
+        if !first || card["narrow_fix"] == true {
+            return Err(refused("round_initial_after_fix"));
+        }
+        return Ok(Admission {
+            _lock: Some(lock),
+            fields: json!({"batch_key":batch, "round_item_key":item, "round_cause":INITIAL}),
+        });
+    }
+    if cause != REVIEW && checks.is_none() {
+        return Err(refused("round_failing_checks_missing"));
+    }
     let next = history.len() as u64 + 1;
     let used_exception = history.iter().any(|r| r["narrow_fix"] == true);
     let mut summaries = vec![];
     for (index, record) in history.iter().enumerate() {
-        if record["writer_round"] != index as u64 + 1 || record["round_pr"] != pr {
+        let round_pr = &record["round_pr"];
+        if record["writer_round"] != index as u64 + 1
+            || (round_pr != &pr && !(batched && round_pr.is_null()))
+        {
             return Err(refused("round_history_invalid"));
         }
-        if !crate::runs::terminal(record) {
+        if !released(record) {
             return Err(refused("round_in_flight"));
         }
         let run = record["run_id"].as_str().unwrap();
+        let review_item = recorded_item(record).ok_or_else(|| refused("round_history_invalid"))?;
         let snapshot = run_dir(state, run)
             .map_err(|_| refused("round_history_invalid"))?
             .join("round-verdict.json");
         let summary = if snapshot.exists() {
             let saved = read_json(&snapshot)?;
-            let checked = summarize(&saved["verdict"], run, item, &pr)?;
+            let checked = summarize(&saved["verdict"], run, review_item, round_pr)?;
             if saved != checked {
                 return Err(refused("round_history_invalid"));
             }
             saved
-        } else {
-            let source = record["round_verdict_file"]
-                .as_str()
-                .ok_or_else(|| refused("round_verdict_missing"))?;
-            let summary = summarize(&read_json(Path::new(source))?, run, item, &pr)?;
+        } else if let Some(source) = record["round_verdict_file"].as_str() {
+            let summary = summarize(&read_json(Path::new(source))?, run, review_item, round_pr)?;
             pg_worker_core::run::record_io::atomic_write_private(
                 &snapshot,
                 summary.to_string().as_bytes(),
             )
             .map_err(|_| refused("round_history_unavailable"))?;
             summary
+        } else if matches!(
+            record["round_cause"].as_str(),
+            Some("red_ci" | "rebase_main" | "fast_check")
+        ) {
+            json!({"confirmed_blockers":0})
+        } else {
+            return Err(refused("round_verdict_missing"));
         };
         summaries.push(summary);
     }
+    let mut observed_checks = 0;
     let counts: Vec<_> = summaries
         .iter()
-        .map(|s| s["confirmed_blockers"].as_u64().unwrap())
+        .enumerate()
+        .map(|(index, summary)| {
+            observed_checks = history
+                .get(index + 1)
+                .map_or(checks, |next| next["round_failing_checks"].as_u64())
+                .or_else(|| history[index]["round_failing_checks"].as_u64())
+                .unwrap_or(observed_checks);
+            summary["confirmed_blockers"]
+                .as_u64()
+                .unwrap()
+                .saturating_add(observed_checks)
+        })
         .collect();
     if next > MAX_ROUNDS {
         return Err(refused("round_cap"));
@@ -228,14 +244,50 @@ pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
     if summaries
         .last()
         .is_some_and(|s| s["verdict"]["verdict"] == "ACCEPT")
+        && cause == REVIEW
     {
         return Err(refused("round_accepted"));
     }
     if used_exception {
         return Err(refused("round_cap"));
     }
-    let reason = stop_reason(&counts, next, false);
+    let mut level = history
+        .last()
+        .and_then(|r| r["round_escalation"].as_u64())
+        .unwrap_or(0);
+    let since = history
+        .iter()
+        .position(|r| level != 0 && r["round_escalation"] == level)
+        .unwrap_or(0);
+    let mut reason = stall_reason(&counts, since);
     let narrow = card["narrow_fix"] == true;
+    if batched {
+        if let Some(pr) = pr.as_str() {
+            match crate::round_replan::stall_status(state, batch, pr, level + 1)? {
+                Some(false) => return Err(refused("round_replan_pending")),
+                Some(true) => {
+                    level += 1;
+                    reason = None;
+                }
+                None if !narrow => {
+                    if let Some(reason) = reason {
+                        if args.get("dry_run") != Some(&json!(true)) {
+                            crate::round_replan::enqueue_stall(
+                                state,
+                                batch,
+                                item,
+                                pr,
+                                level + 1,
+                                reason,
+                            )?;
+                        }
+                        return Err(refused("round_replan_pending"));
+                    }
+                }
+                None => {}
+            }
+        }
+    }
     if narrow
         && (reason.is_none()
             || !summaries
@@ -251,7 +303,8 @@ pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
     }
     Ok(Admission {
         _lock: Some(lock),
-        fields: json!({"writer_round":next,
+        fields: json!({"writer_round":next, "batch_key":batch, "round_item_key":item,
+        "round_cause":cause, "round_failing_checks":checks, "round_escalation":level,
         "round_pr":pr, "round_verdict_file":path, "narrow_fix":narrow,
         "previous_confirmed_blockers":counts}),
     })
@@ -271,13 +324,31 @@ pub(crate) fn record_refusal(
         .unwrap_or("round_history_invalid");
     let mut base = json!({"role":"implement", "reason":reason,
         "refusal":"SpawnRefused", "error":error.message, "exit_code":2});
-    crate::records::annotate_item(&mut base, &args["card"], &mut vec![]);
-    // A stop of the round rule starts the durable replan of the PR (round_replan).
-    if let (Some(item), Some(pr)) = (base["item_key"].as_str(), args["card"]["pr"].as_str()) {
-        match crate::round_replan::enqueue(state, item, pr, reason) {
-            Ok(true) => base["replan"] = json!("queued"),
-            Ok(false) => {}
-            Err(e) => base["replan_error"] = json!(e.into_error_data().message),
+    let card = args.get("card").unwrap_or(&Value::Null);
+    let _ = identify_writer(args, &mut base);
+    if args.get("dry_run") != Some(&json!(true)) {
+        if reason == "round_replan_pending" {
+            base["replan"] = json!("queued");
+        } else if let Some(item) = base["item_key"].as_str() {
+            let batch = card["batch_key"].as_str().unwrap_or(item);
+            let queued = match card["pr"].as_str() {
+                Some(pr) => crate::round_replan::enqueue(state, batch, item, pr, reason),
+                None if crate::round_replan::TRIGGERS.contains(&reason) => {
+                    crate::round_replan_ports::last_round_findings(state, batch, None).and_then(
+                        |findings| {
+                            crate::round_replan::enqueue_return(
+                                state, batch, item, reason, &findings,
+                            )
+                        },
+                    )
+                }
+                None => Ok(false),
+            };
+            match queued {
+                Ok(true) => base["replan"] = json!("queued"),
+                Ok(false) => {}
+                Err(e) => base["replan_error"] = json!(e.into_error_data().message),
+            }
         }
     }
     crate::runs::create(
@@ -288,83 +359,4 @@ pub(crate) fn record_refusal(
         pg_worker_core::run::record::Status::Refused,
     )
     .map(|r| r.to_value())
-}
-
-pub(crate) fn work_fingerprint(cwd: &Path) -> Option<String> {
-    use std::{process::Stdio, time::Duration};
-    let git = |args: &[&str]| {
-        #[cfg(test)]
-        let mut cmd = pg_worker_core::git_test_support::command(cwd);
-        #[cfg(not(test))]
-        let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(cwd)
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        crate::prompt_git::collect_diff(cmd.spawn().ok()?, 8 * 1024 * 1024, Duration::from_secs(5))
-            .ok()
-    };
-    let mut hash = Sha256::new();
-    let mut add = |bytes: &[u8]| {
-        hash.update(bytes.len().to_le_bytes());
-        hash.update(bytes);
-    };
-    add(&git(&["rev-parse", "HEAD"])?);
-    add(&git(&[
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--binary",
-        "HEAD",
-        "--",
-    ])?);
-    let files = git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-    add(&files);
-    let mut remaining = 8 * 1024 * 1024;
-    for file in files.split(|b| *b == 0).filter(|s| !s.is_empty()) {
-        let path = cwd.join(std::str::from_utf8(file).ok()?);
-        let file = crate::records::open_record(&path).ok()?;
-        let mut bytes = vec![];
-        file.take(remaining + 1).read_to_end(&mut bytes).ok()?;
-        remaining = remaining.checked_sub(bytes.len() as u64)?;
-        add(&bytes);
-    }
-    Some(format!("{:x}", hash.finalize()))
-}
-
-pub(crate) fn finish_round(
-    record: &mut pg_worker_core::run::record::RunRecord,
-    status: pg_worker_core::run::record::Status,
-) {
-    use pg_worker_core::run::record::Status;
-    if record.get("writer_round").is_none() || status == Status::Completed {
-        return;
-    }
-    let before = record.get("round_work_before").and_then(Value::as_str);
-    let unchanged = before.is_some_and(|before| {
-        record
-            .get("cwd")
-            .and_then(Value::as_str)
-            .and_then(|cwd| work_fingerprint(Path::new(cwd)))
-            .as_deref()
-            == Some(before)
-    });
-    let guarded = record
-        .get("reason")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.starts_with("gitconfig_"));
-    record.set(
-        "round_void",
-        json!(
-            status.is_terminal()
-                && status != Status::Completed
-                && !guarded
-                && (record.get("pid").is_none_or(Value::is_null) || unchanged)
-        ),
-    );
 }

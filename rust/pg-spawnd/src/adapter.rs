@@ -58,7 +58,7 @@ pub(crate) fn run_command(
     run_command_input(cmd, timeout, None)
 }
 
-fn run_command_input(
+pub(crate) fn run_command_input(
     mut cmd: Command,
     timeout: Duration,
     input: Option<&str>,

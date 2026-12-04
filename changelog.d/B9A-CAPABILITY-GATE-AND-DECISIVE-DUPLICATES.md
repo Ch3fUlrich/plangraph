@@ -1,0 +1,2 @@
+- The trusted pre-push hook and its file-size preflight check each pushed tree against its own declared source cap, up to 1,000 lines, keeping the base 1,000-line default, the `docs/SPAWNER.md` cap and the baseline ratchet.
+- The GitHub file-size job still runs the PR checkout's own checker; only the Dell CI path materializes the checker from the trusted base.

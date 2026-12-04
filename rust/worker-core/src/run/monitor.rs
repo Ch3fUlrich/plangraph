@@ -3,6 +3,7 @@ use super::{
     finalize,
     group::*,
     record::{RunRecord, Status},
+    resource::{self, Measurements, ResourceSample},
     scrub::Scrubber,
     supervise::*,
 };
@@ -17,6 +18,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(test)]
+#[path = "monitor_resource_tests.rs"]
+mod resource_tests;
+
 pub(super) fn monitor(
     rt: Arc<Runtime>,
     mut spec: RunSpec,
@@ -24,7 +29,15 @@ pub(super) fn monitor(
     cancel: Arc<AtomicBool>,
 ) {
     let mut permit = None; // One run keeps its admission slot across review legs.
-    while let Some(next) = attempt(rt.clone(), spec, &mut record, cancel.clone(), &mut permit) {
+    let mut usage = Measurements::default();
+    while let Some(next) = attempt(
+        rt.clone(),
+        spec,
+        &mut record,
+        cancel.clone(),
+        &mut permit,
+        &mut usage,
+    ) {
         spec = next;
     }
 }
@@ -34,9 +47,11 @@ fn attempt(
     record: &mut RunRecord,
     cancel: Arc<AtomicBool>,
     permit: &mut Option<Permit>,
+    usage: &mut Measurements,
 ) -> Option<RunSpec> {
     let mut grouped: Option<Grouped> = None;
     let mut capture = None;
+    let mut attempt_usage = None;
     let cancelled = || cancel.load(Ordering::SeqCst) || record_dir_cancelled(&rt, &spec.run_id);
     let result = catch_unwind(AssertUnwindSafe(|| {
         if permit.is_none() {
@@ -64,6 +79,13 @@ fn attempt(
             let admission = admission.unwrap_or_else(|p| std::panic::resume_unwind(p));
             match admission {
                 Admit::Cancelled => return (1, true, StopOutcome::Empty),
+                Admit::Refused(reason) => {
+                    let _ =
+                        record.push_event(json!({"event":"admission_refused", "detail":reason}));
+                    record.set("error", json!("admission refused"));
+                    record.set("reason", json!("admission refused"));
+                    return (1, false, StopOutcome::Empty);
+                }
                 Admit::Granted(p) => *permit = Some(p),
             }
         }
@@ -77,6 +99,19 @@ fn attempt(
             env: &spec.env,
             stdin_piped: spec.stdin.is_some(),
         };
+        // From here a crash leaves the launch outcome unknown: the slot restart release keeps
+        // a run whose record carries this marker.
+        if rt.admission.marks_launch() {
+            record.set(super::slot_bind::LAUNCH_STARTED, json!(finalize::now()));
+            if !finalize::save(record) {
+                // Without the marker a crash would look like a launch that never began.
+                launch_error(
+                    record,
+                    LaunchError::Io(std::io::Error::other("launch marker not persisted")),
+                );
+                return (1, false, StopOutcome::Empty);
+            }
+        }
         grouped = match rt.launcher.launch(
             &unit_name(&spec.run_id),
             &launch,
@@ -91,6 +126,7 @@ fn attempt(
         };
         let g = grouped.as_mut().unwrap();
         let identity = g.group.identity();
+        rt.admission.launched(&spec.run_id, identity);
         #[cfg(windows)]
         record.set("holder_deadline_ms", json!(g.group.holder_deadline_ms()));
         #[cfg(windows)]
@@ -151,6 +187,9 @@ fn attempt(
                 let _ = pipe.write_all(&payload);
             });
         }
+        let metrics = attempt_usage.insert(ResourceSample::default());
+        let mut probe = resource::probe(g.group.as_ref());
+        metrics.observe(probe());
         let mut last = Instant::now();
         let mut seq = 0;
         let (exit, was_cancelled) = loop {
@@ -169,6 +208,7 @@ fn attempt(
                 _ => {}
             }
             if last.elapsed() >= rt.cfg.save_every {
+                metrics.observe(probe());
                 let next = c.snapshot().seq;
                 if next != seq {
                     finalize::output(record, &c, false);
@@ -190,6 +230,8 @@ fn attempt(
             rt.cfg.kill_timeout,
         );
         let exit = exit.or_else(|| g.child.wait().ok());
+        // The owned scope may still expose its final counter after the group is empty.
+        metrics.observe(probe());
         let deadline = Instant::now() + rt.cfg.reader_grace;
         while readers.iter().any(|h| !h.is_finished()) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
@@ -231,13 +273,15 @@ fn attempt(
     // Cancellation can arrive while stopping the group or draining readers.
     let cancelled =
         cancelled || cancel.load(Ordering::SeqCst) || record_dir_cancelled(&rt, &spec.run_id);
-    let next = finalize::finish(
+    if let Some(sample) = attempt_usage {
+        usage.add_attempt(sample);
+    }
+    let next = finish_attempt(
         record,
         &mut spec.finish,
-        code,
-        cancelled,
-        stop,
+        (code, cancelled, stop),
         capture.as_deref(),
+        usage,
     );
     if held {
         if let Some(g) = &grouped {
@@ -267,6 +311,18 @@ fn attempt(
     drop(grouped);
     next
 }
+
+fn finish_attempt(
+    record: &mut RunRecord,
+    hook: &mut Option<FinishHook>,
+    (code, cancelled, stop): (i32, bool, StopOutcome),
+    capture: Option<&Capture>,
+    usage: &Measurements,
+) -> Option<RunSpec> {
+    usage.write(record);
+    finalize::finish(record, hook, code, cancelled, stop, capture)
+}
+
 fn record_dir_cancelled(rt: &Runtime, id: &str) -> bool {
     rt.cfg
         .state_dir

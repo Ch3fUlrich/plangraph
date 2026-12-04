@@ -2,6 +2,8 @@
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
+#[cfg(target_os = "linux")]
+pub mod batch_steps_cli;
 pub mod batch_writer_brief;
 pub mod brief_gate_paths;
 #[cfg(target_os = "linux")]

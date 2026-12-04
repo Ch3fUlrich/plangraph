@@ -132,7 +132,8 @@ pub fn spawn_grouped(
         }),
     })
 }
-pub(super) fn creation_time(pid: u32) -> Option<u64> {
+/// Return the process creation time used to bind its Windows identity.
+pub fn creation_time(pid: u32) -> Option<u64> {
     // SAFETY: numeric pid, query-only access; ownership passes to RAII.
     let process = own(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }).ok()?;
     let (mut created, mut exit, mut kernel, mut user) = (

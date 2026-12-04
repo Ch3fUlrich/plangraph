@@ -13,9 +13,14 @@ use reconcile_attach_record::attach_record;
 #[cfg(windows)]
 #[path = "reconcile_watch.rs"]
 mod reconcile_watch;
-use pg_worker_core::{lockfile::LockGuard, slots};
+use pg_worker_core::lockfile::LockGuard;
+#[cfg(any(target_os = "linux", windows))]
+use pg_worker_core::slots;
+#[cfg(any(target_os = "linux", windows))]
+#[path = "reconcile_slots.rs"]
+mod bindings;
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -28,6 +33,11 @@ pub(crate) struct Guard {
     // On: released after watcher joins. Off/shadow deliberately have no owner lock.
     _owner: Option<LockGuard>,
 }
+impl Guard {
+    pub(crate) fn owns_reconciliation(&self) -> bool {
+        self._owner.is_some()
+    }
+}
 impl Drop for Guard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -35,68 +45,6 @@ impl Drop for Guard {
             let _ = thread.join();
         }
     }
-}
-/// Only a complete inventory pass can issue this root-bound capability.
-struct Reconciled {
-    root: PathBuf,
-    gone: Vec<(String, u32, Option<u64>, Option<String>)>,
-}
-struct Conservative;
-impl slots::GroupLiveness for Conservative {
-    fn group_state(&self, _: &str) -> slots::GroupState {
-        slots::GroupState::Gone
-    }
-    fn process_alive(&self, _: u32, _: u64) -> bool {
-        false
-    }
-}
-impl slots::SeatLocks for Conservative {
-    fn index_lock(&self, _: &str, _: u32) -> Option<PathBuf> {
-        None
-    }
-    fn lock_state(&self, _: &Path) -> slots::LockState {
-        slots::LockState::Unknown
-    }
-}
-fn reclaim_after(root: &Path, proof: Reconciled, now: u64) -> Result<(), ReconcileError> {
-    if proof.root != root {
-        return Err(ReconcileError::Invalid);
-    }
-    let report = slots::with_table(root, Duration::from_secs(2), |table| {
-        // Exclude pending, queued, live and unrecognized bindings entirely;
-        // in particular the core's groupless dead-pid shortcut cannot run on them.
-        let mut eligible = slots::SlotTable::default();
-        let mut held = Vec::new();
-        for slot in std::mem::take(&mut table.active) {
-            if slot.bound
-                && proof.gone.iter().any(|(run, pid, start, group)| {
-                    run == &slot.run_id
-                        && *pid == slot.pid
-                        && start_matches(*start, slot.start_time)
-                        && group == &slot.group
-                })
-            {
-                eligible.active.push(slot);
-            } else {
-                held.push(slot);
-            }
-        }
-        let report = slots::reclaim(
-            &mut eligible,
-            &Conservative,
-            &Conservative,
-            now,
-            &slots::ReclaimPolicy::default(),
-        );
-        held.extend(eligible.active);
-        table.active = held;
-        report
-    })
-    .map_err(|_| ReconcileError::Io)?;
-    if report.freed > 0 {
-        slots::touch_wake(root).map_err(|_| ReconcileError::Io)?;
-    }
-    Ok(())
 }
 fn now() -> Result<u64, ReconcileError> {
     std::time::SystemTime::now()
@@ -193,6 +141,15 @@ pub(crate) fn configured(root: &Path) -> Result<Guard, String> {
 }
 #[cfg(any(target_os = "linux", windows))]
 fn start(root: &Path, guard: &mut Guard) -> Result<(), ReconcileError> {
+    start_releasing(root, guard, bindings::release_watched)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn start_releasing(
+    root: &Path,
+    guard: &mut Guard,
+    mut release: impl FnMut(&Path, &[slots::ActiveSlot]) -> Result<(), ReconcileError> + Send + 'static,
+) -> Result<(), ReconcileError> {
     #[cfg(windows)]
     use self::reconcile_watch::{Step, StopPolicy, Watch};
     #[cfg(target_os = "linux")]
@@ -211,36 +168,8 @@ fn start(root: &Path, guard: &mut Guard) -> Result<(), ReconcileError> {
         }
     };
     let rows = crate::reconcile_store::inventory(root)?;
-    let mut validated = Vec::new();
-    slots::with_table(root, Duration::from_secs(2), |table| {
-        for row in &rows {
-            for slot in table
-                .active
-                .iter()
-                .filter(|slot| slot.bound && slot.run_id == row.run_id)
-            {
-                let Some(identity) = row.identity.as_ref() else {
-                    continue;
-                };
-                if identity.pid != slot.pid
-                    || (identity.start_time.is_none() && identity.group.is_none())
-                    || !start_matches(identity.start_time, slot.start_time)
-                    || identity.group != slot.group
-                    || serde_json::to_value(slot.role).ok().as_ref()
-                        != Some(&serde_json::json!(row.role))
-                {
-                    continue;
-                }
-                validated.push((
-                    slot.run_id.clone(),
-                    slot.pid,
-                    identity.start_time,
-                    slot.group.clone(),
-                ));
-            }
-        }
-    })
-    .map_err(|_| ReconcileError::Io)?;
+    let table = slots::with_table(root, Duration::from_secs(2), |table| table.clone())
+        .map_err(|_| ReconcileError::Io)?;
     // Replay uses daemon-level evidence configuration, never a record's role.
     let store = crate::evidence::EvidenceStore::open(root, crate::evidence::enabled(root, ""))
         .map_err(|_| ReconcileError::Io)?;
@@ -258,6 +187,9 @@ fn start(root: &Path, guard: &mut Guard) -> Result<(), ReconcileError> {
                 continue;
             }
         }
+        let role = serde_json::from_value(serde_json::json!(row.role))
+            .map_err(|_| ReconcileError::Unknown)?;
+        let bindings = bindings::matching_slots(&table, &row, role);
         let mut authority = None;
         let Some(settled) = scan_probe(crate::reconcile_store::orphan_with(
             root,
@@ -269,17 +201,7 @@ fn start(root: &Path, guard: &mut Guard) -> Result<(), ReconcileError> {
             continue;
         };
         if settled {
-            if let Some(identity) = row.identity {
-                let key = (
-                    row.run_id,
-                    identity.pid,
-                    identity.start_time,
-                    identity.group.clone(),
-                );
-                if validated.contains(&key) {
-                    gone.push(key);
-                }
-            }
+            gone.extend(bindings);
             continue;
         }
         #[cfg(target_os = "linux")]
@@ -300,8 +222,6 @@ fn start(root: &Path, guard: &mut Guard) -> Result<(), ReconcileError> {
             incomplete = true;
             continue;
         };
-        let role = serde_json::from_value(serde_json::json!(row.role))
-            .map_err(|_| ReconcileError::Unknown)?;
         #[cfg(windows)]
         let leader = leader.adopt().map_err(|_| ReconcileError::Unknown)?;
         let watch = Watch::new(
@@ -324,28 +244,24 @@ fn start(root: &Path, guard: &mut Guard) -> Result<(), ReconcileError> {
             leader,
             watch,
             pg_worker_core::cpu::Sampler::new(1),
+            bindings,
         ));
     }
     // No capability is issued on any earlier error, even after partial progress.
     if incomplete {
         return Err(ReconcileError::Unknown);
     }
-    gone.retain(|(id, _, _, _)| !watched.iter().any(|(run, _, _, _, _)| run == id));
+    gone.retain(|slot| !watched.iter().any(|(run, ..)| run == &slot.run_id));
     replay(root, &store)?;
-    reclaim_after(
-        root,
-        Reconciled {
-            root: root.into(),
-            gone,
-        },
-        restart,
-    )?;
+    bindings::reclaim_after(root, &gone)?;
     let root = root.to_path_buf();
     let stop = guard.stop.clone();
     guard.thread = Some(std::thread::spawn(move || {
+        let mut pending_release = Vec::new();
+        let mut release_error_logged = false;
         while !stop.load(Ordering::Acquire) {
             if let Ok(now) = now() {
-                watched.retain_mut(|(run, attempt, child, watch, sampler)| {
+                watched.retain_mut(|(run, attempt, child, watch, sampler, bindings)| {
                     if let Some(signal) = sampler.poll(now, &mut || child.cpu()) {
                         watch.cpu(signal);
                     }
@@ -358,11 +274,26 @@ fn start(root: &Path, guard: &mut Guard) -> Result<(), ReconcileError> {
                     let Ok(mut record) = RunRecord::read(&root, run) else {
                         return true;
                     };
-                    !matches!(
-                        watch.advance(child, &root, &mut record, *attempt, now),
-                        Ok(Step::Ended(_))
-                    )
+                    if let Ok(Step::Ended(_)) =
+                        watch.advance(child, &root, &mut record, *attempt, now)
+                    {
+                        pending_release.append(bindings);
+                        false
+                    } else {
+                        true
+                    }
                 });
+                match release(&root, &pending_release) {
+                    Ok(()) => {
+                        pending_release.clear();
+                        release_error_logged = false;
+                    }
+                    Err(error) if !release_error_logged => {
+                        eprintln!("reconciled slot release deferred: {error}");
+                        release_error_logged = true;
+                    }
+                    Err(_) => {}
+                }
             }
             std::thread::sleep(Duration::from_millis(50));
         }

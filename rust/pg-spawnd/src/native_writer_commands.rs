@@ -10,12 +10,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn read_record(path: &Path) -> Result<Value, String> {
+pub(super) fn read_record(path: &Path) -> Result<Value, String> {
     crate::records::read_record_file(path)
         .map_err(|error| error.into_error_data().message.into_owned())
 }
 
-fn cargo_admission(value: Option<&Value>, resume: bool) -> Result<Placement, String> {
+pub(super) fn cargo_admission(value: Option<&Value>, resume: bool) -> Result<Placement, String> {
     let pin = value
         .map(|value| serde_json::from_value::<Placement>(value.clone()))
         .transpose()
@@ -29,7 +29,7 @@ fn cargo_admission(value: Option<&Value>, resume: bool) -> Result<Placement, Str
     }
 }
 
-fn mark_process(record: &mut Value) {
+pub(super) fn mark_process(record: &mut Value) {
     record["pid"] = json!(std::process::id());
     record.as_object_mut().unwrap().remove("pid_start");
     #[cfg(target_os = "linux")]
@@ -118,6 +118,8 @@ pub(crate) fn execute(args: Vec<String>) -> Result<(), String> {
             .ok_or("record_path missing")?,
     );
     let _owner = crate::writer_control::supervisor_guard(&record_path)?;
+    #[cfg(target_os = "linux")]
+    super::batch_steps::refuse_legacy(&record_path)?;
     let mut record = request["record"].clone();
     let directory = record_path.parent().ok_or("record directory missing")?;
     if let Err(reason) = crate::card_sandbox::refuse(&request["card"]) {
@@ -201,6 +203,8 @@ pub(crate) fn resume_saved(args: Vec<String>) -> Result<(), String> {
     // Before `take_resume` persists the landing resume and removes landing-stop.json.
     crate::card_sandbox::refuse(&request["card"])?;
     let prior = read_record(record)?;
+    #[cfg(target_os = "linux")]
+    super::batch_steps::check_legacy(&prior)?;
     let placement = cargo_admission(prior.get("cargo_build"), true)?;
     let mut resumed = crate::writer_control::take_resume(record)?;
     resumed.as_object().ok_or("invalid saved writer record")?;
@@ -281,6 +285,8 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
     let path = directory.join("record.json");
     let _owner = crate::writer_control::supervisor_guard(&path)?;
     let mut record = read_record(&path)?;
+    #[cfg(target_os = "linux")]
+    super::batch_steps::check_legacy(&record)?;
     if record["run_id"] != id
         || record["run_kind"] != "native-codex"
         || record["overflow_remote"] == true
@@ -323,8 +329,11 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
         return Err("native worktree HEAD differs from the ended run".into());
     }
     let placement = cargo_admission(record.get("cargo_build"), true)?;
-    if host.worktree_free()? < 5 {
-        return Err("disk_low: need 5 GB free to start".into());
+    if host.worktree_free()? < native_writer::DISK_FLOOR_GB {
+        return Err(format!(
+            "disk_low: need {} GB free to start",
+            native_writer::DISK_FLOOR_GB
+        ));
     }
     let prompt = match &mode {
         ResumeMode::PromptFile(path) => read_prompt(path)?,

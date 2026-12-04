@@ -165,6 +165,12 @@ pub(crate) fn route(state: &Path, args: &Args) -> Result<String, ToolError> {
     if mode == pg_worker_core::work_mode::WorkMode::Auto {
         argv.push("--writer-snapshot".into());
     }
+    crate::place::observe_route(
+        state,
+        args.get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("implement"),
+    );
     let text = crate::cli_review::select(args, run(state, argv, Duration::from_secs(30), false)?)?;
     let text = resolve_work_mode(mode, &text)?;
     if args.get("role").and_then(Value::as_str) != Some("review") || args.contains_key("leg") {

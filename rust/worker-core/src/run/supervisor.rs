@@ -1,8 +1,10 @@
 //! Replaceable local FIFO admission and ownership of this daemon's runs.
 use super::{
-    group::{Launcher, SystemLauncher},
+    group::{Identity, Launcher, SystemLauncher},
+    slot_bind::{BindError, SlotBind, SlotBindCfg},
     supervise::{self, *},
 };
+use serde_json::{Map, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
@@ -21,6 +23,9 @@ pub struct SupervisorCfg {
     pub run: Config,
     pub max_runs: usize,
     pub max_queued: usize,
+    /// Mirror admission into the shared slot table and require the bound reservation before
+    /// every launcher call. `None` keeps the process-local queue alone.
+    pub slot_bind: Option<SlotBindCfg>,
 }
 impl SupervisorCfg {
     pub fn new(run: Config) -> Self {
@@ -28,6 +33,7 @@ impl SupervisorCfg {
             run,
             max_runs: DEFAULT_MAX_RUNS,
             max_queued: DEFAULT_MAX_QUEUED,
+            slot_bind: None,
         }
     }
 }
@@ -64,6 +70,7 @@ struct State {
 struct Gate {
     state: Arc<(Mutex<State>, Condvar)>,
     max_runs: usize,
+    bind: Option<Arc<SlotBind>>,
 }
 struct Release(Arc<(Mutex<State>, Condvar)>);
 impl Drop for Release {
@@ -84,6 +91,10 @@ impl Admission for Gate {
             if cancelled.load(Ordering::SeqCst) {
                 s.queue.retain(|key| key != id);
                 changed.notify_all();
+                drop(s);
+                if let Some(bind) = &self.bind {
+                    bind.withdraw(id);
+                }
                 return Admit::Cancelled;
             }
             if s.queue.front().is_some_and(|key| key == id) && s.held < self.max_runs {
@@ -91,7 +102,20 @@ impl Admission for Gate {
                 s.held += 1;
                 s.max_held_seen = s.max_held_seen.max(s.held);
                 changed.notify_all();
-                return Admit::Granted(Permit::new(Release(self.state.clone())));
+                drop(s);
+                let local = Release(self.state.clone());
+                let Some(bind) = &self.bind else {
+                    return Admit::Granted(Permit::new(local));
+                };
+                // The reservation is bound before the permit exists, so a launcher call can
+                // never happen without it; on refusal `local` frees the local place again.
+                return match bind.reserve(id) {
+                    Ok(reservation) => Admit::Granted(Permit::new((reservation, local))),
+                    Err(e) => {
+                        bind.withdraw(id);
+                        Admit::Refused(e.to_string())
+                    }
+                };
             }
             s = changed
                 .wait_timeout(s, Duration::from_millis(50))
@@ -99,7 +123,40 @@ impl Admission for Gate {
                 .0;
         }
     }
+    fn precheck(&self, run_id: &str) -> Result<(), BindError> {
+        self.bind
+            .as_ref()
+            .map_or(Ok(()), |bind| bind.claim_run(run_id))
+    }
+    fn owner(&self) -> Option<Value> {
+        self.bind.as_ref().map(|bind| bind.owner_value())
+    }
+    fn enqueued(&self, run_id: &str, base: &Map<String, Value>) -> Result<(), BindError> {
+        match &self.bind {
+            Some(bind) => {
+                let role = base
+                    .get("role")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                bind.pending(run_id, role)
+            }
+            None => Ok(()),
+        }
+    }
+    fn withdrawn(&self, run_id: &str) {
+        if let Some(bind) = &self.bind {
+            bind.withdraw(run_id);
+        }
+    }
+    fn marks_launch(&self) -> bool {
+        self.bind.is_some()
+    }
+    fn launched(&self, run_id: &str, identity: &Identity) {
+        if let (Some(bind), Some(start)) = (&self.bind, identity.start_time) {
+            bind.launched(run_id, identity.pid, start, identity.group.as_deref());
+        }
+    }
 }
+
 /// A start is refused when its run would wait beyond `max_queued`: held permits plus
 /// reserved places (a reserved run that a free permit will promote is not waiting)
 /// already fill `max_runs + max_queued`. `max_queued` 0 = no waiting run.
@@ -127,6 +184,7 @@ impl Supervisor {
         let gate = Arc::new(Gate {
             state: Arc::new((Mutex::new(State::default()), Condvar::new())),
             max_runs: cfg.max_runs,
+            bind: cfg.slot_bind.map(SlotBind::new),
         });
         Ok(Self {
             runtime: Runtime::with(cfg.run, gate.clone(), launcher),
@@ -163,10 +221,22 @@ impl Supervisor {
                 if let Some(pos) = s.queue.iter().rposition(|key| key == &id) {
                     s.queue.remove(pos);
                 }
+                if matches!(e, StartError::Admission(_)) {
+                    self.gate.withdrawn(&id);
+                }
                 changed.notify_all();
                 Err(SupervisorError::Start(e))
             }
         }
+    }
+    /// Claim `run_id` before any of its files (prompt, captured config) are written, so a
+    /// refused start never touches an existing run. Re-entered by `start`.
+    pub fn claim_run(&self, run_id: &str) -> Result<(), SupervisorError> {
+        self.gate
+            .bind
+            .as_ref()
+            .map_or(Ok(()), |bind| bind.claim_run(run_id))
+            .map_err(|e| SupervisorError::Start(StartError::Admission(e)))
     }
     pub fn cancel(&self, id: &str) -> CancelOutcome {
         let runs = self.runs.lock().unwrap();
@@ -231,3 +301,7 @@ impl Supervisor {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "supervisor_admission_tests.rs"]
+mod admission_tests;

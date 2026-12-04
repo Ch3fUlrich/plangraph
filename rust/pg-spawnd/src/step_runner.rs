@@ -6,35 +6,15 @@
 //! before it is recorded, so a stage row exists per step and the list can be resumed.
 //! What a step does is behind `StepActions`; deterministic and agent steps use one seam.
 
-use pg_worker_core::batch_steps::{
-    BatchSteps, CiClass, Claim, Classification, FastChecks, Fix, Push, ResultOf, Review, Stage,
-    Step, StepAttempt, TrainJoin, Verdict, Worktree, Write,
-};
+use pg_worker_core::batch_steps::{BatchSteps, ResultOf, Stage, Step, StepAttempt};
 
-/// One method per step type. An `Err` is a failed attempt and carries its reason.
-pub trait StepActions {
-    fn claim(&mut self, items: &[String]) -> Result<Claim, String>;
-    fn worktree(&mut self, claim: &str, base: &str) -> Result<Worktree, String>;
-    fn write(&mut self, worktree: &str, brief: &str) -> Result<Write, String>;
-    fn fast_checks(&mut self, head: &str) -> Result<FastChecks, String>;
-    fn review(&mut self, head: &str, stamp: &str) -> Result<Review, String>;
-    fn fix(&mut self, head: &str, session: &str, review: &str) -> Result<Fix, String>;
-    fn push(&mut self, head: &str, stamp: &str, review: &str) -> Result<Push, String>;
-    fn ci_class(&mut self, head: &str, pr: u64) -> Result<CiClass, String>;
-    fn train_join(
-        &mut self,
-        head: &str,
-        pr: u64,
-        run: u64,
-        attempt: u32,
-    ) -> Result<TrainJoin, String>;
-}
+#[path = "step_runner_state.rs"]
+mod state;
+use state::State;
 
-/// Receives the whole list after every recorded attempt; the last row is the new one. An
-/// error means the list could not be kept, and the run stops there.
-pub trait StageSink {
-    fn record(&mut self, steps: &BatchSteps) -> Result<(), String>;
-}
+#[path = "step_runner_ports.rs"]
+mod ports;
+pub use ports::{StageSink, StepActions};
 
 /// What the batch starts from. All of it is data from the caller.
 #[derive(Clone, Debug)]
@@ -93,172 +73,6 @@ pub enum Outcome {
         step_index: usize,
         reason: String,
     },
-}
-
-#[derive(Debug)]
-enum State {
-    Claim,
-    Worktree {
-        claim: String,
-    },
-    Write {
-        worktree: String,
-    },
-    FastChecks {
-        head: String,
-        session: String,
-    },
-    Review {
-        head: String,
-        session: String,
-        stamp: String,
-    },
-    Fix {
-        head: String,
-        session: String,
-        review: String,
-    },
-    Push {
-        head: String,
-        stamp: String,
-        review: String,
-    },
-    CiClass {
-        head: String,
-        pr: u64,
-    },
-    TrainJoin {
-        head: String,
-        pr: u64,
-        run: u64,
-        attempt: u32,
-    },
-    Joined {
-        train: String,
-        manifest: String,
-    },
-    Red {
-        head: String,
-        pr: u64,
-    },
-}
-
-impl State {
-    /// The state after a recorded step, or `None` when that attempt did not complete.
-    fn after(&self, step: &Step) -> Option<State> {
-        use ResultOf::Completed;
-        Some(match (self, step) {
-            (
-                State::Claim,
-                Step::Claim {
-                    result: Completed { output },
-                    ..
-                },
-            ) => State::Worktree {
-                claim: output.claim.clone(),
-            },
-            (
-                State::Worktree { .. },
-                Step::Worktree {
-                    result: Completed { output },
-                    ..
-                },
-            ) => State::Write {
-                worktree: output.worktree.clone(),
-            },
-            (
-                State::Write { .. },
-                Step::Write {
-                    result: Completed { output },
-                    ..
-                },
-            ) => State::FastChecks {
-                head: output.head.clone(),
-                session: output.session.clone(),
-            },
-            (
-                State::FastChecks { session, .. },
-                Step::FastChecks {
-                    head,
-                    result: Completed { output },
-                },
-            ) => State::Review {
-                head: head.clone(),
-                session: session.clone(),
-                stamp: output.stamp.clone(),
-            },
-            (
-                State::Review { session, .. },
-                Step::Review {
-                    head,
-                    stamp,
-                    result: Completed { output },
-                },
-            ) => match output.verdict {
-                Verdict::Accept => State::Push {
-                    head: head.clone(),
-                    stamp: stamp.clone(),
-                    review: output.review.clone(),
-                },
-                Verdict::RequestChanges => State::Fix {
-                    head: head.clone(),
-                    session: session.clone(),
-                    review: output.review.clone(),
-                },
-            },
-            (
-                State::Fix { session, .. },
-                Step::Fix {
-                    result: Completed { output },
-                    ..
-                },
-            ) => State::FastChecks {
-                head: output.head.clone(),
-                session: session.clone(),
-            },
-            (
-                State::Push { .. },
-                Step::Push {
-                    head,
-                    result: Completed { output },
-                    ..
-                },
-            ) => State::CiClass {
-                head: head.clone(),
-                pr: output.pr,
-            },
-            (
-                State::CiClass { .. },
-                Step::CiClass {
-                    head,
-                    pr,
-                    result: Completed { output },
-                },
-            ) => match output.classification {
-                Classification::Green => State::TrainJoin {
-                    head: head.clone(),
-                    pr: *pr,
-                    run: output.run,
-                    attempt: output.attempt,
-                },
-                Classification::Red => State::Red {
-                    head: head.clone(),
-                    pr: *pr,
-                },
-            },
-            (
-                State::TrainJoin { .. },
-                Step::TrainJoin {
-                    result: Completed { output },
-                    ..
-                },
-            ) => State::Joined {
-                train: output.train.clone(),
-                manifest: output.manifest.clone(),
-            },
-            _ => return None,
-        })
-    }
 }
 
 /// Wraps an action result; the contract refuses a failed attempt without a reason.
@@ -355,6 +169,7 @@ impl Runner {
 
     /// Continue from a recorded prefix. The contract validates it and the same transition
     /// function replays it, so a resumed batch is in the state a live one would be in.
+    /// Inputs already recorded in the prefix must match the caller's inputs.
     pub fn resume(inputs: Inputs, limits: Limits, steps: BatchSteps) -> Result<Self, String> {
         steps.validate()?;
         if steps.repo != inputs.repo || steps.batch_key != inputs.batch_key {
@@ -368,6 +183,18 @@ impl Runner {
         };
         let mut last_end = i64::MIN;
         for row in &steps.rows {
+            let mismatch = match &row.step {
+                Step::Claim { items, .. } if items != &inputs.items => Some("items"),
+                Step::Worktree { base, .. } if base != &inputs.base => Some("base"),
+                Step::Write { brief, .. } if brief != &inputs.brief => Some("brief"),
+                _ => None,
+            };
+            if let Some(field) = mismatch {
+                return Err(format!(
+                    "recorded step {} has different {field}",
+                    row.stage.step_index
+                ));
+            }
             last_end = row.stage.ended_at_ms;
             progress.advance(&row.step);
         }
@@ -404,31 +231,41 @@ impl Runner {
     }
 
     /// Run the current step once and return it, inputs taken from the current state.
-    fn attempt_step(&self, actions: &mut dyn StepActions) -> Step {
+    fn attempt_step(
+        &self,
+        actions: &mut dyn StepActions,
+        sink: &mut dyn StageSink,
+    ) -> Result<Step, String> {
+        macro_rules! attempt {
+            ($name:literal, $action:expr) => {{
+                sink.before_attempt($name, self.progress.index, self.progress.attempt)?;
+                wrap($action)
+            }};
+        }
         let inputs = &self.inputs;
-        match &self.progress.state {
+        Ok(match &self.progress.state {
             State::Claim => Step::Claim {
                 items: inputs.items.clone(),
-                result: wrap(actions.claim(&inputs.items)),
+                result: attempt!("claim", actions.claim(&inputs.items)),
             },
             State::Worktree { claim } => Step::Worktree {
                 claim: claim.clone(),
                 base: inputs.base.clone(),
-                result: wrap(actions.worktree(claim, &inputs.base)),
+                result: attempt!("worktree", actions.worktree(claim, &inputs.base)),
             },
             State::Write { worktree } => Step::Write {
                 worktree: worktree.clone(),
                 brief: inputs.brief.clone(),
-                result: wrap(actions.write(worktree, &inputs.brief)),
+                result: attempt!("write", actions.write(worktree, &inputs.brief)),
             },
             State::FastChecks { head, .. } => Step::FastChecks {
                 head: head.clone(),
-                result: wrap(actions.fast_checks(head)),
+                result: attempt!("fast_checks", actions.fast_checks(head)),
             },
             State::Review { head, stamp, .. } => Step::Review {
                 head: head.clone(),
                 stamp: stamp.clone(),
-                result: wrap(actions.review(head, stamp)),
+                result: attempt!("review", actions.review(head, stamp)),
             },
             State::Fix {
                 head,
@@ -438,7 +275,7 @@ impl Runner {
                 head: head.clone(),
                 session: session.clone(),
                 review: review.clone(),
-                result: wrap(actions.fix(head, session, review)),
+                result: attempt!("fix", actions.fix(head, session, review)),
             },
             State::Push {
                 head,
@@ -448,12 +285,12 @@ impl Runner {
                 head: head.clone(),
                 stamp: stamp.clone(),
                 review: review.clone(),
-                result: wrap(actions.push(head, stamp, review)),
+                result: attempt!("push", actions.push(head, stamp, review)),
             },
             State::CiClass { head, pr } => Step::CiClass {
                 head: head.clone(),
                 pr: *pr,
-                result: wrap(actions.ci_class(head, *pr)),
+                result: attempt!("ci_class", actions.ci_class(head, *pr)),
             },
             State::TrainJoin {
                 head,
@@ -465,10 +302,10 @@ impl Runner {
                 pr: *pr,
                 run: *run,
                 attempt: *attempt,
-                result: wrap(actions.train_join(head, *pr, *run, *attempt)),
+                result: attempt!("train_join", actions.train_join(head, *pr, *run, *attempt)),
             },
             State::Joined { .. } | State::Red { .. } => unreachable!("terminal state"),
-        }
+        })
     }
 
     /// Run the list to its end: a joined train, a red CI, or the step that stopped it.
@@ -483,9 +320,17 @@ impl Runner {
                 return outcome;
             }
             let started = clock().max(self.last_end);
-            let step = self.attempt_step(actions);
-            let ended = clock().max(started);
             let (index, attempt) = (self.progress.index, self.progress.attempt);
+            let step = match self.attempt_step(actions, sink) {
+                Ok(step) => step,
+                Err(reason) => {
+                    return Outcome::NotSaved {
+                        step_index: index,
+                        reason,
+                    }
+                }
+            };
+            let ended = clock().max(started);
             let row = StepAttempt {
                 step,
                 stage: Stage {

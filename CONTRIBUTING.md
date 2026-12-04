@@ -55,9 +55,9 @@ It fetches both refs from origin and validates the pair against the full head SH
 
 A train push runs `preflight --lane` (scrub, commit policy, file size and document headroom, new-code language, changelog/docs-map, skill rule lint, and logged formatting and lints on the shared target for affected Rust crates). Affected Rust tests and pytest run in CI, or on a build host for a fast-checks receipt. For local train fixes, use the [bounded selector](docs/TESTING.md); the Bash guard rejects whole-tree pytest on lane and train branches. A lane push is a branch head outside `main` and `phase/*`. Phase pushes keep file-only affected preflight. A direct push to `main` or a tag keeps the full preflight. Use `plangraph land-train push --repo DIR --branch land/train-NAME` for a built train. The wrapper passes the builder's ordered part-head manifest through `PLANGRAPH_TRAIN_MANIFEST` and runs fast preflight through the installed hook. The hook uses `plangraph land-train check-chain` on `PATH` to check that each two-parent merge above the merge-base with `origin/main` matches the manifest in order. Replay verification uses the same validator and binds standalone resolver diffs and attribution to the review artifact. Single-parent `Train N: resolve` and `Train N: drop` commits require `Writer` and `Harness` trailers. The first push uses the manifest check. Subsequent pushes also check the existing PR's folded parts against foreign open PRs. Scrub and commit policy still run.
 
-A part (a batch waiting for a train) enters a train only after its own head passed: the push preflight checks (`preflight --lane`) and the entry set (`tools/ci_select.py entry-set --base B --head H --run`: suites from `select`, Rust crates and their reverse dependencies from preflight, Python tests from the affected selector, whose unknown-input fallback is the full suite, rule 3.9); a change that selects Rust CI, a Python-only quota change included, also needs the native Windows run (`windows` in the plan). The latest completed CI attempt on the head must not be red, and a red attempt followed by a green one clears only with a recorded flake disposition (rule 3.46; `attempt_problems`, `ready_problems`). The workflow separates the two roles: a pull request labelled `land-part` runs the affected-only mode, even on a `batch/*` head or with a stray `ci-full` label; a `land/train-*` head always runs the full suite once. `merge_batch push --ci-run` (and `tools/ci_select.py part-cost`) appends, per merged part from the Tests run matching its PR number and head and once for the candidate, queue seconds, run seconds and cold/warm runner to `part-cost.jsonl` in the telemetry directory. `pg-policy --part-entry BASE HEAD PARENT|- [OTHER...]` refuses a part that merges foreign history (`imported_history`), is built on another open head without naming it (`undeclared_dependency`) or shares commits outside the base with one (`shared_history`); `merge_batch build` runs that predicate on every part against all open pull request heads, and the readiness verdict from each part's own CI on its head (ci-gate stands for the fast checks, entry suites and Windows job; a rerun that turned green needs the `flake-dispositioned` label); a refusal stops the build unless `--force-set`, which logs it. `.gitattributes`, at any depth, is a gate path that needs a `Gate-Edit` trailer. So is `rust/plangraph-cli/src/land/go_verify.rs`, the verifier of a computed GO; the `ci-gate` job runs `land-train go-verify --evidence` once an evidence file exists, and `tools/gate_wiring_check.py` refuses removing or loosening that step even with a `Gate-Edit`.
+A part (a batch waiting for a train) enters a train only after its own head passed: the push preflight checks (`preflight --lane`) and the entry set (`tools/ci_select.py entry-set --base B --head H --run`: suites from `select`, Rust crates and their reverse dependencies from preflight, Python tests from the affected selector, whose unknown-input fallback is the full suite, rule 3.9); a change that selects Rust CI, a Python-only quota change included, also needs the native Windows run (`windows` in the plan). The latest completed CI attempt on the head must not be red, and a red attempt followed by a green one clears only with a recorded flake disposition (rule 3.46; `attempt_problems`, `ready_problems`). The `land-part` label excludes a pull request from the `ci-full` label rule. See [CI selection and full-run reuse](#ci-selection-and-full-run-reuse) for the default-branch proof and fallback rules. `merge_batch push --ci-run` (and `tools/ci_select.py part-cost`) appends, per merged part from the Tests run matching its PR number and head and once for the candidate, queue seconds, run seconds and cold/warm runner to `part-cost.jsonl` in the telemetry directory. `pg-policy --part-entry BASE HEAD PARENT|- [OTHER...]` refuses a part that merges foreign history (`imported_history`), is built on another open head without naming it (`undeclared_dependency`) or shares commits outside the base with one (`shared_history`); `merge_batch build` runs that predicate on every part against all open pull request heads, and the readiness verdict from each part's own CI on its head (ci-gate stands for the fast checks, entry suites and Windows job; a rerun that turned green needs the `flake-dispositioned` label); a refusal stops the build unless `--force-set`, which logs it. `.gitattributes`, at any depth, is a gate path that needs a `Gate-Edit` trailer. So is `rust/plangraph-cli/src/land/go_verify.rs`, the verifier of a computed GO; the `ci-gate` job runs `land-train go-verify --evidence` once an evidence file exists, and `tools/gate_wiring_check.py` refuses removing or loosening that step even with a `Gate-Edit`.
 
-`tools/merge_batch.py push` runs the Windows tests of the batch head before it pushes: when CI would run the Windows job (any change that selects Rust, a Python-only one included, and always for a `batch/*` or train head, where CI runs the full suite) and `PLANGRAPH_WINDOWS_HOST` names the native Windows ssh host (ws-build), it sends the head as a git bundle, clones it into a disposable directory with its own capped cargo target, runs the `cargo test` commands of the `rust-windows` job of `tests.yml` (parsed from the workflow with PyYAML from `requirements-ci.txt`) with `--no-fail-fast`, and removes the checkout. A red run refuses the push and names the failing test ids; a green one stores `windows ok head=... host=... commands=N seconds=S`, which `go-req` prints (nothing is added when none ran for that head).
+`tools/merge_batch.py push` runs the Windows tests of the batch head before it pushes: when CI would run the Windows job (a full run or any affected selection that includes Rust, including some Python-only changes) and `PLANGRAPH_WINDOWS_HOST` names the native Windows ssh host (ws-build), it sends the head as a git bundle, clones it into a disposable directory with its own capped cargo target, runs the `cargo test` commands of the `rust-windows` job of `tests.yml` (parsed from the workflow with PyYAML from `requirements-ci.txt`) with `--no-fail-fast`, and removes the checkout. A red run refuses the push and names the failing test ids; a green one stores `windows ok head=... host=... commands=N seconds=S`, which `go-req` prints (nothing is added when none ran for that head).
 
 `merge_batch build` requires a successful full Tests run on the exact head of each part that changes shared test
 execution, setup, fixtures, or workflows, including the Rust toolchain pin and shared deadline and process-group code.
@@ -65,7 +65,7 @@ The part table shows the run ID. This requirement also applies with `--force-set
 path in the [batch runbook](docs/batch-merge-check.md) checks changed-test replay with exact pytest node outcomes and saves both output streams. Train 68 used manual readiness. Active adoption is pending.
 
 Outside lane preflight, with sccache on PATH and the effective `RUSTC_WRAPPER` being sccache, the Rust step builds in a private per-run `CARGO_TARGET_DIR` that is deleted at the end (also on failure) when free disk is at least `PLANGRAPH_PREFLIGHT_MIN_FREE_GB` (default 20); without sccache, or with less disk, it prints one line and uses the shared target. Orphaned `preflight-cargo-*` dirs older than 12 hours are pruned before a private target is created. `RUSTC_WRAPPER=sccache` is set only when unset; `SCCACHE_CACHE_SIZE` comes from `PLANGRAPH_SCCACHE_CACHE_SIZE` (default 20G). Before any build preflight trims the shared target (over `PLANGRAPH_CARGO_TARGET_CAP_GB` it is removed; `cli-tests/<hash>` builds are kept to the newest `PLANGRAPH_CLI_TESTS_KEEP`, default 3, and 24 h), then builds pg-policy once into `policy-bin/<source hash>` of that target (equal sources share a warm build, different sources never share an artifact; the newest 3 are kept) and hands a private copy to the policy step as `PG_POLICY_BIN`, outside the 60-second check bound. See docs/TESTING.md.
-`tools/merge_batch.py land` merges the batch PR with one `Plan-Item` trailer per item of every included part and for the batch `--plan` key, plus one `Review-Run: KEY RUN_ID PART_HEAD` line per recorded part review, in the merge commit body, and runs `plangraph merge-close` once after the batch landed, so the keeper closes the items its merge names; the job's report goes to stderr and a failure or a missing binary never fails the land. The full suite runs once, at the merge into main: every other event runs the affected tests (`tools/ci_select.py`, `tools/affected_tests.py`; Rust: changed crates plus reverse dependencies). When the batch head has no green full run, `land` labels the batch PR `ci-full` and refuses until that run is green. An approval file with an `APPROVED-BY: <name>` line (the operator or his attended session) covers every part, so no per-part seat run is needed; `land` refuses a one-part batch while another pull request is ready (`train_required`). `merge_batch.py fold --name N --prs P,...` merges more pull requests into a built batch and records them as parts.
+`tools/merge_batch.py land` merges the batch PR with one `Plan-Item` trailer per item of every included part and for the batch `--plan` key, plus one `Review-Run: KEY RUN_ID PART_HEAD` line per recorded part review, in the merge commit body, and runs `plangraph merge-close` once after the batch landed, so the keeper closes the items its merge names; the job's report goes to stderr and a failure or a missing binary never fails the land. Merge candidates require full coverage under [CI selection and full-run reuse](#ci-selection-and-full-run-reuse). When the batch head has no green full run, `land` labels the batch PR `ci-full` and refuses until that run is green. An approval file with an `APPROVED-BY: <name>` line (the operator or his attended session) covers every part, so no per-part seat run is needed; `land` refuses a one-part batch while another pull request is ready (`train_required`). `merge_batch.py fold --name N --prs P,...` merges more pull requests into a built batch and records them as parts.
 `tools/merge_batch.py land` lands in the mode of the `landing.mode` setting of the batch's repository (`tested-ff`, `train-pr-merge`, `single-pr`; D-6540, details in `docs/operations/spawner-land-go.md`). `tested-ff` pushes the batch head with `--force-with-lease` on the tested base after the same gates and reads the outcome from main (no merge commit); `train-pr-merge` merges the batch pull request as above; `single-pr` lands one part only. An unknown mode refuses the land before any GitHub call. Every landing writes a receipt and a telemetry row naming the mode (`landing-report`, `landing-settle`, `landing-backfill`); a landing without its row fails. `tools/ci_select.py select --event push --statuses FILE --tree T --land-creator-id ID` runs only the fast jobs for a commit with the land App's `land-auth` and a matching `ci-full` status, and the full suite otherwise.
 With Keeper configured, `push` journals the open train manifest and `review` refreshes it for a pushed train. `land` checks keeper dependencies before merging. Each dependency must be done, present in the same train, or recorded as included in an earlier landed train. `abort` marks an unmerged train abandoned. Run `tools/merge_batch.py settle` from a checkout of the same repository to reconcile trains. The lander freezes the mode and receipt inputs before attempting to land. The journal can supply those inputs if local state is lost. Tested fast-forward settlement requires an explicit seat-policy acknowledgement at item closure. Settlement leaves open PRs pending, marks closed unmerged PRs abandoned, and verifies merged commits on main before saving the checked part outcomes and advancing the cursor. A documentation fold failure is reported while settlement continues. The [keeper deployment notes](docs/keeper-postgres.md#schema-and-migrations) cover host verification, guarded writer stops, and the landing timeline.
 `tools/merge_batch.py push` also waits without an overall deadline and forwards
@@ -150,10 +150,36 @@ other idle worktrees under the scanned roots for local removal. Configure
 protect host state and cleanup errors never fail land. See [pg-reap](docs/pg-reap.md)
 and [lane lifetime](docs/lane-lifetime.md) (`plangraph lane-cleanup`, restore, retry).
 
-CI runs the full suite once, on the merge candidate: a `batch/*` head, a merge queue
-event, or a head a router GO row labels `ci-full` (push to main, dispatch and schedule also run it; a push of a merge whose first-parent diff is only skill text and docs runs the fast jobs, D-7122).
-Every other pull request, draft or ready, runs the affected selection
-(`tools/ci_select.py`, `full_run_required`); ci-gate refuses a candidate whose selection was not full.
+## CI selection and full-run reuse
+
+When the `select` job runs for a same-repository pull request targeting the default
+branch, it can reuse full coverage from the latest `workflow_dispatch` run of the
+Tests workflow on the exact PR head SHA (D-7162). The selector runs from the PR
+base and uses authenticated GitHub requests. It verifies the run and attempt,
+requires the configured `CI_FULL_DISPATCH_ACTOR_ID` as both actor and triggering
+actor, and checks that every required job in the full matrix completed successfully
+in that attempt. It rechecks the latest run after reading the jobs.
+
+The dispatch must use the same `.github/workflows/tests.yml` blob as the base and
+the PR workflow. The PR merge tree must equal the dispatched head tree, the base
+must be an ancestor of that head, and the local actions, selector and job matrix
+must match the base. Missing, stale, partial, failed or mismatched proof selects
+the full suite for that PR.
+
+On reuse, the PR still runs public scrub, file size, new-code language and
+changelog/docs checks. The base-pinned replay archive policy runs in `select`
+before reuse is accepted. `ci-gate` still checks PR commit trailers and verifies
+computed GO when its evidence file is present. `select` records the verified
+dispatch run, attempt and workflow blob for `ci-gate`. Fresh `ci-full` status
+evidence requires the run to execute the full suite itself.
+
+Outside this reuse scope, `tools/ci_select.py` requires full CI for manual
+dispatches and merge candidates targeting `main`, including `land/train-*` heads
+and PRs labelled `ci-full` without `land-part`. Other runs use the affected
+selection, which can still select the full suite for some inputs. Pushes of
+merges whose first-parent diff is only eligible skill text and docs run the fast
+jobs (D-7122).
+
 Title and description corrections use the isolated `ci-pr-description` policy check. The legacy landing reader looks up attempt 1 when metadata evidence omits the attempt or reports null. Base edits still run normal CI (see [CI gate](docs/ci-gate.md)). Ordinary draft lane checks report a literal `ci-gate` without test proof. The legacy landing readers exclude this check from CI admission.
 Marking a draft ready starts no run; `merge_batch land` names a pending required check and exits. `land` also asks `plangraph main-state --admit` and refuses with `main_red`, `main_pending`, `state_unknown` or `ref_not_forward_only` while main is not green (`EXCEPTION:main-red-fix` passes only while red; see docs/ci-parallel.md).
 
@@ -192,7 +218,7 @@ Keep both OOM diagnostic regression and quota snapshot module/test entries in `t
 ```bash
 python -m pip install -r requirements-ci.txt  # dev deps, including pytest-xdist and jsonschema>=4
 python tools/affected_tests.py --base origin/main --run -n auto  # writers / PR / L2
-python -m pytest -q -n auto tests            # main merge + nightly full suite
+python -m pytest -q -n auto tests            # full local Python suite
 ```
 
 `cargo test --manifest-path rust/Cargo.toml -p pg-spawnd --test benchmark_rows`
@@ -360,24 +386,25 @@ New Python files require a reasoned rule 9.14 entry in `tools/new_code_allowlist
 
 ## File size
 
-A tracked source, test, script or doc file stays at or under 1,000 lines; over 1,000, split it
-by responsibility before adding more. `python3 tools/check_file_size.py` enforces this in CI
-and in the pre-push hook. Files that were larger when the gate landed are listed in
-`.filesize-baseline`: such a file may shrink, never grow, and the baseline itself only
-shrinks: `--update-baseline` writes it once when none exists, afterwards only lowers counts or removes entries that fit the 1,000-line cap, and CI refuses an entry added or raised against the change's base (`origin/main`
-on a PR, the pushed-over commit on a push to main). Data and vendored
-files are not counted; a deliberate exemption goes in `.filesize-allow` with a reason
-(today only `CHANGELOG.md`, an append-only ledger). A doc with a lower cap is named in
-`DOC_CAPS` of `tools/check_file_size.py` (today `docs/SPAWNER.md`, 728 lines); the check refuses it
-over its cap, naming the file and the cap, and main keeps `DOC_HEADROOM` (60) lines under it: move a
-self-contained section into `docs/operations/` and link it.
-The file-size gate refuses malformed Git batch headers with a single reason line.
-Pre-push uses `--head` for each pushed ref, reading its blobs, `.filesize-allow`
-and `.filesize-baseline` from Git. Public scrub rules also come from that head.
-Preflight runs in a temporary detached worktree of the pushed head and removes
-it after success or failure; another checked-out branch or dirty files cannot
-change the policy inputs or tests. `--head` is read-only and cannot be combined
-with `--update-baseline`.
+Tracked source, tests, scripts, playbooks and documentation default to 1,000 lines.
+`DOC_CAPS` sets a tighter 728-line cap for `docs/SPAWNER.md`, with `DOC_HEADROOM`
+reserving 60 of those lines when preflight uses `--doc-headroom`. Split oversize
+files by responsibility.
+The checker skips excluded data, vendored and binary files, plus paths with reasoned
+`.filesize-allow` entries. `.filesize-baseline` grandfathers checked counts. After its first
+write, `--update-baseline` only lowers counts or prunes entries within their caps. CI refuses
+added or raised entries against the change base (`origin/main` on a PR, the pushed-over
+commit on a push to main).
+
+Pre-push and its file-size preflight invoke the installed checker with `--head`. For each
+pushed tree, the checker resolves one immutable Git tree and reads its file contents,
+allow-list, baseline and source cap from it, ignoring Git replacement objects. It parses
+one top-level literal integer `LIMIT` from that tree's `tools/check_file_size.py` as data.
+The installed checker refuses declarations outside 1–1,000 and invalid or non-regular
+policy files. A tree without the policy file uses the historical 800-line source cap.
+Public scrub rules also come from the pushed head. Preflight removes its temporary detached
+worktree after success or failure. The file-size gate refuses malformed Git batch headers
+with a single reason line. `--head` is read-only and incompatible with `--update-baseline`.
 
 New Python source outside tests needs a `path | reason (D-id)` line in
 `tools/new_code_allowlist.txt`, which `python3 tools/check_new_code_lang.py` reads; for
@@ -633,7 +660,7 @@ The standalone fresh-base admission carry is listed as D-5848 in
 Local selection includes named consumers and bounds the file list at 39. CI covers the wider set. Policy checks use origin/main when available, including inherited stack changes. Preflight clears the complete GIT_CONFIG namespace before selector launch.
 
 Both pytest CI jobs validate collection once without `PYTEST_SHARD` on shard 0, using the PR
-affected selection or the full push/nightly suite. Empty individual shards remain
+affected selection or the full CI suite. Empty individual shards remain
 valid; a nonempty file selection that collects no tests fails the job. Local
 preflight timeouts terminate the selector and its pytest descendants. Missing
 `tools/preflight.py` refuses pushes to main.

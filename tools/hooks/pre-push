@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-push gate: public scrub (D-1751) + 1,000-line file size (AO-400LOC, D-3198).
+"""Pre-push gate: public scrub (D-1751) + tracked-file size (AO-400LOC, D-3198).
 
 Runs scrub rules over committed blobs in the pushed range, including preflight;
 new branches scrub from origin/main and select affected test files from their nearest remote base.
@@ -159,8 +159,9 @@ def scan_blob(rel, local_sha, cfg, find_shapes, hits, baselines=()):
 
 
 def file_size_gate(head):
-    """Measure the pushed tree, including its allow-list and baseline."""
-    r = subprocess.run([PYTHON, str(FILE_SIZE), "--head", head], capture_output=True, text=True, timeout=60)
+    """Run the installed checker; the pushed tree supplies only its data."""
+    r = subprocess.run([PYTHON, "-I", str(FILE_SIZE), "--head", head],
+                       capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         sys.stderr.write(r.stdout + r.stderr)
         print("pre-push: file-size gate failed: push refused (split the file, "
@@ -426,6 +427,24 @@ def preflight_checkout(head):
             result = git("worktree", "remove", "--force", str(checkout))
             if result.returncode:
                 raise SystemExit("pre-push: cannot remove pushed-head worktree: push refused")
+
+
+@contextmanager
+def preflight_policy_tools(root):
+    """Keep preflight's other tool paths while using the installed size checker."""
+    source = root / "tools"
+    if not (source / FILE_SIZE.name).is_file():
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix="plangraph-policy-tools-") as tmp:
+        try:
+            for path in source.iterdir():
+                target = FILE_SIZE if path.name == FILE_SIZE.name else path
+                (Path(tmp) / path.name).symlink_to(target, target_is_directory=target.is_dir())
+        except OSError:
+            raise SystemExit("pre-push: cannot prepare trusted file-size checker for preflight: "
+                             "push refused") from None
+        yield tmp
 
 
 def main():
@@ -711,7 +730,10 @@ def push_main():
             env["PREFLIGHT_PYTHON"] = PYTHON
             env["PLANGRAPH_PUSH_RANGE"] = f"{batch_base}:{local_sha}" if fetched else ""
             # Per-check deadlines govern, including the possible INFRA retry.
-            result = subprocess.run(command, cwd=root, env=env)
+            with preflight_policy_tools(root) as tools_dir:
+                if tools_dir:
+                    env["PREFLIGHT_TOOLS_DIR"] = tools_dir
+                result = subprocess.run(command, cwd=root, env=env)
             if result.returncode:
                 return result.returncode
     return 0

@@ -379,11 +379,8 @@ fn receipt_text(text: &str) -> &str {
     let actual = rows.try_fold(0, |n, row| row.strip_prefix("skip ")?.split_once(" reason=").map(|_| n + 1));
     if actual.is_some() && actual == count { receipt } else { text }
 }
-impl Driver for Host {
-    fn disk_gb(&mut self) -> Result<u64, String> {
-        self.free()
-    }
-    fn prepare(&mut self) -> Result<String, String> {
+impl Host {
+    fn prepare_at(&self, expected: Option<&str>) -> Result<String, String> {
         if !self.base_ref.starts_with("refs/heads/") && !self.base_ref.starts_with("refs/tags/") {
             return Err("base_ref must name a refs/heads/ or refs/tags/ ref".into());
         }
@@ -402,6 +399,9 @@ impl Driver for Host {
                 .arg(&self.repo)
                 .args(["rev-parse", &format!("{pin}^{{commit}}")]),
         )?;
+        if expected.is_some_and(|expected| expected != base) {
+            return Err("native worktree base differs from the admitted batch base".into());
+        }
         self.admit_review_main(&base)?;
         fs::create_dir_all(self.cwd.parent().ok_or("worktree parent missing")?)
             .map_err(|e| e.to_string())?;
@@ -420,6 +420,80 @@ impl Driver for Host {
         fs::create_dir_all(&self.reviews).map_err(|e| e.to_string())?;
         Ok(base)
     }
+}
+
+/// Thread-local stand-ins for one test that drives the real `Actions` against a fake writer
+/// turn and review seat. Nothing is installed by default, so other tests use the real path.
+#[cfg(test)]
+pub(super) mod test_seam {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static TURN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+        static REVIEW: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn install(turn: Option<Vec<String>>, review: Option<Vec<String>>) {
+        TURN.with(|slot| *slot.borrow_mut() = turn);
+        REVIEW.with(|slot| *slot.borrow_mut() = review);
+    }
+
+    pub(super) fn turn() -> Option<Vec<String>> {
+        TURN.with(|slot| slot.borrow().clone())
+    }
+
+    pub(super) fn review() -> Option<Vec<String>> {
+        REVIEW.with(|slot| slot.borrow().clone())
+    }
+}
+
+#[cfg(test)]
+fn run_turn_stand_in(
+    host: &Host,
+    argv: &[String],
+    session: Option<&str>,
+) -> Result<String, String> {
+    let mut command = host.command(&argv[0]);
+    command
+        .args(&argv[1..])
+        .current_dir(&host.cwd)
+        .env("PLANGRAPH_STAND_IN_SESSION", session.unwrap_or(""));
+    let output = command.output().map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!("turn stand-in failed ({})", output.status));
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("SESSION: ").map(str::to_owned))
+        .ok_or_else(|| "turn stand-in printed no SESSION line".into())
+}
+
+#[cfg(test)]
+fn run_review_stand_in(host: &Host, argv: &[String], head: &str) -> Result<Value, String> {
+    let mut command = host.command(&argv[0]);
+    command
+        .args(&argv[1..])
+        .current_dir(&host.cwd)
+        .env("PLANGRAPH_STAND_IN_REVIEW_HEAD", head);
+    let output = command.output().map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!("review stand-in failed ({})", output.status));
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .rev()
+        .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .ok_or_else(|| "review stand-in printed no JSON".into())
+}
+
+impl Driver for Host {
+    fn disk_gb(&mut self) -> Result<u64, String> {
+        self.free()
+    }
+    fn prepare(&mut self) -> Result<String, String> {
+        self.prepare_at(None)
+    }
     fn refresh_base(&mut self) -> Result<String, String> {
         let _guard = crate::writer_control::mutation_guard(&self.record_path)?;
         self.git(&[
@@ -435,6 +509,12 @@ impl Driver for Host {
         self.prepare_review_base(head).map(Some)
     }
     fn execute(&mut self, session_id: Option<&str>, prompt: &str) -> Result<String, String> {
+        #[cfg(test)]
+        {
+            if let Some(argv) = test_seam::turn() {
+                return run_turn_stand_in(self, &argv, session_id);
+            }
+        }
         session::execute(self, session_id, prompt)
     }
     fn skill(&mut self, name: &str) -> Result<String, String> {
@@ -487,6 +567,12 @@ impl Driver for Host {
         })
     }
     fn review(&mut self, head: &str, previous: Option<&Value>) -> Result<Value, String> {
+        #[cfg(test)]
+        {
+            if let Some(argv) = test_seam::review() {
+                return run_review_stand_in(self, &argv, head);
+            }
+        }
         self.review_run(head, previous)
     }
     fn gates(&mut self) -> Result<(), String> {
@@ -563,8 +649,19 @@ impl Driver for Host {
 #[path = "native_writer_commands.rs"]
 mod commands;
 pub(crate) use commands::{execute, resume, resume_saved};
+#[cfg(target_os = "linux")]
+#[path = "native_batch_steps.rs"]
+mod batch_steps;
+#[cfg(target_os = "linux")]
+pub(crate) use batch_steps::execute as execute_batch_steps;
 #[path = "native_writer_base.rs"]
 mod base;
+#[cfg(target_os = "linux")]
+#[path = "native_batch_services.rs"]
+mod batch_services;
+#[cfg(target_os = "linux")]
+#[path = "native_batch_steps_actions.rs"]
+mod batch_steps_actions;
 #[path = "native_writer_context.rs"]
 mod context;
 #[cfg(test)]

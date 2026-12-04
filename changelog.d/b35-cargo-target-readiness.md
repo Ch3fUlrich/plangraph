@@ -1,0 +1,1 @@
+Registry readiness records write access to the run root and selected Cargo target separately. Placement refuses work that needs an unwritable path while preserving eligibility for plain review seats when only Cargo is blocked.

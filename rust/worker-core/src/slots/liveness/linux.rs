@@ -1,7 +1,7 @@
 //! Linux probes: cgroup v2 directories for groups, `/proc` for processes and
 //! open fds. Both roots are injectable so tests can use tempdirs.
 
-use super::{GroupLiveness, GroupState, LockState, SeatLocks};
+use super::{GroupLiveness, GroupState, LockState, ProcessState, SeatLocks};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -68,15 +68,32 @@ impl GroupLiveness for LinuxLiveness {
     }
 
     fn process_alive(&self, pid: u32, start_time: u64) -> bool {
-        read_start_time(&self.proc_root, pid) == Some(start_time)
+        self.process_state(pid, start_time) == ProcessState::Alive
+    }
+
+    fn process_state(&self, pid: u32, start_time: u64) -> ProcessState {
+        use std::io::ErrorKind::NotFound;
+
+        match read_start_time(&self.proc_root, pid) {
+            Ok(Some(found)) if found == start_time => ProcessState::Alive,
+            Ok(Some(_)) => ProcessState::Dead,
+            Err(error)
+                if error.kind() == NotFound
+                    && self.proc_root.is_dir()
+                    && matches!(self.proc_root.join(pid.to_string()).try_exists(), Ok(false)) =>
+            {
+                ProcessState::Dead
+            }
+            _ => ProcessState::Unknown,
+        }
     }
 }
 
 /// `starttime` (field 22 of `/proc/<pid>/stat`), parsed after the last `)` so
 /// a comm containing spaces or parentheses is safe.
-pub(super) fn read_start_time(proc_root: &Path, pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
-    parse_start_time(&stat)
+pub(super) fn read_start_time(proc_root: &Path, pid: u32) -> std::io::Result<Option<u64>> {
+    let stat = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat"))?;
+    Ok(parse_start_time(&stat))
 }
 
 pub(crate) fn parse_start_time(stat: &str) -> Option<u64> {

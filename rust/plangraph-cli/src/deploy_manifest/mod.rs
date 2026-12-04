@@ -6,7 +6,7 @@
 //! An entry is either deployed (roles + first-run check) or `not_deployed = "<reason>"`; that is the
 //! only way to leave a unit or binary out. The file names roles, never host names, and only env file
 //! names, never values; a host learns its roles from `PG_HOST_ROLES` or `~/.config/plangraph/host-roles`.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -15,6 +15,7 @@ pub mod fleet_view;
 pub mod guard;
 #[cfg(test)]
 mod guard_tests;
+pub mod install;
 pub mod ledger;
 pub mod live;
 #[cfg(test)]
@@ -37,7 +38,7 @@ pub const ROLES: [&str; 3] = ["keeper", "worker", "wsl"];
 /// Where the manifest lives in the tree.
 pub const MANIFEST_PATH: &str = "deploy/manifest.toml";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
     #[default]

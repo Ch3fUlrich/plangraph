@@ -1,6 +1,10 @@
 //! Accounting for a watchdog-owned Linux run group, never card-provided identity.
 use crate::cpu::CpuSample;
-use std::{collections::HashMap, fs, io, path::PathBuf};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 #[cfg(test)]
 #[path = "cpu_linux_tests.rs"]
@@ -46,9 +50,8 @@ impl LinuxSource {
     pub fn read(&mut self) -> io::Result<CpuSample> {
         let cgroup = self
             .cgroup_stat
-            .as_ref()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .and_then(|text| usage(&text));
+            .as_deref()
+            .and_then(|path| cgroup_total_ms(path).ok());
         let using_cgroup = cgroup.is_some();
         let changed = self
             .cgroup
@@ -59,7 +62,7 @@ impl LinuxSource {
             self.total_ticks = 0;
         }
         let total_ms = if let Some(total) = cgroup {
-            total / 1000
+            total
         } else {
             let mut members = HashMap::new();
             let mut total_ticks = self.total_ticks;
@@ -98,6 +101,13 @@ impl LinuxSource {
         }
         Ok(CpuSample { total_ms })
     }
+}
+
+/// Read cumulative CPU milliseconds from an owned cgroup's cpu.stat.
+pub(crate) fn cgroup_total_ms(path: &Path) -> io::Result<u64> {
+    usage(&fs::read_to_string(path)?)
+        .map(|micros| micros / 1000)
+        .ok_or_else(|| io::Error::other("invalid cgroup CPU accounting"))
 }
 
 fn usage(text: &str) -> Option<u64> {

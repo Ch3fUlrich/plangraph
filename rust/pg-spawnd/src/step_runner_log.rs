@@ -6,6 +6,7 @@ use crate::{
     step_runner::{step_name, StageSink},
 };
 use pg_worker_core::batch_steps::{BatchSteps, ResultOf, Step, StepAttempt};
+use pg_worker_core::run::record_io::atomic_write_private;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -53,16 +54,33 @@ pub fn journal_row(repo: &str, item: &str, base: &str, ordinal: usize, row: &Ste
 }
 
 impl StepLog {
+    /// Save the batch binding against the exact bytes before publishing the step list.
+    pub fn record_bound(
+        &mut self,
+        steps: &BatchSteps,
+        bind: impl FnOnce(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.record_with(steps, bind, landing_journal::deliver)
+    }
+
     pub(crate) fn record_and_deliver(
         &mut self,
         steps: &BatchSteps,
+        deliver: impl FnMut(&Value) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.record_with(steps, |_| Ok(()), deliver)
+    }
+
+    fn record_with(
+        &mut self,
+        steps: &BatchSteps,
+        bind: impl FnOnce(&[u8]) -> Result<(), String>,
         mut deliver: impl FnMut(&Value) -> Result<(), String>,
     ) -> Result<(), String> {
-        // Write beside the target and rename, so a crash never leaves half a list.
-        let tmp = self.path.with_extension("tmp");
         let bytes = serde_json::to_vec_pretty(steps).map_err(|err| err.to_string())?;
-        std::fs::write(&tmp, bytes).map_err(|err| format!("step list not saved: {err}"))?;
-        std::fs::rename(&tmp, &self.path).map_err(|err| format!("step list not saved: {err}"))?;
+        bind(&bytes)?;
+        atomic_write_private(&self.path, &bytes)
+            .map_err(|err| format!("step list not saved: {err}"))?;
         let (Some(repo), Some(last)) = (&self.journal_repo, steps.rows.last()) else {
             return Ok(());
         };

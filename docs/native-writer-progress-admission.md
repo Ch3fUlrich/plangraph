@@ -1,17 +1,29 @@
 # Native writer progress admission (ROUND-CAP-AUTO-REPLAN, D-5964)
 
-`pg-spawnd` tracks identified implement runs in its shared state directory.
-The item comes from `card.item_key`, `card.item`, or `PLANGRAPH_SPAWN_ITEM`.
-Each real writer record carries `writer_round`, `round_pr`,
-`round_verdict_file`, `narrow_fix`, and `previous_confirmed_blockers`.
-Review runs, dry runs and refused launches do not consume writer rounds.
-Pre-existing records without `writer_round` are not backfilled. Unidentified
-runs retain their existing behavior. This gate is native-spawner only; the
-Python spawner and keeper review-seat rounds are not changed.
+`pg-spawnd` tracks identified implement runs in its shared state directory. It
+uses `card.batch_key` as the ledger key when supplied and the item key otherwise.
+The item comes from `card.item_key`, `card.item`, or `PLANGRAPH_SPAWN_ITEM`,
+with the first typed batch member as a fallback. Keep the same batch key across
+fixes for different members. The batch ledger governs admission, and each
+review verdict belongs to the member that was reviewed. This gate covers
+native-spawner implement runs with an item identity.
 
-Give each writer card an absolute `round_verdict_file` output path and,
-when available, `pr` as a stable PR URL string. After reviewing that writer,
-write a JSON verdict there, using the returned writer run ID:
+The first batch launch defaults to `round_cause: initial` and holds the ledger
+while it runs. Numbered fixes start at 1 and share one sequence across causes.
+Subsequent cards default to `review_finding`. The other fix causes, `red_ci`,
+`rebase_main`, and `fast_check`, require a nonnegative integer `failing_checks`.
+For each prior fix, the progress count adds confirmed HIGH and MED findings
+to the failing-check count from the following fix card. Admission uses the
+incoming card for the latest fix, falling back to the prior fix's recorded
+count and then the last observed count when evidence is omitted.
+Numbered records persist their cause, check count, and replan level alongside
+the round number, PR, verdict path, and progress counts.
+
+## Review verdicts
+
+Give review-driven fixes an absolute `round_verdict_file` output path and use
+a stable `pr` URL when available. After reviewing a fix, write the verdict for its
+returned writer run ID and recorded item. Here is an example.
 
 ```json
 {
@@ -26,72 +38,87 @@ write a JSON verdict there, using the returned writer run ID:
 }
 ```
 
-Use `pr: null` if the card has no PR. Item and PR identities must remain
-consistent across the writer history; changing PR does not reset an item.
-The orchestrator confirms findings; the spawner counts only `confirmed: true`
-HIGH and MED entries. LOW and unconfirmed entries remain in the snapshot.
-Each finding needs nonempty text and a boolean `confirmed`; `clear_fix` is
-optional and defaults to false. `ACCEPT` requires no confirmed blockers and
-prevents further writer admission for that item. Findings are retained verbatim.
-Missing, malformed, oversized, or differently bound verdicts refuse admission;
-counts supplied directly on the card are never trusted.
+Use `pr: null` for a fix without a PR. A batch can attach a PR after earlier
+PR-less rounds. Each verdict must match its run, member, and recorded PR.
+The orchestrator confirms findings, and admission counts only confirmed HIGH
+and MED entries. The snapshot keeps LOW and unconfirmed findings verbatim as
+well. Each finding needs nonempty text and a boolean `confirmed`. Use
+`clear_fix: true` to mark a clear fix. An `ACCEPT` verdict requires zero
+confirmed blockers and stops further review-driven fixes.
 
 Before the next writer starts, admission reads prior verdict files and saves
-immutable `runs/<writer-run-id>/round-verdict.json` snapshots. Later edits to
-source verdicts cannot rewrite progress. A per-item lock in the state directory covers admission
-through run-record creation; overlapping admission refuses `round_admission_busy`,
-and an unfinished writer refuses `round_in_flight`. Different items admit independently.
-Prompt-only directories left by incomplete launches are skipped; malformed existing
-records refuse admission. Runs for an item must use
-one shared state directory. Copying state between hosts is not implemented.
+immutable `runs/<writer-run-id>/round-verdict.json` snapshots. Missing required
+verdicts and invalid, oversized, or mismatched verdicts refuse admission.
+Check-driven fixes may omit the verdict path and contribute zero review
+blockers in that case.
 
-The stop rule has one owner, `stop_reason` in `rust/pg-spawnd/src/round_progress.rs`; the
-Python setting, the batch-writer skill and R-batch-04 quote it. A count must be strictly
-below every earlier count to reset the miss streak, and round 1 counts as a miss until a
-later round is lower. 3 rounds in a row without a new best refuse the next writer with
-`no_progress` (`5,5,5` refuses writer 4; `6,4,3,2` admits writer 5). From round 3 on a
-count above half of the round-1 count refuses with `slow_progress` (`8,7,6` refuses
-writer 4). Writer 9 always refuses with `round_cap`. At a stop only,
-`card.narrow_fix: true` permits one additional narrow round if the latest
-verdict has exactly 1–2 confirmed MED, every one has `clear_fix: true`, and
-there are no confirmed HIGH. No further writer is admitted after that round.
-Refusals persist a refused run with the reason and item, without consuming a round.
+## Admission and replanning
 
-A refusal with `no_progress` or `round_cap` that carries `card.pr` queues one durable replan job
-(`rust/pg-spawnd/src/round_replan.rs`, one file per item and PR under `replans/` in the spawner
-state; a repeated refusal finds the file and queues nothing; the refused run records
-`replan: queued`). The job runs four saved steps: the strongest available planning leg of
-the route groups the PR's changed files into slices of about 1500 changed lines (a target,
-rule 3.35; `Cargo.lock`, other lock files and generated files do not count; a plan that
-drops or repeats a file is refused); the slice items `<item>-S<n>` are defined through keeper
-define, each with every open finding verbatim; the PR is closed unmerged; one routing line
-`REPLAN <item> <reason> | PR <pr> closed unmerged | slices <keys>` is sent. Each step is
-saved before the next and skipped when saved, so a retry never repeats a definition, a close
-or the report; the report is marked before the send and un-marked only when the send failed,
-so a crash between the mark and the delivery sends the line again, under one idempotency key
-(32 hex, stable per item and PR; `fleet-msg send --msg-id`) the receiver dedupes, and the job
-is `sent` only after the delivery was acknowledged. The engine takes its legs, PR, keeper and
-routing through the `Ports` trait; `round_replan_ports.rs` binds them to the spawner route,
-`gh pr view|close`, the keeper CLI (`show`, `define`) and the fleet bus client, and
-`pg-spawnd serve` runs a pass over the queued jobs every 30 s. The strongest planning leg is
-the routed orchestrate leg with the highest catalog score (`route --leg-scores`); it is named
-in the job file, and the production planner adopts the deterministic grouping. Each slice is
-defined `under` its parent item, so it reaches a goal. The routing line counts as delivered
-only on the receiver's receipt (`sent <id> seq=<n>`): a locally queued line is retried. The
-findings on the slices are those of the latest validated review round of the PR.
+A lock per ledger covers admission through run-record creation. Overlapping
+admission refuses with `round_admission_busy`, and an unfinished writer on the
+ledger refuses with `round_in_flight`. Keep the ledger in one spawner state
+directory. Admission counts numbered implement rounds and skips prompt-only
+directories, dry runs, refusals, and voided attempts. Malformed existing
+records refuse admission.
 
-A spawner-owned `round_void: true` excludes failed rounds that never launched
-(no PID), or whose bounded Git fingerprint proves HEAD, tracked diff and
-untracked contents unchanged from admission. Voided attempts consume neither
-rounds nor progress counts; they never introduce a zero baseline. Successful
-runs and failures with changed files still need review. Unavailable fingerprints
-stay conservative; gitconfig guard failures are never voided. The card cannot
-set this marker. Use one writer per checkout; unrelated concurrent edits can
-prevent the unchanged proof, so review that diff rather than inventing a count.
+The stop rule lives in `rust/pg-spawnd/src/round_progress.rs`. A count must be
+strictly below the earlier best to reset the miss streak. Round 1 counts as
+a miss. Three consecutive misses trigger `no_progress`. From round 3 at the
+initial level, a count above half the round-1 count triggers `slow_progress`.
+Round 9 always refuses with `round_cap`. At a stall, `card.narrow_fix: true`
+permits a single final fix within the cap when the latest verdict has 1–2
+confirmed MED findings, all marked `clear_fix: true`, and zero confirmed HIGH
+findings.
 
-Progress tests use the shared isolated Rust Git fixture command; inherited hook repository variables cannot redirect fixture commits into the pushing checkout.
+For a batch with a PR, a stall queues a replan under `replans/` by batch, PR,
+and next level. The job uses the Keeper item for item details and the batch
+ledger for review findings. It plans slices and reports them while keeping the
+PR open. Admission refuses with `round_replan_pending` until the saved job has
+a plan and an acknowledged report, even if a retry reports fewer failing
+checks. The next admitted fix records the new level and starts its miss streak
+there. Refusals leave a run record. Dry runs skip enqueueing.
 
-The native-codex worker's in-session review loop applies the same stop rule:
-`native_writer::round_stop` calls `round_progress::stop_reason` with the HIGH+MED
-counts of the REQUEST_CHANGES rounds so far, for the round just finished, and
-caps the run at `round_progress::MAX_ROUNDS` review rounds (see `docs/native-codex-writer.md`).
+Terminal PR replans are queued by the same batch ledger and PR, so one batch
+has one terminal job per PR; the job keeps the triggering member as the Keeper
+item for item text. They define slices under that parent item and close the PR
+unmerged. The strongest available planning leg groups counted files into
+slices targeting about 1,500 changed lines each. The plan excludes lockfiles and
+generated files and covers every counted file once. Saved steps let retries
+skip completed work.
+The report uses one delivery ID per job and reaches `sent` only after a
+receiver receipt of the form `sent <id> seq=<n>`.
+
+## Returns without a PR
+
+A stop without a PR queues a return. Before reporting, the return binds to
+`claim_epochs` from the original terminal initial run in the same ledger.
+It uses a saved origin run ID when present, or a single eligible run that
+ended by the queue time. A run with surviving processes still holds its lane
+and cannot supply a return receipt. Missing or ambiguous receipts leave the
+job pending. The settlement port passes the recorded epoch to Keeper's release
+command and uses its existing authorization. A confirmed newer epoch or
+an item already returned to open settles the original receipt. Other errors leave the return
+pending.
+
+Reports preserve the full text in the job and bound the delivery line by both
+its character count and ASCII-escaped JSON byte size, leaving room under the
+4,096-byte wire cap. A legacy saved line is retried as recorded. A definitive
+size refusal lets the runner shorten it under the same delivery ID.
+
+## Voided attempts
+
+The spawner marks a failed attempt `round_void: true` when it never obtained a
+PID or a bounded Git fingerprint proves HEAD, tracked diff, and untracked file
+contents stayed unchanged. Voided attempts consume neither rounds nor progress
+counts. Successful runs and failures with changed files remain in the ledger.
+The spawner keeps Git config guard failures and treats missing fingerprints
+conservatively. Use one writer per checkout so unrelated edits cannot obscure
+the fingerprint.
+
+Progress tests use isolated Rust Git fixtures so inherited hook repository
+variables cannot redirect fixture commits into the pushing checkout.
+
+The native-codex worker's in-session review loop also uses
+`round_progress::stop_reason`, with confirmed HIGH and MED counts from
+`REQUEST_CHANGES` rounds and the same maximum of eight review rounds. See
+[native-codex writer](native-codex-writer.md).

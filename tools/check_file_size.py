@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""check_file_size.py - the 1,000-line file-size gate (moved from AutoOS AO-400LOC, D-653/D-3198).
+"""check_file_size.py - the tracked-file size gate (AO-400LOC, D-653/D-3198).
 
 Counts the lines of every TRACKED file (``git ls-files -z``, split on NUL:
 plain ``ls-files`` mangles non-ASCII names through ``core.quotePath``) in the
-checkout the cwd is in and refuses a file that is too big. Hand-written
-source, test, script, playbook and doc files stay <= 1,000 lines; over 1,000 ->
-split by responsibility before adding more (CONTRIBUTING.md "File size").
+checkout the cwd is in and refuses a file that is too big. Tracked files default
+to 1,000 lines and ``DOC_CAPS`` names a tighter path-specific cap. With
+``--head``, the source limit is read as a literal from the measured Git tree and
+bounded by the installed checker's authorized ceiling.
 
 WHAT IS COUNTED
 ---------------
@@ -40,13 +41,17 @@ author forgot the newline.
 Exit: 0 clean (or updated), 1 violations or malformed config, 2 usage.
 """
 import argparse
+import ast
 import os
 import subprocess
 import sys
 
 LIMIT = 1000
-#: Docs with a cap below LIMIT, and the headroom main keeps under it so a spawner change
-#: can add its docs line (tools/check_changelog_docs.py) without a push-gate failure.
+#: The installed checker authorizes this ceiling regardless of either tree's LIMIT.
+MAX_SOURCE_LIMIT = 1000
+LEGACY_LIMIT = 800
+POLICY_PATH = "tools/check_file_size.py"
+#: Reserve room for new spawner notes without exceeding the document cap.
 DOC_CAPS = {"docs/SPAWNER.md": 728}
 DOC_HEADROOM = 60
 BASELINE_NAME = ".filesize-baseline"
@@ -68,7 +73,7 @@ BINARY_SNIFF_BYTES = 8 * 1024
 
 
 def git(root, *args):
-    return subprocess.run(["git", "-C", str(root)] + list(args),
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(root), *args],
                           capture_output=True, text=True, errors="replace")
 
 
@@ -180,6 +185,48 @@ def reference_baseline(root, refs=REFERENCE_REFS):
     return None, [], None
 
 
+def tree_config(root, tree, path, *, regular=False):
+    entry = git(root, "ls-tree", tree, "--", path)
+    if entry.returncode:
+        raise SystemExit(f"check-file-size: {tree}:{path}: cannot read tree config")
+    if not entry.stdout:
+        return None
+    if regular and not entry.stdout.startswith(("100644 blob ", "100755 blob ")):
+        raise SystemExit(f"check-file-size: {tree}:{path}: expected a regular file")
+    blob = git(root, "cat-file", "blob", f"{tree}:{path}")
+    if blob.returncode:
+        raise SystemExit(f"check-file-size: {tree}:{path}: cannot read config blob")
+    return blob.stdout
+
+
+def tree_source_limit(root, tree):
+    """Read the pushed LIMIT declaration as data and enforce the trusted ceiling."""
+    text = tree_config(root, tree, POLICY_PATH, regular=True)
+    if text is None:
+        return LEGACY_LIMIT
+    error = (f"check-file-size: {tree}:{POLICY_PATH}: invalid source limit; "
+             f"expected one literal LIMIT from 1 to {MAX_SOURCE_LIMIT}")
+    try:
+        module = ast.parse(text)
+    except (SyntaxError, RecursionError):
+        raise SystemExit(error) from None
+    # Only a module-level assignment declares the policy. A nested scope may
+    # reuse the name without changing the checker's own limit.
+    bindings = [target
+                for statement in module.body
+                if isinstance(statement, ast.Assign)
+                for target in statement.targets
+                if isinstance(target, ast.Name) and target.id == "LIMIT"]
+    if len(bindings) == 1:
+        for statement in module.body:
+            if isinstance(statement, ast.Assign) and bindings[0] in statement.targets:
+                value = statement.value
+                if (isinstance(value, ast.Constant) and type(value.value) is int
+                        and 1 <= value.value <= MAX_SOURCE_LIMIT):
+                    return value.value
+    raise SystemExit(error)
+
+
 def measure(root, allowed, head=None):
     """``({path: lines}, binaries)`` for every tracked file the gate counts.
 
@@ -188,7 +235,8 @@ def measure(root, allowed, head=None):
     no file at all - such a file would silently never be measured.
     """
     if head:
-        tree = subprocess.run(["git", "-C", str(root), "ls-tree", "-rz", head],
+        command = ["git", "--no-replace-objects", "-C", str(root)]
+        tree = subprocess.run([*command, "ls-tree", "-rz", head],
                               capture_output=True, check=True).stdout
         entries = []
         for entry in filter(None, tree.split(b"\0")):
@@ -197,7 +245,7 @@ def measure(root, allowed, head=None):
             rel = os.fsdecode(raw_path)
             if kind == b"blob" and not is_excluded(rel) and rel not in allowed:
                 entries.append((rel, oid))
-        result = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"],
+        result = subprocess.run([*command, "cat-file", "--batch"],
                                 input=b"".join(oid + b"\n" for _, oid in entries),
                                 capture_output=True, check=True).stdout
         measured, binaries, offset = {}, 0, 0
@@ -235,12 +283,13 @@ def measure(root, allowed, head=None):
     return measured, binaries
 
 
-def limit_violations(measured, counts, *, doc_headroom=0):
+def limit_violations(measured, counts, source_limit, *, doc_headroom=0):
     """The refusal lines for files over their cap (the limit, or their entry)."""
     problems = []
     for path in sorted(measured):
         lines = measured[path]
-        if lines <= max(LIMIT, counts.get(path, 0)):
+        limit = source_limit
+        if lines <= max(limit, counts.get(path, 0)):
             continue
         if path in counts:
             problems.append(
@@ -250,7 +299,7 @@ def limit_violations(measured, counts, *, doc_headroom=0):
         else:
             problems.append(
                 "FAIL %s: %d lines > %d - split it by responsibility, or add "
-                "a reasoned %s entry" % (path, lines, LIMIT, ALLOW_NAME))
+                "a reasoned %s entry" % (path, lines, limit, ALLOW_NAME))
     for path, cap in sorted(DOC_CAPS.items()):
         cap -= doc_headroom
         if measured.get(path, 0) > cap:
@@ -293,7 +342,8 @@ def proposed_baseline(counts, measured, exists):
                  if lines > LIMIT}, 0, True)
     lowered = 0
     for name in list(counts):
-        if counts[name] <= LIMIT or measured.get(name, LIMIT + 1) <= LIMIT:
+        limit = LIMIT
+        if counts[name] <= limit or measured.get(name, limit + 1) <= limit:
             del counts[name]
             lowered += 1
         elif name in measured and measured[name] < counts[name]:
@@ -312,7 +362,7 @@ def write_baseline(root, counts):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="check-file-size",
-        description="refuse a tracked file over 1,000 lines unless the baseline "
+        description="refuse a tracked file over its line cap unless the baseline "
                     "grandfathers it (and then only while it keeps shrinking)")
     ap.add_argument("--update-baseline", action="store_true",
                     help="rewrite %s: create it if missing, otherwise only "
@@ -327,28 +377,24 @@ def main(argv=None):
     if args.head and args.update_baseline:
         ap.error("--head cannot be combined with --update-baseline")
     root = git_toplevel()
+    target, tree, source_limit = "HEAD", None, LIMIT
     if args.head:
-        # Resolve once so policy and measured blobs always belong to one tree.
-        revision = git(root, "rev-parse", "--verify", args.head + "^{tree}")
+        # Resolve the ref once, then use immutable objects for all reads.
+        revision = git(root, "rev-parse", "--verify", "--end-of-options", args.head)
         if revision.returncode:
             ap.error("--head does not resolve to a tree")
-        tree = revision.stdout.strip()
-        def config_text(name):
-            entry = git(root, "ls-tree", tree, "--", name)
-            if entry.returncode:
-                raise SystemExit("check-file-size: cannot read tree config")
-            if not entry.stdout:
-                return ""
-            blob = git(root, "show", f"{tree}:{name}")
-            if blob.returncode:
-                raise SystemExit("check-file-size: cannot read config blob")
-            return blob.stdout
-        allowed, allow_errors = read_allow(None, text=config_text(ALLOW_NAME))
-        counts, base_errors = parse_baseline(config_text(BASELINE_NAME), BASELINE_NAME)
+        target = revision.stdout.strip()
+        resolved = git(root, "rev-parse", "--verify", target + "^{tree}")
+        if resolved.returncode:
+            ap.error("--head does not resolve to a tree")
+        tree = resolved.stdout.strip()
+        source_limit = tree_source_limit(root, tree)
+        allowed, allow_errors = read_allow(None, text=tree_config(root, tree, ALLOW_NAME) or "")
+        counts, base_errors = parse_baseline(tree_config(root, tree, BASELINE_NAME) or "", BASELINE_NAME)
     else:
         allowed, allow_errors = read_allow(full_path(root, ALLOW_NAME))
         counts, base_errors = read_baseline(full_path(root, BASELINE_NAME))
-    measured, binaries = measure(root, allowed, args.head)
+    measured, binaries = measure(root, allowed, tree)
     required = os.environ.get(REQUIRE_BASE_ENV, "")
     if required:
         base = git(root, "rev-parse", "--verify", "--quiet",
@@ -358,12 +404,12 @@ def main(argv=None):
                   "(actions/checkout fetch-depth: 0) so the baseline ratchets "
                   "against it, not against HEAD" % (REQUIRE_BASE_ENV, required))
             return 1
-        if base.stdout.strip() == git(root, "rev-parse", args.head or "HEAD").stdout.strip():
+        if base.stdout.strip() == git(root, "rev-parse", target).stdout.strip():
             print("check-file-size: %s=%s is HEAD itself - the ratchet would "
                   "compare the change with itself" % (REQUIRE_BASE_ENV, required))
             return 1
     ref_counts, ref_errors, ref_origin = reference_baseline(
-        root, (required,) if required else ("origin/main", args.head or "HEAD"))
+        root, (base.stdout.strip(),) if required else ("origin/main", tree or "HEAD"))
     if required and ref_origin is None and counts:
         print("check-file-size: %s=%s carries no %s - nothing to ratchet "
               "the checked-in one against" % (REQUIRE_BASE_ENV, required,
@@ -376,9 +422,9 @@ def main(argv=None):
         # any write: --update-baseline lowers counts, it must never launder
         # an entry a hand-edit added or raised. A refusal writes nothing.
         problems = ratchet_violations(counts, ref_counts, ref_origin)
-        problems += limit_violations(measured, counts, doc_headroom=doc_headroom)
+        problems += limit_violations(measured, counts, source_limit, doc_headroom=doc_headroom)
     else:
-        problems = limit_violations(measured, counts, doc_headroom=doc_headroom)
+        problems = limit_violations(measured, counts, source_limit, doc_headroom=doc_headroom)
         problems += ratchet_violations(counts, ref_counts, ref_origin)
     errors = allow_errors + base_errors + ref_errors
     for line in problems + errors:
@@ -395,8 +441,8 @@ def main(argv=None):
     if args.update_baseline:
         write_baseline(root, counts)
         if created:
-            print("check-file-size: wrote %s - %d entr(y/ies) over %d lines"
-                  % (BASELINE_NAME, len(counts), LIMIT))
+            print("check-file-size: wrote %s - %d entr(y/ies) over their caps"
+                  % (BASELINE_NAME, len(counts)))
         else:
             print("check-file-size: lowered %d count(s); %d entr(y/ies) kept"
                   % (lowered, len(counts)))

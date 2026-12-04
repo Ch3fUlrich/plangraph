@@ -31,9 +31,21 @@ pub fn effective_free_mb(
     active: &[ActiveSlot],
     rss_of: impl Fn(&ActiveSlot) -> u64,
 ) -> u64 {
-    let promised = active
-        .iter()
-        .map(|slot| slot.reservation_mb.saturating_sub(rss_of(slot)))
+    effective_free_mb_from_promises(
+        mem_available_mb,
+        active
+            .iter()
+            .map(|slot| (slot.reservation_mb, rss_of(slot))),
+    )
+}
+
+pub(crate) fn effective_free_mb_from_promises(
+    mem_available_mb: u64,
+    promises: impl IntoIterator<Item = (u64, u64)>,
+) -> u64 {
+    let promised = promises
+        .into_iter()
+        .map(|(reservation, rss)| reservation.saturating_sub(rss))
         .fold(0u64, u64::saturating_add);
     mem_available_mb.saturating_sub(promised)
 }

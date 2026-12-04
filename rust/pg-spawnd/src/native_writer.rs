@@ -3,10 +3,15 @@ use crate::writer_control::STOPPED;
 use serde_json::{json, Value};
 #[path = "native_writer_quota.rs"]
 pub(crate) mod quota;
+#[path = "native_writer_review_record.rs"]
+mod review_record;
+pub(crate) use review_record::{record_head_acceptance, record_review};
 #[path = "native_writer_stage.rs"]
 mod stage;
 #[path = "native_writer_timing.rs"]
 mod timing;
+#[cfg(target_os = "linux")]
+pub(crate) use timing::execute_turn as batch_turn;
 /// Batch writer driver (R-batch-01..04, 06): one writer session, fast checks per head,
 /// an other-family review run on the exact head, fixes in the same session.
 pub(crate) trait Driver {
@@ -71,7 +76,9 @@ pub(crate) struct ReviewBase {
     pub already_on_main: bool,
 }
 /// Review attempts per round before the run ends BLOCKED for want of a verdict.
-const REVIEW_TRIES: usize = 3;
+pub(crate) const REVIEW_TRIES: usize = 3;
+/// Free disk a writer start needs, before and after its worktree is created.
+pub(crate) const DISK_FLOOR_GB: u64 = 5;
 const REVIEW_DEFERRED: &str = "deferred_to_batch_seat";
 /// Fast-check fix turns per head before the run fails.
 const FAST_CHECK_FIXES: usize = 2;
@@ -244,11 +251,14 @@ fn finish(
     }
     record
 }
-fn admit_disk(driver: &mut impl Driver) -> Result<(), (i32, String)> {
-    if driver.disk_gb().map_err(|e| (8, e))? < 5 {
-        return Err((8, "disk_low: need 5 GB free to start".into()));
+pub(crate) fn check_disk_floor(free_gb: u64) -> Result<(), String> {
+    if free_gb < DISK_FLOOR_GB {
+        return Err(format!("disk_low: need {DISK_FLOOR_GB} GB free to start"));
     }
     Ok(())
+}
+fn admit_disk(driver: &mut impl Driver) -> Result<(), (i32, String)> {
+    check_disk_floor(driver.disk_gb().map_err(|e| (8, e))?).map_err(|e| (8, e))
 }
 fn lifecycle(
     driver: &mut impl Driver,
@@ -643,31 +653,7 @@ fn writer_attempt(
             record["status_line"] = json!("DEFERRED");
             return Ok(0);
         }
-        record["review_rounds"] = json!(record["review_rounds"].as_u64().unwrap_or(0) + 1);
-        let mut summary = json!({"head":head, "run_id":review["run_id"], "verdict":review["verdict"],
-            "host":review["host"], "leg":review["leg"], "harness":review["harness"],
-            "review_base":record["review_base"], "accepted_at":review["accepted_at"]});
-        if let Some(group) = review.get("seat_group") {
-            summary["seat_group"] = group.clone();
-            summary["seat_run_ids"] = review["seat_run_ids"].clone();
-            if let Some(seats) = review["seats"].as_array() {
-                summary["seats"] = json!(seats
-                    .iter()
-                    .map(|seat| json!({
-                        "run_id":seat["run_id"], "leg":seat["leg"], "host":seat["host"],
-                        "verdict":seat["verdict"], "accepted_at":seat["accepted_at"],
-                    }))
-                    .collect::<Vec<_>>());
-            }
-            if let Some(replaced) = review.get("replaced_run") {
-                summary["replaced_run"] = replaced.clone();
-            }
-        }
-        record["review"] = review;
-        if record["reviews"].as_array().is_none() {
-            record["reviews"] = json!([]);
-        }
-        record["reviews"].as_array_mut().unwrap().push(summary);
+        record_review(record, review);
         if record["review"]["verdict"] == "ACCEPT" {
             if !driver.pending_steer(record).map_err(|e| (7, e))?.is_empty() {
                 if round_cap(record) || session.is_empty() {
@@ -679,24 +665,7 @@ fn writer_attempt(
                 }
             }
             final_gates(driver, record, &head)?;
-            let review = &record["review"];
-            let seat_runs = if review["seat_group"].is_string() {
-                crate::native_writer_host::review_group::run_ids(review).ok()
-            } else {
-                review["run_id"]
-                    .as_str()
-                    .filter(|id| pg_worker_core::run::record::valid_run_id(id))
-                    .map(|id| vec![id.to_owned()])
-            };
-            if let Some(seat_runs) = seat_runs.filter(|_| review["head"] == head) {
-                let accepted_at = pg_worker_core::run::finalize::now();
-                let summary = record["reviews"]
-                    .as_array_mut()
-                    .unwrap()
-                    .last_mut()
-                    .unwrap();
-                summary["head_acceptance"] =
-                    json!({"head":head, "accepted_at":accepted_at, "seat_runs":seat_runs});
+            if record_head_acceptance(record, &head) {
                 driver.save(record).map_err(|error| (7, error))?;
             }
             let started = stage::now();

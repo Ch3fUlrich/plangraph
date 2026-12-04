@@ -8,7 +8,7 @@ use std::{
 };
 
 pub const WRITER_SANDBOX: &str = "workspace-write";
-const MAX_AGE_SECS: u64 = 120;
+pub(crate) const MAX_AGE_SECS: u64 = 120;
 pub const SANDBOX_UNAVAILABLE: &str = "sandbox_unavailable:";
 
 pub fn sandbox_unavailable(error: &str) -> String {

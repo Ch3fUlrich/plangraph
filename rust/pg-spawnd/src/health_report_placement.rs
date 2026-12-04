@@ -1,7 +1,16 @@
 //! Runs per hour, host and role, plus writer concentration against independent RAM evidence.
-use crate::placement_admission::{hour, Snapshot};
+use crate::{
+    health_report::ReportError,
+    placement_admission::{hour, Snapshot},
+};
+use pg_spawnd::record_file::{open_record, MAX_RECORD_BYTES};
+use pg_worker_core::fleet_series::Rss;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io::Read, path::Path};
+
+#[cfg(test)]
+#[path = "health_report_placement_tests.rs"]
+mod tests;
 
 const MIN_WRITERS: u64 = 2;
 
@@ -90,4 +99,85 @@ pub(crate) fn report(
         ))
     }).collect();
     (rows, alerts)
+}
+
+/// Project the refusals recorded by offline placement in the report window.
+pub(crate) fn read_refusals(
+    path: &Path,
+    since: i64,
+    until: i64,
+) -> Result<Vec<Value>, ReportError> {
+    let file = match open_record(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(ReportError::InvalidRow);
+    }
+
+    let mut refusals = Vec::new();
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        let row: Value = match serde_json::from_slice(line) {
+            Ok(row) => row,
+            // The writer may still be appending the final row.
+            Err(_) if !line.ends_with(b"\n") => break,
+            Err(_) => return Err(ReportError::InvalidRow),
+        };
+        let Some(now) = row["now"]
+            .as_i64()
+            .filter(|now| (since..until).contains(now))
+        else {
+            continue;
+        };
+        let decision = &row["decision"];
+        for refusal in decision["refusals"].as_array().into_iter().flatten() {
+            let (Some(host), Some(reason)) = (refusal["host"].as_str(), refusal["reason"].as_str())
+            else {
+                continue;
+            };
+            let inputs = decision["inputs"][host].as_str().unwrap_or_default();
+            refusals.push(refusal_row(now, &row["class"], host, reason, inputs));
+        }
+    }
+    Ok(refusals)
+}
+
+fn refusal_row(now: i64, class: &Value, host: &str, reason: &str, inputs: &str) -> Value {
+    // Process names may contain spaces, so only the prefix is whitespace-delimited.
+    let (counters, rss) = inputs.split_once(" top_rss=").unwrap_or((inputs, "null"));
+    let counters: BTreeMap<_, _> = counters
+        .split_whitespace()
+        .filter_map(|counter| counter.split_once('='))
+        .collect();
+    let mb = |key| counters.get(key)?.parse::<u64>().ok();
+    let metric = |key| {
+        counters
+            .get(key)?
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+    };
+    let percentage = |part: Option<u64>, total: Option<u64>| {
+        let (part, total) = (part?, total?);
+        (total > 0 && part <= total).then(|| part as f64 * 100.0 / total as f64)
+    };
+    let mem_available_mb = mb("mem_available_mb");
+    let mem_total_mb = mb("mem_total_mb");
+    let swap_used_mb = mb("swap_used_mb");
+    let swap_total_mb = mb("swap_total_mb");
+    let top_rss = serde_json::from_str::<Vec<Rss>>(rss).ok();
+
+    json!({
+        "now": now, "class": class, "host": host, "reason": reason,
+        "mem_total_mb": mem_total_mb, "mem_available_mb": mem_available_mb,
+        "mem_available_pct": percentage(mem_available_mb, mem_total_mb),
+        "swap_total_mb": swap_total_mb, "swap_used_mb": swap_used_mb,
+        "swap_used_pct": percentage(swap_used_mb, swap_total_mb),
+        "swap_in_pages_per_s": metric("swap_in_pages_per_s"),
+        "psi_mem_avg10": metric("psi_mem_avg10"), "top_rss": top_rss,
+        "command_plan": null,
+    })
 }

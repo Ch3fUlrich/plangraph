@@ -14,6 +14,15 @@ use std::{
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// A feeder hold is the directory entry itself, including a dangling symlink.
+pub fn feeder_off(home: &Path) -> bool {
+    // A lookup failure other than a missing entry must preserve the hold.
+    !matches!(
+        std::fs::symlink_metadata(home.join(".config/plangraph/feeder.off")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    )
+}
+
 pub fn classify(reply: &Value, host: &str) -> Launch {
     if reply["error"]["data"]["type"] == "SpawnRefused" {
         return Launch::Refused(
