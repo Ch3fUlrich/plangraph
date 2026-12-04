@@ -3,12 +3,104 @@
 mod feeder_safety_support;
 
 use feeder_safety_support::{Feeder, CONFIG, FIXED_FACTS, JOURNAL, MARKER, RECEIPT, STATE};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
+use std::process::Command;
 
 const REVIEWS: &str = ".local/share/plangraph/handoffs/plan-order/reviews";
+
+fn assert_policy_error_host(env_host: Option<&str>, registry: Option<&str>, expected: &str) {
+    let home = tempfile::tempdir().unwrap();
+    if let Some(registry) = registry {
+        fs::create_dir_all(home.path().join(CONFIG)).unwrap();
+        fs::write(home.path().join(CONFIG).join("hosts.json"), registry).unwrap();
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_plangraph"));
+    command
+        .env_clear()
+        .env("HOME", home.path())
+        .current_dir(home.path())
+        .args(["feed", "--once", "--policy", "missing.toml"]);
+    if let Some(host) = env_host {
+        command.env("PLANGRAPH_HOST_NAME", host);
+    }
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let row: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(row["decision"], "refused", "{row}");
+    assert_eq!(row["error"], true, "{row}");
+    assert_eq!(row["reason"], "policy unreadable", "{row}");
+    assert_eq!(row["finding"], "no_progress", "{row}");
+    assert_eq!(row["host"], expected, "{row}");
+    assert_eq!(fs::read(home.path().join(JOURNAL)).unwrap(), output.stdout);
+}
+
+#[test]
+fn policy_error_journals_host_and_no_progress() {
+    assert_policy_error_host(Some("fixture-env"), None, "fixture-env");
+    assert_policy_error_host(None, None, "unknown");
+}
+
+#[test]
+fn policy_error_ignores_blank_env_host() {
+    for blank in ["", " \t "] {
+        assert_policy_error_host(Some(blank), None, "unknown");
+    }
+}
+
+#[test]
+fn policy_error_uses_registry_self_when_env_has_no_host() {
+    let registry = Some(r#"{"self":"fixture-registry","hosts":[]}"#);
+    assert_policy_error_host(None, registry, "fixture-registry");
+    assert_policy_error_host(Some(" \t "), registry, "fixture-registry");
+    assert_policy_error_host(Some("fixture-env"), registry, "fixture-env");
+    assert_policy_error_host(None, Some(r#"{"self":" ","hosts":[]}"#), "unknown");
+    assert_policy_error_host(None, Some("invalid JSON"), "unknown");
+}
+
+#[test]
+fn blank_env_host_uses_registry_self_for_fixed_and_live_facts() {
+    for options in [FIXED_FACTS, &["--live-facts"]] {
+        let feeder = Feeder::new("fixture-registry");
+        feeder.write(
+            ".config/plangraph/hosts.json",
+            r#"{"self":"fixture-registry","hosts":[]}"#,
+        );
+        feeder.write("ready.json", r#"{"items":[]}"#);
+        let output = feeder
+            .feed_command()
+            .env("PLANGRAPH_HOST_NAME", " \t ")
+            .args(options)
+            .output()
+            .unwrap();
+        let row: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{options:?}: {row}");
+        assert_eq!(row["decision"], "idle", "{row}");
+        assert_eq!(row["host"], "fixture-registry", "{row}");
+        assert_eq!(feeder.rows(JOURNAL), [row]);
+    }
+}
+
+#[test]
+fn blank_fact_host_is_recorded_as_unknown() {
+    let feeder = Feeder::new("fixture-registry");
+    feeder.write("ready.json", r#"{"items":[]}"#);
+    let mut facts: Value =
+        serde_json::from_slice(&fs::read(feeder.at("facts.json")).unwrap()).unwrap();
+    facts["host"] = json!(" \t ");
+    feeder.write("facts.json", facts.to_string());
+    let output = feeder
+        .feed_command()
+        .env_remove("PLANGRAPH_HOST_NAME")
+        .args(FIXED_FACTS)
+        .output()
+        .unwrap();
+    let row: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(row["host"], "unknown", "{row}");
+    assert_eq!(feeder.rows(JOURNAL), [row]);
+}
 
 #[test]
 fn pending_receipt_is_unchanged_while_marker_is_present_or_unreadable() {

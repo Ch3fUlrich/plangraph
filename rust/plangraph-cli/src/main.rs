@@ -182,6 +182,9 @@ fn run() -> i32 {
     if args.first().is_some_and(|s| s == "baseline") {
         return plangraph_cli::baseline::run(&effective, &args[1..]);
     }
+    if args.first().is_some_and(|s| s == "oversight") {
+        return plangraph_cli::oversight::run(&home, &effective, &args[1..]);
+    }
     if args.first().is_some_and(|s| s == "feed") {
         return feeder::run(&home, &effective, &args[1..]);
     }
