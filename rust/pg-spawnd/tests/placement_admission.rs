@@ -133,6 +133,63 @@ fn health_report_renders_a_refusal_from_place_log() {
 }
 
 #[test]
+fn health_report_replays_frozen_package_placement_pressure() {
+    use pg_worker_core::fleet_series::{Rss, Sample};
+    use pg_worker_core::host_readiness::{Record, SandboxStatus, WRITER_SANDBOX};
+    use pg_worker_core::package_placement::{choose_with_pressure, Candidate, Policy};
+
+    let state = tempfile::tempdir().unwrap();
+    let hosts = [Candidate {
+        id: "worker".into(),
+        workstation: false,
+        ssh: None,
+        readiness: Some(Record {
+            host: "worker".into(),
+            sandbox: WRITER_SANDBOX.into(),
+            checked_at: 3600,
+            errors: vec![],
+            sandbox_status: SandboxStatus::from_probe(Ok(())),
+        }),
+        sample: Some(Sample {
+            host: "worker".into(),
+            ts: 3600,
+            cores: 4,
+            reachable: true,
+            cpu_load: Some(0.5),
+            mem_avail_mb: Some(2048),
+            swap_used_mb: Some(3072),
+            psi_mem_avg10: Some(12.5),
+            top_rss: vec![Rss {
+                pid: 42,
+                name: "fixture compiler".into(),
+                rss_mb: 1024,
+            }],
+            ..Sample::default()
+        }),
+    }];
+    let placement = choose_with_pressure(&hosts, &Policy::default(), 3600);
+    assert!(placement.decision.host.is_none());
+    fs::write(
+        state.path().join("decisions.jsonl"),
+        format!("{}\n", placement.log_row("writer")),
+    )
+    .unwrap();
+
+    let result = report(state.path(), "1970-01-01T01:00:00Z", "1970-01-01T02:00:00Z");
+    let refusals = result["placement_refusals"].as_array().unwrap();
+    assert_eq!(refusals.len(), 1);
+    let row = &refusals[0];
+    assert_eq!(row["host"], "worker");
+    assert_eq!(row["reason"], "memory below floor after reservation");
+    assert_eq!(row["mem_available_mb"], 2048);
+    assert_eq!(row["swap_used_mb"], 3072);
+    assert_eq!(row["psi_mem_avg10"], 12.5);
+    assert_eq!(row["top_rss"][0]["name"], "fixture compiler");
+    assert_eq!(row["mem_total_mb"], Value::Null);
+    assert_eq!(row["swap_total_mb"], Value::Null);
+}
+
+#[test]
 fn idle_admitting_host_triggers_the_hourly_concentration_alert() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path();

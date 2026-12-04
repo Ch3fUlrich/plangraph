@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -609,6 +610,9 @@ def plan_runner(calls, src_code=0, missing=()):
         text = ' '.join(steps[0].get('argv', []))
         if 'plangraph.spawner.remote_ps' in text:
             return SimpleNamespace(returncode=0, stdout=json.dumps(dict(runs=[])))
+        if steps[0].get('argv', [])[:3] == ['pg-spawnd', 'host', 'startup-writability']:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(run_root_ok=True, target_dir_ok=True)))
         if '--test-tools' in text:
             return SimpleNamespace(returncode=0, stdout=json.dumps(
                 dict(missing=list(missing), umask='0022', unit_umask=None)))
@@ -631,6 +635,12 @@ def test_local_registry_host_runs_every_probe_as_a_step_plan_without_a_shell(tmp
     placement = next(plan for _, plan in calls if plan['steps'][0]['argv'] == ['pg-spawnd', 'host', 'build-target'])
     assert placement['env_file'] == '/invented/env'
     assert result['cargo_build']['primary'] == '/invented/cargo-target'
+    startup = next(plan for _, plan in calls if plan['steps'][0]['argv'][:3] == [
+        'pg-spawnd', 'host', 'startup-writability'])
+    assert startup['steps'][0]['argv'][3:] == ['--state', '/invented/state']
+    assert startup['env_file'] == '/invented/env'
+    assert json.loads(startup['steps'][0]['env'][source.BUILD_PIN]) == result['cargo_build']
+    assert result['run_root_ok'] is True and result['target_dir_ok'] is True
 
 
 def test_registry_readiness_preserves_rust_build_refusal(tmp_path):
@@ -645,6 +655,54 @@ def test_registry_readiness_preserves_rust_build_refusal(tmp_path):
     result = h.check_host('fiction', dict(CONFIG, local=True, registry=True), tmp_path, refuse)
     assert result['failures'] == ['build-target: ' + reason]
     assert result['cargo_build'] is None
+
+
+def test_unwritable_cargo_target_is_an_independent_capability(tmp_path):
+    def unwritable(argv, **kwargs):
+        step = json.loads(kwargs['input'])['steps'][0]['argv']
+        if step[:3] == ['pg-spawnd', 'host', 'startup-writability']:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(run_root_ok=True, target_dir_ok=False)))
+        return plan_runner([])(argv, **kwargs)
+
+    result = h.check_host('fiction', dict(CONFIG, local=True, registry=True), tmp_path, unwritable)
+    assert result['ok'], result['failures']
+    assert result['target_dir_ok'] is False
+    assert result['target_dir_error'] == 'target_dir_unwritable'
+    assert json.loads((tmp_path / 'fiction.json').read_text()) == result
+
+
+def test_posix_startup_check_receives_the_selected_cargo_pin(tmp_path):
+    calls = []
+    state = "/invented/run root's directory"
+    env_file = '/invented/worker env'
+
+    def remote(argv, **kwargs):
+        assert 'input' not in kwargs
+        script = argv[-1]
+        if 'host startup-writability' in script:
+            calls.append(shlex.split(script))
+            return SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(run_root_ok=True, target_dir_ok=False)))
+        if '--test-tools' in script:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(missing=[], umask='0022', unit_umask=None)))
+        if 'plangraph.spawner.remote_ps' in script:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(dict(runs=[])))
+        return runner(argv, **kwargs)
+
+    config = dict(CONFIG, registry=True, state_dir=state, env_file=env_file)
+    result = h.check_host('fiction', config, tmp_path, remote)
+    assert result['ok'], result['failures']
+    assert len(calls) == 1, 'startup writability was never probed'
+    words, = calls
+    assert words[:5] == ['set', '-a', '&&', '.', env_file]
+    assignment, *command = words[-6:]
+    assert command == ['pg-spawnd', 'host', 'startup-writability', '--state', state]
+    key, value = assignment.split('=', 1)
+    assert key == source.BUILD_PIN
+    assert json.loads(value) == result['cargo_build']
+    assert result['run_root_ok'] is True and result['target_dir_ok'] is False
 
 
 @pytest.mark.parametrize('code,failure', [(10, 'src_missing: failed'), (11, 'src_import: failed')])

@@ -262,7 +262,8 @@ def admit(service, options, *, card=None, preview=False):
              ((card or {}).get('diff_ref') or {}).get('repo') or (card or {}).get('repo'))
     repo = Path(named or getattr(service.runner, 'default_cwd', None) or os.getcwd()).resolve()
     movable = not named  # A run with no checkout named anywhere may be placed on any work drive.
-    from .host_ready import local_disk_admission
+    from .host_ready import NO_BUILD_ROLES, local_disk_admission
+    needs_cargo = native or role not in NO_BUILD_ROLES
     def disk_admission():
         options.pop('_cargo_build', None)
         if declared_bundle:
@@ -285,12 +286,14 @@ def admit(service, options, *, card=None, preview=False):
 
     def local_readiness_refusal(public):
         check_general = compare_local and public and overflow.remote_open(config, local)  # a closed remote needs no comparison
-        if not local or not (native or check_general):
+        if not local:
             return None
         try:
             row = overflow.read_readiness(local)
         except (OSError, ValueError, TypeError, KeyError):
             return 'local readiness missing or malformed' if check_general else None
+        if refusal := overflow.startup_refusal(row, needs_cargo):
+            return refusal
         if native and row['fresh'] and row.get('sandbox_ok') is False:
             return overflow.sandbox_refusal(row)
         if not check_general:
@@ -311,6 +314,9 @@ def admit(service, options, *, card=None, preview=False):
         public = False  # A local-only database makes every remote ineligible.
     def load_rows():
         rows = overflow.apply_worker_refusals(overflow.ready_records(config, role), state)
+        for row in rows.values():
+            if refusal := overflow.startup_refusal(row, needs_cargo):
+                row.setdefault('refusal', refusal)
         if native:
             for row in rows.values():
                 if (reason := overflow.sandbox_refusal(row)):

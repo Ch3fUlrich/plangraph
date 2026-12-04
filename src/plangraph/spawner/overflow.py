@@ -289,6 +289,15 @@ def sandbox_refusal(row):
     return f'{SANDBOX_UNAVAILABLE} {detail}; operator action: review the bwrap AppArmor profile or user namespace sysctl'
 
 
+def startup_refusal(row, needs_cargo):
+    if row.get('fresh') is True:
+        if row.get('run_root_ok') is False:
+            return 'run_root_unwritable'
+        if needs_cargo and row.get('target_dir_ok') is False:
+            return 'target_dir_unwritable'
+    return None
+
+
 def ready_records(config, role='implement'):
     records = {}
     registry = registry_caps()
@@ -298,7 +307,7 @@ def ready_records(config, role='implement'):
             row = dict(host)
             data = read_readiness(name)
             row.update({key: data.get(key) for key in ('ok', 'live_runs', 'mem_available_mb', 'disk_free_gb', 'fresh',
-                                                     'sandbox_ok', 'sandbox_error')})
+                                                     'sandbox_ok', 'sandbox_error', 'run_root_ok', 'target_dir_ok')})
             if data.get('work_drives') is not None:
                 row['work_drives'] = data['work_drives']
         except (OSError, ValueError, KeyError, TypeError, AttributeError):

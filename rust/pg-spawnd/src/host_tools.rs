@@ -10,8 +10,7 @@ use std::{
 };
 
 const WSL_GUARD_USAGE: &str = "Usage: pg-spawnd host wsl-cache-guard [--min-free-mb N]";
-const HOST_USAGE: &str =
-    "Usage: pg-spawnd host <work-disk|build-target|post-run-cargo|wsl-cache-guard|check-spawn-host>";
+const HOST_USAGE: &str = "Usage: pg-spawnd host <work-disk|build-target|startup-writability|post-run-cargo|wsl-cache-guard|check-spawn-host>";
 
 pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
@@ -42,6 +41,8 @@ pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String
             };
             serde_json::to_string(&placement).map_err(|e| e.to_string())?
         }
+        ["startup-writability"] => startup_writability(None),
+        ["startup-writability", "--state", state] => startup_writability(Some(state)),
         ["build-target", "--inventory"] => {
             let (mounts, skipped) = cargo_build_target::inventory();
             let shared = cargo_cache::shared_cache_roots().map_err(|e| e.to_string())?;
@@ -67,6 +68,31 @@ pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String
         _ => return Err(HOST_USAGE.into()),
     };
     writeln!(out, "{line}").map_err(|error| error.to_string())
+}
+
+fn startup_writability(state: Option<&str>) -> String {
+    let run_root_ok = crate::state::resolve_state(state, |key| std::env::var_os(key))
+        .is_ok_and(|root| probe_directory(&root).is_ok());
+    let target_dir_ok = cargo_build_target::resolve_child()
+        .is_ok_and(|placement| probe_directory(&placement.primary).is_ok());
+    serde_json::json!({"run_root_ok": run_root_ok, "target_dir_ok": target_dir_ok}).to_string()
+}
+
+fn probe_directory(target: &Path) -> io::Result<()> {
+    // Startup can create missing directories. Check the closest existing parent
+    // without creating the cache or following a broken symlink to a different filesystem.
+    let target = std::path::absolute(target)?;
+    for directory in target.ancestors() {
+        match fs::symlink_metadata(directory) {
+            Ok(_) => return tempfile::NamedTempFile::new_in(directory)?.close(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "no existing directory parent",
+    ))
 }
 
 fn post_run_cargo() -> io::Result<Report> {

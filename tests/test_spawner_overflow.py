@@ -596,6 +596,36 @@ def test_native_placement_refuses_recorded_sandbox_failure(monkeypatch, tmp_path
     assert 'AppArmor' in result['reason']
 
 
+@pytest.mark.parametrize('native,run_root,target,fresh,reason', [
+    (True, True, False, True, 'target_dir_unwritable'),
+    (False, True, False, True, None),
+    (False, False, True, True, 'run_root_unwritable'),
+    (True, False, False, False, None),
+])
+def test_placed_run_respects_only_its_fresh_startup_capabilities(
+        monkeypatch, tmp_path, native, run_root, target, fresh, reason):
+    from plangraph.spawner import host_ready, overflow, seat_spawn
+
+    monkeypatch.setenv('PLANGRAPH_PLACED_HOST', 'worker')
+    monkeypatch.setattr(overflow, 'registry_caps', lambda: {})
+    monkeypatch.setattr(overflow, 'placement_config', lambda *_: {'registry': True, 'hosts': {}})
+    monkeypatch.setattr(overflow, 'placement_policy', lambda *_: ('worker', False))
+    monkeypatch.setattr(overflow, 'local_limits', lambda *_: (2048, 3000))
+    monkeypatch.setattr(overflow, 'worker_host_refusal', lambda *_: None)
+    monkeypatch.setattr(overflow, 'read_readiness', lambda _: dict(
+        ok=True, fresh=fresh, run_root_ok=run_root, target_dir_ok=target))
+    monkeypatch.setattr(seat_spawn, 'resources', lambda _: (0, 16000))
+    monkeypatch.setattr(host_ready, 'local_disk_admission', lambda *_, **__: (None, None))
+
+    card = {'repo': str(tmp_path), **({'run_kind': 'native-codex'} if native else {})}
+    result = seat_spawn.admit(SimpleNamespace(runner=SimpleNamespace()), {'role': 'review'}, card=card)
+    if reason:
+        assert result['status'] == 'refused'
+        assert reason in result['reason']
+    else:
+        assert result is None
+
+
 WIDE = {'sandbox': 'danger-full-access'}
 
 
