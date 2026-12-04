@@ -258,3 +258,33 @@ and was not claimed since; `priority KEY <same value>` re-confirms and restarts 
 change is a `priority_set` event with `was` and `reason`. `digest` carries `priority_levels` (open
 items per level) and `level10_warning` when level 10 holds more open items than lanes closed in
 the last 7 days.
+
+## Merge refresh readback
+
+For a production readback, save the queries and their exact UTC bounds.
+Collect the preceding six hours of unit receipts before the approved restart.
+After restart, collect six hours of Keeper records and unit receipts during
+normal work. Run the unit query with each window's bounds.
+
+```sh
+journalctl --user --utc -o json --since "$FROM_UTC" --until "$UNTIL_UTC" \
+  -u pg-merge-close.service -u pg-merge-close-continue.service
+journalctl --user --utc -o json --since "$FROM_UTC" --until "$UNTIL_UTC" \
+  -u plangraph-keeper.service --grep '^(keeper: )?merge_index_refresh '
+```
+
+Keep timestamps, output receipts, sample counts, workload, concurrent
+rollouts and omissions. Deduplicate by Keeper invocation ID and generation.
+Match unit waits to generation intervals using the terminal timestamp minus
+`elapsed_ms` for the start. Treat ambiguous or missing matches as
+unclassified. Compare terminal passes, pending streaks and service failures by
+reason with the baseline. Report separate sample counts, stage shares and
+attempt counts for successful generations and slow generations
+(`budget_exceeded` or confidently matched to a pending unit pass). Report the
+nested forge counters separately and leave the residual unclassified. For
+concurrent generations, use summed top-level work to calculate stage shares
+and elapsed wall time to compare against the budget. Name a dominant stage
+only when one top-level stage accounts for at least half the comparison total
+across the slow group. With no slow samples,
+incomplete coverage, a tie or no dominant stage, report the readback as
+inconclusive.
