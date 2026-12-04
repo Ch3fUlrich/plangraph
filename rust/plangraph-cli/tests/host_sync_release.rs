@@ -2,6 +2,9 @@
 
 use std::{fs, path::Path, process::Command};
 
+#[path = "host_sync_release/restart_plan.rs"]
+mod restart_plan;
+
 #[test]
 fn readiness_followup_rust_release_installs_train_cli_and_spawner_together() {
     let root = tempfile::tempdir().unwrap();
@@ -190,6 +193,7 @@ done
     assert_eq!(receipt["rust_tree"], git(&["rev-parse", "HEAD:rust"]));
     assert_eq!(receipt["binaries"].as_object().unwrap().len(), 5);
     assert_eq!(receipt["binaries"]["pg-spawnd"].as_str().unwrap().len(), 64);
+    restart_plan::verify(home, &repo, &stamp, &head, &base);
 
     let artifact = bin.join("pg-telemetry");
     fs::write(&artifact, "replacement").unwrap();
