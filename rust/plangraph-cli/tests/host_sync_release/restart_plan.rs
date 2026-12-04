@@ -20,12 +20,12 @@ pub(super) fn verify(home: &Path, repo: &Path, stamp: &Path, head: &str, base: &
     fs::write(
         &inventory,
         serde_json::to_vec(&[
-            process(10, &repo, 1, serde_json::json!([])),
-            process(11, &repo, 1, serde_json::json!(["run-busy"])),
+            process(10, repo, 1, serde_json::json!([])),
+            process(11, repo, 1, serde_json::json!(["run-busy"])),
             process(12, &other, installed_at_ms + 1, serde_json::json!([])),
-            process(13, &repo, installed_at_ms + 1, serde_json::json!([])),
-            process(14, &repo, 1, serde_json::Value::Null),
-            process(15, &repo, installed_at_ms, serde_json::json!([])),
+            process(13, repo, installed_at_ms + 1, serde_json::json!([])),
+            process(14, repo, 1, serde_json::Value::Null),
+            process(15, repo, installed_at_ms, serde_json::json!([])),
             process(16, &missing, 1, serde_json::json!([])),
         ])
         .unwrap(),
