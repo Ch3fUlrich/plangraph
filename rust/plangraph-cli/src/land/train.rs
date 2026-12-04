@@ -31,12 +31,16 @@ pub struct PartReceipt {
 
 impl PartIn {
     pub(super) fn check_receipt(&self) -> Result<(), String> {
-        if self.receipt.head != self.head
-            || !pg_worker_core::run::record::valid_run_id(&self.receipt.run_id)
-        {
+        self.receipt.check_for_part(self.pr, &self.head)
+    }
+}
+
+impl PartReceipt {
+    pub(super) fn check_for_part(&self, pr: u64, head: &str) -> Result<(), String> {
+        if self.head != head || !pg_worker_core::run::record::valid_run_id(&self.run_id) {
             return Err(format!(
-                "receipt: part #{} head {} differs from receipt head {} or the run ID is invalid",
-                self.pr, self.head, self.receipt.head
+                "receipt: part #{pr} head {head} differs from receipt head {} or the run ID is invalid",
+                self.head
             ));
         }
         Ok(())

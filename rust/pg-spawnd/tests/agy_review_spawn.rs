@@ -175,7 +175,7 @@ fn run_review(retry: bool, sonnet_harness: Option<&str>, mode: &str) {
     client.initialize();
     let mut request = json!({"name":"plangraph_agent_spawn", "arguments":{
         "role":"review", "writer_families":["openai"], "prompt":"review",
-        "card":{"item_key":"demo:AGY", "estimate_tokens":1000, "cwd":repo, "diff_ref":{"repo":repo, "base":"HEAD~1", "head":"HEAD"}}, "wait_seconds":20
+        "card":{"item_key":"demo:AGY", "item_keys":["demo:AGY", "demo:SECOND"], "estimate_tokens":1000, "cwd":repo, "diff_ref":{"repo":repo, "base":"HEAD~1", "head":head}}, "wait_seconds":20
     }});
     if subscription {
         request["arguments"]["card"]
@@ -241,6 +241,11 @@ fn run_review(retry: bool, sonnet_harness: Option<&str>, mode: &str) {
     let run_dir = Path::new(record["seat_dir"].as_str().unwrap())
         .parent()
         .unwrap();
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(run_dir.join("record.json")).unwrap()).unwrap();
+    assert_eq!(saved["head_sha"], head);
+    assert_eq!(saved["item_key"], "demo:AGY");
+    assert_eq!(saved["item_keys"], json!(["demo:AGY", "demo:SECOND"]));
     let prompt = std::fs::read_to_string(run_dir.join("prompt.txt")).unwrap();
     assert!(prompt.contains(&format!("Read-only repository review of HEAD {head}")));
     let live_log = std::fs::read_to_string(run_dir.join("live.log")).unwrap();
