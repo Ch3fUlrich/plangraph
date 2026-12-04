@@ -1,0 +1,2 @@
+- Add revision-scoped order, journaling, readback-first recovery and schema checks to the fleet rollout engine. Exercise them through an offline backend.
+- Require an explicit protected run token for the revision and host roster before any fleet APPLY callback.

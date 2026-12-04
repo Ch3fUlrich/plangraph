@@ -29,6 +29,10 @@ pub fn lock(path: &Path) -> io::Result<File> {
     lock_with(path, |_| {})
 }
 
+pub(crate) fn try_lock(path: &Path) -> io::Result<File> {
+    lock_within(path, |_| {}, std::time::Duration::ZERO)
+}
+
 /// How long a lock attempt retries a `WouldBlock`, in `LOCK_STEP` steps. A flock belongs to the
 /// open file description, so a thread that forks while the lock fd is open (before the child's
 /// exec closes it) keeps the lock alive briefly after the owner dropped its `File`.
