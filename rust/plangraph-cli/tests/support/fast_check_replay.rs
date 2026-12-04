@@ -1,0 +1,207 @@
+use super::{fast_checks_with_fixture_target, git};
+use std::{fs, path::Path, process::Output};
+use tempfile::TempDir;
+
+const NODE: &str = "test_example.py::test_example";
+
+pub(super) struct Fixture {
+    dir: TempDir,
+    cargo_cache: TempDir,
+}
+
+impl Fixture {
+    pub(super) fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let cargo_cache = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        let tools = root.join("tools");
+        fs::create_dir_all(tools.join("split")).unwrap();
+        for path in [
+            "split/scrub_check.py",
+            "check_file_size.py",
+            "check_new_code_lang.py",
+            "check_changelog_docs.py",
+            "ci_commit_gate.py",
+        ] {
+            fs::write(tools.join(path), "pass\n").unwrap();
+        }
+        fs::write(tools.join("ci_select.py"), "print('pytest=true')\n").unwrap();
+        fs::write(tools.join("affected_tests.py"),
+            "import os\nassert 'AUTOOS_CTX_HARD' not in os.environ\nassert 'CLAUDE_JOB_DIR' not in os.environ\nassert 'CLASS_SEARCH_BASE' not in os.environ\nprint('affected environment verified')\n").unwrap();
+        fs::write(root.join("outcome.txt"), "pass\n").unwrap();
+        fs::write(
+            root.join("test_example.py"),
+            concat!(
+                "from pathlib import Path\n",
+                "def test_example():\n",
+                "    result = Path(__file__).with_name('outcome.txt').read_text().strip()\n",
+                "    assert result == 'pass', result\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("pytest.py"),
+            concat!(
+                "import os, sys, test_example\n",
+                "assert 'AUTOOS_CTX_HARD' not in os.environ\n",
+                "assert 'CLAUDE_JOB_DIR' not in os.environ\n",
+                "assert sys.argv[-2:] == ['--', 'test_example.py::test_example']\n",
+                "try:\n",
+                "    test_example.test_example()\n",
+                "except AssertionError as failure:\n",
+                "    print('FAILED test_example.py::test_example - fixture failure')\n",
+                "    print(failure)\n",
+                "    sys.exit(1)\n",
+                "print('1 passed')\n",
+            ),
+        )
+        .unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "base"]);
+        Self { dir, cargo_cache }
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub(super) fn run(&self, base: &str) -> Output {
+        fast_checks_with_fixture_target(&self.cargo_cache.path().join("target"))
+            .current_dir(self.dir.path())
+            .args(["fast-checks", "--base", base])
+            .env("AUTOOS_CTX_HARD", "1")
+            .env("CLAUDE_JOB_DIR", "fixture")
+            .env("CLASS_SEARCH_BASE", "outer checkout base")
+            .output()
+            .unwrap()
+    }
+
+    fn commit_result(&self, result: &str) -> String {
+        let root = self.dir.path();
+        fs::write(root.join("outcome.txt"), format!("{result}\n")).unwrap();
+        git(root, &["add", "outcome.txt"]);
+        git(root, &["commit", "-qm", result]);
+        git(root, &["rev-parse", "HEAD"])
+    }
+
+    fn claim(&self, pin: &str) {
+        let note = format!("Fails-at-Base: {pin} {NODE}");
+        git(
+            self.dir.path(),
+            &[
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "claim base failure",
+                "-m",
+                &note,
+            ],
+        );
+    }
+
+    fn claim_three_historical_pins(&self, integration_outcome: &str) -> String {
+        let pins =
+            ["fail first", "fail second", "fail third"].map(|outcome| self.commit_result(outcome));
+        let base = self.commit_result(integration_outcome);
+        for pin in pins {
+            self.claim(&pin);
+        }
+        base
+    }
+}
+
+fn assert_single_replay(stdout: &str, base: &str) {
+    let command = format!("Fails-at-Base {base}: python3 -m pytest -q --color=no -- {NODE:?}");
+    let replays: Vec<_> = stdout
+        .lines()
+        .filter(|line| line.starts_with("Fails-at-Base "))
+        .collect();
+    assert_eq!(replays, [command.as_str()], "{stdout}");
+}
+
+#[test]
+fn fast_checks_replays_stacked_claims_once_at_the_integration_base() {
+    let fixture = Fixture::new();
+    let base = fixture.claim_three_historical_pins("fail integration");
+    let output = fixture.run(&base);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_single_replay(&stdout, &base);
+    assert!(stdout.contains(&format!(
+        "FAILED {NODE} - fixture failure\nfail integration\n"
+    )));
+}
+
+#[test]
+fn fast_checks_refuses_stacked_claims_when_the_integration_base_passes() {
+    let fixture = Fixture::new();
+    let base = fixture.claim_three_historical_pins("pass");
+    let output = fixture.run(&base);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("{NODE} passed at base {base}")),
+        "{stderr}"
+    );
+    assert_single_replay(&String::from_utf8(output.stdout).unwrap(), &base);
+}
+
+#[test]
+fn fast_checks_refuses_a_trailer_for_a_non_ancestor_base() {
+    let fixture = Fixture::new();
+    let failing = fixture.commit_result("fail outside");
+    let root = fixture.root();
+    let outsider = git(
+        root,
+        &[
+            "commit-tree",
+            &format!("{failing}^{{tree}}"),
+            "-m",
+            "outside",
+        ],
+    );
+    let base = fixture.commit_result("pass");
+    fixture.claim(&outsider);
+
+    let output = fixture.run(&base);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!(
+            "Fails-at-Base {outsider} is not an ancestor of integration base {base}"
+        )),
+        "{stderr}"
+    );
+    assert!(!String::from_utf8(output.stdout)
+        .unwrap()
+        .contains("Fails-at-Base "));
+}
+
+#[test]
+fn fast_checks_ignores_a_trailer_supplied_only_by_a_replacement_commit() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let base = git(root, &["rev-parse", "HEAD"]);
+    let pin = fixture.commit_result("fail self");
+    let note = format!("Fails-at-Base: {pin} {NODE}");
+    // Only the replacement commit carries a trailer.
+    let replacement = git(
+        root,
+        &[
+            "commit-tree",
+            &format!("{pin}^{{tree}}"),
+            "-p",
+            &base,
+            "-m",
+            "self-pinned claim",
+            "-m",
+            &note,
+        ],
+    );
+    git(root, &["replace", &pin, &replacement]);
+
+    let output = fixture.run(&base);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Fails-at-Base "));
+}
