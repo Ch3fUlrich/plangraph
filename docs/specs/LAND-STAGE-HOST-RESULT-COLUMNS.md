@@ -1,6 +1,6 @@
 # LAND-STAGE-HOST-RESULT-COLUMNS
 
-- plan_source. Keeper item `plangraph:LAND-STAGE-HOST-RESULT-COLUMNS`, verbatim input digest SHA-256 `bcfac3e620e6e8a6a2382fe9e511ad8b70217b753ef20a8b52b28a7f667ec2f7`. D-6912 and D-6925 at plangraph-data `router/docs/decisions-log.md:258` and `:245`, and `CODEX-EFFICIENCY-SPEC.md:25` and `:39` in the `handover/20261125-chatgpt` snapshot, pinned at `125fda33346495bf475fffdbcfb23eaf5be9b849`. `92d90109d79eba976e57b48298202cda2a1ba9a0` records the release-readback portion. The bound base still has the seven-column stage table. No keeper dependency is listed.
+- plan_source. Keeper item `plangraph:LAND-STAGE-HOST-RESULT-COLUMNS`, verbatim input digest SHA-256 `bcfac3e620e6e8a6a2382fe9e511ad8b70217b753ef20a8b52b28a7f667ec2f7`. D-6912 and D-6925 at the handover repository's `router/docs/decisions-log.md:258` and `:245`, and `CODEX-EFFICIENCY-SPEC.md:25` and `:39` in the `handover/20261125-chatgpt` snapshot, pinned at `125fda33346495bf475fffdbcfb23eaf5be9b849`. `92d90109d79eba976e57b48298202cda2a1ba9a0` records the release-readback portion. The bound base still has the seven-column stage table. No keeper dependency is listed.
 - base commit. `787fb9945c0306bc2d16f9a4adcd18b0de541172`.
 - card SHA-256. `77605f31e9e8aad94fc6bd3e37aac5f2c18708932195605ca4446516feafdf66`.
 - tree SHA-256. `ceb484a3c7431a43214d8d5ec2852aaacb93c7788a90a7c8f8309f17854dfc83`.
