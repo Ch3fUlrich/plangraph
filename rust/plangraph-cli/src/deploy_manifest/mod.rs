@@ -12,6 +12,9 @@ use std::path::Path;
 
 mod consumers;
 pub mod fleet_view;
+pub mod guard;
+#[cfg(test)]
+mod guard_tests;
 pub mod ledger;
 pub mod live;
 #[cfg(test)]

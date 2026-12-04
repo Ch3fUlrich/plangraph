@@ -1,0 +1,1 @@
+- Deployment guard policy refuses incomplete fleet evidence and entries pending longer than 24 hours. The fixture evaluator checks dated exact-entry exceptions; the signed production policy and landing wiring require attended authorization.
