@@ -4,6 +4,7 @@ use std::process::{Command, Output};
 const DAY: i64 = 86_400_000;
 const TRIAL: i64 = 3 * DAY;
 const END: &str = "1970-01-07";
+const COMPARISON_CAPTURE: &[u8] = include_bytes!("fixtures/land-timeline-experiment.json");
 const REPO: &str = "fixture/project";
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -18,56 +19,9 @@ fn attempt(run: u64, number: u32, pr: u64, start: i64, end: i64, result: &str) -
     })
 }
 
-fn landing(pr: u64, merge: char, end: i64, included: Value) -> Value {
-    json!({"train_pr": pr, "head": HEAD, "merge_sha": merge.to_string().repeat(40),
-           "landed_at_ms": end, "included_parts": included})
-}
-
 fn facts(ci_attempts: Vec<Value>, landings: Vec<Value>) -> Value {
     json!({"repository": REPO, "coverage_start_ms": 0, "coverage_end_ms": 6 * DAY,
            "ci_attempts": ci_attempts, "landings": landings})
-}
-
-fn comparison_fixture() -> Value {
-    let cross = attempt(10, 1, 101, TRIAL - 30, TRIAL + 10, "failure");
-    let landed = landing(
-        101,
-        'c',
-        TRIAL,
-        json!([
-            {"batch_pr": 2, "item_keys": ["fixture:b", "fixture:c"]},
-            {"batch_pr": 3, "item_keys": ["fixture:c", "fixture:d"]}
-        ]),
-    );
-    facts(
-        vec![
-            attempt(1, 1, 90, -10, 0, "success"),
-            attempt(2, 1, 91, DAY, DAY + 100, "failure"),
-            attempt(3, 1, 92, DAY + 20, DAY + 80, "success"),
-            cross.clone(),
-            attempt(11, 1, 102, TRIAL - 20, TRIAL + 20, "timed_out"),
-            attempt(10, 2, 101, TRIAL + 2, TRIAL + 15, "action_required"),
-            attempt(12, 1, 103, TRIAL + DAY, TRIAL + DAY + 10, "cancelled"),
-            attempt(13, 1, 104, 6 * DAY - 1, 6 * DAY, "failure"),
-            cross,
-        ],
-        vec![
-            landing(
-                90,
-                'd',
-                0,
-                json!([{"batch_pr": 1, "item_keys": ["fixture:a"]}]),
-            ),
-            landed.clone(),
-            landing(
-                103,
-                'e',
-                6 * DAY,
-                json!([{"batch_pr": 4, "item_keys": ["fixture:e"]}]),
-            ),
-            landed,
-        ],
-    )
 }
 
 fn cli(home: &std::path::Path, args: &[&str]) -> Output {
@@ -79,7 +33,7 @@ fn cli(home: &std::path::Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn fixture_run(facts: &Value, args: &[&str]) -> Output {
+fn fixture_run(bytes: &[u8], args: &[&str]) -> Output {
     let dir = tempfile::tempdir().unwrap();
     let ledger = dir
         .path()
@@ -89,8 +43,7 @@ fn fixture_run(facts: &Value, args: &[&str]) -> Output {
     let original = b"stage ledger sentinel\n";
     std::fs::write(&ledger, original).unwrap();
     let capture = dir.path().join("capture.json");
-    let bytes = serde_json::to_vec(facts).unwrap();
-    std::fs::write(&capture, &bytes).unwrap();
+    std::fs::write(&capture, bytes).unwrap();
     let args: Vec<_> = args
         .iter()
         .map(|arg| {
@@ -109,8 +62,8 @@ fn fixture_run(facts: &Value, args: &[&str]) -> Output {
 
 const FLAGS: &[&str] = &["--experiment-end", END, "--facts", "@facts"];
 
-fn report(facts: &Value) -> String {
-    let out = fixture_run(facts, FLAGS);
+fn report(capture: &[u8]) -> String {
+    let out = fixture_run(capture, FLAGS);
     assert!(
         out.status.success(),
         "{}",
@@ -120,7 +73,7 @@ fn report(facts: &Value) -> String {
 }
 
 fn refuses(facts: &Value, args: &[&str], diagnostic: &str) {
-    let out = fixture_run(facts, args);
+    let out = fixture_run(&serde_json::to_vec(facts).unwrap(), args);
     assert!(!out.status.success(), "expected refusal for {diagnostic}");
     assert!(
         out.stdout.is_empty(),
@@ -135,7 +88,7 @@ fn refuses(facts: &Value, args: &[&str], diagnostic: &str) {
 
 #[test]
 fn experiment_report_counts_batches_items_attempts_and_red_trains_in_adjacent_windows() {
-    let output = report(&comparison_fixture());
+    let output = report(COMPARISON_CAPTURE);
     for line in [
         "baseline: 1 batches (0.014/h), 1 items (0.014/h), 3 test attempts, 3.00 attempts per landed batch",
         "trial: 2 batches (0.028/h), 3 items (0.042/h), 4 test attempts, 2.00 attempts per landed batch",
@@ -151,7 +104,7 @@ fn experiment_report_counts_batches_items_attempts_and_red_trains_in_adjacent_wi
 
 #[test]
 fn experiment_report_refuses_incomplete_or_conflicting_capture() {
-    let capture = comparison_fixture();
+    let capture: Value = serde_json::from_slice(COMPARISON_CAPTURE).unwrap();
     for (args, diagnostic) in [
         (&["--experiment-end", END][..], "--facts"),
         (&["--facts", "@facts"][..], "--experiment-end"),
@@ -235,7 +188,7 @@ fn experiment_report_shows_empty_denominator_and_no_overlap() {
             ],
             vec![],
         );
-        let output = report(&capture);
+        let output = report(&serde_json::to_vec(&capture).unwrap());
         assert!(output.contains("baseline: 0 batches (0.000/h), 0 items (0.000/h), 0 test attempts, unavailable attempts per landed batch"), "{output}");
         assert!(output.contains("trial overlap: none"), "{output}");
     }
@@ -270,10 +223,11 @@ fn experiment_report_uses_bound_production_selector_facts() {
     other_base["base_ref"] = json!("other-base");
     other_base["full_selected"] = json!(false);
     other_base["full_train_pr"] = Value::Null;
-    let output = report(&facts(
+    let capture = facts(
         vec![train, labeled, unregistered, part, manual, other_base],
         vec![],
-    ));
+    );
+    let output = report(&serde_json::to_vec(&capture).unwrap());
     assert!(
         output.contains("trial: 0 batches (0.000/h), 0 items (0.000/h), 6 test attempts"),
         "{output}"
