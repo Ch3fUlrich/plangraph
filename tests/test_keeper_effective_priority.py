@@ -29,6 +29,13 @@ def test_ready_rows_carry_the_effective_priority_and_its_source(w):
     assert "prio 8->10 via demo:TOP" in w.store.ready(w.p("router"), project="demo")
 
 
+def test_ready_limit_uses_inherited_priority_even_when_the_blocker_is_untouched(w):
+    w.clock.advance(8 * 86400)
+    w.store.edit_definition(w.p("router"), "demo:OTHER", {"note": "recent activity"})
+    rows = w.store.ready_data(w.p("reader"), project="demo", n=1)["items"]
+    assert [(row["key"], row["effective_priority"]) for row in rows] == [("demo:LOW", 10)]
+
+
 def test_closing_the_dependent_returns_the_blocker_to_its_own_value(w):
     w.store.cancel(w.p("router"), "demo:TOP", "not needed")
     low = next(r for r in w.store._ready_items(project="demo", n=None) if r["key"] == "demo:LOW")

@@ -18,7 +18,8 @@ from .brief import creation_error, superseded_contract
 from .errors import Refused
 from .credential_guard import guard
 from .item_fixes import check_fix_limit
-from .item_fields import MODEL_FIELDS, SMALL_FIELDS, check_choices, check_definition_inputs, check_kg_refs, check_model_fields
+from .item_fields import (CLOCK_PREMISE_FIELDS, MODEL_FIELDS, SMALL_FIELDS, check_choices,
+                          check_definition_inputs, check_kg_refs, check_model_fields)
 from .note_fold import fold_checked
 from .store_input import _defined_payload
 from .store_tiers import (
@@ -662,9 +663,11 @@ class CreateMixin:
                 payload["who"] = principal.name
                 payload["before"] = audit_before
                 payload["after"] = audit_after
-            elif "done_criteria" in edit_fields:
-                payload["before"] = {"done_criteria": audit_before["done_criteria"]}
-                payload["after"] = {"done_criteria": audit_after["done_criteria"]}
+            else:
+                premise = [name for name in CLOCK_PREMISE_FIELDS if name in edit_fields]
+                if premise:
+                    payload["before"] = {name: audit_before[name] for name in premise}
+                    payload["after"] = {name: audit_after[name] for name in premise}
             seq, _ = self._append(principal, key, "item_defined", payload, now)
             self._record_criteria_amendment(seq, principal, fresh, edit_fields, amendment, now)
             if has_priority:

@@ -1,0 +1,1 @@
+Keeper claim and ready recognize an item's source decision, keep later scope changes effective when a row also confirms an item, and honor the newest active supersession across decision rows. Ready ranks work by effective priority. Set `go_row_read_timeout_s` to bound the decisions origin read. Deploy with an operator-approved keeper restart so the premise clock rebuilds.

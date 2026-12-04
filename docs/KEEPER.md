@@ -436,6 +436,25 @@ If `claim`, `claim-batch`, `heartbeat`, `heartbeat-batch`, or `priority` gives a
 
 Use `pg claim-batch KEY...` to claim up to 200 distinct keys with a shared lease and optional audited `--force-stale` reason. Use `pg heartbeat-batch --claim KEY EPOCH --claim KEY EPOCH` to renew held claims. The corresponding HTTP endpoints are `POST /v1/claim_batch` with `{"keys":[...]}` and `POST /v1/heartbeat_batch` with `{"claims":[{"key":"project:ID","epoch":1}]}`. Each batch commits in one transaction and returns a `results` array in request order. Each row contains the key and either its epoch and lease deadline or an error and message. The CLI reports every row and exits 2 if any key is refused.
 
+Ready lists stale premises under `needs_reconcile`. Claims, including worker
+leases, refuse a later decision that changes the item's scope. The premise
+watermark uses the newest decision cited in the title, description, done
+criteria or a source that names the item. An uncited item uses the decision
+clock at creation or its last recorded premise edit. A rehome inherits that
+anchor. Definition edits record before and after premise values for replay.
+Note citations can still appear in `show` as context.
+
+A clause that says the item stays as planned or its scope is unchanged keeps
+the existing premise. Independent scope changes still count. Keeper handles
+key mentions in `Closes:`, `Waives:` and `Supersedes:` under their own clauses.
+Keeper uses the newest active `Supersedes: KEY` across decision rows to block
+claims on the retired item. A superseded premise needs its replacement cited.
+An authorized `--force-stale` claim records the override reason.
+
+Ready orders eligible items by descending [effective priority](#effective-priority-priority-inherit-effective)
+before using staleness to break ties and applying the requested limit. An
+untouched blocker with higher inherited priority can still appear first.
+
 The keeper setting `claim_preflight_s` defaults to 30 seconds and accepts a positive
 JSON integer. The daemon applies it at startup to claim, worker claim, and claim
 batch before writing. Overlapping claims share in-flight authority lookups and
@@ -452,6 +471,10 @@ unverified open-PR inventory; a failed fetch in another repository is ignored.
 `GET /v1/health` reports
 `claim_preflight_s`; the CLI bounds `claim` and `claim-batch` by that budget plus
 15 seconds instead of a fixed 15 seconds.
+
+`go_row_read_timeout_s` is a positive JSON integer in seconds, default 130.
+Keeper loads it at startup to bound each decisions read from origin, including
+GO rows. A shorter enclosing deadline takes precedence.
 
 The automatic merge close (`close_merged_auto`, `pg merge-close`) records a `landing` object in its
 `commit` evidence: the standing `authority` (the operator decision named by the config setting
