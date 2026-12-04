@@ -25,6 +25,104 @@ fn report(state: &Path, since: &str, until: &str) -> Value {
 }
 
 #[test]
+fn health_report_renders_recorded_placement_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path();
+    let path = state.join("decisions.jsonl");
+    let read = || report(state, "1970-01-01T01:00:00Z", "1970-01-01T02:00:00Z");
+    let top_rss = json!([{"pid":42,"name":"fixture compiler","rss_mb":4096}]);
+    let reason = "swap-in 201.00 pages/s, memory pressure 3.25";
+    let inputs = format!(
+        "mem_available_mb=16384 load_per_core=0.06 work_free_gb=200 cargo_free_gb=200 \
+         mem_total_mb=65536 swap_total_mb=8192 swap_used_mb=6144 swap_in_pages_per_s=201 \
+         psi_mem_avg10=3.25 top_rss={top_rss}"
+    );
+    let refused = json!({"now":3600,"class":"writer","decision":{
+        "host":null,"reason":"queue: no host admits",
+        "refusals":[{"host":"worker","reason":reason}],"inputs":{"worker":inputs}
+    }});
+    let legacy = json!({"now":3700,"class":"writer","decision":{
+        "host":null,"refusals":[{"host":"legacy","reason":"placement closed"}],
+        "inputs":{"legacy":"mem_available_mb=4096 load_per_core=? work_free_gb=? cargo_free_gb=?"}
+    }});
+    let admitted = json!({"now":3800,"class":"writer","decision":{
+        "host":"worker","refusals":[],"inputs":{"worker":inputs}
+    }});
+    fs::write(&path, format!("{refused}\n{legacy}\n{admitted}\n")).unwrap();
+    let actual = read();
+    assert_eq!(
+        actual["placement_refusals"],
+        json!([
+            {"now":3600,"class":"writer","host":"worker","reason":reason,
+             "mem_total_mb":65536,"mem_available_mb":16384,"mem_available_pct":25.0,
+             "swap_total_mb":8192,"swap_used_mb":6144,"swap_used_pct":75.0,
+             "swap_in_pages_per_s":201.0,"psi_mem_avg10":3.25,"top_rss":top_rss,
+             "command_plan":null},
+            {"now":3700,"class":"writer","host":"legacy","reason":"placement closed",
+             "mem_total_mb":null,"mem_available_mb":4096,"mem_available_pct":null,
+             "swap_total_mb":null,"swap_used_mb":null,"swap_used_pct":null,
+             "swap_in_pages_per_s":null,"psi_mem_avg10":null,"top_rss":null,
+             "command_plan":null}
+        ])
+    );
+    assert_eq!(actual["placement_admission"], json!([]));
+
+    fs::write(&path, format!("{admitted}\n")).unwrap();
+    assert_eq!(read()["placement_refusals"], json!([]));
+    fs::remove_file(&path).unwrap();
+    assert_eq!(read()["placement_refusals"], json!([]));
+}
+
+#[test]
+fn health_report_renders_a_refusal_from_place_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path();
+    let readings = state.join("readings.json");
+    let log = state.join("decisions.jsonl");
+    let reason = "swap-in 201.00 pages/s, memory pressure 3.25";
+    fs::write(
+        &readings,
+        json!({
+            "now": 3600, "class": "writer", "demand": {"mem_mb": 2048, "cores": 2.0},
+            "hosts": [{
+                "host": "worker", "ts": 3600, "reachable": true, "placement_open": true,
+                "mem_total_mb": 65536, "mem_available_mb": 16384, "mem_floor_mb": 2048,
+                "cpus": 32, "load1": 0.0, "work_free_bytes": 200_u64 << 30,
+                "cargo_free_bytes": 200_u64 << 30, "swap_used_mb": 6144,
+                "swap_in_pages_per_s": 201.0, "psi_mem_avg10": 3.25,
+                "capabilities": {
+                    "checked_at": 3600, "sandbox_ok": true, "tools_ok": true,
+                    "tokens_ok": true, "trust_ok": true, "cargo_tools_ok": true,
+                    "keeper_ok": true, "run_root_ok": true, "target_dir_ok": true
+                }
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"))
+        .env_clear()
+        .args(["place", "--json", "--readings"])
+        .arg(&readings)
+        .arg("--log")
+        .arg(&log)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let decision: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        decision["refusals"],
+        json!([{"host":"worker","reason":reason}])
+    );
+    let actual = report(state, "1970-01-01T01:00:00Z", "1970-01-01T02:00:00Z");
+    let rows = actual["placement_refusals"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["host"], "worker");
+    assert_eq!(rows[0]["reason"], reason);
+    assert_eq!(rows[0]["mem_available_mb"], 16384);
+}
+
+#[test]
 fn idle_admitting_host_triggers_the_hourly_concentration_alert() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path();

@@ -47,9 +47,10 @@ mod wake_tests;
 pub use io::{with_table, SlotError};
 #[cfg(windows)]
 pub use liveness::{FileSeatLocks, JobLiveness};
-pub use liveness::{GroupLiveness, GroupState, LockState, SeatLocks};
+pub use liveness::{GroupLiveness, GroupState, LockState, ProcessState, SeatLocks};
 #[cfg(target_os = "linux")]
 pub use liveness::{LinuxLiveness, ProcSeatLocks};
+pub(crate) use policy::effective_free_mb_from_promises;
 pub use policy::{decide, effective_free_mb, writer_capacity, Decision};
 pub use promote::{
     aging_report, promote, release, take_promotion, AgingPolicy, AgingReport, Promotion, WaitReason,

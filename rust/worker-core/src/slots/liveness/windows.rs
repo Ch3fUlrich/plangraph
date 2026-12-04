@@ -1,7 +1,7 @@
 //! Windows probes: Job Objects for groups, process times for identity, and a
 //! share-mode-0 open for seat index locks (compile-checked, D-3705).
 
-use super::{GroupLiveness, GroupState, LockState, SeatLocks};
+use super::{GroupLiveness, GroupState, LockState, ProcessState, SeatLocks};
 use std::path::{Path, PathBuf};
 
 /// Group liveness from the run's Job Object and process identity from the
@@ -36,7 +36,13 @@ impl GroupLiveness for JobLiveness {
     }
 
     fn process_alive(&self, pid: u32, start_time: u64) -> bool {
-        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, WAIT_TIMEOUT};
+        self.process_state(pid, start_time) == ProcessState::Alive
+    }
+
+    fn process_state(&self, pid: u32, start_time: u64) -> ProcessState {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        };
         use windows_sys::Win32::System::Threading::{
             GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
             PROCESS_SYNCHRONIZE,
@@ -52,7 +58,14 @@ impl GroupLiveness for JobLiveness {
             )
         };
         if process.is_null() {
-            return false;
+            return if pid != 0
+                && std::io::Error::last_os_error().raw_os_error()
+                    == Some(ERROR_INVALID_PARAMETER as i32)
+            {
+                ProcessState::Dead
+            } else {
+                ProcessState::Unknown
+            };
         }
         let mut creation = FILETIME::default();
         let mut exit = FILETIME::default();
@@ -70,7 +83,13 @@ impl GroupLiveness for JobLiveness {
         // SAFETY: `process` is an open handle owned by this function.
         unsafe { CloseHandle(process) };
         let created = ((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64;
-        times_ok != 0 && created == start_time && signaled == WAIT_TIMEOUT
+        if signaled == WAIT_OBJECT_0 || (times_ok != 0 && created != start_time) {
+            ProcessState::Dead
+        } else if times_ok != 0 && signaled == WAIT_TIMEOUT {
+            ProcessState::Alive
+        } else {
+            ProcessState::Unknown
+        }
     }
 }
 

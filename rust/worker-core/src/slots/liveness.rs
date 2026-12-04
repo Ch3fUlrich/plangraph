@@ -43,6 +43,14 @@ pub enum GroupState {
     Unknown,
 }
 
+/// Whether the exact recorded process identity still exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessState {
+    Alive,
+    Dead,
+    Unknown,
+}
+
 /// Liveness of execution groups and of the processes that identify them.
 pub trait GroupLiveness {
     /// State of the run's confinement group: cgroup scope directory (Linux) or
@@ -53,6 +61,15 @@ pub trait GroupLiveness {
     /// Is exactly this process (pid plus start time) still alive? A reused pid
     /// with another start time answers `false`.
     fn process_alive(&self, pid: u32, start_time: u64) -> bool;
+
+    /// A failed boolean probe supplies no proof of death.
+    fn process_state(&self, pid: u32, start_time: u64) -> ProcessState {
+        if self.process_alive(pid, start_time) {
+            ProcessState::Alive
+        } else {
+            ProcessState::Unknown
+        }
+    }
 }
 
 /// What a seat `index.lock` file looks like right now.

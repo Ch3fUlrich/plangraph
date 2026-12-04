@@ -3,10 +3,14 @@
 use crate::{errors::ToolError, placement::Args};
 use pg_worker_core::run::{
     record::{new_job_id, new_run_id, RunRecord, Status},
-    supervise::RunSpec,
+    slot_bind::BindError,
+    supervise::{RunSpec, StartError},
     supervisor::{Supervisor, SupervisorError},
 };
 use serde_json::{json, Value};
+#[cfg(test)]
+#[path = "runs_claim_tests.rs"]
+mod claim_tests;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -193,6 +197,21 @@ impl Runs {
         dry: bool,
         group_meta: Option<(&str, usize, usize, &[String])>,
     ) -> Result<Value, ToolError> {
+        // The id is claimed before the prompt, the captured config or any record is written
+        // into its directory: a refused id leaves every existing run of that id untouched.
+        if !dry {
+            self.supervisor
+                .claim_run(run_id)
+                .map_err(|error| match error {
+                    SupervisorError::Start(StartError::Admission(BindError::Exists)) => {
+                        internal("run id already started or claimed")
+                    }
+                    SupervisorError::Start(StartError::Admission(cause)) => {
+                        internal(&cause.to_string())
+                    }
+                    other => internal(&other.to_string()),
+                })?;
+        }
         let mut base = json!({"card_hash":crate::pyjson::card_hash(&args["card"]),"role":role,
             "plan":plan,"chosen_leg":null,"request_side_model":null,"witness_kind":null,
             "writer_family":leg["family"],"cwd":launch.cwd.to_string_lossy(),"job_id":job_id});

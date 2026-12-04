@@ -19,6 +19,39 @@ fn stat_text(pid: u32, comm: &str, start_time: u64) -> String {
     format!("{pid} ({comm}) {}", rest.join(" "))
 }
 
+#[test]
+fn process_state_is_dead_only_on_a_missing_pid_or_another_start_time() {
+    let proc_root = tempfile::tempdir().unwrap();
+    let root = proc_root.path();
+    let liveness = LinuxLiveness::new(root, root);
+    assert_eq!(liveness.process_state(42, 11), super::ProcessState::Dead);
+    write_stat(root, 42, "fixture (worker)", 11);
+    assert_eq!(liveness.process_state(42, 11), super::ProcessState::Alive);
+    assert_eq!(liveness.process_state(42, 12), super::ProcessState::Dead);
+}
+
+#[test]
+fn process_state_is_unknown_for_an_unreadable_or_malformed_stat() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let proc_root = tempfile::tempdir().unwrap();
+    let root = proc_root.path();
+    let liveness = LinuxLiveness::new(root, root);
+    write_stat(root, 42, "fixture", 11);
+    let stat = root.join("42/stat");
+    std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0)).unwrap();
+    if std::fs::read_to_string(&stat).is_ok() {
+        // A symlink loop is unreadable even with privileges that bypass mode bits.
+        std::fs::remove_file(&stat).unwrap();
+        symlink("stat", &stat).unwrap();
+    }
+    assert!(std::fs::read_to_string(&stat).is_err());
+    assert_eq!(liveness.process_state(42, 11), super::ProcessState::Unknown);
+    std::fs::remove_file(&stat).unwrap();
+    std::fs::write(&stat, "42 (fixture) truncated").unwrap();
+    assert_eq!(liveness.process_state(42, 11), super::ProcessState::Unknown);
+}
+
 fn write_stat(proc_root: &Path, pid: u32, comm: &str, start_time: u64) {
     let dir = proc_root.join(pid.to_string());
     std::fs::create_dir_all(&dir).unwrap();
@@ -31,7 +64,10 @@ fn proc_stat_comm_with_parens_and_spaces_matches() {
     let tmp = tempfile::tempdir().unwrap();
     write_stat(tmp.path(), 4242, "weird ) ( comm", 987_654_321);
     let live = LinuxLiveness::new(tmp.path(), tmp.path());
-    assert_eq!(read_start_time(tmp.path(), 4242), Some(987_654_321));
+    assert_eq!(
+        read_start_time(tmp.path(), 4242).unwrap(),
+        Some(987_654_321)
+    );
     assert!(live.process_alive(4242, 987_654_321));
 }
 
@@ -49,7 +85,9 @@ fn proc_stat_start_time_mismatch_is_not_alive() {
 fn own_process_is_alive() {
     let live = LinuxLiveness::host();
     let pid = std::process::id();
-    let start = read_start_time(Path::new("/proc"), pid).expect("own /proc stat");
+    let start = read_start_time(Path::new("/proc"), pid)
+        .unwrap()
+        .expect("own /proc stat");
     assert!(live.process_alive(pid, start));
     assert!(!live.process_alive(pid, start.wrapping_add(1)));
 }
@@ -66,7 +104,9 @@ fn reaped_child_is_not_alive() {
         .spawn()
         .expect("spawn");
     let pid = child.id();
-    let start = read_start_time(Path::new("/proc"), pid).expect("child stat");
+    let start = read_start_time(Path::new("/proc"), pid)
+        .unwrap()
+        .expect("child stat");
     child.wait().expect("wait");
     assert!(!live.process_alive(pid, start));
 }

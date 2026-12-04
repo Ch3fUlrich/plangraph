@@ -20,6 +20,9 @@ pub struct HostProbe {
     pub load1: Option<f64>,
     pub load5: Option<f64>,
     pub load15: Option<f64>,
+    pub psi_mem_avg10: Option<f64>,
+    pub psi_cpu_avg10: Option<f64>,
+    pub swap_in_pages: Option<u64>,
     pub ts_ms: u64,
 }
 
@@ -80,6 +83,28 @@ pub fn parse_loadavg(text: &str) -> Result<(f64, f64, f64), HostProbeError> {
     Ok((next()?, next()?, next()?))
 }
 
+/// Parse the percentage of time at least one task was stalled over the given PSI window.
+pub fn parse_pressure(text: &str, window: &str) -> Option<f64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("some "))?
+        .split_whitespace()
+        .filter_map(|field| field.split_once('='))
+        .find_map(|(key, value)| (key == window).then_some(value))?
+        .parse()
+        .ok()
+        .filter(|pressure| (0.0..=100.0).contains(pressure))
+}
+
+pub(crate) fn parse_swap_in(text: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once(char::is_whitespace)?;
+            (key == "pswpin").then_some(value.trim())
+        })?
+        .parse()
+        .ok()
+}
+
 #[cfg(target_os = "linux")]
 fn capacity() -> Result<(MemInfo, [Option<f64>; 3]), HostProbeError> {
     capacity_at(std::path::Path::new("/proc"), true)
@@ -133,7 +158,7 @@ fn capacity() -> Result<(MemInfo, [Option<f64>; 3]), HostProbeError> {
 }
 
 pub fn probe(host_id: &str) -> Result<HostProbe, HostProbeError> {
-    probe_with(host_id, capacity()?)
+    probe_load_optional_at_with(host_id, std::path::Path::new("/proc"), capacity()?)
 }
 
 /// Like `probe`, but reads `proc_root` instead of `/proc` and reports `load1: None` when the
@@ -143,7 +168,7 @@ pub fn probe_load_optional(
     host_id: &str,
     proc_root: &std::path::Path,
 ) -> Result<HostProbe, HostProbeError> {
-    probe_with(host_id, optional_capacity(proc_root)?)
+    probe_load_optional_at_with(host_id, proc_root, optional_capacity(proc_root)?)
 }
 
 /// Like `probe_load_optional`, with CPU count and timestamp supplied by the caller.
@@ -153,12 +178,9 @@ pub fn probe_load_optional_at(
     cpus: usize,
     ts_ms: u64,
 ) -> Result<HostProbe, HostProbeError> {
-    Ok(with_capacity(
-        host_id,
-        optional_capacity(proc_root)?,
-        cpus,
-        ts_ms,
-    ))
+    let mut reading = with_capacity(host_id, optional_capacity(proc_root)?, cpus, ts_ms);
+    add_pressure_and_swap(&mut reading, proc_root);
+    Ok(reading)
 }
 
 fn optional_capacity(
@@ -173,8 +195,9 @@ fn optional_capacity(
     }
 }
 
-fn probe_with(
+fn probe_load_optional_at_with(
     host_id: &str,
+    proc_root: &std::path::Path,
     capacity: (MemInfo, [Option<f64>; 3]),
 ) -> Result<HostProbe, HostProbeError> {
     let cpus = std::thread::available_parallelism()?.get();
@@ -184,7 +207,20 @@ fn probe_with(
         .as_millis()
         .try_into()
         .map_err(|_| HostProbeError::Clock)?;
-    Ok(with_capacity(host_id, capacity, cpus, ts_ms))
+    let mut reading = with_capacity(host_id, capacity, cpus, ts_ms);
+    add_pressure_and_swap(&mut reading, proc_root);
+    Ok(reading)
+}
+
+fn add_pressure_and_swap(reading: &mut HostProbe, proc_root: &std::path::Path) {
+    if cfg!(target_os = "linux") {
+        let read = |name| std::fs::read_to_string(proc_root.join(name)).ok();
+        reading.psi_mem_avg10 =
+            read("pressure/memory").and_then(|text| parse_pressure(&text, "avg10"));
+        reading.psi_cpu_avg10 =
+            read("pressure/cpu").and_then(|text| parse_pressure(&text, "avg10"));
+        reading.swap_in_pages = read("vmstat").and_then(|text| parse_swap_in(&text));
+    }
 }
 
 fn with_capacity(
@@ -204,6 +240,9 @@ fn with_capacity(
         load1,
         load5,
         load15,
+        psi_mem_avg10: None,
+        psi_cpu_avg10: None,
+        swap_in_pages: None,
         ts_ms,
     }
 }

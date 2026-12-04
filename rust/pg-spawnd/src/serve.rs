@@ -57,19 +57,68 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Construct daemon ownership before the same supervisor starts on either platform.
+fn daemon_slot_binding(
+    state: &std::path::Path,
+    reconcile_on: bool,
+) -> Result<Option<pg_worker_core::run::slot_bind::SlotBindCfg>, String> {
+    if !reconcile_on {
+        return Ok(None);
+    }
+    let pid = std::process::id();
+    #[cfg(target_os = "linux")]
+    let start =
+        pg_worker_core::run::group_unix::proc_start_time(std::path::Path::new("/proc"), pid);
+    #[cfg(windows)]
+    let start = pg_worker_core::run::group_windows::creation_time(pid);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let start: Option<u64> = None;
+    slot_bind_cfg(state, reconcile_on, start.map(|start| (pid, start)))
+}
+
+fn slot_bind_cfg(
+    state: &std::path::Path,
+    reconcile_on: bool,
+    daemon: Option<(u32, u64)>,
+) -> Result<Option<pg_worker_core::run::slot_bind::SlotBindCfg>, String> {
+    use pg_worker_core::{hosts::Role, run::slot_bind::SlotBindCfg, slots::SlotClass};
+    if !reconcile_on {
+        return Ok(None);
+    }
+    let (pid, start) = daemon.ok_or("slot bind: daemon start time unreadable")?;
+    Ok(Some(SlotBindCfg {
+        slots_dir: state.into(),
+        daemon_pid: pid,
+        daemon_start_time: start,
+        role: Role::Implement,
+        class: SlotClass::Other,
+        repo_id: "pg-spawnd".into(),
+        reservation_mb: 0,
+    }))
+}
+
+fn prepare_supervisor(
+    state: &std::path::Path,
+    mut cfg: SupervisorCfg,
+) -> Result<(crate::reconcile_serve::Guard, Arc<Supervisor>), String> {
+    pg_worker_core::run::lifecycle::recover(state).map_err(|error| error.to_string())?;
+    cfg.run.state_dir = state.into();
+    let recovery = crate::reconcile_serve::configured(state)?;
+    cfg.slot_bind = daemon_slot_binding(state, recovery.owns_reconciliation())?;
+    crate::round_replan_ports::start(state.into());
+    let supervisor = Arc::new(Supervisor::new(cfg).map_err(|e| e.to_string())?);
+    Ok((recovery, supervisor))
+}
+
 /// Serve MCP connections until the process is killed.
 #[cfg(unix)]
 pub(crate) fn run(
     socket: Option<String>,
     state: std::path::PathBuf,
-    mut cfg: SupervisorCfg,
+    cfg: SupervisorCfg,
 ) -> Result<(), String> {
-    pg_worker_core::run::lifecycle::recover(&state).map_err(|error| error.to_string())?;
-    cfg.run.state_dir = state.clone();
-    let _recovery = crate::reconcile_serve::configured(&state)?;
-    crate::round_replan_ports::start(state.clone());
     let host = cfg.run.host.clone();
-    let supervisor = Arc::new(Supervisor::new(cfg).map_err(|e| e.to_string())?);
+    let (_recovery, supervisor) = prepare_supervisor(&state, cfg)?;
     let path = crate::transport_unix::resolve_socket_path(socket.as_deref())?;
     runtime()?.block_on(serve_unix(&path, state, supervisor, host))
 }
@@ -105,14 +154,10 @@ async fn serve_unix(
 pub(crate) fn run(
     socket: Option<String>,
     state: std::path::PathBuf,
-    mut cfg: SupervisorCfg,
+    cfg: SupervisorCfg,
 ) -> Result<(), String> {
-    pg_worker_core::run::lifecycle::recover(&state).map_err(|error| error.to_string())?;
-    cfg.run.state_dir = state.clone();
-    let _recovery = crate::reconcile_serve::configured(&state)?;
-    crate::round_replan_ports::start(state.clone());
     let host = cfg.run.host.clone();
-    let supervisor = Arc::new(Supervisor::new(cfg).map_err(|e| e.to_string())?);
+    let (_recovery, supervisor) = prepare_supervisor(&state, cfg)?;
     if socket.is_some() {
         return Err("--socket is unsupported; use the per-user pg-spawnd pipe".into());
     }
@@ -177,24 +222,5 @@ fn retryable_accept(error: &std::io::Error) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    #[cfg(unix)]
-    #[test]
-    fn transient_accept_errors_are_retryable() {
-        for code in [23, 24] {
-            assert!(super::retryable_accept(&std::io::Error::from_raw_os_error(
-                code
-            )));
-        }
-        for kind in [
-            std::io::ErrorKind::Interrupted,
-            std::io::ErrorKind::WouldBlock,
-            std::io::ErrorKind::ConnectionAborted,
-        ] {
-            assert!(super::retryable_accept(&std::io::Error::from(kind)));
-        }
-        assert!(!super::retryable_accept(&std::io::Error::from(
-            std::io::ErrorKind::PermissionDenied
-        )));
-    }
-}
+#[path = "serve_tests.rs"]
+mod tests;
