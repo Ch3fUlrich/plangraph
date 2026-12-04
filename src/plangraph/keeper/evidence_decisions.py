@@ -506,8 +506,12 @@ _BOOK_LOCK = threading.Lock()
 _BOOKS = {}
 _BOOK_SLOTS = 3
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_.:-]+")
+# Unkeyed prose after a confirmation could still amend the same item's scope.
 _UNCHANGED_PREMISE_RE = re.compile(
-    r"[A-Za-z0-9_.:-]+\s+(?:stays as planned|scope unchanged)\.?", re.IGNORECASE)
+    rf"(?P<key>{_TOKEN_RE.pattern})\s+(?:stays as planned|scope unchanged)"
+    r"(?:\s*[,.;]\s*no scope change)?"
+    r"(?=\s*(?:[.;]?\s*$|[.;]\s+(?:[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+"
+    r"|(?:closes|waives|supersedes)\s*:)))", re.IGNORECASE)
 
 
 class DecisionsUnreadable(Exception):
@@ -519,8 +523,8 @@ def decision_book(decisions, *, fresh=False):
 
     ``rows`` = ``{"D-n": [row lines]}``, ``superseded`` = :func:`superseded_map`
     and ``index`` maps key-like tokens in decision cells to their D-ids.
-    ``premise_index`` omits key tokens in waiver, close and supersession lists.
-    ``retired_items`` maps exact item keys to their active Supersedes decision.
+    ``premise_index`` omits key tokens in operational lists and confirmations.
+    ``retired_items`` maps exact item keys to their newest active Supersedes decision.
     Built once per file version (path, inode, mtime, size; up to three files kept).
     An unreadable source is an empty book.
     ``fresh`` bypasses the cache for enforcement without replacing read books.
@@ -570,21 +574,21 @@ def _build_book(rows):
         for line in lines:
             cell = _decision_cell(line)
             retired = list(_listed_key_entries(cell, _SUPERSEDES_ITEMS_RE))
-            if len(lines) == 1 and did not in superseded:
+            if did not in superseded:
                 for key, _, _ in retired:
                     if _KEY_TOKEN_RE.fullmatch(key) and _did_num(did) > _did_num(retired_items.get(key)):
                         retired_items[key] = did
             operational = [(left, right) for _, left, right in retired]
             for pattern in (_CLOSES_RE, _WAIVES_RE):
                 operational.extend((left, right) for _, left, right in _listed_key_entries(cell, pattern))
-            operational_starts = {word.start() for left, right in operational
+            non_premise_starts = {word.start() for left, right in operational
                                   for word in _TOKEN_RE.finditer(cell, left, right)}
-            unchanged = _UNCHANGED_PREMISE_RE.fullmatch(cell.strip()) is not None
+            non_premise_starts.update(match.start("key") for match in _UNCHANGED_PREMISE_RE.finditer(cell))
             for word in _TOKEN_RE.finditer(cell):
                 token = word[0].strip(".:")
                 if "-" in token or ":" in token:     # key-like only
                     index.setdefault(token, set()).add(did)
-                    if not unchanged and word.start() not in operational_starts:
+                    if word.start() not in non_premise_starts:
                         premise_index.setdefault(token, set()).add(did)
     return {"rows": rows, "superseded": superseded, "index": index,
             "premise_index": premise_index, "retired_items": retired_items}

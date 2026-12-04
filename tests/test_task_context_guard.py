@@ -542,6 +542,42 @@ def test_explicit_item_supersession_refuses_even_with_its_decision_as_source(w, 
     assert w.store.claim(w.p("l1main"), "demo:NEW")["epoch"] == 1
 
 
+def test_latest_active_multirow_supersession_retires_items_from_each_row(w, decisions):
+    _mk(w, defn("OLD", description="per D-10"), defn("SECOND", description="per D-10"))
+    _decide(decisions, 30, "Supersedes: demo:OLD")
+    _decide(decisions, 30, "Supersedes: demo:SECOND")
+    _decide(decisions, 20, "Supersedes: demo:OLD")
+    _decide(decisions, 40, "Supersedes: demo:OLD, demo:SECOND")
+    _decide(decisions, 50, "withdraws D-40")
+    ready = w.store.ready_data(w.p("reader"), project="demo")
+    assert {row["key"]: row["reason"] for row in ready["needs_reconcile"]} == {
+        key: "item superseded by D-30" for key in ("demo:OLD", "demo:SECOND")}
+    for key in ("demo:OLD", "demo:SECOND"):
+        with pytest.raises(Refused, match="item superseded by D-30"):
+            w.store.claim(w.p("l1main"), key)
+
+
+@pytest.mark.parametrize(("text", "changed"), [
+    ("After review, demo:A stays as planned, no scope change. Closes: demo:A", False),
+    ("demo:A scope unchanged, no scope change. demo:B scope changed", False),
+    ("demo:A stays as planned, no scope change. demo:A scope changed", True),
+    ("demo:A stays as planned, but scope changed to include legacy rows", True),
+    ("demo:A stays as planned. Scope changed to include legacy rows", True),
+], ids=["with-close", "different-key", "same-key", "implicit-change", "following-sentence"])
+def test_confirmation_clause_preserves_independent_scope_changes(w, decisions, text, changed):
+    _mk(w, defn("A", description="per D-10"), defn("B", description="per D-10"))
+    _decide(decisions, 20, text)
+    shown = w.store.show(w.p("reader"), "demo:A")
+    assert "D-20" in shown["linked_decisions"]
+    assert shown["newer_decisions"] == (["D-20"] if changed else [])
+    if changed:
+        assert "premise outdated: D-20" in _refuses(w, "demo:A")
+    else:
+        assert w.store.claim(w.p("l1main"), "demo:A")["epoch"] == 1
+    if "demo:B" in text:
+        assert "premise outdated: D-20" in _refuses(w, "demo:B")
+
+
 def test_a_closes_clause_does_not_supply_a_premise_change(w, decisions):
     _mk(w, defn("A", description="per D-10"))
     _decide(decisions, 20, "Router checked delivery. Closes: demo:A")

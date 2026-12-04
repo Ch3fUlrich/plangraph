@@ -444,11 +444,12 @@ clock at creation or its last recorded premise edit. A rehome inherits that
 anchor. Definition edits record before and after premise values for replay.
 Note citations can still appear in `show` as context.
 
-A decision that says the item stays as planned or its scope is unchanged keeps
-the existing premise. Keeper handles key mentions in `Closes:`, `Waives:` and
-`Supersedes:` under their own clauses. An active `Supersedes: KEY` decision
-blocks claims on the retired item. A superseded premise needs its replacement
-cited. An authorized `--force-stale` claim records the override reason.
+A clause that says the item stays as planned or its scope is unchanged keeps
+the existing premise. Independent scope changes still count. Keeper handles
+key mentions in `Closes:`, `Waives:` and `Supersedes:` under their own clauses.
+Keeper uses the newest active `Supersedes: KEY` across decision rows to block
+claims on the retired item. A superseded premise needs its replacement cited.
+An authorized `--force-stale` claim records the override reason.
 
 Ready orders eligible items by descending [effective priority](#effective-priority-priority-inherit-effective)
 before using staleness to break ties and applying the requested limit. An
