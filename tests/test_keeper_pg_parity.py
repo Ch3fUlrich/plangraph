@@ -388,14 +388,16 @@ def test_pg_v25_upgrade_records_and_protects_criteria_amendments(tmp_path, monke
     name = "t_criteria_upgrade_" + uuid.uuid4().hex[:12]
     path = tmp_path / "keeper.db"
     options = dict(backend="postgres", dsn=DSN, schema=name)
+    baseline_version = 25
     with psycopg.connect(DSN, autocommit=True) as raw:
         try:
             with monkeypatch.context() as old:
                 old.setattr(schema_pg, "MIGRATIONS", tuple(
-                    step for step in schema_pg.MIGRATIONS if step.version <= 25))
+                    step for step in schema_pg.MIGRATIONS if step.version <= baseline_version))
                 with closing(db.open_db(path, create=True, **options)) as conn:
                     auth.add_principal(conn, "router", "router", [])
-            assert db_pg.migrate(raw, name) == [26, 27, 28]
+            expected = [step.version for step in schema_pg.MIGRATIONS if step.version > baseline_version]
+            assert db_pg.migrate(raw, name) == expected
             with closing(db.open_db(path, **options)) as conn:
                 store = Store(conn)
                 router = auth.get_principal(conn, "router")
