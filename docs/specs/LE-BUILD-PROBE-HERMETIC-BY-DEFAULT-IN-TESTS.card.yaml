@@ -1,0 +1,39 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-BUILD-PROBE-HERMETIC-BY-DEFAULT-IN-TESTS": {
+      "outcome": "Require explicit real-probe intent or recorded command evidence for Python assertions that depend on host build-target placement.",
+      "read_set": [
+        "rust/pg-ctx/Cargo.toml",
+        "rust/pg-ctx/src/nav/syntax.rs",
+        "rust/pg-policy/src/main.rs",
+        "src/plangraph/spawner/host_ready.py",
+        "src/plangraph/spawner/host_ready_source.py",
+        "tools/check_new_code_lang.py"
+      ],
+      "write_set": [
+        "changelog.d/LE-BUILD-PROBE-HERMETIC-BY-DEFAULT-IN-TESTS.md",
+        "rust/Cargo.lock",
+        "rust/pg-policy/Cargo.toml",
+        "rust/pg-policy/src/build_probe_test_sources.rs",
+        "rust/pg-policy/src/test_sources.rs",
+        "rust/pg-policy/tests/test_sources.rs",
+        "tests/conftest.py",
+        "tests/test_cargo_data_drive_target.py",
+        "tests/test_hermetic_probe_guard.py",
+        "tests/test_leg_probe_budget.py",
+        "tests/test_leg_probe_w1.py",
+        "tests/test_spawner_overflow_caps.py"
+      ],
+      "exports": [
+        "rust/pg-policy/src/test_sources.rs:check",
+        "tests/conftest.py:fixed_build_placement"
+      ],
+      "check_cmd": "python3 -m pytest -q tests/test_hermetic_probe_guard.py::test_unmarked_build_target_inventory_fails_before_binary && cargo test --offline --locked --manifest-path rust/Cargo.toml -p pg-policy --test test_sources && python3 -m pytest -q tests/test_cargo_data_drive_target.py::test_shared_readers_and_ancestor_aliases_use_one_lock tests/test_spawner_overflow_caps.py::test_shared_target_env_overrides_worktree_target tests/test_leg_probe_budget.py::test_local_probe_failure_does_not_book tests/test_leg_probe_budget.py::test_cancelled_probe_closes_dispatch_gate tests/test_leg_probe_budget.py::test_abandoned_probe_lease_cannot_dispatch_after_release tests/test_leg_probe_w1.py::test_probe_shared_lease_timeout_does_not_book tests/test_leg_probe_w1.py::test_probe_outer_wait_for_before_dispatch_does_not_book",
+      "heldout_check": "python3 -m pytest -q tests/test_cargo_data_drive_target.py::test_rust_placement_keeps_named_skips_and_leases_supplied_target tests/test_spawner_overflow_caps.py::test_shared_target_defaults_to_host_cache",
+      "window_class": "256k",
+      "risk_tags": [],
+      "estimate_tokens": 83929
+    }
+  }
+}
