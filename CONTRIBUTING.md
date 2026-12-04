@@ -779,11 +779,11 @@ denies:
   <uuid|hex>` / `-r <uuid|hex>` without `-n`/`--name`, `claude --resume`,
   `claude agents`, and `claude stop <id>` stay allowed.
 - A while or until condition where a literal `pgrep -f` pattern can match the
-  shell running the loop. Wait on the PID or unit, or put the original command
-  in the Bash tool's background mode.
-- Bare `pytest` / `cargo test` runs when host opt-in `pgtest-required` is present
-  (see `docs/TESTING.md`).
-- Sleep loops with a literal `pgrep -f` condition that can match their own shell command line.
+  shell running the loop. Wait on the PID or unit, or use the background mode.
+- Bare `pytest` / `cargo test` runs when host opt-in `pgtest-required` is present (`docs/TESTING.md`).
+- A `cargo` build, check, test, clippy or run whose resolved target directory (through `cd`, `-C`,
+  `--manifest-path`, `CARGO_TARGET_DIR`, `pgtest`, `env -S`) lies in a main checkout or
+  `.claude/worktrees` (`docs/TESTING.md`).
 
 ## Skill lint (`tools/skill-rules.py`)
 
