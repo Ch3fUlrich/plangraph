@@ -297,15 +297,15 @@ def require_full_run(repo, head, branch, batch_key=None):
         if not candidate_problems:
             run, attempt, problems = candidate, candidate_attempt, []
             break
-        if problems is None:
-            problems = candidate_problems
+        problems = candidate_problems  # the last candidate's failure: a dispatch may hold the real one
     if problems is None:
         raise MergeBatchError("full_ci: no green tests run on exact batch head " + head)
     if run is None:
         raise MergeBatchError("full_ci: " + ", ".join(problems))
     reruns = []
-    if run.get("event") == "pull_request":
-        for previous in pr_runs:
+    if run.get("event") in ("pull_request", "workflow_dispatch"):
+        same_event = pr_runs if run.get("event") == "pull_request" else dispatch_runs
+        for previous in same_event:
             if previous["id"] != run["id"]:
                 names = ", ".join(sorted(j["name"] for j in jobs_for(previous.get("run_attempt", 1), previous["id"])))
                 reruns.append(f"tests run {run['id']} replaces run {previous['id']} at {head}: {names}")

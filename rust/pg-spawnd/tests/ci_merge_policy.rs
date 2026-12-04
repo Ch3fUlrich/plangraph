@@ -230,6 +230,7 @@ with patch.object(land, 'gh_json', side_effect=api):
     fast = {'select', 'scrub', 'file-size', 'new-code-lang', 'changelog-docs', 'ci-gate'}
     reused_jobs = [dict(job, conclusion='skipped') if job['name'] not in fast else dict(job) for job in jobs]
     dispatch_jobs = [dict(job) for job in jobs]
+    dispatches = [dispatch]
     def reuse_api(*args):
         path = args[1]
         if '/jobs?' in path:
@@ -238,16 +239,27 @@ with patch.object(land, 'gh_json', side_effect=api):
         if '/attempts/' in path:
             return dispatch if '/runs/10/' in path else reused
         if 'event=workflow_dispatch' in path:
-            return {'workflow_runs': [dispatch]}
+            return {'workflow_runs': dispatches}
         return {'workflow_runs': [reused]}
     with patch.object(land, 'gh_json', side_effect=reuse_api):
         assert land.require_full_run('o/r', head, 'batch/test') == []
+        # Refuse with the last candidate's problems, not the skipped reuse run's list: the dispatch
+        # failure must be the one reported.
+        reused_jobs[names.index('rust-windows')]['conclusion'] = 'failure'
         dispatch_jobs[names.index('rust-windows')]['conclusion'] = 'skipped'
         try:
             land.require_full_run('o/r', head, 'batch/test')
             raise AssertionError('accepted a dispatch without the full job set')
         except land.MergeBatchError as exc:
-            assert 'rust-windows' in str(exc), str(exc)
+            assert 'rust-windows=skipped' in str(exc), str(exc)
+        # An accepted dispatch records its own rerun attempts and the dispatch runs it replaced.
+        dispatch_jobs[names.index('rust-windows')]['conclusion'] = 'success'
+        dispatch['run_attempt'] = 2
+        dispatches.append(dict(dispatch, id=8, run_attempt=1))
+        reruns = land.require_full_run('o/r', head, 'batch/test')
+        text = '\n'.join(reruns)
+        assert 'tests run 10 attempt 2 at ' + head in text, text
+        assert 'tests run 10 replaces run 8 at ' + head in text, text
 "#,
     );
 }
