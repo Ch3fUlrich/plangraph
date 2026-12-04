@@ -329,8 +329,11 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
         return Err("native worktree HEAD differs from the ended run".into());
     }
     let placement = cargo_admission(record.get("cargo_build"), true)?;
-    if host.worktree_free()? < 5 {
-        return Err("disk_low: need 5 GB free to start".into());
+    if host.worktree_free()? < native_writer::DISK_FLOOR_GB {
+        return Err(format!(
+            "disk_low: need {} GB free to start",
+            native_writer::DISK_FLOOR_GB
+        ));
     }
     let prompt = match &mode {
         ResumeMode::PromptFile(path) => read_prompt(path)?,

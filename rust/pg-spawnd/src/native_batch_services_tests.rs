@@ -86,3 +86,44 @@ fn native_batch_claim_replays_and_releases_only_acknowledged_epochs() {
     assert_eq!(keys.len(), 2);
     assert_eq!(keys[0], keys[1]);
 }
+
+#[test]
+fn refused_release_falls_back_to_the_keeper_show_verb_without_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = fixture(dir.path());
+    write_private_executable(dir.path().join("pg"), format!(
+        "#!/bin/sh\n         case \"$1\" in\n         claim-batch) printf '%s\\n' '{{\"results\":[{{\"key\":\"demo:ONE\",\"epoch\":17,\"lease_until\":\"{LEASE}\"}}]}}'; exit 2;;\n         release) exit 1;;\n         show) test \"$3\" = demo:ONE || exit 98; test \"$4\" = --live && exit 97; printf '%s\\n' '{{\"key\":\"demo:ONE\",\"epoch\":18,\"state\":\"free\"}}';;\n         *) exit 99;;\n         esac\n",
+    ));
+    let items = vec!["demo:ONE".into()];
+    // The epoch already advanced, so `release` refuses; `show` must confirm the release
+    // without the `--live` flag the keeper CLI does not have.
+    assert!(services.claim(&items).unwrap_err().contains("refused"));
+    let claim: Value =
+        serde_json::from_slice(&fs::read(&services.claim_path).unwrap()).unwrap();
+    assert_eq!(claim["status"], "refused");
+}
+
+#[test]
+fn a_saved_held_claim_is_renewed_through_the_keeper_heartbeat() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = fixture(dir.path());
+    write_private_executable(dir.path().join("pg"), format!(
+        "#!/bin/sh\n         case \"$1\" in\n         heartbeat-batch) printf '%s\\n' '{{\"results\":[{{\"key\":\"demo:ONE\",\"epoch\":17,\"lease_until\":\"{LEASE}\"}}]}}';;\n         *) exit 99;;\n         esac\n",
+    ));
+    let grants = vec![Grant {
+        key: "demo:ONE".into(),
+        epoch: 17,
+    }];
+    services
+        .save_claim(&ClaimRecord::Held {
+            grants: grants.clone(),
+        })
+        .unwrap();
+    let items = vec!["demo:ONE".into()];
+    let claim = services.claim(&items).unwrap();
+    services.renew(&items, &claim).unwrap();
+    let other = Claim {
+        claim: "0".repeat(64),
+    };
+    assert!(services.renew(&items, &other).is_err());
+}

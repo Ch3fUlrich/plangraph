@@ -156,6 +156,12 @@ impl Files {
                 "launch-receipt.json",
                 "landing-stop.json",
                 "batch-steps-claim.json",
+                "native.log",
+                "native.last",
+                "ledger.jsonl",
+                "ledger.lock",
+                "reviews",
+                "worktree",
             ]
             .contains(&name)
         {
@@ -389,5 +395,53 @@ impl StageSink for BatchSink {
             remove_intent(&self.intent_path)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(root: &Path, run: &Path, name: &str) -> Args {
+        Args {
+            repo: fs::canonicalize(root.join("repo")).unwrap(),
+            batch_key: "fixture".into(),
+            items: vec!["demo:ONE".into()],
+            base: "1".repeat(40),
+            brief: root.join("brief.md"),
+            steps: run.join(name),
+            request: run.join("native-request.json"),
+            ci_class_command: root.join("ci"),
+            train_join_command: root.join("train"),
+        }
+    }
+
+    #[test]
+    fn steps_files_cannot_replace_any_run_directory_artifact() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = root.join("run-fixture");
+        fs::create_dir_all(&run).unwrap();
+        fs::create_dir(root.join("repo")).unwrap();
+        fs::write(root.join("brief.md"), "brief\n").unwrap();
+        fs::write(
+            run.join("native-request.json"),
+            serde_json::json!({"prompt":"brief\n"}).to_string(),
+        )
+        .unwrap();
+        for name in [
+            "native.log",
+            "native.last",
+            "ledger.jsonl",
+            "ledger.lock",
+            "reviews",
+            "worktree",
+        ] {
+            let error = Files::open(&args(root, &run, name))
+                .err()
+                .unwrap_or_else(|| panic!("reserved name {name} accepted"));
+            assert!(error.contains("reserved"), "{name}: {error}");
+        }
+        assert!(Files::open(&args(root, &run, "steps.json")).is_ok());
     }
 }

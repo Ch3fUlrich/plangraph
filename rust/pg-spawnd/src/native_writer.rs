@@ -76,7 +76,9 @@ pub(crate) struct ReviewBase {
     pub already_on_main: bool,
 }
 /// Review attempts per round before the run ends BLOCKED for want of a verdict.
-const REVIEW_TRIES: usize = 3;
+pub(crate) const REVIEW_TRIES: usize = 3;
+/// Free disk a writer start needs, before and after its worktree is created.
+pub(crate) const DISK_FLOOR_GB: u64 = 5;
 const REVIEW_DEFERRED: &str = "deferred_to_batch_seat";
 /// Fast-check fix turns per head before the run fails.
 const FAST_CHECK_FIXES: usize = 2;
@@ -249,11 +251,16 @@ fn finish(
     }
     record
 }
-fn admit_disk(driver: &mut impl Driver) -> Result<(), (i32, String)> {
-    if driver.disk_gb().map_err(|e| (8, e))? < 5 {
-        return Err((8, "disk_low: need 5 GB free to start".into()));
+pub(crate) fn check_disk_floor(free_gb: u64) -> Result<(), String> {
+    if free_gb < DISK_FLOOR_GB {
+        return Err(format!(
+            "disk_low: need {DISK_FLOOR_GB} GB free to start"
+        ));
     }
     Ok(())
+}
+fn admit_disk(driver: &mut impl Driver) -> Result<(), (i32, String)> {
+    check_disk_floor(driver.disk_gb().map_err(|e| (8, e))?).map_err(|e| (8, e))
 }
 fn lifecycle(
     driver: &mut impl Driver,

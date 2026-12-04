@@ -271,21 +271,8 @@ pub fn dispatch_native<A: StepActions>(
     run(args, maximum_reviews, admit, out, clock)
 }
 
-/// Dispatch the command after syntactic and file validation. The caller owns native admission
-/// and passes the shared maximum review count. No action starts until the prefix is bound.
-pub fn dispatch<A: StepActions>(
-    argv: &[String],
-    maximum_reviews: u64,
-    admit: impl FnOnce(&Args) -> Result<(Admitted, A), String>,
-    out: &mut dyn Write,
-    clock: &mut dyn FnMut() -> i64,
-) -> Result<i32, Refusal> {
-    let Some(args) = command_args(argv, out)? else {
-        return Ok(0);
-    };
-    run(args, maximum_reviews, admit, out, clock)
-}
-
+/// Run a parsed command after the caller's admission. The caller owns native admission and
+/// passes the shared maximum review count; no action starts until the prefix is bound.
 fn run<A: StepActions>(
     args: Args,
     maximum_reviews: u64,

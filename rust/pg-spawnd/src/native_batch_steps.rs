@@ -127,11 +127,13 @@ fn admit(args: &Args) -> Result<(Admitted, Actions), String> {
     {
         return Err("batch base, key, or provider differs from the admitted card".into());
     }
-    for provider in [&args.ci_class_command, &args.train_join_command] {
-        if provider.canonicalize().ok().as_ref() != Some(provider) {
-            return Err("batch providers must be canonical executables".into());
-        }
-    }
+    // A terminal replay may be re-reported after a provider was decommissioned; only a fresh
+    // run must still resolve its providers as canonical executables.
+    let resume = record["batch_steps_file"].is_string();
+    require_providers(
+        [args.ci_class_command.as_path(), args.train_join_command.as_path()],
+        resume,
+    )?;
     let lane = text(card, "push_ref")?;
     let branch = lane
         .strip_prefix("refs/heads/lane/")
@@ -171,7 +173,6 @@ fn admit(args: &Args) -> Result<(Admitted, Actions), String> {
             "native batch origin or tool repository differs from the admitted repository".into(),
         );
     }
-    let resume = record["batch_steps_file"].is_string();
     let worktree = if resume {
         Path::new(text(&record, "cwd")?).to_path_buf()
     } else {
@@ -226,4 +227,38 @@ fn admit(args: &Args) -> Result<(Admitted, Actions), String> {
         },
         actions,
     ))
+}
+
+/// A fresh run needs canonical provider executables; a terminal replay keeps the card's pins
+/// even after a provider was decommissioned.
+fn require_providers(providers: [&Path; 2], resume: bool) -> Result<(), String> {
+    if resume {
+        return Ok(());
+    }
+    for provider in providers {
+        if provider.canonicalize().ok().as_deref() != Some(provider) {
+            return Err("batch providers must be canonical executables".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::require_providers;
+    use std::fs;
+
+    #[test]
+    fn terminal_replay_tolerates_a_decommissioned_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("provider");
+        fs::write(&live, "").unwrap();
+        let missing = dir.path().join("decommissioned");
+        assert!(require_providers([live.as_path(), live.as_path()], false).is_ok());
+        let gone = [missing.as_path(), missing.as_path()];
+        assert!(require_providers(gone, false)
+            .unwrap_err()
+            .contains("canonical executables"));
+        assert!(require_providers(gone, true).is_ok());
+    }
 }

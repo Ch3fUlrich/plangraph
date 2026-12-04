@@ -207,7 +207,7 @@ impl Services {
             return Ok(());
         }
         let mut show = self.keeper("show");
-        show.args([&grant.key, "--live"]);
+        show.arg(&grant.key);
         let (code, item) = invoke(show, 120, None, "show live claim")?;
         if code == 0
             && item["key"] == grant.key

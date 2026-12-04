@@ -93,6 +93,9 @@ impl Fixture {
                 "--quiet", "--ignored", "--exact", "offline_batch_steps_stub", "--nocapture"],
             "env": {
                 (ROOT_ENV): self.root(),
+                // The fixture exercises the runner, not the host hold; a clean HOME lets it
+                // enter through the only public dispatcher.
+                "HOME": self.root().join("home"),
                 "BATCH_STEPS_STUB_MODE": mode,
                 "BATCH_STEPS_STUB_ARGS": serde_json::to_string(args).unwrap(),
             },
@@ -222,7 +225,7 @@ pub fn stub() {
         serde_json::from_str(&std::env::var("BATCH_STEPS_STUB_ARGS").unwrap()).unwrap();
     let mode = std::env::var("BATCH_STEPS_STUB_MODE").unwrap();
     let mut tick = 0;
-    let result = batch_steps_cli::dispatch(
+    let result = batch_steps_cli::dispatch_native(
         &args,
         8,
         |_| {
