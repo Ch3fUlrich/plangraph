@@ -429,8 +429,8 @@ pub(super) mod test_seam {
     use std::cell::RefCell;
 
     thread_local! {
-        static TURN: RefCell<Option<Vec<String>>> = RefCell::new(None);
-        static REVIEW: RefCell<Option<Vec<String>>> = RefCell::new(None);
+        static TURN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+        static REVIEW: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
     }
 
     pub(super) fn install(turn: Option<Vec<String>>, review: Option<Vec<String>>) {
@@ -448,7 +448,7 @@ pub(super) mod test_seam {
 }
 
 #[cfg(test)]
-pub(super) fn run_turn_stand_in(
+fn run_turn_stand_in(
     host: &Host,
     argv: &[String],
     session: Option<&str>,
@@ -470,11 +470,7 @@ pub(super) fn run_turn_stand_in(
 }
 
 #[cfg(test)]
-pub(super) fn run_review_stand_in(
-    host: &Host,
-    argv: &[String],
-    head: &str,
-) -> Result<Value, String> {
+fn run_review_stand_in(host: &Host, argv: &[String], head: &str) -> Result<Value, String> {
     let mut command = host.command(&argv[0]);
     command
         .args(&argv[1..])

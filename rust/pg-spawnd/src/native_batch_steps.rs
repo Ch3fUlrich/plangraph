@@ -127,11 +127,16 @@ fn admit(args: &Args) -> Result<(Admitted, Actions), String> {
     {
         return Err("batch base, key, or provider differs from the admitted card".into());
     }
-    // A terminal replay may be re-reported after a provider was decommissioned; only a fresh
-    // run must still resolve its providers as canonical executables.
+    // Any restart of a bound run skips the provider check, not only a terminal replay: the
+    // card's pins are kept so a decommissioned provider cannot stop the saved run from being
+    // re-reported. A provider that disappears mid-run then surfaces at `ci_class` or
+    // `train_join`, not at admission.
     let resume = record["batch_steps_file"].is_string();
     require_providers(
-        [args.ci_class_command.as_path(), args.train_join_command.as_path()],
+        [
+            args.ci_class_command.as_path(),
+            args.train_join_command.as_path(),
+        ],
         resume,
     )?;
     let lane = text(card, "push_ref")?;
@@ -229,8 +234,9 @@ fn admit(args: &Args) -> Result<(Admitted, Actions), String> {
     ))
 }
 
-/// A fresh run needs canonical provider executables; a terminal replay keeps the card's pins
-/// even after a provider was decommissioned.
+/// A fresh run needs canonical provider executables; every restart (`resume`) keeps the card's
+/// pins even after a provider was decommissioned. Such a missing provider is reported when its
+/// step runs, not at admission.
 fn require_providers(providers: [&Path; 2], resume: bool) -> Result<(), String> {
     if resume {
         return Ok(());

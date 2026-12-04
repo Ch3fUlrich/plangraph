@@ -182,13 +182,16 @@ impl Actions {
 
     /// One review run. `base_stale` means `origin/main` (or the review basis) moved after the
     /// saved fast checks; re-run fast checks to publish a new stamp and basis, then retry,
-    /// as `native_writer::writer_attempt`'s base retry does.
+    /// as `native_writer::writer_attempt`'s base retry does. The first run plus these retries
+    /// stay within `REVIEW_TRIES` reviews in total, and every stale report is saved as
+    /// `review_base_retry`.
     fn review_run(&mut self, head: &str, stamp: &str) -> Result<Value, String> {
         let mut run = self.host.review(head, self.previous_review.as_ref())?;
-        for _ in 0..native_writer::REVIEW_TRIES {
+        for _ in 1..native_writer::REVIEW_TRIES {
             if run["status"] != "base_stale" {
                 return Ok(run);
             }
+            self.record["review_base_retry"] = run.clone();
             let refreshed = self.fast_checks(head)?.stamp;
             if refreshed != stamp {
                 return Err("base_stale retry moved the fast-check stamp".into());
@@ -197,6 +200,7 @@ impl Actions {
             run = self.host.review(head, self.previous_review.as_ref())?;
         }
         if run["status"] == "base_stale" {
+            self.record["review_base_retry"] = run.clone();
             return Err(run["reason"]
                 .as_str()
                 .unwrap_or("base_stale: native review basis changed after fast checks")
@@ -440,7 +444,10 @@ mod tests {
 
     fn node(name: &str) -> Vec<String> {
         vec![
-            std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
             "--exact".into(),
             format!("native_writer_host::batch_steps_actions::tests::{name}"),
             "--nocapture".into(),
@@ -531,17 +538,16 @@ mod tests {
         fs::write(&counter, turn.to_string()).unwrap();
         fs::write(dir.join("fixture.txt"), format!("turn {turn}\n")).unwrap();
         let mut command = pg_worker_core::git_test_support::command(&dir);
-        command
-            .args([
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "add",
-                "fixture.txt",
-            ]);
+        command.args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "add",
+            "fixture.txt",
+        ]);
         assert!(command.output().unwrap().status.success());
         git(&dir, &["commit", "-qm", "writer turn"]);
         println!("SESSION: {}", SESSION);
@@ -566,12 +572,48 @@ mod tests {
         let answer = match round {
             1 => json!({"status":"base_stale","head":head,
                 "reason":"base_stale: native review basis changed after fast checks"}),
-            2 => json!({"run_id":"run-review-1","head":head,"verdict":"REQUEST_CHANGES",
+            2 => json!({"run_id":"run-review1","head":head,"verdict":"REQUEST_CHANGES",
                 "text":"HIGH fixture.txt:1 - fixture finding\n"}),
-            _ => json!({"run_id":"run-review-2","head":head,"verdict":"ACCEPT",
+            _ => json!({"run_id":"run-review2","head":head,"verdict":"ACCEPT",
                 "text":"FIXED fixture.txt:1 - fixture finding\n"}),
         };
         println!("{answer}");
+    }
+
+    /// What a test host runs in place of a review seat that never finds a stable basis.
+    #[test]
+    fn stale_review_stand_in() {
+        if std::env::var_os("PLANGRAPH_STAND_IN_REVIEW_HEAD").is_none() {
+            return;
+        }
+        let head = std::env::var("PLANGRAPH_STAND_IN_REVIEW_HEAD").unwrap();
+        let dir = std::env::current_dir().unwrap();
+        let counter = dir.parent().unwrap().join("stale-count");
+        let round = fs::read_to_string(&counter)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .unwrap_or(0)
+            + 1;
+        fs::write(&counter, round.to_string()).unwrap();
+        println!(
+            "{}",
+            json!({"status":"base_stale","head":head,
+                "reason":"base_stale: native review basis changed after fast checks"})
+        );
+    }
+
+    /// What a test host runs in place of a review seat that accepts the requested head.
+    #[test]
+    fn accept_review_stand_in() {
+        if std::env::var_os("PLANGRAPH_STAND_IN_REVIEW_HEAD").is_none() {
+            return;
+        }
+        let head = std::env::var("PLANGRAPH_STAND_IN_REVIEW_HEAD").unwrap();
+        println!(
+            "{}",
+            json!({"run_id":"run-accept1","head":head,"verdict":"ACCEPT",
+                "text":"FIXED fixture.txt:1 - fixture finding\n"})
+        );
     }
 
     fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
@@ -581,7 +623,10 @@ mod tests {
         let repo = root.path().join("repo");
         fs::create_dir(&repo).unwrap();
         let remote = root.path().join("origin.git");
-        git(root.path(), &["init", "-q", "--bare", remote.to_str().unwrap()]);
+        git(
+            root.path(),
+            &["init", "-q", "--bare", remote.to_str().unwrap()],
+        );
         git(&repo, &["init", "-q", "-b", "main"]);
         git(
             &repo,
@@ -594,7 +639,11 @@ mod tests {
         git(&repo, &["push", "-q", "origin", "main"]);
         git(
             &repo,
-            &["update-ref", "refs/plangraph/native/run-fixture/base", &base],
+            &[
+                "update-ref",
+                "refs/plangraph/native/run-fixture/base",
+                &base,
+            ],
         );
         let tools = root.path().join("tools");
         fs::create_dir(&tools).unwrap();
@@ -605,12 +654,148 @@ mod tests {
         (root, run, tools)
     }
 
+    /// A fake `df` that reports `first_gb` on its first call and `second_gb` afterwards.
+    fn write_df(tools: &Path, counter: &Path, first_gb: u64, second_gb: u64) {
+        write_private_executable(
+            tools.join("df"),
+            format!(
+                "#!/bin/sh\ncount=0\nif [ -f '{}' ]; then count=$(cat '{}'); fi\ncount=$((count+1))\nprintf '%s\\n' \"$count\" > '{}'\nif [ \"$count\" -gt 1 ]; then avail={}; else avail={}; fi\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'\nprintf 'fixture 1000 0 %s 0%% /\\n' \"$avail\"\n",
+                counter.display(),
+                counter.display(),
+                counter.display(),
+                second_gb * 1024 * 1024,
+                first_gb * 1024 * 1024,
+            ),
+        );
+    }
+
     #[test]
-    fn worktree_start_refuses_below_the_native_writer_disk_floor() {
-        assert!(native_writer::check_disk_floor(4)
-            .unwrap_err()
-            .contains("need 5 GB"));
-        assert!(native_writer::check_disk_floor(5).is_ok());
+    fn worktree_start_checks_the_disk_floor_before_and_after_prepare() {
+        // The pre-check refuses before a worktree exists; the post-check catches the disk a
+        // worktree creation consumed. Reverting either check leaves one row below green.
+        for (first_gb, second_gb, created) in [(4, 10, false), (10, 4, true)] {
+            let (root, run, tools) = fixture();
+            let repo = root.path().join("repo");
+            let worktree = root.path().join("worktree");
+            let brief = root.path().join("brief.md");
+            fs::write(&brief, "fixture prompt\n").unwrap();
+            let provider = tools.join("provider");
+            write_private_executable(&provider, "#!/bin/sh\nexit 0\n");
+            let base = git(&repo, &["rev-parse", "HEAD"]);
+            fs::create_dir_all(run.join("cargo")).unwrap();
+            write_df(&tools, &root.path().join("df-count"), first_gb, second_gb);
+            let record = json!({
+                "run_id":"run-fixture","run_kind":"native-codex","host":"fixture","status":"running",
+                "repo":repo,"cwd":worktree,"review_dir":run.join("reviews"),
+                "tool_path":format!("{}:/usr/bin:/bin", tools.display()),
+                "base_ref":"refs/heads/main",
+                "cargo_build": Placement::legacy(run.join("cargo")),
+            });
+            fs::write(run.join("record.json"), record.to_string()).unwrap();
+            let args = args(&run, &repo, &brief, &provider, &base);
+            let items: Vec<String> = ITEMS.map(str::to_owned).into();
+            let mut actions = Actions::new(
+                Host::from_request(&request(), &record, run.join("record.json")).unwrap(),
+                record.clone(),
+                services(root.path(), &run, &tools, &base),
+                &args,
+                "lane/fixture".into(),
+            );
+            let claim = actions.claim(&items).unwrap();
+            let error = actions.worktree(&claim.claim, &base).unwrap_err();
+            assert!(error.contains("need 5 GB"), "{error}");
+            assert_eq!(worktree.exists(), created);
+        }
+    }
+
+    #[test]
+    fn review_base_stale_retries_stop_at_the_native_review_try_budget() {
+        let (root, run, tools) = fixture();
+        let repo = root.path().join("repo");
+        let brief = root.path().join("brief.md");
+        fs::write(&brief, "fixture prompt\n").unwrap();
+        let provider = tools.join("provider");
+        write_private_executable(&provider, "#!/bin/sh\nexit 0\n");
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        fs::create_dir_all(run.join("cargo")).unwrap();
+        let record = json!({
+            "run_id":"run-fixture","run_kind":"native-codex","host":"fixture","status":"running",
+            "repo":repo,"cwd":repo,"review_dir":run.join("reviews"),
+            "tool_path":format!("{}:/usr/bin:/bin", tools.display()),
+            "base_ref":"refs/heads/main",
+            "cargo_build": Placement::legacy(run.join("cargo")),
+        });
+        fs::write(run.join("record.json"), record.to_string()).unwrap();
+        let args = args(&run, &repo, &brief, &provider, &head);
+        let items: Vec<String> = ITEMS.map(str::to_owned).into();
+        test_seam::install(None, Some(node("stale_review_stand_in")));
+        let mut actions = Actions::new(
+            host(root.path(), &run, &repo, &tools),
+            record.clone(),
+            services(root.path(), &run, &tools, &head),
+            &args,
+            "lane/fixture".into(),
+        );
+        actions.claim(&items).unwrap();
+        let checks = actions.fast_checks(&head).unwrap();
+        let error = actions.review(&head, &checks.stamp).unwrap_err();
+        assert!(error.contains("base_stale"), "{error}");
+        assert_eq!(
+            fs::read_to_string(root.path().join("stale-count")).unwrap(),
+            "3"
+        );
+        assert_eq!(actions.record["review_base_retry"]["status"], "base_stale");
+        test_seam::install(None, None);
+    }
+
+    #[test]
+    fn accepted_review_reaches_the_lane_push() {
+        let (root, run, tools) = fixture();
+        let repo = root.path().join("repo");
+        let brief = root.path().join("brief.md");
+        fs::write(&brief, "fixture prompt\n").unwrap();
+        let provider = tools.join("provider");
+        write_private_executable(&provider, "#!/bin/sh\nexit 0\n");
+        write_private_executable(tools.join("gh"), "#!/bin/sh\nprintf '7\\n'\n");
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        fs::create_dir_all(run.join("cargo")).unwrap();
+        let record = json!({
+            "run_id":"run-fixture","run_kind":"native-codex","host":"fixture","status":"running",
+            "repo":repo,"cwd":repo,"review_dir":run.join("reviews"),
+            "tool_path":format!("{}:/usr/bin:/bin", tools.display()),
+            "base_ref":"refs/heads/main",
+            "cargo_build": Placement::legacy(run.join("cargo")),
+        });
+        fs::write(run.join("record.json"), record.to_string()).unwrap();
+        let args = args(&run, &repo, &brief, &provider, &head);
+        let items: Vec<String> = ITEMS.map(str::to_owned).into();
+        test_seam::install(None, Some(node("accept_review_stand_in")));
+        let mut actions = Actions::new(
+            host(root.path(), &run, &repo, &tools),
+            record.clone(),
+            services(root.path(), &run, &tools, &head),
+            &args,
+            "lane/fixture".into(),
+        );
+        actions.claim(&items).unwrap();
+        let checks = actions.fast_checks(&head).unwrap();
+        let accepted = actions.review(&head, &checks.stamp).unwrap();
+        assert!(matches!(accepted.verdict, Verdict::Accept));
+        let pushed = actions.push(&head, &checks.stamp).unwrap();
+        assert_eq!(pushed.pr, 7);
+        assert_eq!(
+            git(
+                &root.path().join("origin.git"),
+                &["rev-parse", "refs/heads/lane/fixture"]
+            ),
+            head
+        );
+        assert_eq!(actions.record["review"]["verdict"], "ACCEPT");
+        assert_eq!(
+            actions.record["reviews"][0]["head_acceptance"]["head"],
+            head
+        );
+        test_seam::install(None, None);
     }
 
     #[test]
@@ -705,6 +890,7 @@ mod tests {
             fs::read_to_string(root.path().join("review-count")).unwrap(),
             "2"
         );
+        assert_eq!(actions.record["review_base_retry"]["status"], "base_stale");
         let fixed = actions.fix(&head1, &session, &review.review).unwrap();
         let head2 = fixed.head;
         assert_ne!(head2, head1);
@@ -748,7 +934,7 @@ mod tests {
         let checks = resumed.fast_checks(&head2).unwrap();
         let accepted = resumed.review(&head2, &checks.stamp).unwrap();
         assert!(matches!(accepted.verdict, Verdict::Accept));
-        assert_eq!(accepted.review, "run-review-2");
+        assert_eq!(accepted.review, "run-review2");
         assert_eq!(resumed.record["session_id"], SESSION);
         test_seam::install(None, None);
     }

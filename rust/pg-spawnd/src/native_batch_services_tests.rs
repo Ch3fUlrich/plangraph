@@ -98,8 +98,7 @@ fn refused_release_falls_back_to_the_keeper_show_verb_without_flags() {
     // The epoch already advanced, so `release` refuses; `show` must confirm the release
     // without the `--live` flag the keeper CLI does not have.
     assert!(services.claim(&items).unwrap_err().contains("refused"));
-    let claim: Value =
-        serde_json::from_slice(&fs::read(&services.claim_path).unwrap()).unwrap();
+    let claim: Value = serde_json::from_slice(&fs::read(&services.claim_path).unwrap()).unwrap();
     assert_eq!(claim["status"], "refused");
 }
 

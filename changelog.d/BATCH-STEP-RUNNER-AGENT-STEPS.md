@@ -1,1 +1,1 @@
-- Run batch write, exact-head review and same-session fix through the native writer driver, retaining the native review receipt and the shared check stamp across checkpoint replay.
+- Run batch write, exact-head review and same-session fix through the native writer driver, retaining the native review receipt and the shared check stamp across checkpoint replay. Worktree creation enforces the 5 GB native disk floor before and after preparation, and a `base_stale` review re-runs fast checks within the three-review budget and records `review_base_retry`.
