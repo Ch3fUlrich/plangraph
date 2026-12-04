@@ -149,3 +149,27 @@ def test_read_own_rows_with_fake_transport(tmp_path, monkeypatch):
     assert ("http://127.0.0.1:8765/v1/health", False) in calls
     assert ("http://127.0.0.1:8765/v1/messages", True) in calls
     assert all(auth is False for url, auth in calls if "/v1/health" in url)
+
+
+def test_endpoint_parity_matches_the_rust_client_contract():
+    from plangraph.fleet_bus.client import _identity_ok
+
+    fixture = (Path(__file__).resolve().parents[1] / "rust/plangraph-cli/tests/fixtures"
+               / "fleet-msg-endpoints.json")
+    data = json.loads(fixture.read_text(encoding="utf-8"))
+    for case in data["cases"]:
+        inventory = data["inventory"]
+        registry = discovery.Registry(
+            [discovery.Host(**host) for host in inventory["hosts"]], agents=inventory["agents"])
+        expected = _peer_endpoints(registry, case["status"])
+        identity = case["target"]
+        target = registry.agents.get(identity, identity)
+        candidate = next((url for url, claims in expected.items() if target in claims), None)
+        assert candidate == case["url"], case["name"]
+
+        registry.refresh(case["status"], 0.0, lambda url: _identity_ok(case["health"], expected[url]))
+        if case["accept"]:
+            assert registry.resolve(identity) == candidate, case["name"]
+        else:
+            with pytest.raises(LookupError):
+                registry.resolve(identity)

@@ -1,0 +1,2 @@
+Fleet bus acknowledgement now records a server-owned receipt for each confirmed message. The schema upgrade keeps historical rows and leaves ambiguous acknowledgements unconfirmed. The existing Rust CLI owns `fleet-msg ack`, `status`, and paged `unanswered`.
+Receipt requests with a non-object body return a validation error. The PowerShell wrapper reports a missing native executable, and Rust and Python share endpoint and keeper-identity regression cases.

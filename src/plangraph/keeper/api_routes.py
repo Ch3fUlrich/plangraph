@@ -50,7 +50,7 @@ READ_VERBS |= _inbox.READ_VERBS      # RT-P1-INBOX-CODE: questions
 READ_VERBS.add("messages")
 READ_VERBS |= {"host_samples", "host_samples_range", "apply_grants"}
 WRITE_VERBS |= {"ingest_host_sample", "mint_host_token", "revoke_host_token"}
-WRITE_VERBS |= {"post_message", "land", "write_receipt", "admit_seat_verdict", "bind_seat_verdict"}
+WRITE_VERBS |= {"post_message", "ack_message", "land", "write_receipt", "admit_seat_verdict", "bind_seat_verdict"}
 WRITE_VERBS |= _inbox.WRITE_VERBS    # ask_question, answer_question, resignal_question
 TEXT_DEFAULT = {"ready", "show", "alerts", "blocked", "aliases", "changelog",
                 "audit-meta"}

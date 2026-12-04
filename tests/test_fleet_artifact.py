@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import runpy
+import shutil
 
 import pytest
 
@@ -112,9 +113,93 @@ def test_secret_line_boundaries(store, separator):
 
 
 def test_shims():
-    for suffix in ('', '.cmd', '.ps1'):
-        assert Path('tools/fleet-artifact' + suffix).read_text() == Path('tools/fleet-msg' + suffix).read_text().replace('plangraph.fleet_bus.client', 'plangraph.fleet_artifact')
-    assert subprocess.run(['tools/fleet-artifact', '--help'], capture_output=True).returncode == 0
+    # Undo only the approved native dispatch delta before comparing the Python launchers.
+    posix_dispatch = (
+        '# fleet-msg forwards the delivery commands to the native CLI.\n'
+        'case "${1-}" in\n'
+        '  ack|status|unanswered)\n'
+        '    exec "${PLANGRAPH_BIN:-plangraph}" fleet-msg "$@"\n'
+        '    ;;\n'
+        'esac\n'
+    )
+    powershell_dispatch = (
+        '# fleet-msg forwards the delivery commands to the native CLI.\n'
+        "if ($args.Count -gt 0 -and $args[0] -cin @('ack', 'status', 'unanswered')) {\n"
+        "  $native = if ($env:PLANGRAPH_BIN) { $env:PLANGRAPH_BIN } else { 'plangraph' }\n"
+        '  if (-not (Get-Command -Name $native -ErrorAction SilentlyContinue)) {\n'
+        "    [Console]::Error.WriteLine('fleet-msg: native plangraph executable not found')\n"
+        '    exit 127\n'
+        '  }\n'
+        '  & $native fleet-msg @args\n'
+        '  exit $LASTEXITCODE\n'
+        '}\n'
+    )
+    cmd_dispatch = (
+        "sys.exit(subprocess.call([os.environ.get('PLANGRAPH_BIN') or 'plangraph','fleet-msg']+a[1:]))"
+        " if a[1:2] in (['ack'],['status'],['unanswered']) else "
+    )
+    for suffix, changes in {
+        '': ((posix_dispatch,
+              '# fleet-msg: thin POSIX shim for the Python bus client; forwards every argument.\n', 1),),
+        '.cmd': (('rem fleet-msg: forwards Windows arguments to the matching client.\n',
+                  'rem fleet-msg: thin Windows shim for the Python bus client.\n', 1),
+                 ('import os,runpy,subprocess,sys;', 'import os,runpy,sys;', 2),
+                 (cmd_dispatch, '', 2)),
+        '.ps1': ((powershell_dispatch,
+                  '# fleet-msg: thin Windows shim for the Python bus client.\n', 1),),
+    }.items():
+        launcher = Path('tools/fleet-msg' + suffix).read_text(encoding='utf-8')
+        for native, shared, count in changes:
+            assert launcher.count(native) == count
+            launcher = launcher.replace(native, shared)
+        artifact = Path('tools/fleet-artifact' + suffix).read_text(encoding='utf-8')
+        assert artifact == launcher.replace('plangraph.fleet_bus.client', 'plangraph.fleet_artifact')
+
+
+@pytest.mark.parametrize('verb', ['ack', 'status', 'unanswered'])
+def test_powershell_shim_refuses_missing_native_cli(tmp_path, verb):
+    shell = shutil.which('pwsh') or (shutil.which('powershell') if os.name == 'nt' else None)
+    if shell is None:
+        pytest.skip('PowerShell is unavailable')
+    shim = Path(__file__).resolve().parents[1] / 'tools' / 'fleet-msg.ps1'
+    env = {**os.environ, 'PLANGRAPH_BIN': str(tmp_path / 'unavailable-native.exe')}
+    result = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-File', str(shim), verb],
+                            capture_output=True, text=True, env=env, timeout=20)
+    assert result.returncode == 127, result.stderr
+    assert 'native plangraph executable not found' in result.stderr
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX shim execution requires a POSIX shell')
+@pytest.mark.parametrize(('wrapper', 'args', 'code', 'message'), [
+    ('fleet-msg', ('ack', '42'), 23, None),
+    ('fleet-msg', ('status', '42', '--to', 'literal spaces ; & | $text'), 23, None),
+    ('fleet-msg', ('unanswered', '--older-than', '600'), 23, None),
+    ('fleet-msg', ('send', '--help'), 0, 'usage: fleet-msg send'),
+    ('fleet-msg', ('read', '--help'), 0, 'usage: fleet-msg read'),
+    ('fleet-artifact', ('--help',), 0, '{init,put,get}'),
+    ('fleet-artifact', ('ack', '42'), 2, "invalid choice: 'ack'"),
+])
+def test_posix_shims_dispatch_without_shadowing(tmp_path, wrapper, args, code, message):
+    # A native CLI stub records argv without contacting any service.
+    native = tmp_path / 'native stub'
+    native.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 23\n', encoding='utf-8')
+    native.chmod(0o755)
+    shadow = tmp_path / 'plangraph'
+    shadow.mkdir()
+    (shadow / '__init__.py').write_text('raise RuntimeError("cwd package was loaded")\n',
+                                       encoding='utf-8')
+    _, env = python_test_env()
+    env.pop('PYTHONPATH', None)
+    env.pop('PYTHONSAFEPATH', None)
+    env['PLANGRAPH_BIN'] = str(native)
+    shim = Path(__file__).resolve().parents[1] / 'tools' / wrapper
+    result = subprocess.run([str(shim), *args], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == code, result.stderr
+    if message is None:
+        assert result.stdout.splitlines() == ['fleet-msg', *args]
+    else:
+        assert message in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize('kind', ['tamper', 'two', '../x', 'a/b'])

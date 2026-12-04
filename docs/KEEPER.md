@@ -418,6 +418,18 @@ To preview a particular close, include the item's `key` and `decision_id` with
 `GET /v1/audit-meta?project=&stale_days=` (router/L1 only), `GET /v1/changelog?since=` and the [principal-scoped event replay route](contract/keeper-contract-v1-routes.md#get-v1events).
 The shadow collector also reads `GET /v1/messages?since=SEQ` for bus messages and
 `GET /v1/hosts` for current host levels.
+`POST /v1/ack_message {"seq": N}` appends a `bus-ack` row and its server-owned receipt in one transaction.
+The message row and its hash stay intact. The principal named in `to` or the host the registry maps that alias to
+may acknowledge. A retry returns the existing receipt. Ordinary posts to `bus-ack` are refused.
+The schema upgrade preserves historical rows and starts the receipt table empty because their fields cannot establish
+which verb wrote them. An addressee can acknowledge a historical message again to create a verified receipt.
+`GET /v1/messages` projects `delivery` as `confirmed` for messages with a receipt and `unconfirmed` otherwise.
+The stored `ack_state` is returned as hashed. The `unanswered_s=S` filter lists unconfirmed messages older than S
+seconds on the keeper clock and skips internal `bus-ack` rows. A response holds at most 1000 rows in sequence order.
+The Rust `plangraph` binary backs `fleet-msg ack <seq>...`, `fleet-msg status <msg_id|seq> (--to AGENT | --local)`,
+and `fleet-msg unanswered [--older-than SECONDS]`. The sender uses `--to` to locate the addressee's keeper.
+The receiver uses `--local`. Unanswered follows every page and defaults to 600 seconds. The shims find
+`plangraph` on PATH or through `PLANGRAPH_BIN`.
 The spawner's `record_run` call can include `native_launch_refusal` for a finished run with a nonzero exit. Keeper publishes a `native_launch_refused` finding when it records that run for the first time.
 An automatic merge close records the terminal verdict for the claimant and
 delegate whose claim it released.
@@ -450,7 +462,9 @@ index is older than ten seconds (or was never built); a recent one is served as
 built. The keys of one `claim-batch` and claims running at the same time share
 those refreshes, so a batch costs one origin refresh per repository; a later
 claim refreshes repository authority again, even when a previous work index is
-recent. `GET /v1/health` reports
+recent. Only the item's own repository can refuse its claim or mark its `ready` row unknown for an
+unverified open-PR inventory; a failed fetch in another repository is ignored.
+`GET /v1/health` reports
 `claim_preflight_s`; the CLI bounds `claim` and `claim-batch` by that budget plus
 15 seconds instead of a fixed 15 seconds.
 

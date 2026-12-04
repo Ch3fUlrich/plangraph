@@ -27,7 +27,7 @@ TABLES = ("events", "items", "evidence", "edges", "principals", "aliases", "run_
           "outbox_seen", "op_receipts", "audit_log", "audit_findings", "alerts", "alert_log",
           "cards", "attempts", "decisions", "questions", "answers", "budget", "metrics",
           "projector_applied", "projector_watermark", "projector_alarms", "merge_locks",
-          "messages", "message_nonces", "message_envelopes",
+          "messages", "message_nonces", "message_envelopes", "message_acks",
           # BUS-REGISTRY-PERSIST: the host registry; absent in an older source,
           # which skips it like every other table the source does not have.
           "bus_hosts", "placement_rule_revision", "placement_rule_values", "placement_rule_audit",

@@ -6,17 +6,43 @@ pg_notify, jsonl stays metadata-only (D-2024).
 """
 from __future__ import annotations
 
+import json
 import os
+from io import BytesIO
+from threading import RLock
+from types import SimpleNamespace
 import pytest
 
 from plangraph.fleet_bus.discovery import Host, Registry
-from plangraph.keeper import schema
+from plangraph.keeper import api, schema
 from plangraph.keeper.api_routes import READ_VERBS, WRITE_VERBS
 from tests.keeper_util import World
 from test_keeper_api import srv as http_srv, w, call, jbody
 from plangraph.keeper.errors import Refused
 from plangraph.keeper.store import Store
 from contextlib import contextmanager
+
+
+@pytest.mark.parametrize("body", [[1], 42, [], False])
+def test_ack_rejects_non_object_body_at_http_and_store(tmp_path, body):
+    world = World(tmp_path, backend="sqlite")
+    try:
+        handler = object.__new__(api.KeeperHandler)
+        handler.server = SimpleNamespace(store=world.store, lock=RLock())
+        handler.path = "/v1/ack_message"
+        raw = json.dumps(body).encode()
+        handler.rfile = BytesIO(raw)
+        handler.headers = {"Content-Length": str(len(raw))}
+        handler._token = lambda: world.tok("workerA")
+        handler._fail_line = lambda exc: None
+        replies = []
+        handler._json = lambda status, payload: replies.append((status, payload))
+        handler.do_POST()
+        assert replies == [(400, {"error": "validation", "msg": "body must be a JSON object"})]
+        with pytest.raises(Refused, match="body must be a JSON object"):
+            world.store.ack_message(world.p("workerA"), fields=body)
+    finally:
+        world.close()
 
 
 @pytest.fixture

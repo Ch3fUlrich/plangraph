@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from ..projector.ddl import PG as PROJECTOR_PG
 from .schema import CLAIM_DEFINITION_INDEX_DDL, EVENT_AUDIENCE_DDL, EXIT_CLASSES, INCIDENTS_DDL, JEV_KINDS, JEV_STATUSES, LANDING_CLAIMS_DDL, LANDING_JOBS_DDL, LANDING_STAGE_CONSTRAINT, LANDING_STAGES_V18_DDL, LANDING_TRAINS_DDL, WINDOW_CLASSES
 from .schema import CRITERIA_AMENDMENTS_TABLE
-from .messages_schema import PG as MESSAGES_DDL
+from .messages_schema import ACK_PG, PG as MESSAGES_DDL
 from .schema_pg_spawner import PG as SPAWNER_DDL
 from .schema_pg_baseline import BASELINE as _V1
 from .placement_rules_schema import PG as PLACEMENT_RULES_DDL
@@ -389,7 +389,8 @@ MIGRATIONS = (Migration(1, "baseline: sqlite schema v9", _V1),
                         'ALTER TABLE items ADD COLUMN IF NOT EXISTS design_ref TEXT COLLATE "C";'),
               Migration(28, "landing step journal stage names",
                         "ALTER TABLE landing_stages DROP CONSTRAINT IF EXISTS landing_stages_stage_check, "
-                        f"ADD {LANDING_STAGE_CONSTRAINT};"))
+                        f"ADD {LANDING_STAGE_CONSTRAINT};"),
+              Migration(29, "bus: server-issued delivery receipts", ACK_PG))
 LATEST = MIGRATIONS[-1].version
 
 _TABLE = re.compile(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+) \(\n(.*?)\n\)(?: PARTITION BY RANGE \([^)]*\))?;", re.S)

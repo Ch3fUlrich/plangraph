@@ -4,10 +4,15 @@ import json
 import re
 from pathlib import Path
 
-from ..fleet_bus.contract import BODY_MAX, BusError, canonical_post, new_state
+from ..fleet_bus.contract import BODY_MAX, BusError, new_state
 from .errors import Refused
 
 _AGENT_TO_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,62}[A-Za-z0-9])?$')
+#: Recipient of acknowledgement rows. ``messages`` is append-only, so a delivery is a new
+#: row ``trace_id = "ack:<seq>"`` that the addressee posts, never an update of the original.
+ACK_TO = "bus-ack"
+#: Rows one ``messages`` response holds (oldest first); a reader follows ``since`` for the rest.
+MESSAGES_PAGE = 1000
 _WORKER_HOST_FIELDS = {'host', 'status', 'observed_at', 'down_since',
                        'unknown_run_ids', 'maintenance_until'}
 
@@ -54,6 +59,8 @@ class MessagesMixin:
                     raise Refused("validation", "missing message field")
             if not isinstance(row["to"], str) or not _AGENT_TO_RE.fullmatch(row["to"]):
                 raise Refused("validation", "unknown recipient")
+            if row["to"] == ACK_TO:
+                raise Refused("forbidden", f"{ACK_TO} is written only by ack_message")
             for name in ("from", "to", "trace_id", "key", "run_id"):
                 row.setdefault(name, "")
                 if not isinstance(row[name], str):
@@ -227,6 +234,45 @@ class MessagesMixin:
 
         return self._run(principal, "post_message", fields.get("key"), work)
 
+    def ack_message(self, principal, registry=None, fields=None):
+        """Mark a row delivered; only its addressee (principal or host) may.
+
+        Acknowledging twice returns the first acknowledgement and appends nothing.
+        """
+        registry = registry or getattr(self, "bus_registry", None)
+        if fields is None:
+            fields = {}
+
+        def work(now):
+            self._require_role(principal, "router", "l1", "worker", "system")
+            if not isinstance(fields, dict):
+                raise Refused("validation", "body must be a JSON object")
+            seq = fields.get("seq")
+            if set(fields) != {"seq"} or type(seq) is not int or not -2**63 <= seq < 2**63:
+                raise Refused("validation", "ack needs exactly an integer seq")
+            with self._write():
+                row = self.conn.execute('SELECT "to" FROM messages WHERE seq = ?', (seq,)).fetchone()
+                if row is None or row["to"] == ACK_TO:
+                    raise Refused("not_found", f"no message {seq}")
+                host = registry.agents.get(row["to"]) if registry is not None else None
+                if principal.name not in (row["to"], host):
+                    raise Refused("forbidden", "only the addressee may acknowledge a message")
+                done = self.conn.execute(
+                    "SELECT ack_seq FROM message_acks WHERE message_seq = ?", (seq,)).fetchone()
+                if done is None:
+                    ack = self._insert_message(**{
+                        "from": principal.name, "to": ACK_TO, "trace_id": f"ack:{seq}", "key": "",
+                        "run_id": "", "attempt_n": 0, "ts": int(now * 1000), "ack_state": "delivered",
+                        "posted_by": principal.name, "body": {"ack": seq}})
+                    ack_seq = ack["seq"]
+                    self.conn.execute(
+                        "INSERT INTO message_acks (message_seq, ack_seq) VALUES (?, ?)", (seq, ack_seq))
+                else:
+                    ack_seq = done["ack_seq"]
+            return {"seq": seq, "ack_state": "delivered", "delivery": "confirmed", "ack_seq": ack_seq}
+
+        return self._run(principal, "ack_message", None, work)
+
     def _project_worker_host_event(self, event, now):
         """Update the paged finding in the same transaction as the bus receipt."""
         from .store_support import iso
@@ -280,8 +326,8 @@ class MessagesMixin:
 
     def messages(self, principal, **filters):
         """Read ordered rows using parameterized cursor and linkage filters."""
-        def work(_now):
-            allowed = {"trace_id", "key", "run_id", "ts_min", "ts_max", "since", "msg_id"}
+        def work(now):
+            allowed = {"trace_id", "key", "run_id", "ts_min", "ts_max", "since", "msg_id", "seq", "unanswered_s"}
             if set(filters) - allowed:
                 raise Refused("validation", "unknown message filter")
             clauses, params = [], []
@@ -291,23 +337,31 @@ class MessagesMixin:
                     params.append(value)
                     continue
                 column, op = {"ts_min": ("ts", ">="), "ts_max": ("ts", "<="),
-                              "since": ("seq", ">")}.get(name, (name, "="))
-                if name in {"ts_min", "ts_max", "since"}:
+                              "since": ("seq", ">"), "unanswered_s": ("ts", "<=")}.get(name, (name, "="))
+                if name in {"ts_min", "ts_max", "since", "seq", "unanswered_s"}:
                     try:
                         value = int(value)
                     except (TypeError, ValueError):
                         raise Refused("validation", "invalid message cursor") from None
                     if value < 0 or value > 2**63 - 1:
                         raise Refused("validation", "invalid message cursor")
+                if name == "unanswered_s":
+                    # Internal receipt rows are excluded from the overdue queue.
+                    clauses.append('m."to" <> ? AND a.message_seq IS NULL')
+                    params.append(ACK_TO)
+                    value = max(-1, int(now * 1000) - value * 1000)
                 clauses.append(f'm."{column}" {op} ?')
                 params.append(value)
             sql = """
-                SELECT m.*, e.msg_id
+                SELECT m.*, e.msg_id,
+                       CASE WHEN a.message_seq IS NULL THEN 'unconfirmed'
+                            ELSE 'confirmed' END AS delivery
                 FROM messages m
                 LEFT JOIN message_envelopes e ON m.seq = e.seq
+                LEFT JOIN message_acks a ON m.seq = a.message_seq
             """ + (" WHERE " + " AND ".join(clauses) if clauses else "")
             rows = []
-            for record in self.conn.execute(sql + " ORDER BY m.seq LIMIT 1000", params).fetchall():
+            for record in self.conn.execute(sql + f" ORDER BY m.seq LIMIT {MESSAGES_PAGE}", params).fetchall():
                 row = dict(record)
                 row["body"] = json.loads(row["body"])
                 if row.get("msg_id") is None:
