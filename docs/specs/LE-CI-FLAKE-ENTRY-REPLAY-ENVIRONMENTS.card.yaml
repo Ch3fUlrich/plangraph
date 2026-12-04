@@ -1,0 +1,57 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-CI-FLAKE-ENTRY-REPLAY-ENVIRONMENTS": {
+      "outcome": "Run applicable changed tests five times in isolated Postgres and native Windows part entry and block readiness on inconsistent results.",
+      "read_set": [
+        ".github/workflows/tests.yml",
+        "docs/ci-gate.md",
+        "requirements-ci.txt",
+        "tests/merge_batch_env.py",
+        "tests/test_affected_tests_keeper_postgres.py",
+        "tests/test_ci_select_entry.py",
+        "tests/test_merge_batch_part_entry.py",
+        "tools/ci_select.py",
+        "tools/merge_batch.py",
+        "tools/merge_batch_build.py",
+        "tools/merge_batch_plan.py",
+        "tools/pgtest.py"
+      ],
+      "write_set": [
+        "docs/ci-gate.md",
+        "tools/pgtest.py",
+        "tools/merge_batch_plan.py",
+        "tools/ci_select.py",
+        "tools/merge_batch.py",
+        "tests/test_ci_select_entry.py",
+        "changelog.d/LE-CI-FLAKE-ENTRY-REPLAY-ENVIRONMENTS.md"
+      ],
+      "exports": [
+        "tools/merge_batch_plan.py:entry_replay",
+        "tools/merge_batch_plan.py:replay_inventory",
+        "tools/merge_batch_plan.py:windows_commands",
+        "tools/pgtest.py:run_keeper_postgres",
+        "tools/ci_select.py:ready_problems"
+      ],
+      "forbid_paths": [
+        ".github/workflows/tests.yml",
+        "tools/merge_batch_build.py",
+        "tools/ci_commit_gate.py"
+      ],
+      "smoke_checks": [],
+      "check_cmd": "python -c \"from pathlib import Path; p=Path('docs/specs/LE-CI-FLAKE-ENTRY-REPLAY-ENVIRONMENTS.md'); f=chr(96)*3; block=p.read_text(encoding='utf-8').split(f+'python replay-required'+chr(10))[1].split(chr(10)+f)[0]; exec(compile(block,str(p),'exec'))\"",
+      "window_class": "256k",
+      "risk_tags": [
+        "public-contract"
+      ],
+      "estimate_tokens": 132340,
+      "check_reads": [
+        "docs/specs/LE-CI-FLAKE-ENTRY-REPLAY-ENVIRONMENTS.md",
+        "tests/merge_batch_env.py",
+        "tests/test_merge_batch_part_entry.py",
+        "tests/test_affected_tests_keeper_postgres.py"
+      ],
+      "heldout_check": "python -c \"from pathlib import Path; p=Path('docs/specs/LE-CI-FLAKE-ENTRY-REPLAY-ENVIRONMENTS.md'); f=chr(96)*3; block=p.read_text(encoding='utf-8').split(f+'python replay-heldout'+chr(10))[1].split(chr(10)+f)[0]; exec(compile(block,str(p),'exec'))\""
+    }
+  }
+}

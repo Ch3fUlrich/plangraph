@@ -1,0 +1,45 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-CI-DURATIONS-PIN-AND-EVIDENCE": {
+      "outcome": "Pin both pytest duration maps from one green full main run and verify the matched train evidence.",
+      "read_set": [
+        ".github/workflows/tests.yml",
+        "tests/_split_ci_environment.py",
+        "tests/conftest.py",
+        "tests/test_conftest_env.py",
+        "tools/ci_select.py"
+      ],
+      "write_set": [
+        ".github/pytest-durations-postgres.json",
+        ".github/pytest-durations-sqlite.json",
+        "docs/evidence/LE-CI-DURATIONS-PIN-AND-EVIDENCE.md"
+      ],
+      "exports": [],
+      "forbid_paths": [
+        ".github/workflows/tests.yml",
+        ".github/actions/fetch-spawnd/action.yml",
+        "rust/pg-spawnd/src/bin/ci-flake/durations.rs",
+        "tests/_split_ci_environment.py",
+        "tools/ci_select.py"
+      ],
+      "smoke_checks": [
+        "python -c \"from pathlib import Path; p=Path('docs/specs/LE-CI-DURATIONS-PIN-AND-EVIDENCE.md'); f=chr(96)*3; block=p.read_text(encoding='utf-8').split(f+'python duration-verify'+chr(10))[1].split(chr(10)+f)[0]; exec(compile(block,str(p),'exec'))\" pin"
+      ],
+      "check_cmd": "python -c \"from pathlib import Path; p=Path('docs/specs/LE-CI-DURATIONS-PIN-AND-EVIDENCE.md'); f=chr(96)*3; block=p.read_text(encoding='utf-8').split(f+'python duration-verify'+chr(10))[1].split(chr(10)+f)[0]; exec(compile(block,str(p),'exec'))\"",
+      "window_class": "256k",
+      "risk_tags": [],
+      "estimate_tokens": 89686,
+      "check_reads": [
+        "docs/specs/LE-CI-DURATIONS-PIN-AND-EVIDENCE.md"
+      ]
+    }
+  },
+  "ops": [
+    {
+      "op": "add_dep",
+      "key": "plangraph:LE-CI-DURATIONS-PIN-AND-EVIDENCE",
+      "dep": "plangraph:LE-CI-TRAIN-CACHE-PARTITION-ARTIFACT"
+    }
+  ]
+}
