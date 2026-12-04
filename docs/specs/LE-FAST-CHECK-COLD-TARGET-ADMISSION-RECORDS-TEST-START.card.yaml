@@ -1,0 +1,35 @@
+{
+  "project": "plangraph",
+  "cards": {
+    "LE-FAST-CHECK-COLD-TARGET-ADMISSION-RECORDS-TEST-START": {
+      "outcome": "Admit Rust fast checks to the test budget only when a selected build target is ready and record each phase separately.",
+      "read_set": [
+        "rust/plangraph-cli/src/fast_check_fleet.rs",
+        "rust/plangraph-cli/src/fast_check_selector.rs",
+        "rust/plangraph-cli/src/fast_check_worktree.rs",
+        "rust/plangraph-cli/tests/support/fast_check_slot.rs",
+        "rust/worker-core/src/cargo_pool.rs",
+        "tools/ci_select.py"
+      ],
+      "write_set": [
+        "rust/plangraph-cli/src/fast_checks.rs",
+        "rust/plangraph-cli/src/fast_check_target.rs",
+        "rust/plangraph-cli/src/fast_check_readiness.rs",
+        "rust/plangraph-cli/src/fast_check_dispatch.rs",
+        "rust/plangraph-cli/tests/fast_check_readiness.rs",
+        "changelog.d/LE-FAST-CHECK-COLD-TARGET-ADMISSION-RECORDS-TEST-START.md"
+      ],
+      "exports": [],
+      "forbid_paths": [
+        "tools/new_code_allowlist.txt",
+        ".github/workflows/tests.yml"
+      ],
+      "smoke_checks": [],
+      "check_cmd": "cargo test --manifest-path rust/Cargo.toml -p plangraph-cli --test fast_check_readiness",
+      "heldout_check": null,
+      "window_class": "128k",
+      "risk_tags": [],
+      "estimate_tokens": 35055
+    }
+  }
+}
