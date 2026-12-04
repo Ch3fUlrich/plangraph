@@ -362,6 +362,135 @@ def landing_evidence(statuses, tree: str, creator_id):
     return f"{named.group(1)} attempt {named.group(2)}"
 
 
+CI_WORKFLOW = ".github/workflows/tests.yml"
+CI_JOB_MATRIX = "deploy/ci-watch/matrix.toml"
+
+
+class DispatchRefused(ValueError):
+    """The dispatch does not prove full CI for this PR."""
+
+
+def _proof_command(*argv):
+    return subprocess.run(argv, capture_output=True, text=True, check=True, timeout=15).stdout
+
+
+def _complete_rows(document, key):
+    rows = document[key]
+    if (not isinstance(rows, list) or type(document["total_count"]) is not int
+            or document["total_count"] != len(rows) or not all(isinstance(row, dict) for row in rows)):
+        raise DispatchRefused(f"incomplete {key} listing")
+    return rows
+
+
+def _positive_id(value):
+    return type(value) is int and value > 0
+
+
+def _latest_dispatch(api, workflow_id, head):
+    runs = _complete_rows(api(f"actions/workflows/{workflow_id}/runs?head_sha={head}"
+                              "&event=workflow_dispatch&per_page=100"), "workflow_runs")
+    numbers = [run.get("run_number") for run in runs]
+    if not runs:
+        raise DispatchRefused("no dispatch for the PR head")
+    if not all(map(_positive_id, numbers)) or len(set(numbers)) != len(numbers):
+        raise DispatchRefused("cannot identify the latest dispatch")
+    return max(runs, key=lambda run: run["run_number"])
+
+
+def _dispatch_scope(base, head, merge, workflow_sha):
+    git = lambda *args: _proof_command("git", *args)  # noqa: E731
+    if (git("rev-parse", "HEAD").strip() != merge
+            or git("rev-list", "--parents", "-n", "1", merge).split() != [merge, base, head]):
+        raise DispatchRefused("checkout is not the PR merge of the given base and head")
+    trees = git("rev-parse", f"{merge}^{{tree}}", f"{head}^{{tree}}").split()
+    if len(trees) != 2 or trees[0] != trees[1]:
+        raise DispatchRefused("PR merge tree differs from the dispatched head tree")
+    refs = tuple(dict.fromkeys((base, head, merge, workflow_sha)))
+    blobs = git("rev-parse", *(f"{ref}:{CI_WORKFLOW}" for ref in refs)).split()
+    if (len(blobs) != len(refs) or len(set(blobs)) != 1
+            or not re.fullmatch(r"[0-9a-f]{40}", blobs[0])):
+        raise DispatchRefused("base, dispatched head and PR workflow blobs differ")
+    # Only the base's local actions, selector and job matrix can supply this proof.
+    try:
+        git("merge-base", "--is-ancestor", base, head)
+        git("diff", "--quiet", "--no-ext-diff", base, head, "--",
+            ".github/actions", "tools/ci_select.py", CI_JOB_MATRIX)
+    except subprocess.CalledProcessError as exc:
+        raise DispatchRefused("PR head is outside the base's ancestry or CI policy scope") from exc
+    return tomllib.loads(git("show", f"{base}:{CI_JOB_MATRIX}")), blobs[0]
+
+
+def _dispatch_jobs(api, run, head, matrix):
+    run_id, attempt = run["id"], run["run_attempt"]
+    jobs = _complete_rows(api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"), "jobs")
+    job_ids = [job.get("id") for job in jobs]
+    names = {job.get("name") for job in jobs}
+    if (not all(map(_positive_id, job_ids)) or len(set(job_ids)) != len(jobs) or len(names) != len(jobs)
+            or not any(names == set(matrix[tier]) for tier in ("hosted", "self"))):
+        raise DispatchRefused("dispatch attempt lacks the complete full-suite job matrix")
+    # The attempt endpoint is the binding when the jobs API omits run_attempt.
+    if any(job.get("run_id") != run_id or job.get("run_attempt", attempt) != attempt or job.get("head_sha") != head
+           or job.get("status") != "completed" or job.get("conclusion") != "success" for job in jobs):
+        raise DispatchRefused("dispatch jobs do not all belong to the same successful completed attempt")
+
+
+def _dispatch_receipt(run):
+    fields = ("id", "run_number", "run_attempt", "check_suite_id", "workflow_id", "event", "head_sha", "status", "conclusion")
+    identities = ("repository", "head_repository", "actor", "triggering_actor")
+    return tuple(run[key] for key in fields) + (run["path"].partition("@")[0],) + tuple(run[key]["id"] for key in identities)
+
+
+def reusable_dispatch(args):
+    """Read GitHub's current, exact-attempt proof for a PR using the base-pinned selector."""
+    if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo)
+            or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (args.base, args.head, args.merge, args.workflow_sha))
+            or not all(map(_positive_id, (args.repo_id, args.actor_id, args.run_id)))):
+        raise DispatchRefused("missing or invalid repository, dispatch producer, run, or PR coordinates")
+    if not os.environ.get("GH_TOKEN", "").strip():
+        raise DispatchRefused("GitHub Actions token is missing")
+    matrix, blob = _dispatch_scope(args.base, args.head, args.merge, args.workflow_sha)
+
+    def api(endpoint):
+        return json.loads(_proof_command("gh", "api", "--hostname", "github.com", f"repos/{args.repo}/{endpoint}"))
+
+    workflow = api("actions/workflows/tests.yml")
+    workflow_id = workflow.get("id")
+    if not _positive_id(workflow_id) or workflow.get("path") != CI_WORKFLOW or workflow.get("state") != "active":
+        raise DispatchRefused("tests workflow identity is missing or inactive")
+    run = _latest_dispatch(api, workflow_id, args.head)
+    if (not _positive_id(run.get("id")) or run["id"] == args.run_id or not _positive_id(run.get("run_attempt"))
+            or not _positive_id(run.get("check_suite_id"))
+            or run.get("workflow_id") != workflow_id or run["path"].partition("@")[0] != CI_WORKFLOW
+            or run.get("event") != "workflow_dispatch" or run.get("head_sha") != args.head
+            or any(run[key]["id"] != args.repo_id for key in ("repository", "head_repository"))
+            or any(run[key]["id"] != args.actor_id for key in ("actor", "triggering_actor"))
+            or run.get("status") != "completed" or run.get("conclusion") != "success"):
+        raise DispatchRefused("latest dispatch is outside the trusted scope or did not finish successfully")
+    # A dispatch uses the selected workflow at its event SHA. Check that immutable file
+    # through the same authenticated repository API as the exact-attempt receipt.
+    file = api(f"contents/{CI_WORKFLOW}?ref={args.head}")
+    if file.get("type") != "file" or file.get("path") != CI_WORKFLOW or file.get("sha") != blob:
+        raise DispatchRefused("GitHub's dispatched workflow blob does not match the PR workflow")
+    receipt = _dispatch_receipt(run)
+    attempt = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}")
+    if _dispatch_receipt(attempt) != receipt:
+        raise DispatchRefused("the exact dispatch attempt does not match the current run receipt")
+    _dispatch_jobs(api, run, args.head, matrix)
+    if _dispatch_receipt(_latest_dispatch(api, workflow_id, args.head)) != receipt:
+        raise DispatchRefused("latest dispatch changed while verifying its jobs")
+    return f"{run['id']} attempt {run['run_attempt']} workflow {blob}"
+
+
+def _reused_dispatch(outputs):
+    if not isinstance(outputs, dict):
+        return False
+    evidence = outputs.get("evidence")
+    return (outputs.get("full") == "true" and outputs.get("tested") == "true"
+            and isinstance(evidence, str)
+            and bool(re.fullmatch(r"[1-9][0-9]* attempt [1-9][0-9]* workflow [0-9a-f]{40}", evidence))
+            and all(outputs.get(suite) == "false" for suite in SUITES))
+
+
 def gate(needs: dict, require_full: bool = False) -> list[str]:
     if not isinstance(needs, dict) or "select" not in needs or not isinstance(needs["select"], dict):
         return ["select: missing"]
@@ -376,12 +505,13 @@ def gate(needs: dict, require_full: bool = False) -> list[str]:
         outputs = {}
 
     problems: list[str] = []
-    # A push run of a commit with landing evidence ran only the fast jobs on purpose (landing_evidence).
+    # A proven full run still requires the current run's fast jobs.
     if require_full and outputs.get("full") != "true" and outputs.get("tested") != "true":
         problems.append("select: merge candidate ran the affected selection, not the full suite")
+    local_full = outputs.get("full") == "true" and not _reused_dispatch(outputs)
     for suite in ALWAYS + SUITES + tuple(FOLLOWERS):
         selection = FOLLOWERS.get(suite, suite)
-        selected = outputs.get("full") == "true" or suite in ALWAYS or outputs.get(selection) != "false"
+        selected = local_full or suite in ALWAYS or outputs.get(selection) != "false"
         if not selected:
             continue
 
@@ -557,6 +687,15 @@ def write_part_cost(path, record: dict) -> None:
         handle.write(json.dumps(record, sort_keys=True) + "\n")
 
 
+def _selection_output(selection, packages=(), evidence=None):
+    lines = [f"{key}={str(selection[key]).lower()}" for key in (*SUITES, "full")]
+    if packages:
+        lines.append(f"rust-packages={' '.join(packages)}")
+    if evidence:
+        lines += ["tested=true", f"evidence={evidence}"]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="CI selector and gate verdict")
     subparsers = parser.add_subparsers(dest="command")
@@ -594,11 +733,37 @@ def main(argv: list[str] | None = None) -> int:
     ci_full_parser.add_argument("--tested-tree", required=True)
     ci_full_parser.add_argument("--head-tree", required=True)
 
+    reuse_parser = subparsers.add_parser("reuse-full", help="verify a completed dispatch for the exact PR head")
+    for key in ("repo", "base", "head", "merge", "workflow-sha"):
+        reuse_parser.add_argument(f"--{key}", required=True)
+    for key in ("repo-id", "actor-id", "run-id"):
+        reuse_parser.add_argument(f"--{key}", required=True, type=int)
+
     gate_parser.add_argument("--needs", type=str, required=True, help="JSON string of needs object")
 
     args = parser.parse_args(argv)
 
+    if args.command == "reuse-full":
+        try:
+            proof = reusable_dispatch(args)
+        except DispatchRefused as exc:
+            print(f"reuse-full: {exc}", file=sys.stderr)
+            return 1
+        except (OSError, subprocess.SubprocessError):
+            print("reuse-full: could not read the PR Git objects or GitHub run", file=sys.stderr)
+            return 1
+        except (AttributeError, KeyError, TypeError, ValueError):
+            print("reuse-full: malformed run, job, or policy data", file=sys.stderr)
+            return 1
+        print(f"reuse-full: head {args.head}, verified run {proof}", file=sys.stderr)
+        # Keep full coverage visible to the PR's computed-GO step even though no suite runs again.
+        sys.stdout.write(_selection_output(dict.fromkeys(SUITES, False) | {"full": True}, evidence=proof))
+        return 0
+
     if args.command == "ci-full":
+        if os.environ.get("CI_REUSED_FULL") == "true":
+            print("ci-full: this run reused a dispatch; no evidence posted", file=sys.stderr)
+            return 1
         text = ci_full_description(args.run_id, args.attempt, args.tested_tree, args.head_tree)
         if text is None:
             sys.stderr.write("ci-full: the tested tree is not the head tree; no evidence posted\n")
@@ -641,8 +806,7 @@ def main(argv: list[str] | None = None) -> int:
         evidence = evidence or (None if args.full or args.event != "push" else _text_only_merge(os.environ.get("GITHUB_SHA", "")))
         if evidence:
             selection = {s: False for s in SUITES} | {"full": False}
-        lines = [f"{s}={'true' if selection[s] else 'false'}" for s in SUITES]
-        lines.append(f"full={'true' if selection['full'] else 'false'}")
+        packages = []
         # Rust jobs test only the changed crates and their dependents. Without the line the whole workspace runs:
         # a full run, a Rust input outside rust/ (read by tests of any crate) or no package list.
         if selection["rust"] and not selection["full"] and args.base and not any(
@@ -651,10 +815,7 @@ def main(argv: list[str] | None = None) -> int:
                 packages = _rust_plan(Path.cwd(), args.base, args.head)[1]
             except Exception:
                 packages = []
-            lines += [f"rust-packages={' '.join(packages)}"] if packages else []
-        if evidence:
-            lines += ["tested=true", f"evidence={evidence}"]
-        output_str = "\n".join(lines) + "\n"
+        output_str = _selection_output(selection, packages, evidence)
         sys.stdout.write(output_str)
         gh_out = os.environ.get("GITHUB_OUTPUT")
         if gh_out:
@@ -715,6 +876,14 @@ def main(argv: list[str] | None = None) -> int:
             for prob in problems:
                 sys.stderr.write(f"{prob}\n")
             return 1
+        if _reused_dispatch(needs_obj["select"].get("outputs")):
+            # The ci-full publisher runs later in this job. It may only vouch for suites run here.
+            job_env = os.environ.get("GITHUB_ENV")
+            if not job_env:
+                print("ci-gate: GITHUB_ENV is required to record full-run reuse", file=sys.stderr)
+                return 1
+            with open(job_env, "a", encoding="utf-8") as handle:
+                handle.write("CI_REUSED_FULL=true\n")
         sys.stdout.write("ci-gate: ok\n")
         return 0
 

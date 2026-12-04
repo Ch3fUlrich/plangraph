@@ -153,7 +153,15 @@ assert ci.gate(needs) == ['rust-windows: skipped'], ci.gate(needs)
         assert!(selection.contains(input), "missing {input}");
     }
     assert!(!selection.contains("PR_DRAFT"));
-    assert!(!selection.contains("--full"));
+    assert_eq!(selection.matches("--full").count(), 1);
+    assert!(
+        selection.contains(concat!(
+            "          extra=()\n",
+            "          if [ \"$REUSE_FULL\" = true ]; then\n",
+            "            extra=(--full)\n",
+        )),
+        "only the full-run reuse fallback may force full selection"
+    );
     for input in ["--event", "--base-ref", "--head-ref", "--labels"] {
         assert!(gate.contains(input), "ci-gate missing {input}");
     }
