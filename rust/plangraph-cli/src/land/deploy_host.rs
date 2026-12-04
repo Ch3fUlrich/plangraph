@@ -10,6 +10,7 @@
 //! run: one `MISSING binary|file|env|path NAME` line per absent thing.
 use super::deploy_derive::Crates;
 use super::deploy_run::{RunRead, ABSENT};
+use crate::deploy_manifest::systemd::Properties;
 use crate::deploy_manifest::{Manifest, UnitEntry};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -53,13 +54,8 @@ const SHOW: &str = "LoadState,ActiveState,Result,ExecMainExitTimestamp,Invocatio
 
 /// A [`RunRead`] from `systemctl show -p ...` output; a unit systemd does not know is `absent`.
 pub fn parse_show(text: &str) -> RunRead {
-    let props: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).collect();
-    let get = |k: &str| {
-        props
-            .get(k)
-            .map(|v| v.trim())
-            .filter(|v| !v.is_empty() && *v != "n/a")
-    };
+    let props = Properties::parse(text);
+    let get = |key| props.get(key);
     let absent = get("LoadState") == Some("not-found");
     RunRead {
         is_active: if absent {

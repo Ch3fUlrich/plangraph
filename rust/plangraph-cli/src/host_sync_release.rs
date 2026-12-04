@@ -1,7 +1,9 @@
 //! Build and publish the host tooling from the synchronized Rust tree.
 use super::{is_executable, plan, Env};
-use crate::runner::download::{sha256_file, valid_hash};
-use serde::{Deserialize, Serialize};
+use crate::deploy_manifest::stamp::{
+    object_id, sha256_file, ArtifactRecord, ReleaseReceipt, ReleaseStamp, EXCEPTIONS_PATH,
+};
+use crate::deploy_manifest::MANIFEST_PATH;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -16,19 +18,7 @@ mod projections;
 mod restart_plan;
 pub(super) use restart_plan::run as plan_restart;
 
-pub(super) fn git(repo: &Path, args: &[&str]) -> io::Result<String> {
-    let mut command = Command::new("git");
-    pg_worker_core::host_command::isolate_git(&mut command);
-    let output = command.current_dir(repo).args(args).output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().into())
-}
+pub(super) use crate::deploy_manifest::stamp::git;
 
 fn publish(source: &Path, destination: &Path) -> io::Result<String> {
     let mut staged = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
@@ -62,32 +52,7 @@ fn publish(source: &Path, destination: &Path) -> io::Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ReleaseReceipt {
-    schema: u8,
-    build_head: String,
-    rust_tree: String,
-    binaries: BTreeMap<String, String>,
-}
-
-fn object_id(value: &str) -> bool {
-    matches!(value.len(), 40 | 64)
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn revision(repo: &Path) -> io::Result<(String, String)> {
-    let output = git(repo, &["rev-parse", "HEAD", "HEAD:rust"])?;
-    let (head, tree) = output
-        .split_once('\n')
-        .filter(|(head, tree)| object_id(head) && object_id(tree))
-        .ok_or_else(|| io::Error::other("unrecognized checkout revision"))?;
-    Ok((head.into(), tree.into()))
-}
-
-fn stamp_path(state: &Path, keeper: bool) -> PathBuf {
+pub(crate) fn stamp_path(state: &Path, keeper: bool) -> PathBuf {
     state.join(if keeper {
         "release-keeper-built-tree"
     } else {
@@ -95,34 +60,12 @@ fn stamp_path(state: &Path, keeper: bool) -> PathBuf {
     })
 }
 
-fn state_path(home: &Path) -> PathBuf {
+pub(crate) fn state_path(home: &Path) -> PathBuf {
     env::var_os("XDG_STATE_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local/state"))
         .join("plangraph")
-}
-
-fn load_receipt(stamp: &Path, tree: &str) -> io::Result<ReleaseReceipt> {
-    let receipt: ReleaseReceipt = serde_json::from_slice(&fs::read(stamp.with_extension("json"))?)?;
-    if receipt.schema != 1
-        || !object_id(&receipt.build_head)
-        || receipt.rust_tree != tree
-        || receipt.binaries.is_empty()
-        || receipt.binaries.iter().any(|(name, digest)| {
-            name.is_empty()
-                || matches!(name.as_str(), "." | "..")
-                || !name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-                || !valid_hash(digest)
-        })
-    {
-        return Err(io::Error::other(
-            "release receipt differs from the Rust tree or is invalid",
-        ));
-    }
-    Ok(receipt)
 }
 
 type Planner = fn(&serde_json::Value, bool) -> Result<Vec<plan::Binary>, String>;
@@ -159,6 +102,21 @@ fn install(repo: &Path, home: &Path, keeper: bool) -> io::Result<()> {
     install_with(repo, home, keeper, plan::plan)
 }
 
+fn release_inputs_clean(repo: &Path) -> io::Result<bool> {
+    git(
+        repo,
+        &[
+            "status",
+            "--porcelain",
+            "--",
+            "rust",
+            MANIFEST_PATH,
+            EXCEPTIONS_PATH,
+        ],
+    )
+    .map(|status| status.is_empty())
+}
+
 fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io::Result<()> {
     let repo = repo.canonicalize()?;
     let bin = binary_dir(home);
@@ -168,13 +126,14 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("another host release install is running"))?;
     let stamp = stamp_path(&state, keeper);
-    let (build_head, tree) = revision(&repo)?;
+    let release = ReleaseStamp::from_repo(&repo)?;
+    let tree = &release.rust_tree;
     let cargo = super::resolve_on_path("cargo", env::var_os("PATH").as_deref())
         .unwrap_or_else(|| home.join(".cargo/bin").join(executable("cargo")));
     let metadata = plan::workspace_metadata(&repo, &cargo)?;
     let (binaries, build_args) = prepare(&metadata, keeper, planner).map_err(io::Error::other)?;
     if fs::read_to_string(&stamp).is_ok_and(|saved| saved.trim() == tree)
-        && load_receipt(&stamp, &tree).is_ok_and(|receipt| {
+        && ReleaseReceipt::load(&stamp, &release).is_ok_and(|receipt| {
             receipt.binaries.len() == binaries.len()
                 && binaries
                     .iter()
@@ -182,12 +141,19 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
                 && verify_installed(&bin, &receipt).is_ok()
         })
     {
+        if ReleaseStamp::from_repo(&repo)? != release {
+            return Err(io::Error::other(
+                "checkout changed during release verification",
+            ));
+        }
         projections::refresh(&repo, home)?;
         println!("SAME release {tree}");
         return Ok(());
     }
-    if !git(&repo, &["status", "--porcelain", "--", "rust"])?.is_empty() {
-        return Err(io::Error::other("Rust checkout has local changes"));
+    if !release_inputs_clean(&repo)? {
+        return Err(io::Error::other(
+            "checkout has local changes to release inputs",
+        ));
     }
     let pin = pg_worker_core::cargo_build_target::resolve_child()?;
     let explicit = explicit_target(&repo)?;
@@ -212,11 +178,9 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
     if !status.success() {
         return Err(io::Error::other(format!("release build: {status}")));
     }
-    if git(&repo, &["rev-parse", "HEAD:rust"])? != tree
-        || !git(&repo, &["status", "--porcelain", "--", "rust"])?.is_empty()
-    {
+    if ReleaseStamp::from_repo(&repo)? != release || !release_inputs_clean(&repo)? {
         return Err(io::Error::other(
-            "Rust checkout changed during release build",
+            "checkout release inputs changed during release build",
         ));
     }
     for (_, name) in &binaries {
@@ -235,16 +199,27 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
         let path = executable(name);
         let out = bin.join(&path);
         let digest = publish(&artifacts.join(&path), &out)?;
-        digests.insert(path, digest);
+        digests.insert(
+            path,
+            ArtifactRecord {
+                sha256: digest,
+                release_stamp: release.digest.clone(),
+            },
+        );
         println!("RELEASE INSTALLED {}", out.display());
         installed.push(name.clone());
     }
     // No stamp without every marked binary installed, so the next run tries again.
     plan::check_installed(&metadata, &installed, keeper).map_err(io::Error::other)?;
     projections::refresh(&repo, home)?;
+    if ReleaseStamp::from_repo(&repo)? != release || !release_inputs_clean(&repo)? {
+        return Err(io::Error::other(
+            "checkout release inputs changed during publication",
+        ));
+    }
     let receipt = ReleaseReceipt {
-        schema: 1,
-        build_head,
+        schema: 2,
+        build_head: release.head.clone(),
         rust_tree: tree.clone(),
         binaries: digests,
     };
@@ -301,11 +276,11 @@ pub(super) fn run(args: &[OsString]) -> i32 {
 }
 
 fn verify_installed(bin: &Path, receipt: &ReleaseReceipt) -> io::Result<()> {
-    for (name, digest) in &receipt.binaries {
+    for (name, artifact) in &receipt.binaries {
         let path = bin.join(name);
         if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
             || !is_executable(&path)
-            || sha256_file(&path).map_err(io::Error::other)? != *digest
+            || sha256_file(&path).map_err(io::Error::other)? != artifact.sha256
         {
             return Err(io::Error::other(format!(
                 "installed binary differs: {name}"
@@ -328,7 +303,9 @@ fn readback(
     let lock = fs::File::open(state.join("release-install.lock"))?;
     lock.try_lock_shared()
         .map_err(|err| io::Error::other(format!("release install lock: {err}")))?;
-    let (head, tree) = revision(repo)?;
+    let release = ReleaseStamp::from_repo(repo)?;
+    let head = &release.head;
+    let tree = &release.rust_tree;
     if head != expected {
         return Err(io::Error::other(
             "checkout HEAD differs from the requested commit",
@@ -343,21 +320,21 @@ fn readback(
             "release stamp differs from the checkout Rust tree",
         ));
     }
-    let receipt = load_receipt(&stamp, &tree)?;
+    let receipt = ReleaseReceipt::load(&stamp, &release)?;
     verify_installed(&binary_dir(home), &receipt)?;
-    if git(repo, &["rev-parse", "HEAD"])? != head {
+    if git(repo, &["rev-parse", "HEAD"])? != *head {
         return Err(io::Error::other(
             "checkout HEAD moved during release readback",
         ));
     }
     Ok(serde_json::json!({
         "status": "current",
-        "schema": receipt.schema,
+        "schema": 1,
         "head": head,
         "build_head": receipt.build_head,
         "rust_tree": tree,
         "installed_at_ms": restart_plan::modified_ms(&stamp_file)?,
-        "binaries": receipt.binaries,
+        "binaries": receipt.binaries.into_iter().map(|(name, artifact)| (name, artifact.sha256)).collect::<BTreeMap<_, _>>(),
     }))
 }
 

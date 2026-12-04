@@ -1,0 +1,1 @@
+- Unit deployment evidence checks the loaded files and the recorded service invocation in both systemd managers. Timer evidence requires a completed successful run. Full host evidence requires the attended installer to publish the revision proof.
