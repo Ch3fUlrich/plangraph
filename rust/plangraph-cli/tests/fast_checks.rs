@@ -261,57 +261,18 @@ printf '%s\n' 'test result: ok. 1 passed; 0 failed; 0 ignored'
     assert!(String::from_utf8_lossy(&output.stdout).contains("worker-fixture-command-verified"));
 }
 
+#[path = "support/fast_check_replay.rs"]
+mod replay;
+
 #[test]
 fn fast_checks_scrubs_affected_tests_and_refuses_a_passing_base_replay() {
-    let dir = tempfile::tempdir().unwrap();
-    let cargo_cache = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    git(root, &["init", "-q"]);
+    let fixture = replay::Fixture::new();
+    let root = fixture.root();
     let tools = root.join("tools");
-    fs::create_dir_all(tools.join("split")).unwrap();
-    for path in [
-        "split/scrub_check.py",
-        "check_file_size.py",
-        "check_new_code_lang.py",
-        "check_changelog_docs.py",
-        "ci_commit_gate.py",
-    ] {
-        fs::write(tools.join(path), "pass\n").unwrap();
-    }
-    fs::write(tools.join("ci_select.py"), "print('pytest=true')\n").unwrap();
-    fs::write(tools.join("affected_tests.py"),
-        "import os\nassert 'AUTOOS_CTX_HARD' not in os.environ\nassert 'CLAUDE_JOB_DIR' not in os.environ\nassert 'CLASS_SEARCH_BASE' not in os.environ\nprint('affected environment verified')\n").unwrap();
-    fs::write(root.join("test_example.py"), "result = 'pass'\n").unwrap();
-    fs::write(
-        root.join("pytest.py"),
-        concat!(
-            "import os, sys, test_example\n",
-            "assert 'AUTOOS_CTX_HARD' not in os.environ\n",
-            "assert 'CLAUDE_JOB_DIR' not in os.environ\n",
-            "assert sys.argv[-2:] == ['--', 'test_example.py::test_example']\n",
-            "if test_example.result == 'fail':\n",
-            "    print('FAILED test_example.py::test_example - fixture failure')\n",
-            "    sys.exit(1)\n",
-            "print('1 passed')\n",
-        ),
-    )
-    .unwrap();
-    git(root, &["add", "."]);
-    git(root, &["commit", "-qm", "base"]);
     let base = git(root, &["rev-parse", "HEAD"]);
-    let run = |base: &str| {
-        fast_checks_with_fixture_target(&cargo_cache.path().join("target"))
-            .current_dir(root)
-            .args(["fast-checks", "--base", base])
-            .env("AUTOOS_CTX_HARD", "1")
-            .env("CLAUDE_JOB_DIR", "fixture")
-            .env("CLASS_SEARCH_BASE", "outer checkout base")
-            .output()
-            .unwrap()
-    };
 
     fs::write(root.join("changed.txt"), "changed\n").unwrap();
-    let output = run(&base);
+    let output = fixture.run(&base);
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("affected environment verified"));
 
@@ -321,23 +282,23 @@ fn fast_checks_scrubs_affected_tests_and_refuses_a_passing_base_replay() {
         root,
         &["commit", "-qm", "claimed base failure", "-m", &note],
     );
-    let output = run(&base);
+    let output = fixture.run(&base);
     assert!(!output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("passed at base"));
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 
-    fs::write(root.join("test_example.py"), "result = 'fail'\n").unwrap();
-    git(root, &["add", "test_example.py"]);
+    fs::write(root.join("outcome.txt"), "fail\n").unwrap();
+    git(root, &["add", "outcome.txt"]);
     git(root, &["commit", "-qm", "base with failure"]);
     let failing_base = git(root, &["rev-parse", "HEAD"]);
-    fs::write(root.join("test_example.py"), "result = 'pass'\n").unwrap();
-    git(root, &["add", "test_example.py"]);
+    fs::write(root.join("outcome.txt"), "pass\n").unwrap();
+    git(root, &["add", "outcome.txt"]);
     let note = format!("Fails-at-Base: {failing_base} test_example.py::test_example");
     git(
         root,
         &["commit", "-qm", "verified base failure", "-m", &note],
     );
-    let output = run(&failing_base);
+    let output = fixture.run(&failing_base);
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout)
         .contains("FAILED test_example.py::test_example - fixture failure"));
@@ -366,7 +327,7 @@ fn fast_checks_scrubs_affected_tests_and_refuses_a_passing_base_replay() {
             "sys.exit(1)\n",
         ),
     ).unwrap();
-    let output = run(&failing_base);
+    let output = fixture.run(&failing_base);
     assert!(!output.status.success(), "{output:?}");
     let log = String::from_utf8_lossy(&output.stdout);
     assert!(

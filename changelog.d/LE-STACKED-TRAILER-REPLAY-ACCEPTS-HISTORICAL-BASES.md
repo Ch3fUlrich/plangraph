@@ -1,0 +1,1 @@
+- Cover stacked `Fails-at-Base` trailers whose pins are ancestors of the integration base. Fast checks replay each cited pytest node once at the integration base and require a behavioral failure there.
