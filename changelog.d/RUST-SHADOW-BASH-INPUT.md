@@ -1,0 +1,1 @@
+- The Rust shadow hook compares Bash event input validation with the Python guard in strict and permissive modes. Checks cover malformed objects, missing or invalid commands and the 8 MiB input limit. Shell command scanning still reports an unavailable comparison.

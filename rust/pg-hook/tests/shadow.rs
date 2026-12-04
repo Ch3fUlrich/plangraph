@@ -76,6 +76,7 @@ fn registry_has_exactly_five_unimplemented_entries() {
         hooks.keys().copied().collect::<Vec<_>>().join(","),
         "bash_guard,ctx_guard_session,fleet_inject_post,fleet_inject_pre,fleet_report"
     );
+    // Empty stdin stays outside the comparable Bash input cases.
     for hook in hooks.values() {
         assert_eq!(
             observe(*hook, b"", &Env::new()),
@@ -328,4 +329,66 @@ fn shadow_cli_fails_open_for_stdin_read_errors() {
     assert!(record["rust"].is_null());
     assert_eq!(record["harness"]["error"], "stdin read failed");
     assert!(!script.with_extension("py.ran").exists());
+}
+
+#[test]
+fn bash_input_validation_matches_the_installed_python_guard_in_both_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/hooks/bash_guard.py");
+    let log = tmp.path().join("input.jsonl");
+    let cases: &[(&[u8], i32, i32)] = &[
+        (b"[]", 0, 1),
+        (b"null", 0, 1),
+        (br#"{"tool_name":"Write"}"#, 0, 0),
+        (br#"{"tool_name":"Bash"}"#, 0, 1),
+        (br#"{"tool_name":"Bash","tool_input":{"command":""}}"#, 0, 1),
+        (br#"{"tool_name":"Bash","tool_input":{"command":12}}"#, 0, 1),
+    ];
+    let oversized = vec![b' '; 8 * 1024 * 1024 + 1];
+    let hook = registry()["bash_guard"];
+    let executable = python_executable();
+    for strict in [false, true] {
+        let mut env = Env::from([("HOME".into(), tmp.path().as_os_str().to_owned())]);
+        if strict {
+            env.insert("PLANGRAPH_GUARD_FAIL_CLOSED".into(), "1".into());
+        }
+        for &(payload, permissive, closed) in
+            cases
+                .iter()
+                .chain(std::iter::once(&(oversized.as_slice(), 2, 2)))
+        {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_pg-hook"))
+                .args(["shadow", "bash_guard"])
+                .arg(&log)
+                .arg(&script)
+                .env_clear()
+                .envs(&env)
+                .env("PG_HOOK_PYTHON", &executable)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(payload).unwrap();
+            let py = child.wait_with_output().unwrap();
+            assert_eq!(
+                py.status.code(),
+                Some(if strict { closed } else { permissive })
+            );
+            assert!(py.stdout.is_empty());
+        }
+        let unsupported = observe(
+            hook,
+            br#"{"tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+            &env,
+        );
+        assert_eq!(unsupported["status"], "NotImplemented");
+    }
+    let records = std::fs::read_to_string(log).unwrap();
+    assert_eq!(records.lines().count(), (cases.len() + 1) * 2);
+    for line in records.lines() {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(row["same"], true, "{row}");
+    }
 }
