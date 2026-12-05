@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// Directory names never walked: build output, VCS and tool state, vendored code.
 const SKIP_DIRS: [&str; 4] = ["target", "node_modules", "__pycache__", "vendor"];
-const SCRIPT_EXTENSIONS: [&str; 4] = ["py", "sh", "ps1", "cmd"];
+const SCRIPT_EXTENSIONS: [&str; 8] = ["py", "sh", "ps1", "cmd", "mjs", "cjs", "js", "ts"];
 const UNIT_KINDS: [&str; 4] = [".service", ".timer", ".socket", ".path"];
 
 #[derive(Default)]
@@ -106,12 +106,14 @@ fn walk(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// A script file: a known script extension, or no extension and a `#!` first line.
+/// A script file: a Python, shell, PowerShell, batch, JavaScript or TypeScript extension, or a
+/// `#!` first line under any name.
 fn is_script(path: &Path) -> bool {
-    match path.extension().and_then(|e| e.to_str()) {
-        Some(extension) => SCRIPT_EXTENSIONS.contains(&extension),
-        None => fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"#!")),
-    }
+    let known = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|extension| SCRIPT_EXTENSIONS.contains(&extension));
+    known || fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"#!"))
 }
 
 /// `x.service`, `x.timer`, ... also as a `.in` or `.example` template.

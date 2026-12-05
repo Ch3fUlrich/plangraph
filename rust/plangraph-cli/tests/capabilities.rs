@@ -179,6 +179,10 @@ fn every_entry_point_in_the_tree_must_be_registered_once() {
         "tools/run.py",
         "tools/hooks/wrapper=#!/bin/sh\\n",
         "tools/data.toml",
+        "tools/view.ts",
+        "tools/launch.txt=#!/usr/bin/env node\\n",
+        "deploy/omniroute/verify.mjs",
+        "deploy/web/app.js",
         "deploy/systemd/x.service",
         "deploy/systemd/x.timer",
         "deploy/ctx/y.service.in",
@@ -197,6 +201,10 @@ fn every_entry_point_in_the_tree_must_be_registered_once() {
         "unit:deploy/systemd/x.timer",
         "unit:deploy/ctx/y.service.in",
         "script:deploy/setup.sh",
+        "tool:tools/view.ts",
+        "tool:tools/launch.txt",
+        "script:deploy/omniroute/verify.mjs",
+        "script:deploy/web/app.js",
         "console:pg-tool",
     ];
     let list = |ids: &[&str]| {
