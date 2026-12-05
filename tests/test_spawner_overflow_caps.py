@@ -319,7 +319,7 @@ def test_admission_above_cargo_cap_admits_review_and_refuses_implement(tmp_path,
         assert 'cargo_target_cap' in result['reason'] and str(tmp_path / 'shared') in result['reason']
 
 
-def test_shared_target_env_overrides_worktree_target(tmp_path, monkeypatch):
+def test_shared_target_env_overrides_worktree_target(tmp_path, monkeypatch, build_probe_argv):
     from plangraph.spawner.host_ready import cargo_child_env
     from plangraph.spawner.claude_env import claude_child_env
     target = tmp_path / 'shared'
@@ -327,6 +327,7 @@ def test_shared_target_env_overrides_worktree_target(tmp_path, monkeypatch):
     env = cargo_child_env({'CARGO_TARGET_DIR': str(tmp_path / 'worktree/rust/target')})
     assert env['CARGO_TARGET_DIR'] == str(target)
     assert claude_child_env(env)['CARGO_TARGET_DIR'] == str(target)
+    assert [argv[1:3] for argv in build_probe_argv] == [('host', 'build-target')]
 
 
 def test_cache_lease_blocks_idle_cleanup(tmp_path, monkeypatch):

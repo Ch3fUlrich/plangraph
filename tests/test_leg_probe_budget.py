@@ -17,7 +17,8 @@ from test_cargo_data_drive_target import isolated_cargo_lease_target  # noqa: F4
 from test_leg_probe_w1 import _child_runner, _events, _leg
 
 
-def exercise_local_probe(tmp_path, monkeypatch, *, code, isolated=False, cancel=False, contended=False, seed=True):
+def exercise_local_probe(tmp_path, monkeypatch, *, code, build_probe_argv, isolated=False, cancel=False,
+                         contended=False, seed=True):
     from plangraph.routing_support.leg_state import LegStateStore
     from plangraph.spawner import host_ready, leg_probe, probe_cleanup, resolver
 
@@ -27,7 +28,11 @@ def exercise_local_probe(tmp_path, monkeypatch, *, code, isolated=False, cancel=
     if seed:
         store.record_probe_pass(leg_probe.key(leg), caller='existing')
         before = _events(store)
-    assert os.environ.get('CARGO_TARGET_DIR') == str(host_ready.shared_cargo_target())
+    # isolated_cargo_lease_target seeds both target names with this test's directory.
+    expected = str(tmp_path / 'cargo-target')
+    assert os.environ.get('CARGO_TARGET_DIR') == expected
+    assert str(host_ready.shared_cargo_target()) == expected
+    assert build_probe_argv[-1][1:3] == ('host', 'build-target')
     cargo_lease = host_ready.cargo_lease
     try_lock = host_ready._try_cargo_lock
     calls = []
@@ -119,12 +124,13 @@ def exercise_local_probe(tmp_path, monkeypatch, *, code, isolated=False, cancel=
 
 
 @pytest.mark.parametrize('code', ['cargo_lease_timeout', 'probe_pre_dispatch_timeout'])
-def test_local_probe_failure_does_not_book(tmp_path, monkeypatch, code):
-    exercise_local_probe(tmp_path, monkeypatch, code=code)
+def test_local_probe_failure_does_not_book(tmp_path, monkeypatch, code, build_probe_argv):
+    exercise_local_probe(tmp_path, monkeypatch, code=code, build_probe_argv=build_probe_argv)
 
 
-def test_cancelled_probe_closes_dispatch_gate(tmp_path, monkeypatch):
-    exercise_local_probe(tmp_path, monkeypatch, code='probe_pre_dispatch_timeout', isolated=True, cancel=True)
+def test_cancelled_probe_closes_dispatch_gate(tmp_path, monkeypatch, build_probe_argv):
+    exercise_local_probe(tmp_path, monkeypatch, code='probe_pre_dispatch_timeout', isolated=True, cancel=True,
+                         build_probe_argv=build_probe_argv)
 
 
 def test_cancellation_during_failed_cleanup_does_not_book(tmp_path, monkeypatch):
@@ -167,8 +173,9 @@ def test_cancellation_during_failed_cleanup_does_not_book(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize('cancel', [False, True])
-def test_abandoned_probe_lease_cannot_dispatch_after_release(tmp_path, monkeypatch, cancel):
-    exercise_local_probe(tmp_path, monkeypatch, code='probe_pre_dispatch_timeout', contended=True, cancel=cancel)
+def test_abandoned_probe_lease_cannot_dispatch_after_release(tmp_path, monkeypatch, cancel, build_probe_argv):
+    exercise_local_probe(tmp_path, monkeypatch, code='probe_pre_dispatch_timeout', contended=True, cancel=cancel,
+                         build_probe_argv=build_probe_argv)
 
 
 @pytest.mark.parametrize('path', ['base', 'route', 'probe'])
