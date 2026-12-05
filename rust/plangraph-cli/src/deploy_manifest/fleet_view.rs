@@ -1,12 +1,25 @@
 //! Classify one revision-pinned ledger per expected host.
 use super::ledger::{Ledger, Pins};
 use super::live::Live;
-use pg_worker_core::hosts::HostRegistry;
+use pg_worker_core::hosts::{HostEntry, HostRegistry};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 pub const LEDGER_MAX_AGE_SECONDS: i64 = 3600;
+
+/// A deployment host of `repo_id`: it holds the checkout and is not an inventory-only entry.
+pub(crate) fn deploy_host(host: &HostEntry, repo_id: &str) -> bool {
+    !host.inventory_only() && host.repo(repo_id).is_some()
+}
+
+/// A ledger written at `written_at` is fresh at `now` when it is at most one hour old.
+pub(crate) fn fresh(written_at: i64, now: i64) -> bool {
+    written_at > 0
+        && now
+            .checked_sub(written_at)
+            .is_some_and(|age| (0..=LEDGER_MAX_AGE_SECONDS).contains(&age))
+}
 
 #[derive(Clone, Copy)]
 pub struct Candidate<'a> {
@@ -64,7 +77,7 @@ pub fn fleet_view<'a>(
     let expected: BTreeMap<_, _> = registry
         .hosts
         .iter()
-        .filter(|host| !host.inventory_only() && host.repo(repo_id).is_some())
+        .filter(|host| deploy_host(host, repo_id))
         .map(|host| (host.id.as_str(), host))
         .collect();
     if expected.is_empty() {
@@ -100,14 +113,7 @@ pub fn fleet_view<'a>(
                 Some(ledger) if ledger.pins.as_ref() != Some(pins) || !ledger.complete() => {
                     Classification::Outdated
                 }
-                Some(ledger)
-                    if ledger.written_at <= 0
-                        || !now
-                            .checked_sub(ledger.written_at)
-                            .is_some_and(|age| (0..=LEDGER_MAX_AGE_SECONDS).contains(&age)) =>
-                {
-                    Classification::Stale
-                }
+                Some(ledger) if !fresh(ledger.written_at, now) => Classification::Stale,
                 Some(_) => Classification::Counted,
             };
             HostView {
@@ -140,9 +146,7 @@ pub(crate) fn directory_count(
                         .file_stem()
                         .and_then(|stem| stem.to_str())
                         .and_then(|id| registry.resolve(id))
-                        .is_some_and(|host| {
-                            !host.inventory_only() && host.repo(repo_id).is_some()
-                        }) =>
+                        .is_some_and(|host| deploy_host(host, repo_id)) =>
                 {
                     return None
                 }
