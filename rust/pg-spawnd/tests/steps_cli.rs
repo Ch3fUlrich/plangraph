@@ -85,11 +85,9 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
 }
 
 fn script(dir: &std::path::Path, name: &str, body: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    path.display().to_string()
+    pg_worker_core::executable_test_support::write_script(dir, name, &format!("#!/bin/sh\n{body}\n"))
+        .display()
+        .to_string()
 }
 
 fn check(repo: &std::path::Path, plangraph: &str, card: &str) -> (Option<i32>, String) {

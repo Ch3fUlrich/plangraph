@@ -185,11 +185,9 @@ fn last_json(out: &[u8]) -> serde_json::Value {
 
 #[cfg(unix)]
 fn executable(dir: &Path, name: &str, body: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    path.display().to_string()
+    crate::executable_test_support::write_script(dir, name, &format!("#!/bin/sh\n{body}\n"))
+        .display()
+        .to_string()
 }
 
 #[cfg(unix)]
