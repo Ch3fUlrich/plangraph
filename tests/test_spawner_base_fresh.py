@@ -546,6 +546,30 @@ def test_separate_review_repository_fetches_before_admission(repository, role, l
     assert saved == ([record] if offline or launch else [])   # an admission check saves only at launch
 
 
+@pytest.mark.parametrize('conflict', [False, True])
+def test_lagging_worker_with_separate_review_repository_fetches_before_the_merge_proof(repository, conflict):
+    # The merge proof needs the origin tip in the reviewed repository: a lagging worker check
+    # fetches the separate review repository first instead of refusing on a missing object.
+    from types import SimpleNamespace
+    from plangraph.spawner.base_fresh import admit_base
+    origin, worker = repository
+    reviewed = worker.parent / 'reviewed'
+    git(worker.parent, 'clone', str(origin), str(reviewed))
+    (reviewed / ('change.txt' if conflict else 'review.txt')).write_text('reviewed change')
+    git(reviewed, 'add', '.')
+    git(reviewed, 'commit', '-m', 'reviewed lane')
+    advance(origin, worker)   # the worker checkout and the reviewed head both lag by two
+    service = SimpleNamespace(runner=SimpleNamespace(default_cwd=str(worker)), _save=lambda r: None)
+    record = dict(role='review', cwd=str(worker))
+    card = dict(diff_ref=dict(repo=str(reviewed), head=git(reviewed, 'rev-parse', 'HEAD')))
+    assert asyncio.run(admit_base(service, record, card)) == (not conflict), record.get('reason')
+    assert git(reviewed, 'rev-parse', 'origin/main') == git(origin, 'rev-parse', 'main')
+    if conflict:
+        assert record['reason'] == 'base_stale: behind=2'
+    else:
+        assert record['base_behind'] == 2
+
+
 @pytest.mark.parametrize('alias', [False, True])
 def test_same_review_repository_fetches_only_once(tmp_path, monkeypatch, alias):
     from types import SimpleNamespace

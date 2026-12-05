@@ -250,6 +250,8 @@ def test_two_family_refusal_names_seated_and_missing_families(service, monkeypat
     # The refusal is decided before any run is queued and names what is missing, so a caller
     # sees which family to wait for instead of respawning the same review.
     monkeypatch.setitem(routing.plan_spawn.__kwdefaults__, 'legs', (LUNA, SONNET, OPUS))
+    packs = []
+    monkeypatch.setattr('plangraph.spawner.context_pack.annotate', lambda *a, **k: packs.append(a))
     svc = service()
     answer = None
     try:
@@ -270,7 +272,7 @@ def test_two_family_refusal_names_seated_and_missing_families(service, monkeypat
     saved = svc.result(run_id)
     assert saved['status'] == 'refused' and saved['error'] == reason
     # Refused at routing: no base admission (fetch) or context pack ran for it.
-    assert 'checked_base_sha' not in saved
+    assert 'checked_base_sha' not in saved and packs == []
     # The refusal names the reviewed head, so per-head counts never fall back to the spawner tree.
     assert saved['diff_head'] == CARD['diff_ref']['head'] and len(saved['card_hash']) == 64
     assert not svc.runner.calls
