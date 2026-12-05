@@ -89,7 +89,12 @@ Set `PG_LANDING_HOSTS` to the host registry for the three repository checkouts.
 Each host entry supplies `PG_LANDING_BUILD_STAMP` and, for repair,
 `PG_LANDING_SYNC_EXECUTABLE` as absolute paths. The executable receives the
 repository root and merged SHA. The stamp names the build head and installed
-binary paths with SHA-256 digests. Settlement persists all three receipts
+binary paths with SHA-256 digests. Each entry also sets `PATH` to the push
+worker's effective PATH (absolute directories only); the agent resolves
+`plangraph` on that PATH, never on its own, and refuses a stamp without the
+train CLI, a missing or relative PATH, or a `plangraph` whose bytes differ from
+the stamp (a shadow copy earlier on the PATH is named). A host without `PATH`
+is refused before its agent runs. Settlement persists all three receipts
 before advancing past host verification.
 To stop landed native writers during host verification, set
 `PG_LANDING_WRITER_RECORDS` in each host entry to an owner-local JSON array of

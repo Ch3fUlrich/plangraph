@@ -18,6 +18,10 @@ struct Request {
     sync: Option<PathBuf>,
     #[serde(default)]
     writer_records: Option<PathBuf>,
+    /// The roster's `PATH` for the push worker: the agent resolves the train CLI on it, never on
+    /// its own ambient PATH, because the push hook runs under the worker's environment.
+    #[serde(default)]
+    push_worker_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,10 +116,37 @@ fn verify(request: &Request) -> Result<(), String> {
     if stamp.head != *head || stamp.binaries.is_empty() {
         return Err("build stamp differs from the merged head or lists no binaries".into());
     }
-    for binary in stamp.binaries {
+    for binary in &stamp.binaries {
         if !binary.path.is_absolute() || hash_file(&binary.path)? != binary.sha256 {
             return Err("a stamped installed binary differs".into());
         }
+    }
+    verify_train_cli(&stamp, request.push_worker_path.as_deref())
+}
+
+/// The push hook needs `plangraph land-train check-chain`: the stamp must list the train CLI and
+/// the push worker's configured PATH must resolve `plangraph` to exactly those bytes. A shadow
+/// copy earlier on that PATH, or a CLI found only on the agent's ambient PATH, refuses.
+fn verify_train_cli(stamp: &BuildStamp, worker_path: Option<&str>) -> Result<(), String> {
+    let name = format!("plangraph{}", std::env::consts::EXE_SUFFIX);
+    let worker_path = worker_path
+        .filter(|path| {
+            !path.is_empty()
+                && std::env::split_paths(path).all(|dir| dir.is_absolute())
+        })
+        .ok_or("push worker PATH is missing or not a list of absolute directories")?;
+    let cli = stamp
+        .binaries
+        .iter()
+        .find(|binary| binary.path.file_name().is_some_and(|file| file == name.as_str()))
+        .ok_or("build stamp lists no plangraph train CLI")?;
+    let resolved = crate::host_sync::resolve_on_path(&name, Some(std::ffi::OsStr::new(worker_path)))
+        .ok_or("plangraph is not on the push worker PATH")?;
+    if hash_file(&resolved)? != cli.sha256 {
+        return Err(format!(
+            "push worker PATH resolves plangraph to {} whose bytes the build stamp does not list",
+            resolved.display()
+        ));
     }
     Ok(())
 }
@@ -244,12 +275,19 @@ fn converge(
                 .env
                 .get("PG_LANDING_BUILD_STAMP")
                 .ok_or("build stamp is unspecified")?;
+            // Without the configured worker PATH the agent would judge its own ambient one.
+            let worker_path = host
+                .env
+                .get("PATH")
+                .filter(|path| !path.is_empty())
+                .ok_or("push worker PATH is unspecified")?;
             let mut body = Request {
                 root: checkout.root.clone().into(),
                 stamp: stamp.into(),
                 head: head.into(),
                 sync: None,
                 writer_records: host.env.get("PG_LANDING_WRITER_RECORDS").map(PathBuf::from),
+                push_worker_path: Some(worker_path.clone()),
             };
             let local = registry.self_host == host.id;
             let first = invoke(host, local, &body)?;
@@ -343,16 +381,23 @@ mod tests {
         .unwrap();
         let checkout = registry.hosts[0].repos.clone();
         let lagging = registry.hosts[1].id.clone();
+        registry.self_host = registry.hosts[0].id.clone();
         for host in &mut registry.hosts {
             host.repos = checkout.clone();
             host.env
                 .insert("PG_LANDING_BUILD_STAMP".into(), "fixture-stamp".into());
             host.env
                 .insert("PG_LANDING_SYNC_EXECUTABLE".into(), "fixture-sync".into());
+            host.env
+                .insert("PATH".into(), format!("/fixture/{}/bin:/usr/bin", host.id));
         }
         let head = "a".repeat(40);
         let mut syncs = Vec::new();
-        let receipt = converge(&registry, "fleet/plangraph", &head, |host, _, req| {
+        let mut dispatch = Vec::new();
+        let receipt = converge(&registry, "fleet/plangraph", &head, |host, local, req| {
+            // Local and SSH dispatch carry the same configured worker PATH.
+            assert_eq!(req.push_worker_path.as_deref(), host.env.get("PATH").map(String::as_str));
+            dispatch.push((host.id.clone(), local));
             if host.id == lagging && req.sync.is_none() {
                 return Ok(json!({"verified": false, "reason": "stale hooks"}));
             }
@@ -362,9 +407,23 @@ mod tests {
             Ok(json!({"verified": true, "head": head, "checkout": head, "hooks":head, "build":head}))
         }).unwrap();
         assert_eq!(syncs, [lagging]);
+        assert!(dispatch.iter().any(|(_, local)| *local));
+        assert!(dispatch.iter().any(|(_, local)| !*local));
         assert_eq!(receipt["count"], 3);
         assert!(receipt["verified"].as_array().unwrap().iter().all(|host| {
             host["checkout"] == head && host["hooks"] == head && host["build"] == head
         }));
+
+        // A host without a configured worker PATH is refused before any agent runs.
+        registry.hosts[2].env.remove("PATH");
+        let mut invoked = Vec::new();
+        let refused = converge(&registry, "fleet/plangraph", &head, |host, _, _| {
+            invoked.push(host.id.clone());
+            Ok(json!({"verified": true, "head": head, "checkout": head, "hooks":head, "build":head}))
+        })
+        .unwrap_err();
+        let missing = registry.hosts[2].id.clone();
+        assert_eq!(refused, format!("{missing}: push worker PATH is unspecified"));
+        assert!(!invoked.contains(&missing));
     }
 }
