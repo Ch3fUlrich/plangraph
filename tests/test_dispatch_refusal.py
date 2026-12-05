@@ -159,24 +159,26 @@ def test_credit_and_auth_refusal_books_leg_unavailable_until(tmp_path, name):
     assert state['evidence']['reset_at'] > time.time() + 1000      # unavailable_until, not a 10-minute hint
 
 
-@pytest.mark.parametrize('verdict', [None, 'cancelled'])
-def test_harness_limit_is_booked_before_the_run_is_reaped(tmp_path, monkeypatch, verdict):
-    """ROUTE-HOST-DEAD-LEG-SKIP-BEFORE-SPAWN: the first refusal line writes leg state at once, so a
-    concurrent spawn sees it before this run is reaped; the leg loop never books it a second time.
-    A cancel/stall verdict keeps its status and still books the limit."""
+@pytest.mark.parametrize('ending', ['refused', 'verdict', 'exit'])
+def test_harness_limit_is_booked_before_the_run_is_reaped(tmp_path, monkeypatch, ending):
+    """ROUTE-HOST-DEAD-LEG-SKIP-BEFORE-SPAWN: a limit line writes leg state before the run is reaped,
+    so a concurrent spawn sees it: when the refusal ends the run, when a cancel or timeout verdict
+    beats its confirmation, and when the child exits before it is confirmed. The leg loop never
+    books it a second time."""
     monkeypatch.setenv('PLANGRAPH_SPAWN_WATCHDOG_INTERVAL', '0.05')
     store = LegStateStore(tmp_path / 'legs.sqlite')
     line = FAKE_HARNESSES['agy 429'][1]
-    script = (HANG % ('stderr', line, 'stderr')).replace('time.sleep(40)', 'time.sleep(4.5)' if verdict else 'time.sleep(40)')
-    limits = {'stall_min': 10, 'first_edit_min': 20, 'max_min': 0.03} if verdict else LIMITS
+    tail = {'refused': 'time.sleep(40)', 'verdict': 'time.sleep(4.5)', 'exit': 'time.sleep(.2); sys.exit(1)'}[ending]
+    script = (HANG % ('stderr', line, 'stderr')).replace('time.sleep(40)', tail)
+    limits = {'stall_min': 10, 'first_edit_min': 20, 'max_min': 0.03} if ending == 'verdict' else LIMITS
     seen = []
 
     async def run():
         runner, job = _job(tmp_path, limits)
         runner.leg_reader = store
         job._leg = SimpleNamespace(id='leg-test', model='vendor/m', harness='opencode')
-        if verdict:
-            job.status = verdict
+        if ending == 'verdict':
+            job.status = 'cancelled'
         reap = runner._reap_process
         async def observed(job_id, proc):
             seen.append(store.leg_status('vendor/m')['state'])
@@ -188,12 +190,12 @@ def test_harness_limit_is_booked_before_the_run_is_reaped(tmp_path, monkeypatch,
         await asyncio.wait_for(collect(runner, 'j', proc), timeout=20)
         return job
     job = asyncio.run(run())
+    assert seen and seen[0] == 'limited', seen
     assert store.leg_status('vendor/m')['state'] == 'limited'
-    if verdict:   # the cancel or the timeout it ran into stands; the refusal never stomps it
+    if ending == 'verdict':   # the cancel or the timeout it ran into stands; the refusal never stomps it
         assert job.status in ('cancelled', 'timeout') and job.exit_code != 7
         assert not any(e['event'] == 'dispatch_refused' for e in job.events)
     else:
-        assert seen and seen[0] == 'limited'
         assert job.exit_code == 7
     fallthrough_reason(SimpleNamespace(leg_reader=store), job._leg, job, {})
     import sqlite3

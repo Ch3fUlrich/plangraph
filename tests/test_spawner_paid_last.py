@@ -334,6 +334,27 @@ def test_pinned_leg_falls_through_to_the_route_on_a_dead_leg(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize('kind', ['base', 'dispatch'])
+@pytest.mark.parametrize('stderr', ['Traceback (most recent call last):\nRuntimeError: harness crashed', ''])
+def test_pinned_review_ending_ordinarily_never_launches_the_route(tmp_path, monkeypatch, kind, stderr):
+    """A pin falls through only on a dead leg (harness limit, unavailable model, provider stop): a
+    pinned review that crashes, or completes without a verdict, ends the run on the pinned leg."""
+    pin, _ = pin_table(monkeypatch)
+    runner = leg_runner(tmp_path, {pin.model: stderr} if stderr else {})
+    if not stderr:   # a clean exit without a verdict
+        spawn = runner.spawn
+        async def no_verdict(**kw):
+            job = await spawn(**kw)
+            job.stdout = 'I looked at it.'
+            return job
+        runner.spawn = no_verdict
+    service, store = pin_service(tmp_path, kind, runner)
+    record = service.result(asyncio.run(service.spawn(**pin_options()))['run_id'])
+    assert runner.calls == [pin.model]
+    assert record['status'] == 'failed'
+    assert store.leg_status(pin.model)['state'] == 'ok'
+
+
+@pytest.mark.parametrize('kind', ['base', 'dispatch'])
 def test_leg_only_pin_keeps_the_strict_single_leg_plan(tmp_path, monkeypatch, kind):
     pin, _ = pin_table(monkeypatch)
     runner = leg_runner(tmp_path, {pin.model: QUOTA})
