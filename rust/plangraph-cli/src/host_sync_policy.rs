@@ -90,7 +90,9 @@ mod tests {
             format!("SAME {}", destination.display())
         );
         fs::write(&source, br#"{"hosts":[{"name":"fixture"}]}"#).unwrap();
-        assert!(install(&source, &env(&home)).unwrap().starts_with("INSTALLED "));
+        assert!(install(&source, &env(&home))
+            .unwrap()
+            .starts_with("INSTALLED "));
         assert_eq!(
             fs::read(&destination).unwrap(),
             br#"{"hosts":[{"name":"fixture"}]}"#

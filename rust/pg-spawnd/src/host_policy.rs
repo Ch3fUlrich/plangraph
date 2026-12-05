@@ -29,14 +29,7 @@ fn configured_ops() -> Result<Option<PathBuf>, String> {
 }
 
 fn executable_ops() -> Option<PathBuf> {
-    Some(
-        env::current_exe()
-            .ok()?
-            .parent()?
-            .parent()?
-            .join("ops"),
-    )
-    .filter(|ops| ops.is_dir())
+    Some(env::current_exe().ok()?.parent()?.parent()?.join("ops")).filter(|ops| ops.is_dir())
 }
 
 /// The copy `host-sync` installs on every host, when it exists.
