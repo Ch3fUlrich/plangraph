@@ -447,7 +447,7 @@ def main(argv=None):
             from .prompt_input import resolve_prompt, review_source_cwd, workspace_review
             try:
                 # A check role runs argv, not a model: it carries no prompt.
-                prompt = ('' if args.role == 'check' and args.prompt is None and args.prompt_file is None
+                prompt = ('' if args.role == 'check'
                           else resolve_prompt(args.prompt, args.prompt_file))
                 from .prompt_guard import admit_prompt
                 if args.role == 'implement': admit_prompt(prompt, SpawnRefused)

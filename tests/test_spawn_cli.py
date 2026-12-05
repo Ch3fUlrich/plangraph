@@ -477,3 +477,14 @@ def test_check_role_cli_needs_no_prompt_or_model_leg(tmp_path, capsys):
     assert record['role'] == 'check' and record['run_kind'] == 'check'
     assert record['status'] == 'dry_run' and record['head_sha'] == 'd' * 40
     assert record.get('chosen_leg') is None
+
+
+def test_check_role_accepts_the_remote_empty_prompt_file_form(tmp_path, capsys):
+    prompt = tmp_path / 'prompt.txt'
+    prompt.write_text('')
+    code = main(['--state', str(tmp_path), 'spawn', '--card',
+                 json.dumps({'sha': 'e' * 40, 'ci_select': 'rust'}),
+                 '--role', 'check', '--prompt-file', str(prompt), '--dry-run'])
+    assert code == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record['run_kind'] == 'check' and record['status'] == 'dry_run'
