@@ -65,6 +65,9 @@ cost, quality). It outranks a handoff that disagrees.
   `plangraph_agent_spawn` with a card placed on a connected host). An in-process subagent writes
   only when the route returns no available leg, or the owner orders in-process agents; say so in
   the brief. The speed of starting a subagent is no reason.
+- Batch mode follows `skills/unattended-orchestration/cards/batch.md` (R-batch-01..21: packages of 5 to 15
+  items, facts first, one review per head, writer tests, measured routing, broken tools first, landing
+  rhythm); do not restate those rules here.
 - Let the route pick the leg. Pin `--leg` only for a model the owner names, and before a pin read
   that leg's quota state: a provider-probe 200 does not prove quota, and a pinned plan without
   the route's fallthrough dies on the first 429.
