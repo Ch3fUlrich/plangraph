@@ -228,6 +228,7 @@ async def collect(runner, job_id, proc):
     from .runner import redact
     from .reap import cancel_and_close
     from .env_redact import early_refusal, harness_limit_line, redact_env_values, OutputLines, redact_output, sandbox_denial
+    from .exit_outcome import book_live_limit
     job = runner.jobs[job_id]
     env = runner._child_envs.get(job_id, os.environ)
     limits = getattr(job, '_watchdog_limits', None) or thresholds()
@@ -397,6 +398,8 @@ async def collect(runner, job_id, proc):
             if w.writer and w.edit is None:
                 delay = min(delay, EDIT_RETRY_S)   # Q7: keep retrying a lost baseline
             done, _ = await asyncio.wait(waiters, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+            if refused.is_set():
+                book_live_limit(runner, job)   # leg state first: concurrent spawns read it before the reap
             if refused.is_set() and not task.done() and job.status in ('cancelled', 'stalled', 'timeout'):
                 # Q14/M9/M15: a cancel/stall/timeout verdict is never stomped;
                 # the refusal is booked (job.refusal) but the verdict stands.
@@ -462,6 +465,7 @@ async def collect(runner, job_id, proc):
                 break
         return await gate.finish(runner, job_id, proc, await task)
     finally:
+        book_live_limit(runner, job)   # a refusal confirmed only at exit (gate.finish) or under a stall verdict
         refusal_wait.cancel(); ticker.cancel(); loop_wait.cancel()
         if not task.done():
             task.cancel()

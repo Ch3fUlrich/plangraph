@@ -286,6 +286,17 @@ Writing run roles (implement/fix) guard shared .git/config against in-place muta
 Slice 1 cancellation with survivors ends the run as `failed` with reason `kill_incomplete` and never publishes `cancelled`; already-terminal cancellation results keep their status and exit code. Leg probes track spawned job IDs (not shared working directories), wait at most five seconds per launch/cancel/monitor cleanup operation, and attempt every owned job even after an error. Incomplete cleanup retains the temporary directory and reports the error. A canceled probe propagates cancellation after cleanup, with any cleanup error as the cause. `setsid` containment and periodic reaping are not implemented yet.
 `--model`/`--leg` require `--override-reason` of at least ten characters,
 audited through `routing.hand_picked` to `spawn-overrides.jsonl`.
+A pinned plan keeps the route's other eligible legs behind the pin, in route
+order and without the route's excluded families (`liveness.pin_fallthrough`),
+and carries the route's `agy_quota_states`. A pinned leg that ends on a harness
+limit or another unavailable reason falls through to them like a routed leg;
+an ordinary failure ends the run. Admission skips a pinned leg whose leg state
+is limited or down, including a real 429 or harness limit inside its reset
+window that a later provider-probe pass does not clear: the run records a
+`skipped` attempt and plan skip for the pin and starts on the route's first
+leg, and the spawn is refused when the route has no other leg. `--leg-only`
+(MCP `leg_only`, or `--no-fallthrough`) keeps the strict single-leg plan and
+refuses a dead pin; `--leg-only` without `--leg` or `--model` is refused.
 The Mimo path fence still applies to overrides. Review seats: [spawner-seats.md](spawner-seats.md) (D-3198).
 
 CLI `probe --leg ID` / `probe --all-writers` / `probe --all-reviewers` (`--timeout S`, `--json`) and MCP `plangraph_agent_probe`: [liveness and env knobs](spawner-leg-state.md) (`PLANGRAPH_LEG_DOWN_S`, `PLANGRAPH_LEG_PROBE_TIMEOUT_S`, `PLANGRAPH_LEG_PROBE_TTL_S`). A named Hydrogen probe checks its review transport and requires the reply `OK`. AGY review streams without a result record `no_verdict` and retain the transport reason. Scheduled review probing (`deploy/systemd/plangraph-review-probe.{service,timer}`) runs `probe --all-reviewers` (routed review legs only) with a tiny `OK` prompt, runs Codex legs in a disposable git repository, records an AGY `RESOURCE_EXHAUSTED` reply as a limited leg that later probes skip, and triggers `pg-spawnd check-manage-key` to emit one probe-time `missing_manage_key` alert without refusing calls. Codex writer probes use `workspace-write` and include the disposable checkout's `.git` directory. A sandbox-blocked commit reports a probe defect without recording a leg event.

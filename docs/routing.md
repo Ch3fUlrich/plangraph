@@ -83,6 +83,19 @@ ad hoc runs, and older rows without a route. The report header counts rows
 read and exclusions for the UTC cutoff, missing routes, pins, and missing
 task classes.
 
+`--days N` replaces `--since` with the window of the N whole UTC days before
+today. Both reports carry the pinned share (pinned attempts among the attempts
+that recorded a route) and, under `groups`, the attempts, failures and failure
+rate of the pinned and the route-chosen group, overall and per leg. Every exit
+class other than `ok` counts as a failure; attempts without a recorded route
+belong to neither group. `--out-dir DIR` writes the JSON report to
+`DIR/route-shadow-YYYY-MM-DD.json` (the UTC day of the run, replaced atomically
+on a rerun) and prints that path. `deploy/systemd/pg-route-shadow.{service,timer}`
+runs `--days 14 --out-dir` daily at 00:20 UTC into
+`~/.local/state/plangraph/route-shadow`; it reads `PG_URL`,
+`PG_TELEMETRY_TOKEN_FILE` (a token file path, never the token) and an optional
+`PLANGRAPH_CATALOG_DB` from `~/.config/plangraph/plangraph.env`.
+
 The command opens `PLANGRAPH_CATALOG_DB` read-only. The catalog defaults
 to `~/.cache/plangraph/spawner_catalog.db` and can also be set with `--catalog`.
 To run against a read-only export, pass `--attempts FILE` with a JSON array in

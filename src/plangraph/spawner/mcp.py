@@ -140,6 +140,8 @@ for _tool in TOOLS_METADATA:
             'writer_families': {'type': 'array', 'items': {'type': 'string'}},
             'review_scope': {'type': 'string', 'enum': ['per-fixer', 'batch']},
             'review_of': {'type': 'string'}, 'no_fallthrough': {'type': 'boolean'},
+            'leg_only': {'type': 'boolean', 'description': 'with leg/model_or_combo: run only the pinned leg; '
+                         'without it a dead pin falls through to the route'},
             'seats': {'type': 'boolean', 'description': 'role review: spawn every seat route picks (per writer part); inline-only legs get card.diff_ref inlined'}})
         _tool['inputSchema']['properties']['role']['enum'] = ['implement', 'review', 'research']
         _tool['inputSchema']['properties']['model_or_combo']['description'] = 'Exceptional audited override only; requires override_reason'
@@ -320,6 +322,13 @@ class MCPSpawnerServer:
                     exc = ParameterRefused(refusal)
                     self.service.save_refusal(exc, arguments.get('role', 'implement'))
                     raise exc
+            from .target import strict_pin
+            try:
+                no_fallthrough = strict_pin(arguments.get('no_fallthrough', False), arguments.get('leg_only', False),
+                    pinned=arguments.get('leg') is not None or arguments.get('model_or_combo') is not None)
+            except ParameterRefused as exc:
+                self.service.save_refusal(exc, arguments.get('role', 'implement'))
+                raise
             native = arguments['card'].get('run_kind') == 'native-codex'
             wait = arguments.get('wait_seconds') or 0
             started = time.monotonic()
@@ -330,7 +339,7 @@ class MCPSpawnerServer:
                 review_scope=arguments.get('review_scope'), seats=arguments.get('seats', False),
                 dry_run=arguments.get('dry_run', False),
                 wait_seconds=0 if native else arguments.get('wait_seconds', 0),
-                no_fallthrough=arguments.get('no_fallthrough', False), **options)
+                no_fallthrough=no_fallthrough, **options)
             if native and wait > 0 and not arguments.get('dry_run'):
                 await settle_runs(self.service, record, wait - (time.monotonic() - started))
             return record

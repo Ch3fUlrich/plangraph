@@ -413,6 +413,7 @@ class SpawnService(SeatSpawnMixin):
                 dry_run=dry_run, wait_seconds=wait_seconds, no_fallthrough=no_fallthrough,
                 benchmark=benchmark, require_bench=require_bench, review_scope=review_scope,
                 override_reason=override_reason, run_worktree=run_worktree, _placement=_placement, cwd=cwd)
+        pin_down = pinned_id = None   # a pinned leg skipped before launch; the pin that launches as pinned
         if _plan is not None:
             plan = _plan
         elif model is not None or leg is not None or not card:
@@ -479,7 +480,12 @@ class SpawnService(SeatSpawnMixin):
                 chosen = choice.leg
             if role == 'research' and card.get('web_required') and not chosen.has_web_tools:
                 raise SpawnRefused('web_access_unavailable: ' + chosen.id)
-            require_available(chosen, self.leg_reader, card)
+            try:
+                require_available(chosen, self.leg_reader, card)
+            except SpawnRefused as exc:
+                if no_fallthrough:
+                    raise
+                pin_down = str(exc)   # skipped for the route's legs below, or refused if there are none
             if role in ('implement', 'review'):
                 from plangraph.planner.legs import role_leg
                 from plangraph.planner.route_policy import codex_leg_effort
@@ -492,9 +498,21 @@ class SpawnService(SeatSpawnMixin):
                     raise SpawnRefused('excluded writer family')
                 if not has_repository_review_tools(chosen):
                     raise SpawnRefused('repository_review_tools_unavailable: ' + chosen.id)
+            routed = None
+            if chosen.tier == 'paid' or not no_fallthrough:
+                try:
+                    routed = self._route(card, role, writer_families, review_of,
+                        benchmark=benchmark, require_bench=require_bench)
+                except SpawnRefused:
+                    if chosen.tier == 'paid':
+                        raise
+            from plangraph.routing_support.liveness import pin_fallthrough
+            rest = (pin_fallthrough(chosen, routed.legs)
+                    if routed is not None and not routed.error and not no_fallthrough else ())
+            if pin_down and not rest:
+                raise SpawnRefused(pin_down)
             if chosen.tier == 'paid':
-                available = self._route(card, role, writer_families, review_of,
-                    benchmark=benchmark, require_bench=require_bench)
+                available = routed
                 from plangraph.planner.measured_down import measured_down
                 down = measured_down(self.state)
                 free = [candidate.id for candidate in available.legs if candidate.tier == 'free' and candidate.id not in down]
@@ -511,7 +529,10 @@ class SpawnService(SeatSpawnMixin):
                 effort = rule_level(card)
             except (TypeError, ValueError) as exc:
                 raise SpawnRefused(str(exc)) from exc
-            plan = SpawnPlan((chosen,), (), 'override', (), (), effort=effort)
+            pinned_id = None if pin_down else chosen.id
+            plan = SpawnPlan(rest if pin_down else (chosen, *rest),
+                             (dict(leg=chosen.id, reason=pin_down),) if pin_down else (), 'override', (), (),
+                             effort=effort, agy_quota_states=routed.agy_quota_states if routed else {})
         else:
             # The spawn wrapper owns refusal persistence; route() owns it only
             # for standalone route requests, otherwise one error is saved twice.
@@ -531,6 +552,8 @@ class SpawnService(SeatSpawnMixin):
              started=time.time(), ended=None, attempts=[], stdout_tail='', exit_code=None, override_reason=override_reason,
             cwd=cwd or getattr(self.runner, 'default_cwd', os.getcwd()), **({'placement': _placement} if _placement else {}),
             **({'route_reason': CODEX_LIMITED} if CODEX_LIMITED in plan.reasons else {}))   # D-6652: a Sonnet writer served while Codex is limited
+        if pin_down:
+            record['attempts'].append(dict(leg=asdict(chosen), status='skipped', skip_reason=pin_down))
         if not (run_worktree and not dry_run) and not await admit_base(self, record, card): return self.result(record['run_id'])
         if disposable and _placement and _placement.get('host'):
             record['host'] = _placement['host']
@@ -583,7 +606,7 @@ class SpawnService(SeatSpawnMixin):
                         missing_diff = not dry_run and mimo_pro_review(chosen, role) and card.get('diff_ref') is None
                         # Preserve render refusals when the host and the review material are both unavailable.
                         leg_prompt = await self._prepare_leg_prompt(prompt, card, role, chosen, pack,
-                            document_review=dry_run or missing_diff or leg is not None,
+                            document_review=dry_run or missing_diff or (leg is not None and chosen.id == pinned_id),
                             deadline=watchdog.get('deadline'))
                         leg_prompt = await review_sonnet_diff_prompt(leg_prompt, card, role, chosen, deadline=watchdog.get('deadline'))
                     except InlineDiffError as exc:

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the route-shadow report once a day after midnight UTC
+
+[Timer]
+OnCalendar=*-*-* 00:20:00 UTC
+Persistent=true
+Unit=pg-route-shadow.service
+
+[Install]
+WantedBy=timers.target

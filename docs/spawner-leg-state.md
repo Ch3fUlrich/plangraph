@@ -161,8 +161,13 @@ of the model that made the call and retains its account and combo scope. A quota
 booking for either Argon or Hydrogen limits both. Probe failures apply only to
 the model probed. Historical account-wide events cannot establish a model limit.
 The scheduled review sweep re-probes limited AgY models at most once per hour
-with a one-word `OK` request. A successful reply clears the associated quota
-limit. Route quota states include the latest probe attempt as `last_probe_at`
+with a one-word `OK` request. The probe does not exercise real quota, so a
+pass from a probe caller (`leg-probe`, `review-probe`) never clears a 429 or
+harness-limit window that is still running (`leg_status`, for every leg, not
+only AgY); a real successful call (`runner:gateway-response`) or the reset does.
+A probe 429 rebooks the window. The run watchdog books a confirmed harness-limit
+refusal on the run's leg at once, before the run is reaped, so concurrent spawns
+see it at admission; the leg loop then does not book that run again. Route quota states include the latest probe attempt as `last_probe_at`
 and show the same entry for Argon and Hydrogen.
 
 Launch admission rereads quota evidence rather than trusting an earlier plan. `QuotaGate` reads the configured local `QUOTA_SNAPSHOT_DB` read-only on every check, even when gateway liveness discovery is disabled; only management API reads are cached for 60 seconds. A provider pool is skipped while every account is at or below `PLANGRAPH_QUOTA_MIN_REMAINING_PCT` (default 1), until the earliest account reset. A reset-less row holds for 30 minutes from its timestamp or first observation.

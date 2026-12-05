@@ -293,6 +293,8 @@ def main(argv=None):
             p.add_argument('--run-worktree', action='store_true', help='isolate each attempt from origin/main')
             p.add_argument('--wait', type=float, default=0)
             p.add_argument('--no-fallthrough', action='store_true')
+            p.add_argument('--leg-only', action='store_true',
+                           help='with --leg/--model: run only the pinned leg; without it a dead pin falls through to the route')
             p.add_argument('--seats', action='store_true', help='role review: spawn every seat route picks (per writer part)')
     commands.add_parser('ps').add_argument('--all-hosts', action='store_true',
                                            help='no-op alias: plain ps already includes configured SSH hosts')
@@ -445,7 +447,10 @@ def main(argv=None):
                 service.save_refusal(exc, args.role)
                 raise exc
             from .prompt_input import resolve_prompt, review_source_cwd, workspace_review
+            from .target import strict_pin
             try:
+                no_fallthrough = strict_pin(args.no_fallthrough, args.leg_only,
+                                            pinned=args.leg is not None or args.model is not None)
                 prompt = resolve_prompt(args.prompt, args.prompt_file)
                 from .prompt_guard import admit_prompt
                 if args.role == 'implement': admit_prompt(prompt, SpawnRefused)
@@ -455,7 +460,7 @@ def main(argv=None):
             payload = dict(card=args.card, prompt=prompt, role=args.role, writer_families=args.writer_family,
                 review_of=args.review_of, model=args.model, review_scope=args.review_scope,
                 run_worktree=args.run_worktree, cwd=args.cwd, leg=args.leg, override_reason=args.override_reason,
-                dry_run=args.dry_run, no_fallthrough=args.no_fallthrough, seats=args.seats, **options)
+                dry_run=args.dry_run, no_fallthrough=no_fallthrough, seats=args.seats, **options)
             from plangraph.settings import admit_review_scope
             try:
                 admit_review_scope(args.card, args.role, args.review_scope)
