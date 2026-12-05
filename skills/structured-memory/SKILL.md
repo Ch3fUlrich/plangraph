@@ -8,10 +8,9 @@ description: "Remember, recall and supersede durable facts in the shared Omnigra
 One shared graph holds the memory of every session, host and model: the Omnigraph graph
 `plangraph`, typed `MemoryRecord` facts plus one `MemorySavedState` each (receipt,
 superseded flag), keyed by `(project, kind, slug)`. The scope is a project slug (the
-repository folder name) or `global`. Every write goes through `og-memory`
-(`rust/og-memory`): it validates, refuses secrets before upload, writes only on the graph
-commit it read (`ifGraphCommit`) and reads back. Claude auto-memory files reach the graph
-through the same writer.
+repository folder name) or `global`. Every write, Claude auto-memory files included, goes
+through `og-memory` (`rust/og-memory`): it validates, refuses secrets before upload, writes
+only on the graph commit it read (`ifGraphCommit`) and reads back.
 
 Memory is recall ("what did we decide"), never the source of a rule: a rule's source is
 the file or keeper item that states it, found through AGENTS.md. Write each kind once:
@@ -78,16 +77,17 @@ Files under `~/.claude/projects/*/memory/` are imported, never changed or delete
 `user` to Preference, `feedback` to Rule, `project` to Decision, `reference` to
 Convention; slug from the file name, the whole file as content, `MEMORY.md` excluded as
 the index. The project is the launch directory recorded in the directory's transcripts
-(home directory: `global`). Same slug and hash is a duplicate; a changed file from the
-same host supersedes; different content from another host is `ConflictingSource`,
-retained-blocked until someone remembers the merged fact.
+(home directory: `global`); a directory without transcripts stays `UnresolvedProject`
+until `--project-map <dir>=<slug>` (import) or `project-map.json` in the scan state names
+it. Same slug and hash is a duplicate; a changed file from the same host supersedes;
+different content from another host is `ConflictingSource`, retained-blocked until
+someone remembers the merged fact.
 
-- One-off import: `og-memory import --root <projects dir> --actor claude-auto-memory@<host>
-  --mode offline|dry-run|write --manifest <path>`; the manifest names every input as
-  verified, duplicate or retained-blocked with a reason.
+- Import: `og-memory import --root <projects dir> --actor claude-auto-memory@<host>
+  --mode offline|dry-run|write --manifest <path>`; the manifest names every input.
 - Scan: `og-memory-sync.timer` runs `og-memory sync` every 15 minutes and does nothing
-  until `og-memory sync-enable`. `og-memory sync-disable` turns it off; facts and state
-  stay. `og-memory sync-status` shows the last run and the lag.
+  until `og-memory sync-enable`; `og-memory sync-disable` turns it off, facts and state
+  stay; `og-memory sync-status` shows the last run and the lag.
 
 ## What never goes in
 
