@@ -22,6 +22,8 @@ from .output_keep import OUTPUT_KEEP, keep_output
 from .item_key import annotate_item, batch_members, valid_item
 from .base_fresh import admit_base
 
+#: Exit code of a check refused before any command; worker-core env_check::PREFLIGHT_EXIT.
+CHECK_PREFLIGHT_EXIT = 20
 
 def exact_inline_diff_ref(reference, timeout):
     """Resolve moving refs before assembling a MiMo inline request."""
@@ -402,8 +404,10 @@ class SpawnService(SeatSpawnMixin):
         ``wait``/``result`` and review seats read the same record.
         """
         from . import overflow
+        from .host_ready import cargo_child_env, harness_path
         from .item_key import annotate_item
         from .notify import annotate_native
+        from plangraph.fleet_snapshot import _projection_binary
         from plangraph.planner.routing import SpawnRefused
         import shutil, subprocess
         head = card.get('sha') if isinstance(card, dict) else None
@@ -423,6 +427,12 @@ class SpawnService(SeatSpawnMixin):
             self._save(record)
             return record
 
+        def refuse(name, detail):
+            # A missing prerequisite is a preflight refusal like `plangraph env check`'s.
+            exc = SpawnRefused(f'check: {name}: {detail}')
+            exc.check_name = name
+            raise exc
+
         async def execute():
             try:
                 if not isinstance(card, dict):
@@ -430,17 +440,24 @@ class SpawnService(SeatSpawnMixin):
                 repo = Path(record['cwd']).resolve()
                 python = await asyncio.to_thread(overflow.repo_interpreter, overflow.registry_caps(), repo)
                 if not python:
-                    raise SpawnRefused('check: venv: no interpreter in hosts registry (repos.<repo>.python)')
-                binary = shutil.which('pg-spawnd')
-                if not binary:
-                    raise SpawnRefused('check: cli: pg-spawnd is missing from PATH')
-                argv = [binary, 'check', '--repo', str(repo), '--python', python]
-                if plangraph := shutil.which('plangraph'):
-                    argv.extend(['--plangraph', plangraph])
+                    refuse('venv', 'no interpreter in hosts registry (repos.<repo>.python)')
+                try:
+                    binary = _projection_binary()
+                except RuntimeError:
+                    refuse('cli', 'pg-spawnd is missing')
+                # The same toolchain PATH and shared Cargo target a writer leg gets, so a
+                # check reuses the builds of this host instead of compiling from scratch.
+                env = dict(os.environ)
+                env['PATH'] = harness_path(env)
+                env = cargo_child_env(env, pin_configured=True)
+                plangraph = shutil.which('plangraph', path=env['PATH'])
+                if not plangraph:
+                    refuse('cli', 'plangraph is missing from PATH')
+                argv = [binary, 'check', '--repo', str(repo), '--python', python, '--plangraph', plangraph]
                 timeout = float(os.environ.get('PLANGRAPH_CHECK_TIMEOUT', '0') or 0) or None
                 done = await asyncio.to_thread(
                     subprocess.run, argv, input=json.dumps(card), capture_output=True,
-                    text=True, encoding='utf-8', errors='replace', timeout=timeout, env=dict(os.environ))
+                    text=True, encoding='utf-8', errors='replace', timeout=timeout, env=env)
                 lines = [line for line in done.stdout.splitlines() if line.strip()]
                 try:
                     result = json.loads(lines[-1]) if lines else None
@@ -464,6 +481,8 @@ class SpawnService(SeatSpawnMixin):
                     record['check_stderr'] = done.stderr[-4000:]
             except SpawnRefused as exc:
                 record.update(status='refused', exit_code=2, refusal=type(exc).__name__, error=str(exc))
+                if name := getattr(exc, 'check_name', None):
+                    record.update(exit_code=CHECK_PREFLIGHT_EXIT, check_preflight='failed:' + name)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 record.update(status='failed', exit_code=1,
                               error='check run failed: ' + type(exc).__name__)
