@@ -454,6 +454,19 @@ def test_remote_prompt_bytes(tmp_path, monkeypatch, prompt):
     binary_dir = tmp_path / 'bin'
     binary_dir.mkdir()
     (binary_dir / 'git').symlink_to(shutil.which('git'))
+    # The dry-run CLI answers its build-target probe from PATH; a stub keeps the
+    # test off a release build or an installed pg-spawnd on the host.
+    spawnd = binary_dir / 'pg-spawnd'
+    spawnd.write_text(
+        f'#!{sys.executable} -S\n'
+        'import json, sys\n'
+        "if sys.argv[1:3] == ['host', 'build-target']:\n"
+        '    print(json.dumps(dict(schema=1, '
+        f'primary={str(tmp_path / "cargo-target")!r}, skipped=[], mount=None, '
+        'device=1, inode=1, samples=[], free_bytes=1 << 40, total_bytes=1 << 40)))\n'
+        'else:\n'
+        '    sys.exit(2)\n')
+    spawnd.chmod(0o700)
     origin, repo = tmp_path / 'origin.git', tmp_path / 'repo'
     def git(cwd, *args):
         subprocess.run(['git', '-C', str(cwd), '-c', 'user.name=Test', '-c',

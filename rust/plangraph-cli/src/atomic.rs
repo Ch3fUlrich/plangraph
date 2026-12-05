@@ -30,7 +30,7 @@ pub fn lock(path: &Path) -> io::Result<File> {
 }
 
 pub(crate) fn try_lock(path: &Path) -> io::Result<File> {
-    lock_within(path, |_| {}, std::time::Duration::ZERO)
+    lock_within(path, |_| {}, LOCK_WAIT)
 }
 
 /// How long a lock attempt retries a `WouldBlock`, in `LOCK_STEP` steps. A flock belongs to the
@@ -233,6 +233,22 @@ mod tests {
             libc::close(read_fd);
             libc::close(write_fd);
         }
+    }
+
+    #[test]
+    fn try_lock_acquires_a_lock_released_within_the_wait() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        let first = lock(&target).unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(first);
+        });
+        let started = std::time::Instant::now();
+        let guard = try_lock(&target).unwrap();
+        assert!(started.elapsed() >= std::time::Duration::from_millis(100));
+        holder.join().unwrap();
+        drop(guard);
     }
 
     #[test]

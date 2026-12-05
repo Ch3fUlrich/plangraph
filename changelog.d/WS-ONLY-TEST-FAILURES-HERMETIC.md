@@ -1,0 +1,1 @@
+Make the workstation-only failures hermetic: the native-evidence test answers the build-target probe itself instead of requiring `PG_JAIL_BIN` or an installed `pg-spawnd`, the remote prompt test stages a `pg-spawnd` stub for its dry-run CLI, the commit probe runs with a short local PATH, and the rollout journal lock retries a fork-inherited flock briefly before refusing.
