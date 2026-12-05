@@ -507,8 +507,8 @@ class SpawnService(SeatSpawnMixin):
                     if chosen.tier == 'paid':
                         raise
             from plangraph.routing_support.liveness import pin_fallthrough
-            rest = (pin_fallthrough(chosen, routed.legs)
-                    if routed is not None and not routed.error and not no_fallthrough else ())
+            # A seat-coverage error (two review families) leaves the route's legs eligible behind a pin.
+            rest = pin_fallthrough(chosen, routed.legs) if routed is not None and not no_fallthrough else ()
             if pin_down and not rest:
                 raise SpawnRefused(pin_down)
             if chosen.tier == 'paid':
