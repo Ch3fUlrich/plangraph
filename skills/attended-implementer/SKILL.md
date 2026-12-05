@@ -120,6 +120,10 @@ memory and CPU. Measure and place before every job that needs resources
   care" is no fix), batch that carries it, owner. A lesson without all four is open, and you
   say so. The batch-level checks of the oversight skill (landing pace, fix rounds, merged but not
   live, holds) run on the same beat; do not repeat them here.
+- Keep one keeper item per failure class, not per incident: it names a failure signature that
+  can be counted in run records or CI, and its fix is code. A recurrence of a known class is
+  evidence on that item (`plangraph lessons seen <key>`), never a new lesson item. Of 352 done
+  lessons only 8% measurably cut their failure; the ones that did were code fixes.
 - Check that a claimed result exists before you pass it on: the head sha (`git rev-parse`), the
   test receipt (the run id or log line), the file. A claim you cannot read yourself is reported
   as claimed, not as done.
