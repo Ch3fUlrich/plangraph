@@ -156,12 +156,15 @@ mod tests {
             "[toolchain]\nchannel = \"1.2.3\"\n",
         )
         .unwrap();
-        assert_eq!(
-            pinned_channel(dir.path()),
-            Ok(Some("1.2.3".to_string()))
-        );
-        std::fs::write(dir.path().join("rust-toolchain.toml"), "profile = \"minimal\"\n").unwrap();
-        assert!(pinned_channel(dir.path()).unwrap_err().contains("no channel"));
+        assert_eq!(pinned_channel(dir.path()), Ok(Some("1.2.3".to_string())));
+        std::fs::write(
+            dir.path().join("rust-toolchain.toml"),
+            "profile = \"minimal\"\n",
+        )
+        .unwrap();
+        assert!(pinned_channel(dir.path())
+            .unwrap_err()
+            .contains("no channel"));
     }
 
     #[cfg(unix)]
@@ -211,4 +214,3 @@ mod tests {
         );
     }
 }
-
