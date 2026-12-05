@@ -88,14 +88,42 @@ fn venv(python: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// True when `name` is an executable file on `PATH`.
+/// True when `name` is an executable file on `PATH` (on Windows also `name` plus a
+/// `PATHEXT` suffix, so `git` finds `git.exe`).
 pub fn has_cli(name: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&path).any(|directory| {
-        let candidate: PathBuf = directory.join(name);
-        candidate.is_file() && is_executable(&candidate)
+    let pathext = std::env::var("PATHEXT").ok();
+    on_path(&path, &cli_names(name, cfg!(windows), pathext.as_deref()))
+}
+
+/// The file names that satisfy `name`: the bare name, and on Windows, for a name
+/// without an extension, the name with each `PATHEXT` suffix (Windows' default list
+/// when the variable is unset or empty).
+fn cli_names(name: &str, windows: bool, pathext: Option<&str>) -> Vec<String> {
+    let mut names = vec![name.to_owned()];
+    if windows && Path::new(name).extension().is_none() {
+        let suffixes = pathext
+            .filter(|value| !value.is_empty())
+            .unwrap_or(".COM;.EXE;.BAT;.CMD");
+        names.extend(
+            suffixes
+                .split(';')
+                .filter(|suffix| !suffix.is_empty())
+                .map(|suffix| format!("{name}{}", suffix.to_ascii_lowercase())),
+        );
+    }
+    names
+}
+
+/// True when a directory of `path` holds an executable file with one of `names`.
+fn on_path(path: &OsStr, names: &[String]) -> bool {
+    std::env::split_paths(path).any(|directory| {
+        names.iter().any(|name| {
+            let candidate: PathBuf = directory.join(name);
+            candidate.is_file() && is_executable(&candidate)
+        })
     })
 }
 
@@ -205,6 +233,23 @@ mod tests {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].name(), "cli");
         assert!(failures[0].0.contains(&missing));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_windows_lookup_finds_the_cli_by_its_pathext_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::executable_test_support::write_executable(dir.path().join("git.exe"), "");
+        let path = dir.path().as_os_str();
+        assert_eq!(
+            cli_names("git", true, None),
+            ["git", "git.com", "git.exe", "git.bat", "git.cmd"].map(String::from)
+        );
+        assert!(on_path(path, &cli_names("git", true, Some(".EXE;.CMD"))));
+        assert!(on_path(path, &cli_names("git", true, Some(""))));
+        assert!(!on_path(path, &cli_names("git", false, None)));
+        assert_eq!(cli_names("git.exe", true, None), ["git.exe".to_owned()]);
+        assert_eq!(cli_names("cargo", false, Some(".EXE")), ["cargo".to_owned()]);
     }
 
     #[test]
