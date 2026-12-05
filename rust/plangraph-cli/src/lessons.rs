@@ -61,7 +61,9 @@ pub struct Lesson {
 pub fn parse_catalogue(text: &str) -> Result<Vec<Lesson>, String> {
     text.lines()
         .enumerate()
-        .map(|(index, line)| parse_line(line).map_err(|reason| format!("line {}: {reason}", index + 1)))
+        .map(|(index, line)| {
+            parse_line(line).map_err(|reason| format!("line {}: {reason}", index + 1))
+        })
         .collect()
 }
 
@@ -71,10 +73,11 @@ fn parse_line(line: &str) -> Result<Lesson, String> {
     if let Some(missing) = REQUIRED.iter().find(|field| !object.contains_key(**field)) {
         return Err(format!("missing field {missing}"));
     }
-    if let Some(empty) = NON_EMPTY
-        .iter()
-        .find(|field| object[**field].as_str().is_some_and(|text| text.trim().is_empty()))
-    {
+    if let Some(empty) = NON_EMPTY.iter().find(|field| {
+        object[**field]
+            .as_str()
+            .is_some_and(|text| text.trim().is_empty())
+    }) {
         return Err(format!("empty field {empty}"));
     }
     serde_json::from_value(value).map_err(|error| error.to_string())
@@ -104,7 +107,9 @@ fn split_catalogue(args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "--catalogue" {
-            catalogue = Some(PathBuf::from(iter.next().ok_or("--catalogue needs a path")?));
+            catalogue = Some(PathBuf::from(
+                iter.next().ok_or("--catalogue needs a path")?,
+            ));
         } else {
             rest.push(arg.clone());
         }
@@ -124,8 +129,10 @@ fn find_catalogue() -> Result<PathBuf, String> {
 }
 
 fn load(path: &Path) -> Result<(String, Vec<Lesson>), String> {
-    let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let lessons = parse_catalogue(&text).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let lessons =
+        parse_catalogue(&text).map_err(|reason| format!("{}: {reason}", path.display()))?;
     Ok((text, lessons))
 }
 
@@ -167,7 +174,7 @@ pub fn rank<'a>(lessons: &'a [Lesson], terms: &[String]) -> Vec<&'a Lesson> {
     let mut scored: Vec<(usize, usize, &Lesson)> = lessons
         .iter()
         .filter_map(|lesson| {
-            let fields = [
+            let fields: [(String, usize); 5] = [
                 (lesson.title.to_lowercase(), 3),
                 (lesson.key.to_lowercase(), 3),
                 (lesson.symptom.to_lowercase(), 2),
@@ -249,7 +256,11 @@ pub fn seen(catalogue: &Path, key: &str, note: &str) -> Result<Lesson, String> {
     let line = serde_json::to_string(&lesson).map_err(|error| error.to_string())?;
     let mut out = String::with_capacity(text.len() + line.len());
     for (number, original) in text.lines().enumerate() {
-        out.push_str(if number == index { &line } else { original });
+        out.push_str(if number == index {
+            line.as_str()
+        } else {
+            original
+        });
         out.push('\n');
     }
     atomic::write(catalogue, out.as_bytes())

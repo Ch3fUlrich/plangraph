@@ -13,11 +13,7 @@ pub fn command(lesson: &Lesson, note: &str) -> String {
     let reason = format!("recurrence {}: {}", lesson.recurrences, note.trim());
     match lesson.keeper_state.as_str() {
         "open" | "claimed" => format!("pg incident {} --text {}", lesson.key, quote(&reason)),
-        "in_review" => format!(
-            "pg reopen {} D-NNN --reason {}",
-            lesson.key,
-            quote(&reason)
-        ),
+        "in_review" => format!("pg reopen {} D-NNN --reason {}", lesson.key, quote(&reason)),
         _ => successor(lesson, note),
     }
 }

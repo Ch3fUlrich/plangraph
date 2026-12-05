@@ -54,7 +54,10 @@ fn search_ranks_entries_matching_more_terms_in_symptom_cause_and_title_first() {
 fn search_names_the_item_a_merged_lesson_lives_in() {
     let (_root, path) = catalogue();
     let text = stdout(&lessons(&path, &["search", "gemini"]));
-    assert!(text.contains("merged_into: plangraph:LE-ROUTE-EXHAUSTED"), "{text}");
+    assert!(
+        text.contains("merged_into: plangraph:LE-ROUTE-EXHAUSTED"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -127,19 +130,33 @@ fn second_recurrence_of_a_cancelled_lesson_prints_a_define_command_for_a_success
     );
     assert!(output.status.success(), "{output:?}");
     let text = stdout(&output);
-    assert!(text.contains("plangraph:LE-STALE-HOOK recurrences 2"), "{text}");
+    assert!(
+        text.contains("plangraph:LE-STALE-HOOK recurrences 2"),
+        "{text}"
+    );
     let command = text
         .lines()
         .find_map(|line| line.strip_prefix("reopen: "))
         .unwrap();
     assert!(
-        command.ends_with("> LE-STALE-HOOK-RECUR-2.json && pg define --file LE-STALE-HOOK-RECUR-2.json"),
+        command.ends_with(
+            "> LE-STALE-HOOK-RECUR-2.json && pg define --file LE-STALE-HOOK-RECUR-2.json"
+        ),
         "{command}"
     );
-    assert!(command.contains("\"id\":\"LE-STALE-HOOK-RECUR-2\""), "{command}");
+    assert!(
+        command.contains("\"id\":\"LE-STALE-HOOK-RECUR-2\""),
+        "{command}"
+    );
     assert!(command.contains("\"project\":\"plangraph\""), "{command}");
-    assert!(command.contains("hook judged with old tools on 12-06"), "{command}");
-    assert!(command.contains("read the tools from the pushed commit"), "{command}");
+    assert!(
+        command.contains("hook judged with old tools on 12-06"),
+        "{command}"
+    );
+    assert!(
+        command.contains("read the tools from the pushed commit"),
+        "{command}"
+    );
 }
 
 #[test]
@@ -147,10 +164,17 @@ fn second_recurrence_of_an_open_lesson_prints_an_incident_command() {
     let (_root, path) = catalogue();
     let text = stdout(&lessons(
         &path,
-        &["seen", "plangraph:LE-DISK-FULL", "--note", "disk full on 12-06"],
+        &[
+            "seen",
+            "plangraph:LE-DISK-FULL",
+            "--note",
+            "disk full on 12-06",
+        ],
     ));
     assert!(
-        text.contains("reopen: pg incident plangraph:LE-DISK-FULL --text 'recurrence 2: disk full on 12-06'"),
+        text.contains(
+            "reopen: pg incident plangraph:LE-DISK-FULL --text 'recurrence 2: disk full on 12-06'"
+        ),
         "{text}"
     );
 }
