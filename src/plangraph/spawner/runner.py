@@ -870,7 +870,7 @@ def spawn_service(*args, **kwargs):
             if not retry and super()._save(record) is False:
                 return
             if terminal and 'completion' not in record:
-                record['completion'] = completion_event(record, record.get('cwd') or getattr(self.runner, 'default_cwd', os.getcwd()))
+                record['completion'] = completion_event(record, record.get('cwd') or getattr(self.runner, 'default_cwd', os.getcwd()), spawner_checkout=record.get('cwd') in (None, getattr(self.runner, 'default_cwd', None)))
                 if record.get('role') == 'review' and record['completion'].get('head_sha'):
                     record.setdefault('head_sha', record['completion']['head_sha'])
                 super()._save(record)

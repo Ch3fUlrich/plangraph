@@ -557,18 +557,20 @@ def reviewed_head(record):
     return None
 
 
-def completion_event(record, cwd):
+def completion_event(record, cwd, *, spawner_checkout=False):
+    """The completion of a terminal record; ``spawner_checkout``: ``cwd`` is the spawner's default, not the run's own."""
     from .runner import redact
     from .prompt_input import checkout_env
     native = record.get('run_kind') == 'native-codex'
     head = record.get('final_head') if native else (
         record.get('head_sha') if record.get('review_checkout') else None)
-    review = not native and record.get('role') == 'review'
-    if review and head is None:
-        head = reviewed_head(record)
     launched = any(isinstance(a, dict) and a.get('status') != 'skipped' for a in record.get('attempts') or ())
-    # A review that never launched has no checkout of its own: cwd is the spawner's checkout.
-    if not native and head is None and not (review and not launched):
+    # A review that ran in a checkout of its own reports what it saw there; one in the spawner's
+    # checkout, or one that never launched, reports the reviewed head, never the spawner's HEAD.
+    borrowed = not native and record.get('role') == 'review' and head is None and (spawner_checkout or not launched)
+    if borrowed:
+        head = reviewed_head(record)
+    if not native and head is None and not borrowed:
         try:
             head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=cwd,
                                            text=True, encoding="utf-8", errors="replace", stderr=subprocess.DEVNULL,
