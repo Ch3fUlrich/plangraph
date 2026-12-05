@@ -67,7 +67,7 @@ pub fn run_fleet_results(
     Ok(std::thread::scope(|scope| {
         let handles: Vec<_> = hosts
             .iter()
-            .map(|host| scope.spawn(|| (host.id.clone(), remote.run(host))))
+            .map(|host| scope.spawn(|| remote.run(host)))
             .collect();
         handles
             .into_iter()
