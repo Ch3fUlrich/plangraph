@@ -55,6 +55,10 @@ pub struct Step {
     /// Exit code reported when this step fails, in place of the step's own.
     #[serde(default)]
     pub fail_code: Option<i32>,
+    /// Send the step's stderr into the same stream as its stdout, so a caller that keeps
+    /// the output (a check role's tail, a named preflight failure) sees both in order.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge_stderr: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -192,11 +196,13 @@ fn command(
 }
 
 /// Run one argv; its stdout is copied to `out` so receipts and output stay in order.
+/// With `merge_stderr`, stderr shares that pipe; otherwise it stays the caller's stderr.
 fn run_argv(
     argv: &[String],
     env: &[(String, String)],
     cwd: Option<&Path>,
     stdin: Option<&[u8]>,
+    merge_stderr: bool,
     out: &mut dyn Write,
 ) -> Result<i32, String> {
     let mut cmd = command(argv, env, cwd)?;
@@ -204,11 +210,24 @@ fn run_argv(
         Stdio::piped()
     } else {
         Stdio::null()
-    })
-    .stdout(Stdio::piped());
+    });
+    let mut merged = None;
+    if merge_stderr {
+        let (reader, writer) = io::pipe().map_err(|e| e.to_string())?;
+        let stderr = writer.try_clone().map_err(|e| e.to_string())?;
+        cmd.stdout(writer).stderr(stderr);
+        merged = Some(reader);
+    } else {
+        cmd.stdout(Stdio::piped());
+    }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    // The Command keeps the pipe's write ends; drop it so the reader sees end of file.
+    drop(cmd);
     let writer = stdin.map(|bytes| (child.stdin.take(), bytes.to_vec()));
-    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+    let mut stdout: Box<dyn io::Read> = match merged {
+        Some(reader) => Box::new(reader),
+        None => Box::new(child.stdout.take().ok_or("no stdout")?),
+    };
     let feeder = writer.and_then(|(pipe, bytes)| {
         pipe.map(|mut pipe| std::thread::spawn(move || pipe.write_all(&bytes)))
     });
@@ -275,6 +294,7 @@ fn run_action(
     out: &mut dyn Write,
 ) -> Result<i32, String> {
     let env = env.to_vec();
+    let merge = step.merge_stderr;
     let content = match (&step.stdin_text, &step.stdin_hex) {
         (_, Some(hex)) => Some(decode_hex(hex)?),
         (Some(text), None) => Some(text.clone().into_bytes()),
@@ -292,12 +312,12 @@ fn run_action(
             &format!("{}^{{commit}}", ensure.sha),
         ]
         .map(String::from);
-        if run_argv(&present, &env, cwd, None, out)? == 0 {
+        if run_argv(&present, &env, cwd, None, merge, out)? == 0 {
             return Ok(0);
         }
-        let fetched = run_argv(&ensure.fetch_argv, &env, cwd, None, out)?;
+        let fetched = run_argv(&ensure.fetch_argv, &env, cwd, None, merge, out)?;
         return Ok(if fetched == 0 {
-            run_argv(&present, &env, cwd, None, out)?
+            run_argv(&present, &env, cwd, None, merge, out)?
         } else {
             fetched
         });
@@ -306,12 +326,12 @@ fn run_action(
     if let Some(receipt) = &step.receipt {
         writeln!(out, "{}", receipt.begin).map_err(|e| e.to_string())?;
         out.flush().map_err(|e| e.to_string())?;
-        let code = run_argv(argv, &env, cwd, content.as_deref(), out);
+        let code = run_argv(argv, &env, cwd, content.as_deref(), merge, out);
         writeln!(out, "\n{}", receipt.end).map_err(|e| e.to_string())?;
         out.flush().map_err(|e| e.to_string())?;
         return code;
     }
-    run_argv(argv, &env, cwd, content.as_deref(), out)
+    run_argv(argv, &env, cwd, content.as_deref(), merge, out)
 }
 
 /// One executed step: its plan position, exit code and wall seconds.
