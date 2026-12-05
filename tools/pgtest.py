@@ -137,21 +137,6 @@ def run_test_process(command, *, taskkill_timeout, **kwargs):
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def run_observation(command, cwd, env, evidence, label):
-    """Write both streams even if a subprocess cannot start or hits its deadline."""
-    logs = {stream: f"{evidence.name}/{label}.{stream}.log" for stream in ("stdout", "stderr")}
-    out, err = (evidence.parent / path for path in logs.values())
-    with out.open("wb") as stdout, err.open("wb") as stderr:
-        try:
-            result = run_test_process(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, timeout=1800,
-                                      taskkill_timeout=60)
-            rc = result.returncode
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            stderr.write(f"\n{exc}\n".encode("utf-8", errors="replace"))
-            rc = None
-    return out.read_text(encoding="utf-8", errors="replace"), dict(command=command, label=label, returncode=rc, **logs)
-
-
 def selected_count(partial):
     """Selected test count from the selector's first output line (JSON plan), else "unknown"."""
     if isinstance(partial, bytes):
@@ -223,12 +208,6 @@ KEEPER_TEST_RE = re.compile(r"^tests/test_keeper_[^/]+\.py$")
 POSTGRES_BIN_GLOBS = ("/usr/lib/postgresql/*/bin", "/usr/local/pgsql/bin", "/opt/homebrew/opt/postgresql@16/bin")
 POSTGRES_TEST_DSN = "PLANGRAPH_TEST_PG_DSN"
 KEEPER_POSTGRES_ENV = (POSTGRES_TEST_DSN, "PG_DSN", "PG_KEEPER_BACKEND")
-
-
-def postgres_test_env(env):
-    # Discard libpq defaults, including PGHOSTADDR, which can override a socket host.
-    return {key: value for key, value in env.items() if key not in KEEPER_POSTGRES_ENV
-              and (not key.startswith("PG") or key.startswith("PG_"))}
 
 
 def keeper_postgres_files(root, changed):
@@ -311,7 +290,9 @@ def run_keeper_postgres(root, changed, env, *, runner=subprocess.run, search=POS
     head = keeper_postgres_head(root, env)
     authorized = env.get(POSTGRES_TEST_DSN)
     directory = postgres_bin(env, search) if not authorized and os.name == "posix" else None
-    pg_env = postgres_test_env(env)
+    # Discard libpq defaults, including PGHOSTADDR, which can override a socket host.
+    pg_env = {key: value for key, value in env.items() if key not in KEEPER_POSTGRES_ENV
+              and (not key.startswith("PG") or key.startswith("PG_"))}
 
     def probe(script):
         return subprocess.run([sys.executable, "-c", script], cwd=root, env=pg_env,

@@ -134,10 +134,8 @@ python3 tools/ci_select.py entry-set --base BASE_SHA --head PART_SHA --replay --
 ```
 
 The replay uses a detached checkout of `PART_SHA`. It runs changed Python test files and Rust test functions whose
-lines changed, following edited renames to their destination. Linux runs `default`, `postgres`, and `browser`. Postgres uses a single disposable, private-socket cluster for
-collection and all five attempts when `PG_DSN` is unset. An explicit test `PG_DSN` stays under the caller's ownership.
-On native Windows, `entry-set --run --replay --environment windows` runs the five observations and then executes the
-applicable ordinary Windows CI commands in the same detached checkout. Either failure blocks entry.
+lines changed, following edited renames to their destination. Linux runs `default`, `postgres` (with `PG_DSN`), and
+`browser`. The `windows` replay runs on native Windows and uses the Rust packages selected by the Windows CI job.
 The builder compares the receipt's base, head, environment, and selected inventory to its own Git calculation.
 A test skipped consistently in its environment counts as inapplicable. A missing observation, consistent failure,
 or a mix of results refuses readiness. Mixed pass, fail, or skip outcomes are reported as `FLAKY`.

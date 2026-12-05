@@ -595,26 +595,6 @@ def entry_commands(plan: dict, base: str = "origin/main", head: str = "HEAD", ro
     return commands
 
 
-def windows_entry_commands(checkout, base, head) -> tuple[dict, list[list[str]]]:
-    """Select ordinary native commands from the detached part's own workflow."""
-    plan = entry_set(checkout, base, head)
-    if not plan["windows"]:
-        return plan, []
-    from merge_batch_plan import windows_commands
-
-    workflow = (checkout / ".github/workflows/tests.yml").read_text(encoding="utf-8")
-    commands = windows_commands(workflow)
-    packages = set(plan["rust_packages"])
-    if not packages:
-        return plan, commands
-    selected = []
-    for command in commands:
-        names = {command[i + 1] for i, arg in enumerate(command[:-1]) if arg in ("-p", "--package")}
-        if not names or names & packages:
-            selected.append(command)
-    return plan, selected
-
-
 def attempt_key(attempt):
     return attempt.get("run_id", 0), attempt["attempt"]
 
@@ -849,7 +829,39 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "entry-set":
-        return _load_tool("merge_batch").run_entry_set(args, entry_set, entry_commands, windows_entry_commands)
+        root = Path(args.root).resolve()
+        replay_failed = False
+        if args.replay:
+            batch_plan = _load_tool("merge_batch_plan")
+            try:
+                receipt = batch_plan.entry_replay(root, args.base, args.head, args.environment)
+            except (batch_plan.MergeBatchError, OSError, ValueError) as exc:
+                print(f"entry-set replay: {exc}", file=sys.stderr)
+                return 1
+            if receipt is None:
+                print(f"entry-set replay: no changed tests apply in {args.environment}")
+            else:
+                print(f"entry-set replay: {receipt['record']}", flush=True)
+                for test in receipt["flaky"]:
+                    print(f"FLAKY ({args.environment}): {test}", file=sys.stderr)
+                for error in receipt["errors"]:
+                    print(f"entry-set replay: {error}", file=sys.stderr)
+                replay_failed = not receipt["ok"]
+            if not args.run:
+                return int(replay_failed)
+        plan = entry_set(root, args.base, args.head)
+        print(json.dumps(plan, sort_keys=True), flush=True)
+        # Import the part's source before any installed or inherited checkout.
+        python_path = [str(root / "src"), os.environ.get("PYTHONPATH")]
+        python_env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, python_path)))
+        failed = int(replay_failed)
+        for command in entry_commands(plan, args.base, args.head, root) if args.run else []:
+            is_cargo = command[0] == "cargo"
+            cwd = root / "rust" if is_cargo else root
+            if subprocess.run(command, cwd=cwd, env=None if is_cargo else python_env).returncode:
+                print(f"entry-set: FAIL: {' '.join(command[:4])}", file=sys.stderr)
+                failed = 1
+        return failed
 
     if args.command == "part-cost":
         jobs = json.loads(Path(args.jobs_json).read_text(encoding="utf-8"))
