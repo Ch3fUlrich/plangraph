@@ -39,6 +39,13 @@ struct Fake {
     /// Turns from this call number on return the Codex usage-limit error.
     quota_from: Option<usize>,
     quota_booked: Vec<crate::native_writer::quota::Limit>,
+    /// When set, `prepare_context` builds an index per commit; `context_error` refuses it.
+    index: bool,
+    context_error: bool,
+    contexts: Vec<String>,
+    /// The last saved record, and its `nav_index` as saved when each turn started.
+    last_saved: serde_json::Value,
+    turn_indexes: Vec<serde_json::Value>,
 }
 impl Driver for Fake {
     fn prepare(&mut self) -> Result<String, String> {
@@ -64,7 +71,17 @@ impl Driver for Fake {
     fn disk_gb(&mut self) -> Result<u64, String> {
         Ok(self.disk)
     }
+    fn prepare_context(&mut self, commit: &str) -> Result<Option<serde_json::Value>, String> {
+        self.contexts.push(commit.into());
+        if self.context_error {
+            return Err("unresolved reference demo.rs::gone".into());
+        }
+        Ok(self
+            .index
+            .then(|| json!({"index_identity": format!("idx-{commit}"), "index_commit": commit})))
+    }
     fn execute(&mut self, session: Option<&str>, prompt: &str) -> Result<String, String> {
+        self.turn_indexes.push(self.last_saved["nav_index"].clone());
         self.calls.push(session.map(str::to_owned));
         self.prompts.push(prompt.into());
         if self.calls.len() <= self.failures {
@@ -167,7 +184,8 @@ impl Driver for Fake {
         self.quota_booked.push(limit.clone());
         Ok(())
     }
-    fn save(&mut self, _: &serde_json::Value) -> Result<(), String> {
+    fn save(&mut self, record: &serde_json::Value) -> Result<(), String> {
+        self.last_saved = record.clone();
         Ok(())
     }
     fn skill(&mut self, _: &str) -> Result<String, String> {
@@ -791,6 +809,8 @@ fn round_stop_is_the_round_progress_rule_capped_at_max_rounds() {
 }
 #[path = "native_writer_idle_tests.rs"]
 mod idle;
+#[path = "native_writer_nav_lifecycle_tests.rs"]
+mod nav_lifecycle;
 #[path = "native_writer_placement_tests.rs"]
 mod placement;
 #[path = "native_writer_push_tests.rs"]
