@@ -61,3 +61,27 @@ Interrupted publication requires reconciliation before returning saved state.
 Legacy hub-edge replacement is outside this mapping, not an assumed atomic
 side effect. Recall must join companions by all three key fields and reject
 incomplete/unreconciled pairs rather than returning legacy projections as V1.
+## Supersede and history
+A remember whose project and slug match a current fact with other content
+supersedes it; `og-memory` never deletes. Same kind: the earlier version is
+copied to the revision slug `<slug prefix>-rev-<8 letters a-p>` (sha256 of kind,
+content and source hash, at most 39 characters so redaction keeps it) through the
+two blocks above, then a third conditional `saveMemoryState` sets
+`superseded: true` on the copy with its own saved receipt, then the original
+identity is upserted. Changed kind: the earlier record keeps its identity and its
+state is flagged superseded. Every step reads back; an interrupted run repeats
+without duplicates. Recall returns current facts; `--history true` adds the
+superseded ones. Code: `rust/og-memory/src/supersede.rs`.
+## Claude auto-memory import and scan
+`og-memory import` and the scheduled `og-memory sync` map one memory file to one
+envelope: `user` Preference, `feedback` Rule, `project` Decision, `reference`
+Convention (Component is not a V1 kind); slug from the file name; the whole file
+as content; source type `claude-auto-memory`, path `<Claude project dir>:<file>`
+(the colon keeps redaction from reading dir and name as one token), hash = sha256
+of the bytes as 64 letters a-p (hex digits would be refused as a secret); actor
+`claude-auto-memory@<host>`. Project = the launch directory recorded in the
+directory's transcripts (`global` for the home directory). Same slug and hash is a
+duplicate; changed content from the same actor supersedes; from another actor it
+is retained-blocked `ConflictingSource`. The scan checkpoints a file only after a
+verified or duplicate outcome and is off until `og-memory sync-enable`.
+Code: `rust/og-memory/src/{memory_file,claude_dir,import,sync}.rs`.

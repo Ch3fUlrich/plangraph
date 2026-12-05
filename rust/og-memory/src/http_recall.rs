@@ -61,6 +61,9 @@ impl Transport for Http {
     fn commit(&mut self, fact: &Validated, expected: &str) -> Result<Receipt, Error> {
         self.publish(fact, expected)
     }
+    fn mark_superseded(&mut self, fact: &Saved, expected: &str) -> Result<(), Error> {
+        self.supersede(fact, expected)
+    }
 }
 impl Http {
     pub(super) fn read_at(&self, project: &str, commit: &str) -> Result<Snapshot, Error> {

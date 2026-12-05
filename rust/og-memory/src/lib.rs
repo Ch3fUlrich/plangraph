@@ -19,9 +19,13 @@ let _ = MockTransport::default();
 "#
 )]
 pub mod adapters;
+pub mod claude_dir;
 pub mod credentials;
 pub mod http;
+pub mod import;
 pub mod io;
+pub mod manifest;
+pub mod memory_file;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
