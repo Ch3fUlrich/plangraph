@@ -506,6 +506,18 @@ jobs:
           git config --global user.name "plangraph-ci"
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
+      # The pg-telemetry keeper queries against this job's Postgres: schema or parity drift fails here.
+      - name: pg-telemetry Postgres parity
+        if: matrix.shard == 0
+        timeout-minutes: 10
+        uses: ./.github/actions/bounded-step
+        with:
+          seconds: 585
+          # A run that matched no test passes cargo; the parity test must have run and passed.
+          command: |
+            PG_TELEMETRY_TEST_DSN="$PG_DSN" cargo test -j 2 --manifest-path rust/Cargo.toml --locked \
+              -p pg-telemetry --test postgres -- --ignored 2>&1 | tee "$RUNNER_TEMP/pg-telemetry.log"
+            grep -q 'test keeper_queries_share_the_full_graph_and_report_unknown_idle ... ok' "$RUNNER_TEMP/pg-telemetry.log"
       - name: Check nonempty collection
         timeout-minutes: 10
         if: matrix.shard == 0
