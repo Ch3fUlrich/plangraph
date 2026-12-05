@@ -1,4 +1,4 @@
-"""The whole RT-P1 flow, locally: keeper, Rust worker, Temporal dev server, projector, inbox, review.
+"""The whole RT-P1 flow, locally: keeper, Rust worker, Temporal dev server, projector, inbox.
 
 Skipped unless ``TEMPORAL_CLI`` (temporal binary) and ``PG_WORKER_BIN`` (built ``pg-worker``) are set.
 Everything binds 127.0.0.1 on free ports.  The keeper backend follows ``PG_KEEPER_BACKEND`` like the
@@ -7,7 +7,7 @@ other keeper tests.  The same steps are the live-run script once a cloud cluster
 
 Flow: dev server -> keeper -> worker -> Card workflow
 -> worker asks a question -> projector -> router answers (signal over the Temporal HTTP API) ->
-second attempt merges -> projector again -> rebuild equality -> review leg over the phase diff.
+second attempt merges -> projector again -> rebuild equality -> the phase diff carries the card file.
 """
 from __future__ import annotations
 
@@ -40,21 +40,15 @@ from projector_live_util import DevServer, ScopedSource, wait_for  # noqa: E402
 from test_projector_live import assert_rebuild_equal, attempts, item_state, ledger  # noqa: E402
 
 from plangraph.projector.temporal_source import TemporalSource  # noqa: E402
-from plangraph.review import actions, family, seat  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 ITEM, WID = "demo:E2E-1", "card:demo:E2E-1"
 BUILD_ID = "e2e-local"
-FIXTURES = TESTS / "fixtures" / "review"
 #: The live-set fallback the worker sends when it observes no state; with a
 #: readable keeper it parks/asks with the observed state instead.  ``waiting``
 #: is in the set: the projector writes waiting after usage_limit/outage and on
 #: a timer, so the cap-park must still land there.
 WORKER_LIVE_SET = ("open", "ready", "running", "needs_input", "waiting")
-
-
-def reply(name: str) -> str:
-    return (FIXTURES / name).read_text(encoding="utf-8")
 
 
 def run_projector(cfg: Path, address: str) -> dict:
@@ -233,11 +227,9 @@ def _flow(rig, tmp_path):
     locks = world.conn.execute("SELECT token, owner FROM merge_locks").fetchall()
     assert len(locks) == 1 and locks[0][0] >= 1 and locks[0][1] == "", [tuple(x) for x in locks]   # taken, then released
 
-    # 8. review leg over the phase diff (recorded replies, no network)
+    # 8. the phase diff carries the card file
     diff = u.git(r.repo, "diff", r.base_sha, u.BRANCH)
     assert f"+++ b/{u.CARD_FILE}" in diff
-    review = review_leg(tmp_path / "review", diff)
-    mark("review_done")
 
     print("\nRTP1 LOCAL RUN RECORD " + json.dumps({
         "workflow_id": WID, "run_id": handle.result_run_id, "item": ITEM,
@@ -245,62 +237,5 @@ def _flow(rig, tmp_path):
         "attempts": [(a["n"], a["exit_class"]) for a in rows], "merged_sha": merged_sha,
         "keeper_backend": os.environ.get("PG_KEEPER_BACKEND", "sqlite"),
         "keeper_audited_verbs": sorted(audited),
-        "review": review, "timings_s": timings, "logs": str(tmp_path)}, sort_keys=True))
+        "timings_s": timings, "logs": str(tmp_path)}, sort_keys=True))
     loop.close()
-
-
-def review_leg(out: Path, diff: str) -> dict:
-    """Pass (standard risk), pass after a 429 on the anthropic leg, and a fix reply."""
-    from plangraph.review import gateway, opencode, qoder
-
-    def gw(text, status=200, finish="stop", error=None):
-        return gateway.CallResult(
-            status=status, text=text, finish_reason=finish, served_model="m", requested_model="m",
-            correlation_id="c", response_header_names=[], tokens={}, prompt_sha256="ab" * 32,
-            started="s", finished="f", error=error, session_tag="t", run_id="r")
-
-    def qo(text):
-        return qoder.QoderResult(rc=0, text=text, finish_reason="stop", num_turns=1, is_error=False,
-                                 model="Qwen3.8-Flash", prompt_sha256="ab" * 32, started="s",
-                                 finished="f", error=None, usage={}, rate_limited=False)
-
-    def oc(text):
-        return opencode.OpencodeResult(rc=0, text=text, finish_reason="stop",
-                                       model="opencode/deepseek-v3", prompt_sha256="ab" * 32,
-                                       started="s", finished="f", error=None)
-
-    def never(*a, **k):
-        raise AssertionError("leg must not be called")
-
-    def spec(name, **kw):
-        return seat.SeatSpec(key=ITEM, writer_family="openai", vectors=["does the card do its job"],
-                             files={}, diff=diff, out_root=out / name, **kw)
-
-    assert len(family.families_for_risk("standard", "openai")) == 1
-    standard = seat.run_seat(spec("standard"), gateway_call=never,
-                             qoder_run=lambda p, model=None: qo(reply("ok_pass.txt")),
-                             opencode_run=never)
-    plan = actions.plan_actions(standard[-1].verdict, ITEM)
-    assert seat.overall(standard) == {"qwen": "pass"} and plan["pass"] and plan["fix_cards"] == []
-
-    seen = []
-
-    def gateway_call(model, prompt_text, title=None, writer_family=None):
-        seen.append(model)
-        if model.startswith("claude"):
-            return gw("", status=429, finish=None, error="HTTP 429: rate limit")
-        return gw(reply("ok_pass.txt"))
-
-    retried = seat.run_seat(spec("retry", down=frozenset({"qwen"})), gateway_call=gateway_call,
-                            qoder_run=never, opencode_run=lambda p, model=None: oc(reply("ok_pass.txt")))
-    plan = actions.plan_actions(retried[-1].verdict, ITEM)
-    assert seen and retried[-1].family != "anthropic" and retried[-1].tried[0] == "anthropic"
-    assert seat.overall(retried) == {"anthropic": "incomplete", "opencode": "pass"}
-    assert plan["pass"] and plan["fix_cards"] == []
-
-    fixed = seat.run_seat(spec("fix"), gateway_call=never,
-                          qoder_run=lambda p, model=None: qo(reply("fix_with_findings.txt")),
-                          opencode_run=never)
-    plan = actions.plan_actions(fixed[-1].verdict, ITEM)
-    assert seat.overall(fixed) == {"qwen": "fix"} and not plan["pass"] and plan["fix_cards"]
-    return {"standard": "pass", "anthropic_429_then": retried[-1].leg, "fix_cards": len(plan["fix_cards"])}

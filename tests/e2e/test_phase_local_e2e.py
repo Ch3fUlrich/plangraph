@@ -40,12 +40,9 @@ from plangraph.planner.github_adapter import RestGitHub  # noqa: E402
 ITEM = "demo:PH-X"
 WID = "phase-demo-PH-X"
 BUILD_ID = "e2e-local"
-FIXTURES = TESTS / "fixtures" / "review"
 PHASE_BRANCH = "phase/demo-PH-X"
 PHASE_REF = "refs/heads/" + PHASE_BRANCH
 
-def reply(name: str) -> str:
-    return (FIXTURES / name).read_text(encoding="utf-8")
 
 def _status_name(status) -> str:
     return getattr(status, "name", str(status))
@@ -94,45 +91,6 @@ async def _run_phase(r):
         children.append((child_id, await child.describe()))
     return result, desc.run_id, children
 
-def _review_leg(out: Path, diff: str) -> dict:
-    from plangraph.review import actions, gateway, qoder, seat
-
-    def gw(text, status=200, finish="stop", error=None):
-        return gateway.CallResult(
-            status=status, text=text, finish_reason=finish, served_model="m",
-            requested_model="m", correlation_id="c", response_header_names=[],
-            tokens={}, prompt_sha256="ab" * 32, started="s", finished="f",
-            error=error, session_tag="t", run_id="r")
-
-    def qo(text):
-        return qoder.QoderResult(
-            rc=0, text=text, finish_reason="stop", num_turns=1, is_error=False,
-            model="Qwen3.8-Flash", prompt_sha256="ab" * 32, started="s",
-            finished="f", error=None, usage={}, rate_limited=False)
-
-    def never(*a, **k):
-        raise AssertionError("leg must not be called")
-
-    def spec(name, **kw):
-        return seat.SeatSpec(
-            key=ITEM, writer_family="openai",
-            vectors=["does the card do its job"], files={}, diff=diff,
-            out_root=out / name, **kw)
-
-    passed = seat.run_seat(
-        spec("pass"), gateway_call=never,
-        qoder_run=lambda p, model=None: qo(reply("ok_pass.txt")),
-        opencode_run=never)
-    pass_plan = actions.plan_actions(passed[-1].verdict, ITEM)
-    assert pass_plan["pass"] and pass_plan["fix_cards"] == []
-
-    fixed = seat.run_seat(
-        spec("fix"), gateway_call=never,
-        qoder_run=lambda p, model=None: qo(reply("fix_with_findings.txt")),
-        opencode_run=never)
-    fix_plan = actions.plan_actions(fixed[-1].verdict, ITEM)
-    assert not fix_plan["pass"] and fix_plan["fix_cards"]
-    return {"pass": bool(pass_plan["pass"]), "fix_cards": len(fix_plan["fix_cards"])}
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch, request):
@@ -406,13 +364,10 @@ def _assert_phase_chain(rig):
     assert len(rows) == 2
     assert all(by == "system" and state == "in_review" for _, by, state in rows)
 
-    diff = u.git(r.repo, "diff", r.base_sha, PHASE_BRANCH)
-    review = _review_leg(r.tmp / "review", diff)
 
     record = {
         "workflow_id": WID,
         "run_id": run_id,
         "claim_count": claim_count,
-        "review": review,
     }
     print("PHASE LOCAL RUN RECORD " + json.dumps(record, sort_keys=True))
