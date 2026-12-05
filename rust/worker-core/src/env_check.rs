@@ -170,7 +170,11 @@ mod tests {
 
     #[cfg(unix)]
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        crate::executable_test_support::write_script(dir, name, &format!("#!/bin/sh\n{body}\n"))
+        crate::executable_test_support::write_ready_script(
+            dir,
+            name,
+            &format!("#!/bin/sh\n{body}\n"),
+        )
     }
 
     #[cfg(unix)]

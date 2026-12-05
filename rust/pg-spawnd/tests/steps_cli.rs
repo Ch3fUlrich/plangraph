@@ -85,7 +85,7 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
 }
 
 fn script(dir: &std::path::Path, name: &str, body: &str) -> String {
-    pg_worker_core::executable_test_support::write_script(
+    pg_worker_core::executable_test_support::write_ready_script(
         dir,
         name,
         &format!("#!/bin/sh\n{body}\n"),
