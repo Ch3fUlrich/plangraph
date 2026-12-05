@@ -42,6 +42,8 @@ struct Fake {
     /// When set, `prepare_context` builds an index per commit; `context_error` refuses it.
     index: bool,
     context_error: bool,
+    /// The context build with this 1-based number and every later one fails.
+    context_fail_from: Option<usize>,
     contexts: Vec<String>,
     /// The last saved record, and its `nav_index` as saved when each turn started.
     last_saved: serde_json::Value,
@@ -73,7 +75,11 @@ impl Driver for Fake {
     }
     fn prepare_context(&mut self, commit: &str) -> Result<Option<serde_json::Value>, String> {
         self.contexts.push(commit.into());
-        if self.context_error {
+        if self.context_error
+            || self
+                .context_fail_from
+                .is_some_and(|from| self.contexts.len() >= from)
+        {
             return Err("unresolved reference demo.rs::gone".into());
         }
         Ok(self

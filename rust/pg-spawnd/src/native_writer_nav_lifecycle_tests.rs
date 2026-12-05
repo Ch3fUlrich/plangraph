@@ -39,6 +39,25 @@ fn prepares_commit_keyed_context_before_turn() {
     );
     assert_eq!(record["nav_index"]["index_commit"], "base");
 
+    // A failed build for the refreshed base of a relaunch refuses before the second turn (exit 9).
+    let mut driver = Fake {
+        failures: 1,
+        index: true,
+        context_fail_from: Some(2),
+        ..fake()
+    };
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(driver.calls.len(), 1);
+    assert_eq!(driver.contexts, ["base", "fresh-base"]);
+    assert_eq!(record["exit_code"], 9);
+    assert_eq!(record["result"], "BLOCKED");
+    assert_eq!(
+        record["reason"],
+        format!("{CONTEXT_REFUSED}: unresolved reference demo.rs::gone")
+    );
+    assert_eq!(record["nav_index"]["index_commit"], "fresh-base");
+    assert!(record["nav_index"]["refused"].is_string());
+
     // A host without an index builder still runs the turn and says why it has no index.
     let mut driver = fake();
     let record = run(&mut driver, json!({}), "brief");

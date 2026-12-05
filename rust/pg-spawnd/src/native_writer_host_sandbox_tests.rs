@@ -349,3 +349,33 @@ fn direct_native_writer_danger_full_access_precedes_disk_selection() {
         "lifecycle journal not written"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn prepare_context_runs_pg_ctx_from_the_recorded_path_in_the_run_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _, worktree) = fixture_host(&dir);
+    let commit = host.head().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let seen = dir.path().join("seen");
+    let report = json!({"index_identity": "a".repeat(64), "index_commit": commit, "index": "/i"});
+    pg_worker_core::executable_test_support::write_executable(
+        bin.join("pg-ctx"),
+        format!(
+            "#!/bin/sh\npwd > '{seen}'\necho \"$*\" >> '{seen}'\necho '{report}'\n",
+            seen = seen.display()
+        ),
+    );
+    host.tool_path = bin.display().to_string();
+    let index = host.prepare_context(&commit).unwrap().unwrap();
+    assert_eq!(index["index_commit"], commit);
+    assert_eq!(index["index_identity"], "a".repeat(64));
+    let seen = fs::read_to_string(&seen).unwrap().replace("\r\n", "\n");
+    let (cwd, argv) = seen.split_once('\n').unwrap();
+    assert_eq!(same_path(Path::new(cwd)), same_path(&worktree));
+    assert_eq!(argv.trim(), format!("nav-build --commit {commit}"));
+    // Without pg-ctx on the recorded PATH the host reports no index builder.
+    host.tool_path = dir.path().join("empty").display().to_string();
+    assert_eq!(host.prepare_context(&commit).unwrap(), None);
+}
