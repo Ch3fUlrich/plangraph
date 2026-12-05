@@ -1,0 +1,1 @@
+- The `pytest-postgres` CI job (shard 1) runs the ignored pg-telemetry Postgres parity test against its own Postgres service and fails unless that test ran and passed, so keeper schema or parity drift fails CI.
