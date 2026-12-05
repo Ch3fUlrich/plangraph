@@ -1,5 +1,10 @@
 # Omnigraph operations & gotchas
 
+> **Legacy topology (historical).** This page records the earlier one-graph-per-project
+> setup. The live structured memory is one shared Omnigraph graph named `plangraph`; see
+> [the structured-memory skill](../../skills/structured-memory/SKILL.md). The per-project
+> and shared-`memory` text below is history.
+
 Hard-won operational rules for the self-hosted **Omnigraph** memory graphs — **one graph
 per project** (`example-repo`, `sibling-analysis-repo`, …) plus the shared **`memory`** graph,
 which holds only global-scope `Preference`s. Following these avoids the failure modes we

@@ -1,9 +1,8 @@
-# Approved memory GQ mapping
-D-4743 approves option (a) in [the contract](og-memory-contract.md), O1–O4; D-4745 requests this mapping. **Approved, not applied.** The offline schema is
-`rust/og-memory/tests/fixtures/memory-v1-approved.pg`. Existing types and hub edges remain unchanged. This mapping writes only the authoritative companions, not legacy fact/hub projections; those cannot encode cross-project identity.
+# Applied memory GQ mapping
+D-4743 approves option (a) in [the contract](og-memory-contract.md), O1–O4; D-4745 requests this mapping. **Approved and applied.** The schema is
+`rust/og-memory/tests/fixtures/memory-v1-approved.pg` and OG-MEM-SCHEMA-APPLY has applied it to the shared `plangraph` graph; writes are live through `og-memory`. (History: D-3895's live-write freeze held until that apply.) Existing types and hub edges remain unchanged. This mapping writes only the authoritative companions, not legacy fact/hub projections; those cannot encode cross-project identity.
 ## Wiring scope
-OG-MEM-IO-WIRING implements this against mock/fixture transports only until
-OG-MEM-SCHEMA-APPLY is done by the operator. D-3895's live-write freeze holds. No live calls or schema application are authorized here.
+OG-MEM-IO-WIRING implemented this against mock/fixture transports; OG-MEM-SCHEMA-APPLY then applied the schema and lifted D-3895's freeze, so the live path writes these companions. No caller interpolates identifiers or literals.
 ## Remember/update publication
 Read the complete project snapshot of both companions, pinned as in O5. Validate all fields and decode canonical `relationsJson` as the ordered array
 of `{edge, target_slug}` pairs, preserving duplicates. Missing nullable V1 metadata is an error, not synthetic provenance. Validate kind against the four allowed kinds. Bind caller values, never interpolate identifiers or literals.

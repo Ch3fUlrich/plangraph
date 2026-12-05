@@ -1,8 +1,9 @@
 # Omnigraph raw-graph runbook
 
 Operator and debugging detail for raw Omnigraph access: GQ dialect, raw recall, linking,
-branch writes, embeddings, per-repository project graphs, multi-user access and recovery.
-Agents remember and recall through `og-memory` (see the
+branch writes, embeddings, multi-user access and recovery, plus the historical
+per-repository project-graph layout. Agents remember and recall through `og-memory` in one
+shared `plangraph` graph (see the
 [structured-memory skill](../../skills/structured-memory/SKILL.md)); read this file only
 before a raw `query`, `mutate`, `load` or branch operation, or to repair a graph.
 
@@ -187,6 +188,10 @@ a `Supersedes` edge to the old one; set the old one's `status` to `superseded`.
 Never `overwrite` a populated `main`.
 
 ## Project graphs of other repositories
+
+> **Historical topology.** These per-repository graphs are no longer how structured memory
+> works: the live memory is the single shared `plangraph` graph keyed by project. The text
+> below is retained for reading older graphs.
 
 **Each project's memory lives in its OWN Omnigraph graph, named after the repo**
 (`example-repo`, `finance-repo`, `sibling-analysis-repo`, `site-repo`, …). Projects are

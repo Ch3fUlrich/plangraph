@@ -1,5 +1,12 @@
 # Structured Memory Schema (Omnigraph)
 
+> **Legacy topology (historical).** This page describes the earlier one-graph-per-project
+> declarations and their fact/hub node types. The live structured memory is one shared
+> Omnigraph graph named `plangraph` holding typed `MemoryRecord` facts keyed by
+> `(project, kind, slug)` plus one `MemorySavedState` each; see
+> [the structured-memory skill](../../skills/structured-memory/SKILL.md) and
+> [the og-memory contract](../og-memory-contract.md). Everything below is history.
+
 The memory graph is **typed**. Rather than storing unstructured conversation blobs,
 agents write specific node types with explicit edges, so memory is queryable,
 reviewable, and stays "rules-integrated".
@@ -7,7 +14,7 @@ reviewable, and stays "rules-integrated".
 Omnigraph tooling and cluster files below live in the AutoOS repository;
 shortened `scripts/…` and `cluster/…` paths are relative to its `infra/mcp-servers/`.
 
-**One graph per project** (hard isolation). Each repo's memory lives in its own graph
+**One graph per project** (hard isolation) — *historical; see the banner above.* Each repo's memory lives in its own graph
 named after the repo folder — `example-repo`, `sibling-analysis-repo`, `finance-repo`,
 `site-repo`, … — declared in `infra/mcp-servers/cluster/cluster.yaml`. Every graph
 shares this one schema (`cluster/memory.pg`). The shared **`memory`** graph holds **only**
