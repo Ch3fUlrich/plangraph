@@ -159,16 +159,18 @@ def test_credit_and_auth_refusal_books_leg_unavailable_until(tmp_path, name):
     assert state['evidence']['reset_at'] > time.time() + 1000      # unavailable_until, not a 10-minute hint
 
 
-@pytest.mark.parametrize('ending', ['refused', 'verdict', 'exit'])
+@pytest.mark.parametrize('ending', ['refused', 'verdict', 'exit', 'cancel'])
 def test_harness_limit_is_booked_before_the_run_is_reaped(tmp_path, monkeypatch, ending):
     """ROUTE-HOST-DEAD-LEG-SKIP-BEFORE-SPAWN: a limit line writes leg state before the run is reaped,
     so a concurrent spawn sees it: when the refusal ends the run, when a cancel or timeout verdict
-    beats its confirmation, and when the child exits before it is confirmed. The leg loop never
+    beats its confirmation, when the child exits before it is confirmed, and when an external cancel
+    (cancel_job) stops the monitor before it is confirmed. The leg loop never
     books it a second time."""
     monkeypatch.setenv('PLANGRAPH_SPAWN_WATCHDOG_INTERVAL', '0.05')
     store = LegStateStore(tmp_path / 'legs.sqlite')
     line = FAKE_HARNESSES['agy 429'][1]
-    tail = {'refused': 'time.sleep(40)', 'verdict': 'time.sleep(4.5)', 'exit': 'time.sleep(.2); sys.exit(1)'}[ending]
+    tail = {'refused': 'time.sleep(40)', 'verdict': 'time.sleep(4.5)', 'exit': 'time.sleep(.2); sys.exit(1)',
+            'cancel': 'time.sleep(40)'}[ending]
     script = (HANG % ('stderr', line, 'stderr')).replace('time.sleep(40)', tail)
     limits = {'stall_min': 10, 'first_edit_min': 20, 'max_min': 0.03} if ending == 'verdict' else LIMITS
     seen = []
@@ -187,12 +189,19 @@ def test_harness_limit_is_booked_before_the_run_is_reaped(tmp_path, monkeypatch,
         proc = await asyncio.create_subprocess_exec(sys.executable, '-c', script, cwd=tmp_path,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
         _own(runner, proc)
+        if ending == 'cancel':
+            from plangraph.spawner.cancel_job import cancel_job
+            runner._tasks['j'] = asyncio.create_task(collect(runner, 'j', proc))
+            runner._processes['j'] = proc
+            await asyncio.sleep(1)   # the line is read; its quiet period has not passed
+            await asyncio.wait_for(cancel_job(runner, 'j'), timeout=20)
+            return job
         await asyncio.wait_for(collect(runner, 'j', proc), timeout=20)
         return job
     job = asyncio.run(run())
     assert seen and seen[0] == 'limited', seen
     assert store.leg_status('vendor/m')['state'] == 'limited'
-    if ending == 'verdict':   # the cancel or the timeout it ran into stands; the refusal never stomps it
+    if ending in ('verdict', 'cancel'):   # the cancel or the timeout it ran into stands; the refusal never stomps it
         assert job.status in ('cancelled', 'timeout') and job.exit_code != 7
         assert not any(e['event'] == 'dispatch_refused' for e in job.events)
     else:
