@@ -579,19 +579,27 @@ def entry_set(root, base: str, head: str) -> dict:
             "rust_packages": packages, "rust_tests": rust_tests, "fallback": fallback, "windows": bool(suites["rust"])}
 
 
-def entry_commands(plan: dict, base: str = "origin/main", head: str = "HEAD", root=None) -> list[list[str]]:
-    """The commands that run an entry set on Linux; the Windows run is separate (a plan's `windows`)."""
+def entry_commands(plan: dict, base: str = "origin/main", head: str = "HEAD", root=None,
+                   suite: str | None = None) -> list[list[str]]:
+    """The commands that run an entry set on Linux; the Windows run is separate (a plan's `windows`).
+
+    `suite` keeps one named class of commands (a spawner check role's `ci_select`); it
+    selects which selected parts run, never a part the selector did not select."""
     commands: list[list[str]] = []
-    if plan.get("fallback"):
-        commands.append([sys.executable, "-m", "pytest", "tests", "-q"])   # unknown input: the full suite
-    elif plan.get("python_tests"):
-        commands.append([sys.executable, str(TOOLS_DIR / "affected_tests.py"), "--base", base, "--head", head,
-                         *(["--root", str(root)] if root else []), "--local", "--run"])
-    tests = plan.get("rust_tests")
-    if tests is None and plan.get("rust_packages"):
-        tests = [["cargo", "test", "--no-fail-fast",
-                  *(arg for package in plan["rust_packages"] for arg in ("-p", package))]]
-    commands.extend(tests or [])
+    classes = SUITES if suite in (None, "entry-set") else (suite,)
+    python_classes = {"pytest", "pytest-postgres", "browser"}
+    if python_classes & set(classes):
+        if plan.get("fallback"):
+            commands.append([sys.executable, "-m", "pytest", "tests", "-q"])   # unknown input: the full suite
+        elif plan.get("python_tests"):
+            commands.append([sys.executable, str(TOOLS_DIR / "affected_tests.py"), "--base", base, "--head", head,
+                             *(["--root", str(root)] if root else []), "--local", "--run"])
+    if {"rust", "rust-worker", "rust-spike"} & set(classes):
+        tests = plan.get("rust_tests")
+        if tests is None and plan.get("rust_packages"):
+            tests = [["cargo", "test", "--no-fail-fast",
+                      *(arg for package in plan["rust_packages"] for arg in ("-p", package))]]
+        commands.extend(tests or [])
     return commands
 
 
@@ -716,6 +724,8 @@ def main(argv: list[str] | None = None) -> int:
     entry_parser.add_argument("--run", action="store_true")
     entry_parser.add_argument("--replay", action="store_true", help="record five changed-test observations")
     entry_parser.add_argument("--environment", choices=REPLAY_ENVIRONMENTS, default="default")
+    entry_parser.add_argument("--class", dest="suite", choices=(*SUITES, "entry-set"), default=None,
+                              help="run one selected class of commands (a spawner check role's ci_select)")
     cost_parser = subparsers.add_parser("part-cost", help="append the CI cost of a part head to telemetry")
     cost_parser.add_argument("--jobs-json", required=True, help="file with the jobs of the run (GitHub jobs API)")
     cost_parser.add_argument("--pr", type=int, required=True)
@@ -855,7 +865,7 @@ def main(argv: list[str] | None = None) -> int:
         python_path = [str(root / "src"), os.environ.get("PYTHONPATH")]
         python_env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, python_path)))
         failed = int(replay_failed)
-        for command in entry_commands(plan, args.base, args.head, root) if args.run else []:
+        for command in entry_commands(plan, args.base, args.head, root, args.suite) if args.run else []:
             is_cargo = command[0] == "cargo"
             cwd = root / "rust" if is_cargo else root
             if subprocess.run(command, cwd=cwd, env=None if is_cargo else python_env).returncode:

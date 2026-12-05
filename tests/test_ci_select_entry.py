@@ -75,6 +75,16 @@ def test_the_entry_commands_run_every_selected_part(tmp_path):
     assert ["cargo", "test", "--no-fail-fast", "-p", "pg-spawnd"] in commands
 
 
+def test_a_named_suite_class_keeps_only_its_own_commands():
+    plan = {"python_tests": ["tests/test_a.py"], "rust_packages": ["pg-spawnd"], "fallback": False}
+    rust = ci_select.entry_commands(plan, suite="rust")
+    assert rust == [["cargo", "test", "--no-fail-fast", "-p", "pg-spawnd"]]
+    python = ci_select.entry_commands(plan, suite="pytest")
+    assert len(python) == 1 and python[0][1].endswith("affected_tests.py")
+    assert ci_select.entry_commands(plan, suite="browser") == python
+    assert ci_select.entry_commands(plan, suite="entry-set") == ci_select.entry_commands(plan)
+
+
 @pytest.mark.parametrize("attempts,flakes,problems", [
     ([], set(), ["no completed attempt on this head"]),
     ([(1, "success")], set(), []),
