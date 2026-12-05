@@ -3,9 +3,8 @@ import os
 import re
 
 
-def valid_item(value):
-    return (isinstance(value, str) and len(value) <= 200
-            and re.fullmatch(r'[A-Za-z0-9._-]+:[A-Za-z0-9._:-]{1,180}', value) is not None)
+from ..card_paths import MAX_BATCH_KEYS as MAX_BATCH_KEYS
+from ..card_paths import batch_members, valid_item
 
 
 def native_writer_review(card):
@@ -15,19 +14,6 @@ def native_writer_review(card):
         if isinstance(run, str) and re.fullmatch(r'run-[A-Za-z0-9]{1,64}', run):
             return run
     return None
-
-
-def batch_members(card):
-    """The valid item keys of a batch card (`item_keys`), at most MAX_BATCH_KEYS, in order."""
-    keys = card.get('item_keys') if isinstance(card, dict) else None
-    if not isinstance(keys, list) or len(keys) > MAX_BATCH_KEYS:
-        return []
-    if not all(valid_item(key) for key in keys):
-        return []
-    return list(dict.fromkeys(keys))
-
-
-MAX_BATCH_KEYS = 50
 
 
 def annotate_item(record, card, *, inherit=False):

@@ -1,1 +1,2 @@
 - Native review records preserve every valid item key from a multi-item review card alongside the pinned head.
+- The review receipt reader accepts each validated roster item at the receipt's exact head.
