@@ -63,6 +63,8 @@ with tempfile.TemporaryDirectory() as tmp:
         probe.communicate.return_value = (b'{"tool_path":"/fixture","resolved_tools":{},"sandbox_ok":true}', b'')
         # Fast checks can hold the cache lease while this test runs. No worker is launched here.
         with patch('plangraph.fleet_snapshot._projection_binary', return_value='/fixture/pg-spawnd'), \
+             patch('plangraph.spawner.host_ready.build_target',
+                   return_value=dict(primary=str(root / 'cargo-target'), mount=None)), \
              patch('plangraph.spawner.overflow.lane_admit', side_effect=lambda service, card, prompt: card), \
              patch('plangraph.spawner.host_ready.cargo_lease', return_value=None), \
              patch('asyncio.create_subprocess_exec', side_effect=[probe, OSError('fixture')]) as spawn:
