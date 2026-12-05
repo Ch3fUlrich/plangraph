@@ -980,6 +980,8 @@ def spawn_service(*args, **kwargs):
             if not plan.legs or plan.error:
                 # A routing refusal is booked before base admission (a fetch) and the context pack.
                 from plangraph.planner.seats import plan_refusal_reason
+                from .item_key import annotate_refused_card
+                annotate_refused_card(record, card)
                 host_skips = [s for s in plan.skipped if any(marker in str(s) for marker in ('not_served_on_host', 'harness_missing'))]
                 from plangraph.routing_support.liveness import provider_exhausted
                 exhausted = not plan.legs and (not plan.error or provider_exhausted(plan.skipped))

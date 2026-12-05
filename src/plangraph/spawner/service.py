@@ -386,15 +386,8 @@ class SpawnService(SeatSpawnMixin):
                       legs=list(exc.legs) if isinstance(exc, BenchRequired) else [],
                       evidence=list(exc.gaps) if isinstance(exc, BenchRequired) else [], **extra)
         if placement is not None: record.update(placement=placement, host=placement['host'])
-        if isinstance(card, dict):
-            # The refused card's identity: without it a refusal counts against the spawner tree's HEAD.
-            try:
-                record['card_hash'] = hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest()
-            except (TypeError, ValueError):
-                pass
-            diff = card.get('diff_ref')
-            if isinstance(diff, dict) and isinstance(diff.get('head'), str) and diff['head']:
-                record['diff_head'] = diff['head']
+        from .item_key import annotate_refused_card
+        annotate_refused_card(record, card)
         from .notify import annotate_native
         try:
             annotate_item(record, card)
