@@ -70,8 +70,14 @@ skill text names the role in its first lines: follow that role's skill.
 - `skills/router-core/SKILL.md`: at router start and before any router step on more than one item
   (keeper plan batch, GO of a batch PR, grants for several lanes, grouped asks).
 
-Router skills use `router/config` in the router data checkout. It provides
-`ROUTER_HOME`, `ROUTING_SRC`, `ROUTER_SESSION_NAME`, `ROUTER_CARD`,
+The decisions ledger is `decisions/` in this repository, the one copy: rules in force
+(`decisions/DECISIONS.md`), the decisions log with its GO rows (`decisions/decisions-log.md`,
+newest first; `plangraph router go-row INPUT.json --log` or `plangraph decisions insert-rows`
+adds rows), the router changelog, questions, answers and lessons. Read and write it on
+`origin/main` of plangraph; `PLANGRAPH_DECISIONS_DIR` points tools at another copy.
+
+Router skills use `router/config` in the router data checkout for the router scripts that are
+not ported yet. It provides `ROUTER_HOME`, `ROUTING_SRC`, `ROUTER_SESSION_NAME`, `ROUTER_CARD`,
 `ROUTER_STATE_DIR` and `COMPAT_LOG`. Read lane handoffs and keeper items
 for placement, ownership and other site inputs.
 

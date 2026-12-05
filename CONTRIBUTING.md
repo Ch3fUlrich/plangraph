@@ -327,8 +327,8 @@ Work that covers two plan items is two lanes.
 The spawner pins the item, epoch, review round, head, and run at seat admission. `tools/seat_verdict.py` requires a standalone `TESTS:` report for a Sonnet 5.5 pass and refuses reports of denied or unrun tests. It persists the decision before delivery. Repost and backfill reuse that decision and recover its keeper receipt if the first reply was lost.
 Record-derived verdicts and backfill allow an operator-ordered override only when
 `override_reason` starts with `D-<n> operator` and that exact id appears once in
-`router/decisions-index.tsv` in the data repository named by `PG_DATA_DIR`.
-Unset or empty `PG_DATA_DIR` refuses with `PG_DATA_DIR_UNSET`; no path is guessed.
+`decisions-index.tsv` of the decisions ledger: `PLANGRAPH_DECISIONS_DIR`, else `decisions/`
+of the checkout. A missing index refuses the exemption.
 The TSV's first two columns are decision id and source (`OPERATOR`, case insensitive);
 headers and extra columns are allowed. Missing or unreadable authority refuses the
 exception. Explicit pin flags still refuse, and the served model must be witnessed

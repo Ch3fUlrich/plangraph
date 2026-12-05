@@ -3,8 +3,9 @@ name: router-heartbeat
 description: Use on every router heartbeat, and whenever an orchestrator's message or report arrives in the router session. It runs the status digest, verifies claims read-only, routes execution to the owning L1, and logs results, spending as few tokens as possible.
 ---
 
-Source `router/config` in the router data checkout. Resolve `bin/`,
-`DECISIONS.md`, `CHANGELOG.md`, `QUESTIONS.md` and `docs/` under `ROUTER_HOME`.
+Source `router/config` in the router data checkout. Resolve `bin/` under
+`ROUTER_HOME`; `DECISIONS.md`, `CHANGELOG.md`, `QUESTIONS.md` and the decisions log are in
+`decisions/` of the plangraph repository.
 Use `ROUTER_SESSION_NAME` for the session label and the live session's
 CronList for its heartbeat schedule.
 
@@ -37,5 +38,5 @@ A quiet beat is ONE line (thin router, D-228). Never read whole inbox files.
    - gateway steps: the gateway's owning L1 (DECISIONS 4.5).
    - server, tailnet, firewall: the remote-host L1 named in the fleet inventory.
    - Questions: skill `route-question`.
-4. **Log**: a verified outcome goes into docs/decisions-log.md (D-NNN, newest first) and, if it changes a rule, into DECISIONS.md, a CHANGELOG.md line, and the card line it changes. Run `bin/sync-memory-graph --load`. Commit and push.
+4. **Log**: a verified outcome goes into decisions/decisions-log.md (D-NNN, newest first) and, if it changes a rule, into DECISIONS.md, a CHANGELOG.md line, and the card line it changes. Run `bin/sync-memory-graph --load`. Commit and push.
 5. A classifier refusal is never relayed or worked around. It becomes an OS-NN step with the exact line for the operator to type in the acting session.

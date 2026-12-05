@@ -35,6 +35,8 @@ struct Config {
     inbox: PathBuf,
     transcript: PathBuf,
     session_id: String,
+    /// Checkout whose `decisions/decisions-log.md` history is read (the plangraph checkout);
+    /// `decision_base` is a commit of that repository.
     data_repo: PathBuf,
     decision_base: String,
     github_repo: String,

@@ -14,7 +14,7 @@ repository's `rust/` directory. The producer must match the commit being
 indexed. SCIP files can omit embedded source and don't carry a Git commit.
 The build validates paths, source ranges, and embedded text if provided.
 
-Pass `--rules FILE` for an external snapshot of `router/DECISIONS.md` and
+Pass `--rules FILE` for an external snapshot of `decisions/DECISIONS.md` and
 `--links FILE` for keeper item references. The links file is a JSON array
 with one object per item, for example:
 

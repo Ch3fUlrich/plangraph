@@ -21,7 +21,7 @@ Proof rules (D-5053): fetch and immutable proof outside the write transaction; o
   attached to the item's current epoch. The authoritative row is checked
   directly, rather than trusting the evidence's cached verification flag.
 * The verifier resolves the configured `decisions` repository, fetches
-  `origin main`, resolves its commit SHA, and reads `SHA:router/docs/decisions-log.md`.
+  `origin main`, resolves its commit SHA, and reads `SHA:decisions/decisions-log.md`.
   Exactly one line must begin `| D-5024 |`, and that row must contain the exact,
   case-sensitive whole token `CLOSE project:ID` for this item. For example,
   `CLOSE demo:AB` cannot close `demo:A`. Local edits and other branches do not count;

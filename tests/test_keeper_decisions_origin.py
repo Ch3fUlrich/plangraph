@@ -84,7 +84,7 @@ def push_decision(repos):
 
 
 @pytest.mark.parametrize("data_repos", [
-    "router/docs/decisions-log.md", "notes/nested/custom decisions.md",
+    "decisions/decisions-log.md", "notes/nested/custom decisions.md",
 ], indirect=True)
 def test_pushed_worktree_decision_verifies_in_one_sync_with_stale_checkout(data_repos, monkeypatch):
     repos = data_repos

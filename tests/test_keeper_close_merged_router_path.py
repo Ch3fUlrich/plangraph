@@ -101,7 +101,7 @@ def test_all_log_stamp_forms_preserve_go_authority(w, stamp, verdict):
 
 
 # Verbatim authority clauses from the router decision log on origin/main,
-# router/docs/decisions-log.md (linked by router/DECISIONS.md). The remaining
+# now decisions/decisions-log.md (linked by decisions/DECISIONS.md). The remaining
 # review narrative is omitted: it is not part of the head-bound GO authority.
 GO_ROWS = [
     ("D-5543", "a3888c1947371cfa5d40df34b79c419958cecc2a",

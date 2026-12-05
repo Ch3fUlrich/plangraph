@@ -170,8 +170,8 @@ pub(super) fn entropy_candidate() -> &'static Regex {
 }
 
 fn entropy(token: &str) -> f64 {
-    let mut counts = std::collections::HashMap::new();
-    let mut total = 0.0;
+    let mut counts: std::collections::HashMap<char, f64> = std::collections::HashMap::new();
+    let mut total = 0.0_f64;
     for c in token.chars() {
         *counts.entry(c).or_insert(0.0) += 1.0;
         total += 1.0;

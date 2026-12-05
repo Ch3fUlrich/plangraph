@@ -87,7 +87,7 @@ fn navigates_a_committed_fixture_and_reports_stale_paths() {
     let root = temp.path();
     git(root, &["init", "-q"]);
     std::fs::create_dir(root.join("docs")).unwrap();
-    std::fs::create_dir(root.join("router")).unwrap();
+    std::fs::create_dir(root.join("decisions")).unwrap();
     std::fs::write(
         root.join("code.rs"),
         "/// Finds a widget.\nfn widget() {}\nfn client() { /*🛠*/   widget(); let _ = widget; }\nmod other { fn widget() {} fn a(){widget();} }\n",
@@ -99,7 +99,7 @@ fn navigates_a_committed_fixture_and_reports_stale_paths() {
     )
     .unwrap();
     std::fs::write(
-        root.join("router/DECISIONS.md"),
+        root.join("decisions/DECISIONS.md"),
         "# Rules\n## D-10 Widgets\nUse `code.rs::widget`.\n\n## Decisions\n\n| ID | Project | Decision |\n|---|---|---|\n| D-11 | demo | Document `code.rs::client`. |\n",
     )
     .unwrap();

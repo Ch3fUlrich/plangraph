@@ -103,7 +103,7 @@ pub(super) fn decisions(config: &Config, cursor: Value, deadline: Instant) -> Re
         deadline,
     )?;
     let range = format!("{since}..{tip}");
-    let path = "router/docs/decisions-log.md";
+    let path = pg_worker_core::decisions_paths::LOG;
     let commits = git(
         config,
         &[
@@ -199,10 +199,10 @@ mod tests {
             super::command(command, Instant::now() + std::time::Duration::from_secs(5)).unwrap()
         };
         git(&["init", "-q"]);
-        let log = dir.path().join("router/docs/decisions-log.md");
+        let log = dir.path().join(pg_worker_core::decisions_paths::LOG);
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         fs::write(&log, "decisions\n").unwrap();
-        git(&["add", "router/docs/decisions-log.md"]);
+        git(&["add", pg_worker_core::decisions_paths::LOG]);
         git(&["commit", "-qm", "initial"]);
         config.decision_base = git(&["rev-parse", "HEAD"]).trim().into();
         fs::write(

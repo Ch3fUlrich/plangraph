@@ -7,7 +7,9 @@ import subprocess
 from .errors import Refused
 from .timing import outside_request_lock
 
-LOG_PATH = "router/docs/decisions-log.md"
+# The in-repo ledger log (rust: pg_worker_core::decisions_paths::LOG); the "decisions" repo is
+# the plangraph checkout.
+LOG_PATH = "decisions/decisions-log.md"
 
 
 def _authorize(store, principal, item, epoch):

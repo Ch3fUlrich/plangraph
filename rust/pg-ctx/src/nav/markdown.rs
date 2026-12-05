@@ -118,7 +118,7 @@ fn decision_rows(path: &str, source: &str, table: Node<'_>, sections: &mut Vec<S
 }
 
 pub(super) fn is_rule(path: &str) -> bool {
-    path == "router/DECISIONS.md"
+    path == pg_worker_core::decisions_paths::RULES
 }
 
 pub(super) fn is_decision_id(word: &str) -> bool {

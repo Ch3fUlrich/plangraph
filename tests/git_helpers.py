@@ -97,7 +97,7 @@ def data_repos(tmp_path, monkeypatch, request):
     decisions_git(tmp_path, "init", "--bare", "--initial-branch=main", str(origin))
     clone = tmp_path / "data"
     decisions_git(tmp_path, "clone", str(origin), str(clone))
-    relative = getattr(request, "param", "router/docs/decisions-log.md")
+    relative = getattr(request, "param", "decisions/decisions-log.md")
     log = clone / relative
     log.parent.mkdir(parents=True)
     initial = "| D-1 | demo | Initial decision |\n"

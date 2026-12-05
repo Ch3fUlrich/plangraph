@@ -20,9 +20,9 @@ impl Seat {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let run = tmp.path().join(format!("run-{}", "b".repeat(32)));
         fs::create_dir(&run).unwrap();
-        fs::create_dir(tmp.path().join("router")).unwrap();
+        fs::create_dir(tmp.path().join("decisions")).unwrap();
         fs::write(
-            tmp.path().join("router/decisions-index.tsv"),
+            tmp.path().join("decisions/decisions-index.tsv"),
             "id\tsource\nD-5866\tOPERATOR\nD-5874\tROUTER\n",
         )
         .unwrap();
@@ -59,7 +59,7 @@ impl Seat {
             head,
             accepted,
             diagnostic,
-            Some(self.tmp.path().as_os_str()),
+            Some(self.tmp.path().join("decisions").as_os_str()),
         );
     }
 
@@ -71,9 +71,9 @@ impl Seat {
         data_dir: Option<&std::ffi::OsStr>,
     ) {
         let mut command = test_python::command();
-        command.env_remove("PG_DATA_DIR");
+        command.env_remove("PLANGRAPH_DECISIONS_DIR");
         if let Some(path) = data_dir {
-            command.env("PG_DATA_DIR", path);
+            command.env("PLANGRAPH_DECISIONS_DIR", path);
         }
         let out = command
             .current_dir(&self.root)
@@ -99,7 +99,7 @@ impl Seat {
     fn discovery(&self, accepted: bool) {
         let out = test_python::command()
             .current_dir(&self.root)
-            .env("PG_DATA_DIR", self.tmp.path())
+            .env("PLANGRAPH_DECISIONS_DIR", self.tmp.path().join("decisions"))
             .env(
                 "PYTHONPATH",
                 std::env::join_paths([self.root.join("tools"), self.root.join("src")]).unwrap(),
@@ -189,7 +189,7 @@ fn missing_malformed_and_duplicate_authority_fail_closed() {
         Some("D-5866 OPERATOR\n"),
     ] {
         let seat = Seat::new(ORDER, "", "claude-haiku-5-5");
-        let path = seat.tmp.path().join("router/decisions-index.tsv");
+        let path = seat.tmp.path().join("decisions/decisions-index.tsv");
         match index {
             Some(text) => fs::write(path, text).unwrap(),
             None => fs::remove_file(path).unwrap(),
@@ -199,9 +199,11 @@ fn missing_malformed_and_duplicate_authority_fail_closed() {
 }
 
 #[test]
-fn operator_order_requires_explicit_data_dir() {
+fn operator_order_without_a_ledger_index_stays_pinned() {
+    // Unset or empty PLANGRAPH_DECISIONS_DIR reads the checkout's decisions/, which holds no
+    // index: the override is not an indexed operator order, so the seat stays pinned.
     let seat = Seat::new(ORDER, "", "claude-haiku-5-5");
     for data_dir in [None, Some(std::ffi::OsStr::new(""))] {
-        seat.verdict_with_data_dir(HEAD, false, "PG_DATA_DIR_UNSET", data_dir);
+        seat.verdict_with_data_dir(HEAD, false, "pinned seat", data_dir);
     }
 }

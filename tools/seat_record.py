@@ -109,13 +109,13 @@ def _operator_order(reason):
     match = re.match(r"^(D-[0-9]+) operator\b", reason) if isinstance(reason, str) else None
     if not match:
         return False
-    data_dir = os.environ.get("PG_DATA_DIR")
-    if not data_dir:
-        raise ValueError("PG_DATA_DIR_UNSET: operator decision authority requires PG_DATA_DIR")
-    data = Path(data_dir)
+    # The in-repo ledger (rust: pg_worker_core::decisions_paths): PLANGRAPH_DECISIONS_DIR, else
+    # decisions/ of this checkout. A missing index refuses the exemption below.
+    ledger = (os.environ.get("PLANGRAPH_DECISIONS_DIR")
+              or str(Path(__file__).resolve().parents[1] / "decisions"))
     try:
         rows = [line.split("\t") for line in
-                (data / "router/decisions-index.tsv").read_text("utf-8").splitlines()]
+                (Path(ledger) / "decisions-index.tsv").read_text("utf-8").splitlines()]
     except (OSError, UnicodeError):
         return False
     rows = [row for row in rows if row[0].strip() == match[1]]

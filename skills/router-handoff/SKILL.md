@@ -3,7 +3,8 @@ name: router-handoff
 description: Use before the router's context is cleared or the session is relaunched, or when the operator asks for a handoff. It brings the state card, HANDOFF.md, CHANGELOG.md and docs/LESSONS.md up to date, then commits and pushes, so the next router generation acts from its first turn.
 ---
 
-Source `router/config` in the router data checkout. Use `ROUTER_HOME` for
+Source `router/config` in the router data checkout. Decision rows and rules go to
+`decisions/` of the plangraph repository. Use `ROUTER_HOME` for
 router-relative paths, `ROUTER_CARD` for the state card and
 `ROUTER_SESSION_NAME` for its session label. Read the data checkout's
 configured upstream before committing or pushing a handoff.

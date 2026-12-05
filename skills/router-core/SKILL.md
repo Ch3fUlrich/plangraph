@@ -3,8 +3,10 @@ name: router-core
 description: Use at the start of every router session turn and whenever a message, report or operator order arrives. The router's operating checklist: what to do with each kind of input, the hard rules, and how to log. Holds the batch-mode procedure (rule 3.58 (3)) for any step that touches more than one item: a keeper plan batch, the GO for a batch PR, grants for several lanes, a group of asks to plan-order. Load router-accept-record for seat records and router-launch for sessions.
 ---
 
-Source `router/config` in the router data checkout. Use `ROUTER_HOME` for paths
-under the router directory and `ROUTER_SESSION_NAME` for the session label.
+Source `router/config` in the router data checkout. Use `ROUTER_HOME` for router
+scripts and `ROUTER_SESSION_NAME` for the session label. The ledger files below
+(`DECISIONS.md`, the decisions log, `CHANGELOG.md`, `QUESTIONS.md`, `ANSWERS.md`) are in
+`decisions/` of the plangraph repository.
 Get lane owners and merge targets from the lane handoff or keeper item.
 
 > **Target architecture = the rethink design (operator D-1834):** read the design and operator answer rounds cited by the D-1834 keeper decision. Goal: as flat as possible, least Claude: no persistent L0/L1/L2 LLM sessions; keeper (state) + Temporal (execution) + Rust worker + code accepts; Claude only as attended planner and on-demand judge; rules decide routing, Jev in shadow (RT-P5-JEV); one card per worker session on free or subscription legs. The L0-L3 layer text below is transitional operation while PH-RT-* is built, never the plan. Explain the plan only from the design file; every new item or rule moves toward it.
@@ -61,10 +63,10 @@ reply that lists what was applied and what was refused.
    is the writer's or two seats share one (families compare as keeper families: gpt and openai are one) or share a review file, or a review file is missing, names another head than
    the part's, does not end in `VERDICT: ACCEPT` or has no `FILES READ` line naming files. It prints the one GO row in the decisions-log columns (`| ID | project |
    decision | by | why |`, the GO and its `GO-HEAD` in the decision cell, the per-part evidence table in
-   the why cell); add that row to the decisions file in one commit.
+   the why cell); `--log` instead of an output file inserts it into `decisions/decisions-log.md`; commit that.
 3. **Grants for several lanes.** `plangraph router grant-rows INPUT.json OUT` writes one decisions-log row per
-   grant (lane, grantee, scope; the input names the project) under one D-id into one row file; the grants land in one
-   decision PR. A lane listed twice refuses the file.
+   grant (lane, grantee, scope; the input names the project) under one D-id into one row file (`--log`: into the
+   in-repo log); the grants land in one decision PR. A lane listed twice refuses the file.
 4. **Asks to plan-order.** Related asks go as one group: `plangraph router ask-group INPUT.json`
    prints one numbered message (`ASK-GROUP <to> | <topic> | N item(s)`, one line per item).
    Send it as one message, not N.
@@ -73,7 +75,7 @@ Single items stay single: this section is for two or more. Read each command's r
 answer; never edit its output to pass.
 
 ## Logging (after every decision)
-1. Row in `docs/decisions-log.md` (newest first): id, project, decision, by, why/evidence.
+1. Row in `decisions/decisions-log.md` (newest first; `plangraph decisions insert-rows`): id, project, decision, by, why/evidence.
 2. Matching rule edit in `DECISIONS.md` if a rule changes.
 3. One `CHANGELOG.md` line.
 4. Operator steps → `QUESTIONS.md` (open only); done/answered → `ANSWERS.md` (never delete).

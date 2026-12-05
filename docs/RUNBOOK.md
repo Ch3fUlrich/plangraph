@@ -29,7 +29,7 @@ A full config, with the verifier paths and the legacy/decision-close settings
      "reap_interval": 60,
      "repos": {"server": "/path/to/Server", "autoos": "/path/to/AutoOS",
                "decisions": {"path": "/path/to/decisions-checkout", "ref": "origin/main"}},
-     "decisions_file": "/path/to/routing/docs/decisions-log.md",
+     "decisions_file": "/path/to/plangraph/decisions/decisions-log.md",
      "batch_roots": ["/path/to/routing/docs/plan"]}
 
 Set `repos.decisions.path` to the decisions repository checkout, with ref
@@ -165,7 +165,7 @@ service, and path unit examples.
 
     python3 tools/md_sync.py --questions /path/to/data-checkout/QUESTIONS.md \
         --answers /path/to/data-checkout/ANSWERS.md \
-        --decisions /path/to/data-checkout/docs/decisions-log.md \
+        --decisions /path/to/plangraph/decisions/decisions-log.md \
         --url http://127.0.0.1:8765 --token-file ~/keeper/router.token \
         [--dry-run | --apply] [--status-file /path/md-sync.status.json]
 
@@ -197,7 +197,7 @@ directory for the status file:
     Type=oneshot
     ExecStart=/usr/bin/python3 %h/code/plangraph/tools/md_sync.py \
       --questions /path/to/data-checkout/QUESTIONS.md --answers /path/to/data-checkout/ANSWERS.md \
-      --decisions /path/to/data-checkout/docs/decisions-log.md \
+      --decisions /path/to/plangraph/decisions/decisions-log.md \
       --url http://127.0.0.1:8765 --token-file %h/keeper/router.token --apply \
       --status-file %h/.local/share/plangraph/md-sync.status.json
 
@@ -216,7 +216,7 @@ directory for the status file:
     [Path]
     PathChanged=/path/to/data-checkout/QUESTIONS.md
     PathChanged=/path/to/data-checkout/ANSWERS.md
-    PathChanged=/path/to/data-checkout/docs/decisions-log.md
+    PathChanged=/path/to/plangraph/decisions/decisions-log.md
     [Install]
     WantedBy=default.target
 

@@ -14,7 +14,7 @@ and 4; this skill is how a spec is made and checked.
    merged or fixed, never written again; a brief that asks for it anyway is answered with the
    lane and sha.
 2. **Read the item digest.** `pg-ctx context <key>`, until it exists `pg show <key>` plus the
-   rules it names in `router/DECISIONS.md` on origin/main. The item's Why/How/done is the plan.
+   rules it names in `decisions/DECISIONS.md` on origin/main. The item's Why/How/done is the plan.
    Write the spec in the planning pass while the plan context is loaded, not later.
 3. **Read only the code the item names**, at the base commit you record.
 
