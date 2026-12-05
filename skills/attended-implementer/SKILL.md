@@ -39,7 +39,7 @@ cost, quality). It outranks a handoff that disagrees.
    every higher ready item is taken, blocked by a dependency, or shares a write set with running
    work; name that reason next to the batch. Check it from the keeper's ready list before every
    hand-out, not from memory.
-3. Turn his goals and those items into batches of 5 to 20 related items, one area each, with
+3. Turn his goals and those items into batches of 5 to 15 related items, one area each, with
    disjoint write sets (the paths of each item's spec card). Name who executes each batch: a
    coordinator session, a writer, or a session of another vendor's coding agent through the
    spawner route.
@@ -74,7 +74,7 @@ cost, quality). It outranks a handoff that disagrees.
 - Every run you spawn gets one background wait that exits when the run ends
   (`python3 -m plangraph.spawner.cli wait <run>`). If the wait returns within a minute, read why
   before you go on: a missing wait command left two failed writers unseen for 6 hours.
-- A run's end reaches you only through your own inbox and the digest: `resume-digest` lists your
+- A run's end reaches you through your own inbox (spawner parent-session delivery) and the digest: `resume-digest` lists your
   failed or refused runs of the last 24 hours. The shared spawner `inbox/parent.jsonl` has no
   reader. Respawn a failed run through the route in the same pass.
 - Start or replace a coordinator session only when the owner has allowed it, with exactly the
