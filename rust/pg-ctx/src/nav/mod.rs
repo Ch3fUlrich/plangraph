@@ -145,7 +145,10 @@ pub fn build(cwd: &Path, options: &BuildOptions) -> NavResult<BuildReport> {
         }
     }
     if let Some(path) = &options.rules {
-        index.add_markdown(pg_worker_core::decisions_paths::RULES, &fs::read_to_string(path)?)?;
+        index.add_markdown(
+            pg_worker_core::decisions_paths::RULES,
+            &fs::read_to_string(path)?,
+        )?;
     }
     if let Some(path) = &options.links {
         index.items = serde_json::from_reader(BufReader::new(File::open(path)?))?;

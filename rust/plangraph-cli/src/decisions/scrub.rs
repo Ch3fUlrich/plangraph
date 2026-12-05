@@ -59,7 +59,10 @@ impl Rules {
                 .iter()
                 .map(|(f, w)| ci(f).map(|r| (r, (*w).to_owned())))
                 .collect::<Result<_, _>>()?,
-            commits: commits.iter().map(|c| c.trim().to_ascii_lowercase()).collect(),
+            commits: commits
+                .iter()
+                .map(|c| c.trim().to_ascii_lowercase())
+                .collect(),
             all_commits: false,
         })
     }
@@ -73,16 +76,19 @@ impl Rules {
         map: Option<&Path>,
         commits: Option<&Path>,
     ) -> Result<Self, String> {
-        let read = |p: &Path| {
-            std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
-        };
+        let read =
+            |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
         let hosts: Vec<String> = match rules {
             Some(p) => {
                 let doc: toml::Value = toml::from_str(&read(p)?).map_err(|e| e.to_string())?;
                 doc.get("scrub")
                     .and_then(|s| s.get("hostname_patterns"))
                     .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
                     .unwrap_or_default()
             }
             None => Vec::new(),
@@ -101,12 +107,21 @@ impl Rules {
         let map: Vec<(String, String)> = match map {
             Some(p) => {
                 let doc: toml::Value = toml::from_str(&read(p)?).map_err(|e| e.to_string())?;
-                let entries = doc.get("map").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let entries = doc
+                    .get("map")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
                 entries
                     .iter()
-                    .map(|e| match (e.get("find").and_then(|v| v.as_str()), e.get("with").and_then(|v| v.as_str())) {
-                        (Some(f), Some(w)) => Ok((f.to_owned(), w.to_owned())),
-                        _ => Err("map entry needs find and with".to_owned()),
+                    .map(|e| {
+                        match (
+                            e.get("find").and_then(|v| v.as_str()),
+                            e.get("with").and_then(|v| v.as_str()),
+                        ) {
+                            (Some(f), Some(w)) => Ok((f.to_owned(), w.to_owned())),
+                            _ => Err("map entry needs find and with".to_owned()),
+                        }
                     })
                     .collect::<Result<_, _>>()?
             }
@@ -116,7 +131,8 @@ impl Rules {
             Some(p) => lines(read(p)?),
             None => Vec::new(),
         };
-        let map_refs: Vec<(&str, &str)> = map.iter().map(|(f, w)| (f.as_str(), w.as_str())).collect();
+        let map_refs: Vec<(&str, &str)> =
+            map.iter().map(|(f, w)| (f.as_str(), w.as_str())).collect();
         Rules::from_parts(&strs(&hosts), &strs(&words), &map_refs, &strs(&commits))
     }
 
@@ -135,7 +151,10 @@ pub fn scrub(text: &str, rules: &Rules) -> String {
     let mut current = text.to_owned();
     for _ in 0..6 {
         let blocks = detect::pem_block().replace_all(&current, REDACTED);
-        let next: String = blocks.split_inclusive('\n').map(|l| scrub_line(l, rules)).collect();
+        let next: String = blocks
+            .split_inclusive('\n')
+            .map(|l| scrub_line(l, rules))
+            .collect();
         if next == current {
             break;
         }
@@ -154,7 +173,11 @@ pub fn changed_lines(text: &str, rules: &Rules) -> Vec<usize> {
 }
 
 /// Replace the matches of `re` for which `with` returns a replacement.
-fn replace(text: &str, re: &Regex, mut with: impl FnMut(&str, &regex::Captures) -> Option<String>) -> String {
+fn replace(
+    text: &str,
+    re: &Regex,
+    mut with: impl FnMut(&str, &regex::Captures) -> Option<String>,
+) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for caps in re.captures_iter(text) {
@@ -184,15 +207,19 @@ fn scrub_line(line: &str, rules: &Rules) -> String {
     }
     s = replace(&s, detect::host_suffix(), |t, c| {
         let m = c.get(0).expect("group 0");
-        detect::host_bounds(t[..m.start()].chars().next_back(), t[m.end()..].chars().next())
-            .then(|| "<host>".to_owned())
+        detect::host_bounds(
+            t[..m.start()].chars().next_back(),
+            t[m.end()..].chars().next(),
+        )
+        .then(|| "<host>".to_owned())
     });
     for (re, whole_token) in &rules.words {
         s = replace(&s, re, |t, c| {
             let m = c.get(0).expect("group 0");
             let alnum = |ch: Option<char>| ch.is_some_and(char::is_alphanumeric);
             let bounded = !*whole_token
-                || !(alnum(t[..m.start()].chars().next_back()) || alnum(t[m.end()..].chars().next()));
+                || !(alnum(t[..m.start()].chars().next_back())
+                    || alnum(t[m.end()..].chars().next()));
             bounded.then(|| "<private>".to_owned())
         });
     }
@@ -208,7 +235,14 @@ fn scrub_line(line: &str, rules: &Rules) -> String {
         (!detect::email_allowed(&c[1])).then(|| "<email>".to_owned())
     });
     s = replace(&s, detect::ids(), |_, c| {
-        Some(if c.get(1).is_some() { "<session-id>" } else { "<org-id>" }.to_owned())
+        Some(
+            if c.get(1).is_some() {
+                "<session-id>"
+            } else {
+                "<org-id>"
+            }
+            .to_owned(),
+        )
     });
     for re in detect::tokens() {
         s = re.replace_all(&s, REDACTED).into_owned();
@@ -230,7 +264,9 @@ fn scrub_hex(line: &str, rules: &Rules) -> String {
         let kept = rules.commit(hex)
             || (hex.len() == 32 && before.ends_with("run-"))
             || (hex.len() == 64
-                && ["sha256", "sha256 ", "sha256:", "sha256="].iter().any(|p| digest.ends_with(p)));
+                && ["sha256", "sha256 ", "sha256:", "sha256="]
+                    .iter()
+                    .any(|p| digest.ends_with(p)));
         Some(match (kept, secretish) {
             (false, _) => REDACTED.to_owned(),
             (true, true) => hex[..12].to_owned(),
@@ -239,16 +275,20 @@ fn scrub_hex(line: &str, rules: &Rules) -> String {
     })
 }
 
-/// An entropy-flagged path keeps its last segment; any other flagged token is redacted.
+/// An entropy-flagged path keeps its last segment (`…/name`, or `…name` when the slash would
+/// make `/name` a flagged token itself); any other flagged token is redacted.
 fn shorten(token: &str) -> Option<String> {
     if !detect::high_entropy(token) {
         return None;
     }
     let last = token.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    Some(if token.contains('/') && !last.is_empty() && !detect::high_entropy(last) {
-        format!("…/{last}")
-    } else {
+    let slashed = format!("/{last}");
+    Some(if !token.contains('/') || last.is_empty() || detect::high_entropy(last) {
         REDACTED.to_owned()
+    } else if detect::high_entropy(&slashed) {
+        format!("…{last}")
+    } else {
+        format!("…{slashed}")
     })
 }
 
@@ -266,7 +306,9 @@ fn scrub_credentials(line: &str) -> String {
     replace(line, detect::credential_shape(), |t, c| {
         let m = c.get(0).expect("group 0");
         let (start, end) = (chars(m.start()), chars(m.end()));
-        let near = words.iter().any(|&(a, b)| a <= end + 120 && b + 120 >= start);
+        let near = words
+            .iter()
+            .any(|&(a, b)| a <= end + 120 && b + 120 >= start);
         (near && !detect::path_like(t, m.start(), m.end())).then(|| REDACTED.to_owned())
     })
 }

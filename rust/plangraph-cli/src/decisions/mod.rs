@@ -79,7 +79,10 @@ fn flag<'a>(args: &mut Vec<&'a str>, name: &str) -> Result<Option<&'a str>, Stri
     let Some(i) = args.iter().position(|a| *a == name) else {
         return Ok(None);
     };
-    let value = args.get(i + 1).copied().ok_or(format!("{name} needs a value"))?;
+    let value = args
+        .get(i + 1)
+        .copied()
+        .ok_or(format!("{name} needs a value"))?;
     args.drain(i..=i + 1);
     Ok(Some(value))
 }
@@ -98,12 +101,14 @@ fn run_inner(args: &[String]) -> Result<i32, String> {
             }
             let rules = scrub::Rules::load(rules, words, map, commits)?;
             for pair in rest.chunks(2) {
-                let text = std::fs::read_to_string(pair[0]).map_err(|e| format!("{}: {e}", pair[0]))?;
+                let text =
+                    std::fs::read_to_string(pair[0]).map_err(|e| format!("{}: {e}", pair[0]))?;
                 let dest = Path::new(pair[1]);
                 if let Some(parent) = dest.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                std::fs::write(dest, scrub::scrub(&text, &rules)).map_err(|e| format!("{}: {e}", pair[1]))?;
+                std::fs::write(dest, scrub::scrub(&text, &rules))
+                    .map_err(|e| format!("{}: {e}", pair[1]))?;
             }
             Ok(0)
         }
@@ -120,7 +125,9 @@ fn run_inner(args: &[String]) -> Result<i32, String> {
             Ok(i32::from(!hits.is_empty()))
         }
         "insert-rows" => {
-            let log = flag(&mut rest, "--log")?.map(PathBuf::from).unwrap_or_else(log_path);
+            let log = flag(&mut rest, "--log")?
+                .map(PathBuf::from)
+                .unwrap_or_else(log_path);
             let [rows] = rest.as_slice() else {
                 return Err("insert-rows needs one ROWS_FILE".into());
             };

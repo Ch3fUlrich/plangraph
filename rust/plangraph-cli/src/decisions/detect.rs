@@ -66,7 +66,9 @@ pub(super) fn ipv4_reported(text: &str, start: usize, end: usize) -> bool {
         return false;
     }
     let value = &text[start..end];
-    let in_range = value.split('.').all(|o| o.parse::<u16>().is_ok_and(|n| n <= 255));
+    let in_range = value
+        .split('.')
+        .all(|o| o.parse::<u16>().is_ok_and(|n| n <= 255));
     in_range && !ALLOW_IPV4_PREFIXES.iter().any(|p| value.starts_with(p))
 }
 
@@ -109,7 +111,9 @@ pub(super) fn email() -> &'static Regex {
 pub(super) fn email_allowed(domain: &str) -> bool {
     let d = domain.to_ascii_lowercase();
     ["example.com", "example.org", "example.net"].contains(&d.as_str())
-        || [".invalid", ".test", ".example"].iter().any(|s| d.ends_with(s))
+        || [".invalid", ".test", ".example"]
+            .iter()
+            .any(|s| d.ends_with(s))
 }
 
 /// Claude Code / opencode session ids and organisation ids.
@@ -176,7 +180,10 @@ fn entropy(token: &str) -> f64 {
         *counts.entry(c).or_insert(0.0) += 1.0;
         total += 1.0;
     }
-    counts.values().map(|n| -(n / total) * (n / total).log2()).sum()
+    counts
+        .values()
+        .map(|n| -(n / total) * (n / total).log2())
+        .sum()
 }
 
 /// The scan's `high-entropy` rule for one non-hex candidate: mixed case with a digit
@@ -216,9 +223,9 @@ pub(super) fn path_like(line: &str, start: usize, end: usize) -> bool {
         .trim_start_matches(enclosers)
         .trim_end_matches(|c: char| enclosers.contains(&c) || ".,;:".contains(c));
     let last = token.rsplit('/').next().unwrap_or("");
-    let ext = last
-        .rsplit_once('.')
-        .is_some_and(|(_, e)| (1..=5).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    let ext = last.rsplit_once('.').is_some_and(|(_, e)| {
+        (1..=5).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric())
+    });
     token.matches('/').count() >= 2
         && token
             .chars()

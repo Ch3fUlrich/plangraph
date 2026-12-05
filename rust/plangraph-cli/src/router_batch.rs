@@ -331,13 +331,15 @@ pub fn run(args: &[String]) -> i32 {
         _ => Err(format!("unknown router command {verb}")),
     };
     match text {
-        Ok(text) if to_log => match crate::decisions::insert_into(&crate::decisions::log_path(), &text) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("router {verb}: {e}");
-                1
+        Ok(text) if to_log => {
+            match crate::decisions::insert_into(&crate::decisions::log_path(), &text) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("router {verb}: {e}");
+                    1
+                }
             }
-        },
+        }
         Ok(text) => match args.get(2) {
             Some(out) => match std::fs::write(Path::new(out), &text) {
                 Ok(()) => 0,

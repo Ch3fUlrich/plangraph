@@ -24,6 +24,10 @@ fn decisions_dir_holds_the_ledger() {
         pg_worker_core::decisions_paths::LOG,
     ] {
         let text = std::fs::read_to_string(root.join(file)).unwrap();
-        assert!(text.lines().any(|l| l.starts_with("| D-") || l.contains("D-")), "{file}");
+        assert!(
+            text.lines()
+                .any(|l| l.starts_with("| D-") || l.contains("D-")),
+            "{file}"
+        );
     }
 }

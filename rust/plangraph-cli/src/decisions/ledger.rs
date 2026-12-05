@@ -65,7 +65,11 @@ mod tests {
 
     #[test]
     fn rows_go_under_the_header_newest_first() {
-        let (out, changed) = insert_rows(LOG, "| D-4 | p | four | router | y |\n| D-3 | p | three | router | z |\n").unwrap();
+        let (out, changed) = insert_rows(
+            LOG,
+            "| D-4 | p | four | router | y |\n| D-3 | p | three | router | z |\n",
+        )
+        .unwrap();
         assert!(changed.is_empty());
         let rows: Vec<_> = out.lines().filter_map(row_id).collect();
         assert_eq!(rows, ["D-4", "D-3", "D-2"]);
@@ -73,18 +77,29 @@ mod tests {
 
     #[test]
     fn rows_are_scrubbed_and_reported() {
-        let (out, changed) = insert_rows(LOG, "| D-3 | p | GO from 10.1.2.3 | router | z |").unwrap();
-        assert!(out.contains("| D-3 | p | GO from <ip> | router | z |\n"), "{out}");
+        let (out, changed) =
+            insert_rows(LOG, "| D-3 | p | GO from 10.1.2.3 | router | z |").unwrap();
+        assert!(
+            out.contains("| D-3 | p | GO from <ip> | router | z |\n"),
+            "{out}"
+        );
         assert_eq!(changed, ["D-3"]);
     }
 
     #[test]
     fn refusals_name_the_problem() {
-        assert!(insert_rows(LOG, "| D-2 | p | again | router | x |").unwrap_err().contains("D-2"));
-        let (two, _) = insert_rows(LOG, "| D-5 | a | b | c | d |\n| D-5 | a | e | c | d |").unwrap();
+        assert!(insert_rows(LOG, "| D-2 | p | again | router | x |")
+            .unwrap_err()
+            .contains("D-2"));
+        let (two, _) =
+            insert_rows(LOG, "| D-5 | a | b | c | d |\n| D-5 | a | e | c | d |").unwrap();
         assert_eq!(two.lines().filter(|l| row_id(l) == Some("D-5")).count(), 2);
-        assert!(insert_rows(LOG, "GO without an id").unwrap_err().contains("not a decisions row"));
-        assert!(insert_rows("# empty\n", "| D-9 | a | b | c | d |").unwrap_err().contains("table"));
+        assert!(insert_rows(LOG, "GO without an id")
+            .unwrap_err()
+            .contains("not a decisions row"));
+        assert!(insert_rows("# empty\n", "| D-9 | a | b | c | d |")
+            .unwrap_err()
+            .contains("table"));
         assert!(insert_rows(LOG, "\n").is_err());
     }
 }

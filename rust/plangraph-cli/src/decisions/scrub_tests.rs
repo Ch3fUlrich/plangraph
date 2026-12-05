@@ -24,9 +24,18 @@ fn home_paths_become_user_path() {
         scrub("see /home/zed/code/x and /Users/zed/y", &rules),
         "see <user-path>/code/x and <user-path>/y"
     );
-    assert_eq!(scrub(r"in C:\Users\Zed\notes", &rules), r"in <user-path>\notes");
-    assert_eq!(scrub("dir C--Users-zed-AppData", &rules), "dir <user-path>-AppData");
-    assert_eq!(scrub("dir -home-zed-code-x", &rules), "dir <user-path>-code-x");
+    assert_eq!(
+        scrub(r"in C:\Users\Zed\notes", &rules),
+        r"in <user-path>\notes"
+    );
+    assert_eq!(
+        scrub("dir C--Users-zed-AppData", &rules),
+        "dir <user-path>-AppData"
+    );
+    assert_eq!(
+        scrub("dir -home-zed-code-x", &rules),
+        "dir <user-path>-code-x"
+    );
     // Generic example names are not anybody's home.
     assert_eq!(scrub("/home/user/x", &rules), "/home/user/x");
 }
@@ -42,7 +51,10 @@ fn hosts_become_host() {
 #[test]
 fn private_words_and_map_use_placeholders() {
     let rules = private();
-    assert_eq!(scrub("clone acme-data now", &rules), "clone <data-repo> now");
+    assert_eq!(
+        scrub("clone acme-data now", &rules),
+        "clone <data-repo> now"
+    );
     assert_eq!(scrub("Acme-tool runs", &rules), "<private>-tool runs");
     assert_eq!(scrub("acmes stay", &rules), "acmes stay");
     assert_eq!(scrub("ask team-L1-main", &rules), "ask <private>");
@@ -52,10 +64,19 @@ fn private_words_and_map_use_placeholders() {
 fn addresses_and_emails_become_placeholders() {
     let rules = public();
     assert_eq!(scrub("host 10.1.2.3 up", &rules), "host <ip> up");
-    assert_eq!(scrub("127.0.0.1 and 192.0.2.5", &rules), "127.0.0.1 and 192.0.2.5");
-    assert_eq!(scrub("v1.2.3 and 1.2.3.400", &rules), "v1.2.3 and 1.2.3.400");
+    assert_eq!(
+        scrub("127.0.0.1 and 192.0.2.5", &rules),
+        "127.0.0.1 and 192.0.2.5"
+    );
+    assert_eq!(
+        scrub("v1.2.3 and 1.2.3.400", &rules),
+        "v1.2.3 and 1.2.3.400"
+    );
     assert_eq!(scrub("addr fe80::1a2b here", &rules), "addr <ip> here");
-    assert_eq!(scrub("::1 and 2001:db8::5 std::net", &rules), "::1 and 2001:db8::5 std::net");
+    assert_eq!(
+        scrub("::1 and 2001:db8::5 std::net", &rules),
+        "::1 and 2001:db8::5 std::net"
+    );
     assert_eq!(scrub("mail x@corp.io", &rules), "mail <email>");
     assert_eq!(scrub("mail a@example.com", &rules), "mail a@example.com");
 }
@@ -64,7 +85,10 @@ fn addresses_and_emails_become_placeholders() {
 fn session_and_org_ids_become_placeholders() {
     let rules = public();
     assert_eq!(
-        scrub("run session_01ABCdefGHIjkl1234567 ses_ead194bd0ffer6FIyey4Jn", &rules),
+        scrub(
+            "run session_01ABCdefGHIjkl1234567 ses_ead194bd0ffer6FIyey4Jn",
+            &rules
+        ),
         "run <session-id> <session-id>"
     );
     assert_eq!(scrub("org_01M2Z2A7QN8HQNF32FZ659WMVR", &rules), "<org-id>");
@@ -74,7 +98,10 @@ fn session_and_org_ids_become_placeholders() {
 fn token_shapes_and_key_blocks_are_redacted() {
     let rules = public();
     let token = format!("ghp_{}", "a1B2".repeat(9));
-    assert_eq!(scrub(&format!("use {token} here"), &rules), "use [REDACTED] here");
+    assert_eq!(
+        scrub(&format!("use {token} here"), &rules),
+        "use [REDACTED] here"
+    );
     let pem = "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIx\n-----END RSA PRIVATE KEY-----\nb";
     assert_eq!(scrub(pem, &rules), "a\n[REDACTED]\nb");
 }
@@ -82,7 +109,10 @@ fn token_shapes_and_key_blocks_are_redacted() {
 #[test]
 fn hex_keeps_known_commits_and_run_ids() {
     let rules = private();
-    assert_eq!(scrub(&format!("GO-HEAD {KNOWN} ok"), &rules), format!("GO-HEAD {KNOWN} ok"));
+    assert_eq!(
+        scrub(&format!("GO-HEAD {KNOWN} ok"), &rules),
+        format!("GO-HEAD {KNOWN} ok")
+    );
     // A line naming a secret word keeps only the abbreviation of a known commit.
     assert_eq!(
         scrub(&format!("token rotated at {KNOWN}"), &rules),
@@ -92,39 +122,68 @@ fn hex_keeps_known_commits_and_run_ids() {
     let run = format!("run-{}", "ab12".repeat(8));
     assert_eq!(scrub(&format!("seat {run}"), &rules), format!("seat {run}"));
     let digest = "c0ffee".repeat(10) + "abcd";
-    assert_eq!(scrub(&format!("sha256 {digest}"), &rules), format!("sha256 {digest}"));
-    assert_eq!(scrub(&format!("value {digest}"), &rules), "value [REDACTED]");
+    assert_eq!(
+        scrub(&format!("sha256 {digest}"), &rules),
+        format!("sha256 {digest}")
+    );
+    assert_eq!(
+        scrub(&format!("value {digest}"), &rules),
+        "value [REDACTED]"
+    );
 }
 
 #[test]
 fn check_rules_treat_every_full_sha_as_a_commit() {
     let rules = Rules::check();
-    assert_eq!(scrub(&format!("GO-HEAD {OTHER}"), &rules), format!("GO-HEAD {OTHER}"));
+    assert_eq!(
+        scrub(&format!("GO-HEAD {OTHER}"), &rules),
+        format!("GO-HEAD {OTHER}")
+    );
 }
 
 #[test]
 fn entropy_paths_keep_their_last_segment() {
     let rules = public();
     assert_eq!(
-        scrub("see docs/plan/research/2026-10-22-plangraph-batch/S5-orchestration now", &rules),
+        scrub(
+            "see docs/plan/research/2026-10-22-plangraph-batch/S5-orchestration now",
+            &rules
+        ),
         "see …/S5-orchestration now"
     );
     assert_eq!(
         scrub("backup keeper-schema-seq29701-20261124T0419Z kept", &rules),
         "backup [REDACTED] kept"
     );
-    assert_eq!(scrub("LE-TRAIN-PUSH-GATE-LIVE-NEEDS-CLI", &rules), "LE-TRAIN-PUSH-GATE-LIVE-NEEDS-CLI");
+    assert_eq!(
+        scrub("LE-TRAIN-PUSH-GATE-LIVE-NEEDS-CLI", &rules),
+        "LE-TRAIN-PUSH-GATE-LIVE-NEEDS-CLI"
+    );
+    // `/name` would itself be flagged, so the slash goes too.
+    assert_eq!(
+        scrub(
+            "see docs/plan/research/2026-10-22/pr1325-54aa4b23-native-fast-checks ok",
+            &rules
+        ),
+        "see …pr1325-54aa4b23-native-fast-checks ok"
+    );
 }
 
 #[test]
 fn credential_shapes_are_redacted_unless_a_file_path() {
     let rules = public();
-    assert_eq!(scrub("login uses auth/access today", &rules), "login uses [REDACTED] today");
+    assert_eq!(
+        scrub("login uses auth/access today", &rules),
+        "login uses [REDACTED] today"
+    );
     assert_eq!(
         scrub("password file conf/settings/file.txt", &rules),
         "password file conf/settings/file.txt"
     );
-    assert_eq!(scrub("no word near auth/access", &rules), "no word near auth/access");
+    assert_eq!(
+        scrub("no word near auth/access", &rules),
+        "no word near auth/access"
+    );
 }
 
 #[test]
