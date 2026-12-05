@@ -110,3 +110,15 @@ def test_native_rpc_wait_reports_only_settled_refusals(tmp_path, monkeypatch):
         assert settled['error']['data']['exit_code'] == 1
 
     asyncio.run(run())
+
+
+def test_mcp_spawn_records_the_session_that_runs_the_server(tmp_path, monkeypatch):
+    """The stdio server is a child of one session: its FLEET_SESSION_NAME is the spawn caller."""
+    monkeypatch.setenv('FLEET_SESSION_NAME', 'plan-order-0042')
+
+    async def run():
+        server = MCPSpawnerServer(state=tmp_path)
+        record = await server.call_tool('plangraph_agent_spawn', {'card': {'estimate_tokens': 1000}, 'prompt': 'task', 'dry_run': True})
+        saved = await server.call_tool('plangraph_agent_result', {'run_id': record['run_id']})
+        assert (saved['parent_session'], saved['parent_role']) == ('plan-order-0042', 'plan-order')
+    asyncio.run(run())

@@ -24,7 +24,7 @@ def test_a_dsn_password_in_a_status_line_never_reaches_the_inbox(
     text = (f"BLOCKED item | Environment=AUTOOS_PG_DSN=postgresql://user:{SECRET}@host | go\n"
             f"second line with postgresql://user:{SECRET}@host/db")
     rows = run_stop(report, monkeypatch, tmp_path, text)
-    raw = (tmp_path / "state" / "inbox" / f"{PARENT}.jsonl").read_text(encoding="utf-8")
+    raw = (tmp_path / "state" / "inbox" / f"{report.inbox_name(PARENT)}.jsonl").read_text(encoding="utf-8")
     assert_no_leak((SECRET,), raw)
     assert [row["line"] for row in rows] == ["BLOCKED item | Environment=AUTOOS_PG_DSN=[redacted] | go"]
 
