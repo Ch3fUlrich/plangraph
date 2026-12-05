@@ -1,0 +1,272 @@
+//! `plangraph host-run [--host ID] CHECKOUT CMD...`: run shell commands against a local
+//! checkout's HEAD on a registry host. A HEAD that is not on the base ref travels as a git
+//! bundle of base..HEAD; the host checks it out in a disposable worktree beside its main
+//! checkout, runs every command from the worktree root, prints each command's last lines and
+//! exit code, removes the worktree and exits nonzero when any command failed. Host route,
+//! WSL distribution and checkout root come from the host registry; the rest from the
+//! `[host_run]` table of the site config.
+use super::config::{expand, HostRun, SiteConfig};
+use pg_worker_core::host_command;
+use pg_worker_core::hosts::{HostEntry, HostRegistry, Transport};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const USAGE: &str = "usage: plangraph host-run [--host ID] CHECKOUT CMD [CMD...]";
+
+pub struct Request {
+    pub host: Option<String>,
+    pub checkout: PathBuf,
+    pub commands: Vec<String>,
+}
+
+pub fn parse(args: &[String]) -> Result<Request, String> {
+    let (host, rest) = match args {
+        [flag, id, rest @ ..] if flag == "--host" => (Some(id.clone()), rest),
+        _ => (None, args),
+    };
+    match rest {
+        [checkout, commands @ ..] if !commands.is_empty() && !checkout.starts_with('-') => {
+            Ok(Request {
+                host,
+                checkout: checkout.into(),
+                commands: commands.to_vec(),
+            })
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+/// Single-quoted for a POSIX shell.
+pub fn sh_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// A configured remote value goes inside double quotes so `$HOME` expands; refuse anything
+/// that could end the quotes or start a command substitution.
+fn remote_value(key: &str, value: &str) -> Result<String, String> {
+    if value.is_empty() || value.contains(['"', '`', '\\', '\n', '\r']) || value.contains("$(") {
+        return Err(format!(
+            "site config host_run.{key} has characters host-run refuses"
+        ));
+    }
+    Ok(format!("\"{value}\""))
+}
+
+/// The worktree and bundle name: the checkout directory name, reduced to safe characters.
+pub fn run_name(checkout: &Path) -> String {
+    let base = checkout
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if name.trim_matches(['.', '-']).is_empty() {
+        "checkout".into()
+    } else {
+        name
+    }
+}
+
+pub struct Plan<'a> {
+    pub root: &'a str,
+    pub name: &'a str,
+    /// Commit id or the ref the bundle is fetched into.
+    pub git_ref: &'a str,
+    /// Remote path of the uploaded bundle, when HEAD is not on the base ref.
+    pub bundle: Option<&'a str>,
+    pub commands: &'a [String],
+}
+
+/// The script the host's shell reads on stdin.
+pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
+    let (remote, branch) = cfg
+        .base
+        .split_once('/')
+        .filter(|(r, b)| !r.is_empty() && !b.is_empty())
+        .ok_or("site config host_run.base must be REMOTE/BRANCH")?;
+    let work = remote_value(
+        "work_dir",
+        &format!("{}/host-run-{}", cfg.work_dir, plan.name),
+    )?;
+    let target = remote_value("target_dir", &cfg.target_dir)?;
+    let mut path = String::new();
+    for dir in &cfg.path_prepend {
+        let quoted = remote_value("path_prepend", dir)?;
+        path.push_str(quoted.trim_matches('"'));
+        path.push(':');
+    }
+    let root = sh_quote(plan.root);
+    let mut s = String::from("set -e\n");
+    s += &format!(
+        "cd {root}\ngit fetch -q {} {}\n",
+        sh_quote(remote),
+        sh_quote(branch)
+    );
+    if let Some(bundle) = plan.bundle {
+        s += &format!(
+            "git fetch -q {} +HEAD:{}\n",
+            sh_quote(bundle),
+            sh_quote(plan.git_ref)
+        );
+    }
+    s += &format!("W={work}\ngit worktree remove --force \"$W\" 2>/dev/null || true\n");
+    s += &format!(
+        "git worktree add -q --detach \"$W\" {}\ncd \"$W\"\nset +e\n",
+        sh_quote(plan.git_ref)
+    );
+    s += &format!(
+        "export CARGO_TARGET_DIR={target} CARGO_BUILD_JOBS={} PATH=\"{path}$PATH\"\n",
+        cfg.jobs
+    );
+    s += "echo \"host-run HEAD $(git log --oneline -1)\"\nfails=0\nL=$(mktemp)\n";
+    for command in plan.commands {
+        s += &format!(
+            "echo {}\n( {command}\n) >\"$L\" 2>&1\nrc=$?\ntail -n {} \"$L\"\necho \"== rc=$rc\"\n[ \"$rc\" = 0 ] || fails=$((fails+1))\n",
+            sh_quote(&format!("== {command}")),
+            cfg.tail_lines
+        );
+    }
+    s += &format!("rm -f \"$L\"\ncd \"$HOME\"\ngit -C {root} worktree remove --force \"$W\"\n");
+    if let Some(bundle) = plan.bundle {
+        s += &format!("rm -f {}\n", sh_quote(bundle));
+    }
+    s += &format!(
+        "echo \"host-run done commands={} failed=$fails\"\n[ \"$fails\" = 0 ]\n",
+        plan.commands.len()
+    );
+    Ok(s)
+}
+
+/// How a command reaches the host: argv prefix before the remote program, empty for local.
+pub fn route(host: &HostEntry) -> Result<Vec<String>, String> {
+    if host.transport == Transport::Local {
+        return Ok(Vec::new());
+    }
+    let destination = host
+        .ssh_route()
+        .ok_or_else(|| format!("host {} has no SSH route in the registry", host.id))?;
+    let ssh = host_command::ssh(&destination).map_err(|e| e.to_string())?;
+    let mut argv = vec![ssh.get_program().to_string_lossy().into_owned()];
+    argv.extend(ssh.get_args().map(|a| a.to_string_lossy().into_owned()));
+    if let Some(distro) = &host.wsl_distro {
+        argv.extend(host_command::wsl_exec(distro, None).map_err(|e| e.to_string())?);
+    }
+    Ok(argv)
+}
+
+fn command(prefix: &[String], program: &[&str]) -> Command {
+    let mut all: Vec<String> = prefix.to_vec();
+    all.extend(program.iter().map(|s| s.to_string()));
+    let mut command = Command::new(&all[0]);
+    command.args(&all[1..]);
+    command
+}
+
+fn git(checkout: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(checkout).args(args);
+    host_command::isolate_git(&mut c);
+    c.output().map_err(|e| format!("git: {e}"))
+}
+
+fn feed(mut command: Command, input: &[u8]) -> Result<i32, String> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start the host shell: {e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(input)
+        .map_err(|e| format!("cannot send to the host: {e}"))?;
+    let status = child.wait().map_err(|e| e.to_string())?;
+    Ok(status.code().unwrap_or(1))
+}
+
+pub struct Outcome {
+    pub host: String,
+    pub head: String,
+    pub bundled: bool,
+    pub exit: i32,
+}
+
+pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, String> {
+    let host_name = req
+        .host
+        .clone()
+        .or_else(|| cfg.host_run.host.clone())
+        .ok_or("no host: pass --host or set host_run.host in the site config")?;
+    let registry_path = expand(home, &cfg.paths.hosts);
+    let registry = HostRegistry::load(&registry_path).map_err(|e| format!("host registry: {e}"))?;
+    let host = registry
+        .resolve(&host_name)
+        .ok_or_else(|| format!("host {host_name} is not in the host registry"))?;
+    let repo = host.repo(&cfg.host_run.repo).ok_or_else(|| {
+        format!(
+            "host {} has no repo {} in the registry",
+            host.id, cfg.host_run.repo
+        )
+    })?;
+    let prefix = route(host)?;
+    let head = git(&req.checkout, &["rev-parse", "HEAD"])?;
+    if !head.status.success() {
+        return Err("checkout has no HEAD commit".into());
+    }
+    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    let on_base = git(
+        &req.checkout,
+        &["merge-base", "--is-ancestor", "HEAD", &cfg.host_run.base],
+    )?
+    .status
+    .success();
+    let name = run_name(&req.checkout);
+    let git_ref = format!("refs/host-run/{name}");
+    let bundle_path = format!("/tmp/plangraph-host-run-{name}.bundle");
+    if !on_base {
+        let local = tempfile::Builder::new()
+            .suffix(".bundle")
+            .tempfile()
+            .map_err(|e| e.to_string())?;
+        let range = format!("{}..HEAD", cfg.host_run.base);
+        let made = git(
+            &req.checkout,
+            &["bundle", "create", &local.path().to_string_lossy(), &range],
+        )?;
+        if !made.status.success() {
+            return Err(format!("git bundle {range} failed"));
+        }
+        let bytes = std::fs::read(local.path()).map_err(|e| e.to_string())?;
+        let target = format!("of={bundle_path}");
+        let code = feed(command(&prefix, &["dd", &target, "status=none"]), &bytes)?;
+        if code != 0 {
+            return Err(format!("bundle upload to {} failed (exit {code})", host.id));
+        }
+    }
+    let text = script(
+        &cfg.host_run,
+        &Plan {
+            root: &repo.root,
+            name: &name,
+            git_ref: if on_base { &head } else { &git_ref },
+            bundle: (!on_base).then_some(bundle_path.as_str()),
+            commands: &req.commands,
+        },
+    )?;
+    let exit = feed(command(&prefix, &["bash", "-s"]), text.as_bytes())?;
+    Ok(Outcome {
+        host: host.id.clone(),
+        head,
+        bundled: !on_base,
+        exit,
+    })
+}

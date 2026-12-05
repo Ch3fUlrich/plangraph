@@ -29,3 +29,4 @@ rust/pg-spawnd/src/round_progress* -> docs/native-writer-progress-admission.md
 rust/pg-keeper-backup/** -> docs/keeper-backup.md
 rust/plangraph-cli/src/operator_turns* -> docs/operator-turns-v1.md
 tests/fixtures/operator_turns/** -> docs/operator-turns-v1.md
+rust/plangraph-cli/src/site/** -> docs/site-config.md
