@@ -20,6 +20,7 @@ let _ = MockTransport::default();
 )]
 pub mod adapters;
 pub mod claude_dir;
+pub mod commands;
 pub mod credentials;
 pub mod http;
 pub mod import;

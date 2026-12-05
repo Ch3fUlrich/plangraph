@@ -1,0 +1,1 @@
+- og-memory CLI wiring for the canary and activation: `import`, `sync`, `sync-enable`, `sync-disable`, `sync-status`, `brief` and `submit`; an offline import and a disabled scan need no transport, every other path fails closed with `HttpUnconfigured`. Exit codes: 0 clean, 2 content refusals only, 1 transport or verification failure.

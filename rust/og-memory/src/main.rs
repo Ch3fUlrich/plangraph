@@ -1,5 +1,5 @@
 //! Configured HTTP host; startup failures never expose credential values.
-use og_memory::{adapters, io::Memory};
+use og_memory::{adapters, commands, io::Memory};
 use std::io::{self, BufRead, Read};
 const MAX_INPUT: u64 = 1024 * 1024;
 fn configured_transport() -> Result<og_memory::http::Http, &'static str> {
@@ -25,6 +25,24 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    let env = commands::Env::from_process();
+    if let Some(needs_transport) = commands::wants_transport(&args, &env) {
+        let caps = og_memory::http::capabilities();
+        let output = if needs_transport {
+            let transport = configured_transport().unwrap_or_else(|reason| {
+                eprintln!("{reason}");
+                std::process::exit(1);
+            });
+            commands::run(Some(&mut Memory::new(transport)), &caps, &args, &env)
+        } else {
+            commands::run::<og_memory::http::Http>(None, &caps, &args, &env)
+        };
+        print!("{}", output.stdout);
+        if !output.stderr.is_empty() {
+            eprintln!("{}", output.stderr);
+        }
+        std::process::exit(output.code);
     }
     let transport = configured_transport().unwrap_or_else(|reason| {
         eprintln!("{reason}");
@@ -100,13 +118,37 @@ fn main() {
     let code = adapters::exit_code(&result);
     match result {
         Err(reason) => eprintln!("{reason}"),
-        Ok(value) if args.first().is_some_and(|s| s == "recall") => println!(
-            "saved\n{}\n\nretained-blocked\n{}",
-            value["saved"], value["retained_blocked"]
-        ),
+        Ok(value) if args.first().is_some_and(|s| s == "recall") => {
+            println!(
+                "saved\n{}\n\nretained-blocked\n{}",
+                value["saved"], value["retained_blocked"]
+            );
+            if let Some(history) = value.get("superseded") {
+                println!("\nsuperseded\n{history}");
+            }
+            let files = recall_project(&args)
+                .map(|p| commands::retained_files(p, &env))
+                .unwrap_or_default();
+            if !files.is_empty() {
+                println!("\nretained-blocked-files\n{}", serde_json::json!(files));
+            }
+        }
         Ok(value) => println!("{value}"),
     }
     std::process::exit(code);
+}
+/// The scope a recall named: `global`, or the value of `--project`.
+fn recall_project(args: &[String]) -> Option<&str> {
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    };
+    match value("--scope") {
+        Some("global") => Some("global"),
+        _ => value("--project"),
+    }
 }
 fn parse_error(message: &str) -> serde_json::Value {
     serde_json::json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":message}})
