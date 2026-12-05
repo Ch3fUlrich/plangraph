@@ -71,16 +71,13 @@ pub(super) fn verify(home: &Path, repo: &Path, stamp: &Path, head: &str, base: &
 /// `--apply-release-restart` restarts the unit of an idle process older than the install,
 /// drains a busy one without touching its unit, and restarts it once its runs have ended.
 fn apply(home: &Path, repo: &Path, head: &str, installed_at_ms: u64) {
-    use std::os::unix::fs::PermissionsExt;
     let bin = home.join("fake-bin");
     fs::create_dir_all(&bin).unwrap();
-    let systemctl = bin.join("systemctl");
-    fs::write(
-        &systemctl,
+    pg_worker_core::executable_test_support::write_script(
+        &bin,
+        "systemctl",
         "#!/bin/sh\necho \"$*\" >> \"$HOME/systemctl.log\"\ncase \"$*\" in *broken.service*) echo 'Job failed' >&2; exit 1;; esac\n",
-    )
-    .unwrap();
-    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let log = home.join("systemctl.log");
     let calls = || fs::read_to_string(&log).unwrap_or_default();
     let inventory = home.join("apply-inventory.json");
