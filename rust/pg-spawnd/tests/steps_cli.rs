@@ -118,8 +118,7 @@ fn check_runs_the_preflight_then_the_card_commands_and_prints_the_result() {
     assert!(out.contains("checked"), "{out}");
     let result = out
         .lines()
-        .filter(|line| !line.is_empty())
-        .next_back()
+        .rfind(|line| !line.is_empty())
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(result).unwrap();
     assert_eq!(result["run_kind"], "check");
@@ -153,8 +152,7 @@ fn check_refuses_before_commands_and_exits_20_when_the_preflight_fails() {
     );
     let result = out
         .lines()
-        .filter(|line| !line.is_empty())
-        .next_back()
+        .rfind(|line| !line.is_empty())
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(result).unwrap();
     assert_eq!(result["status"], "refused");

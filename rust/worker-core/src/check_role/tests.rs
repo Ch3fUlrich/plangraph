@@ -181,8 +181,7 @@ fn args(repo: &Path, plangraph: &str) -> Vec<String> {
 fn last_json(out: &[u8]) -> serde_json::Value {
     let line = out
         .split(|b| *b == b'\n')
-        .filter(|l| !l.is_empty())
-        .next_back()
+        .rfind(|l| !l.is_empty())
         .unwrap();
     serde_json::from_slice(line).unwrap()
 }
@@ -225,8 +224,7 @@ fn a_passing_preflight_runs_every_command_and_publishes_a_green_receipt() {
     assert!(marker.exists(), "commands ran after the preflight");
     let result: serde_json::Value = serde_json::from_slice(
         out.split(|b| *b == b'\n')
-            .filter(|l| !l.is_empty())
-            .next_back()
+            .rfind(|l| !l.is_empty())
             .unwrap(),
     )
     .unwrap();
@@ -275,8 +273,7 @@ fn a_failing_preflight_refuses_before_any_command_and_names_the_check() {
     );
     let result: serde_json::Value = serde_json::from_slice(
         out.split(|b| *b == b'\n')
-            .filter(|l| !l.is_empty())
-            .next_back()
+            .rfind(|l| !l.is_empty())
             .unwrap(),
     )
     .unwrap();
