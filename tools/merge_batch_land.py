@@ -17,7 +17,7 @@ from merge_batch_build import (
     require_tested_ff_evidence, require_train, run_timing_import, seats_acknowledged, wait_marked_merged,
 )
 from merge_batch_util import (landing_now, landing_batch_key, keeper_landing_configured,
-                              TESTED_FF, REMOTE, MergeBatchError, all_states, drop_state, first_line, gh,
+                              TESTED_FF, REMOTE, MergeBatchError, add_label, all_states, drop_state, first_line, gh,
                               gh_json, git, load_state, orphan_names, save_state, short, update_pr, worktrees,
                               batch_workflow_gate, keeper_migration, part_review, run, write_landing, write_landing_records,
                               close_merged_items, active_train, go_key_block, part_items, train_keys, non_test_tests_run)
@@ -151,6 +151,9 @@ def cmd_push(args):
             if not found:
                 raise MergeBatchError(f"gh pr create printed no PR url: {first_line(out)}")
             st.update(pr=int(found.group(1)), url=found.group(0))
+            # A train into main runs the full suite once, on the ci-full label; REST, see add_label.
+            if st["base"] == "main" and not add_label(st["repo"], st["pr"], "ci-full", "run the full suite once"):
+                print(f"batch PR #{st['pr']}: ci-full label not confirmed; land adds it", file=sys.stderr)
     previous_head = st.get("head")
     st.update(status="pushed", head=head)
     run_id = args.ci_run or ((st.get("ci") or {}).get("id") if previous_head == head else None)
