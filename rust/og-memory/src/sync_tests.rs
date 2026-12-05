@@ -187,3 +187,20 @@ fn later_files_and_edits_are_picked_up_without_session_action() {
     let recall = m.recall("plangraph").unwrap();
     assert_eq!((recall.saved.len(), recall.superseded.len()), (2, 1));
 }
+#[test]
+fn a_directory_without_transcripts_waits_for_its_project_map_entry() {
+    let f = fixture(true);
+    let lost = f.cfg.root.join("-srv-code-lost").join("memory");
+    fs::create_dir_all(&lost).unwrap();
+    fs::write(lost.join("c.md"), mem("three")).unwrap();
+    let mut m = Memory::new(MockTransport::default());
+    for _ in 0..=MAX_ATTEMPTS {
+        let manifest = ran(run(&mut m, &caps(), &f.cfg, clock()).unwrap());
+        assert_eq!(manifest.counts.retained_blocked, 1);
+    }
+    let map = serde_json::json!({"-srv-code-lost": "lost"});
+    fs::write(f.cfg.state.join(PROJECT_MAP), map.to_string()).unwrap();
+    let mapped = ran(run(&mut m, &caps(), &f.cfg, clock()).unwrap());
+    assert_eq!(mapped.counts.verified, 1);
+    assert_eq!(m.recall("lost").unwrap().saved.len(), 1);
+}

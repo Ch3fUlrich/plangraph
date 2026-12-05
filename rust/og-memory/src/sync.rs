@@ -23,6 +23,7 @@ use std::{
 };
 
 pub const ENABLED: &str = "enabled";
+pub const PROJECT_MAP: &str = "project-map.json";
 /// Content refusals are retried this many times per unchanged file, then only
 /// reported; transport failures are retried on every run.
 pub const MAX_ATTEMPTS: u32 = 3;
@@ -117,10 +118,13 @@ impl State {
         );
         self.pending.entry(key).or_insert(now);
     }
+    /// An unresolved project is retried every run (no network is involved), so a
+    /// later `project-map.json` entry takes effect without a file change.
     fn exhausted(&self, key: &str, hash: &str) -> bool {
         self.blocked.get(key).is_some_and(|b| {
             b.hash == hash
                 && b.attempts >= MAX_ATTEMPTS
+                && b.reason != crate::import::UNRESOLVED
                 && !Entry::blocked("", b.reason.clone()).transport_failure()
         })
     }
@@ -166,7 +170,13 @@ pub fn run<T: Transport>(
     let started = now();
     let mut state = State::load(&cfg.state)?;
     let mut manifest = Manifest::new("sync", &cfg.actor, started);
-    for dir in memory_dirs(&cfg.root, &cfg.home)? {
+    // Directories without transcripts cannot name their project; `project-map.json`
+    // ({"<Claude project dir>": "<slug>"}) names it explicitly.
+    let map: BTreeMap<String, String> = read_json(&cfg.state.join(PROJECT_MAP))?;
+    for mut dir in memory_dirs(&cfg.root, &cfg.home)? {
+        if let Some(slug) = map.get(&dir.dir_name) {
+            dir.project = Some(slug.clone());
+        }
         let (files, excluded) = memory_files(&dir.path)?;
         let mut keys = Vec::new();
         let mut changed = Vec::new();
