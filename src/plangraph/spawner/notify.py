@@ -418,17 +418,27 @@ def annotate_native(record, card):
             record['parent_session'] = parent
 
 
-def session_role(name):
-    """The fleet role of a session name: ``<role>-NNNN`` loses its counter, any other name is its own role."""
-    match = re.fullmatch(r'(.+)-\d{4}', name)
-    return match.group(1) if match else name
+@functools.lru_cache(maxsize=1)
+def fleet_hooks():
+    """``tools/hooks/fleet_report.py``, the one home of the fleet inbox layout.
+
+    Its ``state_dir``, ``inbox_name`` and ``append_inbox`` are what the session hooks
+    (``fleet_inject``) read and write, so the spawner loads them instead of keeping a copy.
+    """
+    import importlib.util
+    path = Path(__file__).resolve().parents[3] / 'tools' / 'hooks' / 'fleet_report.py'
+    spec = importlib.util.spec_from_file_location('plangraph_fleet_report', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def annotate_parent(record):
     """Fix the spawning session of a NEW record, once.
 
-    The caller names it: the CLI ``--parent-session`` / MCP ``parent_session`` argument (passed on as
-    PLANGRAPH_SPAWN_PARENT_SESSION, also the native card's field), else the caller's FLEET_SESSION_NAME.
+    The caller names it: the CLI ``--parent-session`` argument (passed on as PLANGRAPH_SPAWN_PARENT_SESSION,
+    also the native card's field), else the caller's FLEET_SESSION_NAME (an MCP stdio server inherits its
+    session's).
     Only the creating process runs this, so a later reader of the record never becomes its parent.
     Without a parent the record says so and the completion goes to the shared parent inbox only.
     """
@@ -437,7 +447,11 @@ def annotate_parent(record):
     parent = (record.get('parent_session') or os.environ.get('PLANGRAPH_SPAWN_PARENT_SESSION')
               or os.environ.get('FLEET_SESSION_NAME'))
     if isinstance(parent, str) and SESSION_NAME.fullmatch(parent):
-        record.update(parent_session=parent, parent_role=session_role(parent))
+        try:
+            record.update(parent_session=parent, parent_role=fleet_hooks().inbox_name(parent))
+        except (OSError, ImportError) as exc:   # an installed package without the checkout's tools/hooks
+            record.update(parent_session=parent, parent_role=None,
+                          parent_warning='fleet inbox hooks unavailable (%s): shared parent inbox only' % type(exc).__name__)
         return
     record.update(parent_session=None, parent_role=None, parent_warning=(
         'no parent session (no --parent-session, PLANGRAPH_SPAWN_PARENT_SESSION or FLEET_SESSION_NAME): '
@@ -481,11 +495,6 @@ def not_applicable(recipient, sink, event):
     return None
 
 
-def fleet_state_dir():
-    """The fleet state directory sessions read: ``$FLEET_STATE_DIR``, else ``~/.local/state/fleet``."""
-    return Path(os.environ.get('FLEET_STATE_DIR') or Path.home() / '.local' / 'state' / 'fleet')
-
-
 #: fleet_inject shows only its own status keywords; the event name leads the line.
 _FLEET_STATUS = {'DONE': 'DONE', 'FAILED': 'FAILED', 'REFUSED': 'FAILED', 'NEEDS_INPUT': 'BLOCKED'}
 _LIMIT_MARKS = ('limit', '429', 'quota', 'exhausted', 'rate')
@@ -496,8 +505,10 @@ def next_action(event):
     kind, run = event.get('event'), event['run_id']
     if kind == 'DONE':
         return 'review the head, then ' + (event.get('take_cmd') or 'take it')
-    if kind == 'NEEDS_INPUT':
+    if kind == 'NEEDS_INPUT' and event.get('run_kind') == 'native-codex':
         return 'answer it: ' + spawn_command('resume', run, '--prompt-file', 'ANSWER_FILE')
+    if kind == 'NEEDS_INPUT':   # resume serves native writers only (remote_ps.resume_run)
+        return 'answer it: spawn the same card again with the answer added to the brief'
     why = ' '.join(str(event.get(k) or '') for k in ('reason', 'detail')).lower()
     if event.get('rc') == 4 or any(mark in why for mark in _LIMIT_MARKS):
         return 'spawn again: the route skips the limited leg (or wait for its reset)'
@@ -527,33 +538,21 @@ def fleet_line(event):
 
 
 class SessionInbox:
-    """The spawning session's fleet inbox, ``<fleet state>/inbox/<parent role>.jsonl``.
+    """The spawning session's fleet inbox, where its ``fleet_inject`` hook and resume-digest read.
 
-    fleet_inject and resume-digest read it. One row per completion is appended with a single
-    O_APPEND write, as fleet_report does, so concurrent writers never interleave; the run's
-    ``session.delivered`` marker keeps a re-driven completion from appending twice.
+    ``fleet_report.append_inbox`` writes the row (one O_APPEND write, so concurrent writers never
+    interleave) to the file ``fleet_report.inbox_name`` names; the run's ``session.delivered``
+    marker keeps a re-driven completion from appending twice.
     """
-    def __init__(self, state=None):
-        self.state = state
-
     def deliver(self, recipient, event):
-        role = event.get('parent_role')
-        if not isinstance(role, str) or not SESSION_NAME.fullmatch(role):
-            raise ValueError('session delivery needs a valid parent role')
-        inbox = Path(self.state or fleet_state_dir()) / 'inbox'
-        inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
-        row = {'ts': int(time.time()), 'from': 'spawner', 'to': event.get('parent_session'),
-               'run_id': event['run_id'], 'turn': event.get('idempotency_key') or event['event_id'],
-               'event': event.get('event'), 'status': _FLEET_STATUS.get(event.get('event'), '?'),
-               'line': fleet_line(event)}
-        data = (json.dumps(row) + '\n').encode('utf-8')
-        fd = os.open(str(inbox / (role + '.jsonl')),
-                     os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-        try:
-            if os.write(fd, data) != len(data):
-                raise OSError('short write')
-        finally:
-            os.close(fd)
+        parent = event.get('parent_session') or event.get('parent_role')
+        if not isinstance(parent, str) or not SESSION_NAME.fullmatch(parent):
+            raise ValueError('session delivery needs a valid parent session')
+        fleet_hooks().append_inbox(parent, {
+            'ts': int(time.time()), 'from': 'spawner', 'to': event.get('parent_session'),
+            'run_id': event['run_id'], 'turn': event.get('idempotency_key') or event['event_id'],
+            'event': event.get('event'), 'status': _FLEET_STATUS.get(event.get('event'), '?'),
+            'line': fleet_line(event)})
 
 
 def reviewed_head(record):

@@ -268,7 +268,32 @@ def test_every_terminal_event_names_run_and_next_action(tmp_path, monkeypatch, s
     assert row['status'] == fleet_status and row['event'] == event
     assert row['line'].startswith(event + ' run-end') and 'next: ' in row['line']
     if question:
-        assert 'Which database?' in row['line'] and 'resume run-end' in row['line']
+        # resume serves native writers only (remote_ps.resume_run): this run is answered by a new spawn
+        assert 'Which database?' in row['line'] and 'spawn the same card again' in row['line']
+        assert 'resume' not in row['line']
+
+
+def test_native_question_names_the_resume_command():
+    from plangraph.spawner.notify import next_action
+    step = next_action({'event': 'NEEDS_INPUT', 'run_id': 'run-native', 'run_kind': 'native-codex'})
+    assert 'resume run-native --prompt-file' in step
+
+
+def test_the_session_hook_reads_what_the_spawner_wrote(tmp_path, monkeypatch):
+    """Writer (SessionInbox) and reader (tools/hooks/fleet_inject.py) name one inbox for <role>-NNNN."""
+    import os
+    import subprocess
+    from pathlib import Path
+    _fleet(tmp_path, monkeypatch, FLEET_SESSION_NAME='build-L1-0007')
+    service = spawn_service(state=tmp_path / 'state')
+    service._save(dict(run_id='run-seen', status='failed', exit_code=7, started=1, ended=2, reason='harness_limit'))
+    (tmp_path / 'launch').mkdir()
+    hook = Path(__file__).resolve().parents[1] / 'tools' / 'hooks' / 'fleet_inject.py'
+    env = dict(os.environ, FLEET_SESSION_NAME='build-L1-0007', FLEET_LAUNCH_DIR=str(tmp_path / 'launch'))
+    done = subprocess.run([sys.executable, str(hook)], input=json.dumps({'session_id': 's-1', 'hook_event_name': 'PostToolUse'}),
+                          capture_output=True, text=True, env=env, timeout=60)
+    context = json.loads(done.stdout)['hookSpecificOutput']['additionalContext']
+    assert 'spawner FAILED: FAILED run-seen reason=harness_limit' in context
 
 
 def test_explicit_parent_wins_over_the_session_env(tmp_path, monkeypatch):
