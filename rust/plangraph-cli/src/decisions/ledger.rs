@@ -13,9 +13,8 @@ pub fn row_id(line: &str) -> Option<&str> {
 /// `log` with `rows` inserted under the first table separator, in the order given. Refuses a
 /// line that is not a D-row, a D-id the log already holds and a log without a table; one
 /// decision may span several new rows (a grant row per lane). Returns the new text and the
-/// D-ids whose rows the scrubber changed.
-pub fn insert_rows(log: &str, rows: &str) -> Result<(String, Vec<String>), String> {
-    let rules = Rules::check();
+/// D-ids whose rows `rules` changed (`Rules::for_rows` in production).
+pub fn insert_rows(log: &str, rows: &str, rules: &Rules) -> Result<(String, Vec<String>), String> {
     let mut new_rows = Vec::new();
     let mut changed = Vec::new();
     for row in rows.lines().filter(|l| !l.trim().is_empty()) {
@@ -23,7 +22,7 @@ pub fn insert_rows(log: &str, rows: &str) -> Result<(String, Vec<String>), Strin
         if log.lines().any(|l| row_id(l) == Some(id)) {
             return Err(format!("{id} is already in the decisions log"));
         }
-        let clean = scrub(row, &rules);
+        let clean = scrub(row, rules);
         if clean != row && !changed.iter().any(|c| c == id) {
             changed.push(id.to_owned());
         }
@@ -61,11 +60,15 @@ fn short(line: &str) -> String {
 mod tests {
     use super::*;
 
+    fn ins(log: &str, rows: &str) -> Result<(String, Vec<String>), String> {
+        insert_rows(log, rows, &Rules::check())
+    }
+
     const LOG: &str = "# Log\n\n| id | project | decision | by | why |\n|---|---|---|---|---|\n| D-2 | p | old | router | x |\n";
 
     #[test]
     fn rows_go_under_the_header_newest_first() {
-        let (out, changed) = insert_rows(
+        let (out, changed) = ins(
             LOG,
             "| D-4 | p | four | router | y |\n| D-3 | p | three | router | z |\n",
         )
@@ -77,7 +80,7 @@ mod tests {
 
     #[test]
     fn rows_are_scrubbed_and_reported() {
-        let (out, changed) = insert_rows(
+        let (out, changed) = ins(
             LOG,
             &format!("| D-3 | p | GO from 10.1.2{} | router | z |", ".3"),
         )
@@ -91,18 +94,41 @@ mod tests {
 
     #[test]
     fn refusals_name_the_problem() {
-        assert!(insert_rows(LOG, "| D-2 | p | again | router | x |")
+        assert!(ins(LOG, "| D-2 | p | again | router | x |")
             .unwrap_err()
             .contains("D-2"));
-        let (two, _) =
-            insert_rows(LOG, "| D-5 | a | b | c | d |\n| D-5 | a | e | c | d |").unwrap();
+        let (two, _) = ins(LOG, "| D-5 | a | b | c | d |\n| D-5 | a | e | c | d |").unwrap();
         assert_eq!(two.lines().filter(|l| row_id(l) == Some("D-5")).count(), 2);
-        assert!(insert_rows(LOG, "GO without an id")
+        assert!(ins(LOG, "GO without an id")
             .unwrap_err()
             .contains("not a decisions row"));
-        assert!(insert_rows("# empty\n", "| D-9 | a | b | c | d |")
+        assert!(ins("# empty\n", "| D-9 | a | b | c | d |")
             .unwrap_err()
             .contains("table"));
-        assert!(insert_rows(LOG, "\n").is_err());
+        assert!(ins(LOG, "\n").is_err());
+    }
+
+    #[test]
+    fn rows_get_the_private_host_word_and_map_placeholders() {
+        let rules = Rules::from_parts(
+            &["myhost\\.vm"],
+            &["acme"],
+            &[("acme-data", "<data-repo>")],
+            &[],
+        )
+        .unwrap();
+        let (out, changed) = insert_rows(
+            LOG,
+            "| D-3 | p | GRANT lane to acme on myhost.vm from acme-data | router | |",
+            &rules,
+        )
+        .unwrap();
+        assert!(
+            out.contains(
+                "| D-3 | p | GRANT lane to <private> on <host> from <data-repo> | router | |\n"
+            ),
+            "{out}"
+        );
+        assert_eq!(changed, ["D-3"]);
     }
 }

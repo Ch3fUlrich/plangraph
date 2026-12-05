@@ -229,3 +229,68 @@ fn changed_lines_names_lines_the_public_scrub_would_change() {
     ));
     assert_eq!(changed_lines(&text, &rules), vec![2, 4]);
 }
+
+#[test]
+fn only_a_whole_secret_word_shortens_a_known_commit() {
+    let rules = private();
+    for line in [
+        "author",
+        "authorize",
+        "AUTH-DOOR",
+        "token-shape rule",
+        "authelia",
+    ] {
+        let text = format!("{line} at {KNOWN}");
+        assert_eq!(scrub(&text, &rules), text, "{line}");
+    }
+    for line in ["auth", "GITHUB_TOKEN", "tokens", "private key", "secret:"] {
+        assert_eq!(
+            scrub(&format!("{line} at {KNOWN}"), &rules),
+            format!("{line} at 0123456789ab"),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn go_rows_keep_their_full_shas_next_to_a_secret_word() {
+    let row = format!("| D-9 | p | GO #1 GO-HEAD {KNOWN} | router | token review of {KNOWN} |");
+    assert_eq!(scrub(&row, &private()), row);
+    assert_eq!(scrub(&row, &Rules::check()), row);
+}
+
+#[test]
+fn row_inputs_take_the_environment_then_the_push_defaults() {
+    use super::scrub::row_inputs;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+    let home = tempfile::tempdir().unwrap();
+    let none = |_: &str| None::<OsString>;
+    assert_eq!(row_inputs(&none, Some(home.path())), (None, None, None));
+    let config = home.path().join(".config/plangraph");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("scrub-words.txt"), "acme\n").unwrap();
+    std::fs::write(config.join("scrub-map.toml"), "").unwrap();
+    assert_eq!(
+        row_inputs(&none, Some(home.path())),
+        (
+            None,
+            Some(config.join("scrub-words.txt")),
+            Some(config.join("scrub-map.toml"))
+        )
+    );
+    let env = |key: &str| match key {
+        "PLANGRAPH_SCRUB_RULES" => Some(OsString::from("/r.toml")),
+        "PLANGRAPH_SCRUB_WORDS" => Some(OsString::from("/w.txt")),
+        "PLANGRAPH_SCRUB_MAP" => Some(OsString::new()),
+        _ => None,
+    };
+    assert_eq!(
+        row_inputs(&env, Some(home.path())),
+        (
+            Some(PathBuf::from("/r.toml")),
+            Some(PathBuf::from("/w.txt")),
+            Some(config.join("scrub-map.toml"))
+        )
+    );
+}

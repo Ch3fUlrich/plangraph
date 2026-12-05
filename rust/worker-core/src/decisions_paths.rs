@@ -13,6 +13,16 @@ pub const DIR: &str = "decisions";
 pub const RULES: &str = "decisions/DECISIONS.md";
 /// Append-only decisions log, newest row first; GO rows land here.
 pub const LOG: &str = "decisions/decisions-log.md";
+/// Router changelog, one line per landed or decided item.
+pub const CHANGELOG: &str = "decisions/CHANGELOG.md";
+/// Measured lessons with their D-id or incident.
+pub const LESSONS: &str = "decisions/LESSONS.md";
+/// Open operator questions.
+pub const QUESTIONS: &str = "decisions/QUESTIONS.md";
+/// Answered questions, never deleted.
+pub const ANSWERS: &str = "decisions/ANSWERS.md";
+/// The ledger files moved from the router data repository.
+pub const LEDGER: [&str; 6] = [RULES, LOG, CHANGELOG, LESSONS, QUESTIONS, ANSWERS];
 /// `id<TAB>source` index of decision ids; absent until a tool generates it.
 pub const INDEX: &str = "decisions/decisions-index.tsv";
 /// Overrides the working-tree ledger directory.
@@ -42,7 +52,7 @@ mod tests {
 
     #[test]
     fn constants_share_the_directory() {
-        for path in [RULES, LOG, INDEX] {
+        for path in LEDGER.iter().chain([&INDEX]) {
             assert!(path.starts_with("decisions/"), "{path}");
         }
     }

@@ -33,10 +33,12 @@ fn repo_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Insert `rows` into the log at `log`; prints the D-ids the scrubber changed.
+/// Insert `rows` into the log at `log`, scrubbed with the private inputs of the pre-push scan
+/// (`scrub::Rules::for_rows`); prints the D-ids the scrubber changed.
 pub fn insert_into(log: &Path, rows: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(log).map_err(|e| format!("{}: {e}", log.display()))?;
-    let (out, changed) = ledger::insert_rows(&text, rows)?;
+    let rules = scrub::Rules::for_rows()?;
+    let (out, changed) = ledger::insert_rows(&text, rows, &rules)?;
     crate::atomic::write(log, out.as_bytes()).map_err(|e| format!("{}: {e}", log.display()))?;
     for id in changed {
         eprintln!("decisions: {id} was scrubbed for the public scan");

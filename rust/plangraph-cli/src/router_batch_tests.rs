@@ -339,11 +339,12 @@ fn a_part_needs_both_required_seats_to_accept_with_files_read() {
     );
 }
 
-/// The keeper's own reader takes the generated row as one GO bound to the PR and the head.
+/// The keeper's own reader takes the row written by `--log` (insert_into, scrubbed) as one GO
+/// bound to the PR and the full head; a part named `author` does not shorten any sha.
 #[test]
 fn the_generated_go_row_is_read_by_the_keepers_parser_as_a_go_bound_to_pr_and_head() {
     let row = go_row_ok(&go(vec![
-        part("alpha", H, "claude", "gemini"),
+        part("author", H, "claude", "gemini"),
         part("beta", G, "claude", "deepseek"),
     ]))
     .unwrap();
@@ -351,9 +352,14 @@ fn the_generated_go_row_is_read_by_the_keepers_parser_as_a_go_bound_to_pr_and_he
     let log = scratch.path().join("DECISIONS.md");
     std::fs::write(
         &log,
-        format!("| ID | project | decision | by | why |\n|---|---|---|---|---|\n{row}\n"),
+        "| ID | project | decision | by | why |\n|---|---|---|---|---|\n",
     )
     .unwrap();
+    crate::decisions::insert_into(&log, &row).unwrap();
+    let written = std::fs::read_to_string(&log).unwrap();
+    assert!(written.contains(&format!("GO-HEAD {H}")), "{written}");
+    assert!(written.contains(&format!("beta head {G}")), "{written}");
+    assert!(written.contains(&format!("{row}\n")), "{written}");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let script = "import sys; sys.path.insert(0, sys.argv[2]); from pathlib import Path\n\
         from plangraph.keeper.evidence_decisions import DecisionsAdapter\n\

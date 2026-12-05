@@ -9,7 +9,7 @@ Git revisions. Newly added allowlist entries require a D-id marked OPERATOR in
 the merge-base snapshot `tools/new_code_decisions_index.txt`. An index addition
 cannot authorize the same PR; merge that authority separately. D-5840 and the
 superseded D-5830 never authorize additions. Removals need no decision. The
-snapshot records D-5912 from `router/docs/decisions-log.md`; maintain it from
+snapshot records D-5912 from `decisions/decisions-log.md`; maintain it from
 operator decisions, with the normal independent review and merge gates.
 
 First remaining ports, preserving the three accepted in-flight PRs from D-5912:

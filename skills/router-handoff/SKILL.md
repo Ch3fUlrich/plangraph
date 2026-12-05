@@ -1,6 +1,6 @@
 ---
 name: router-handoff
-description: Use before the router's context is cleared or the session is relaunched, or when the operator asks for a handoff. It brings the state card, HANDOFF.md, CHANGELOG.md and docs/LESSONS.md up to date, then commits and pushes, so the next router generation acts from its first turn.
+description: Use before the router's context is cleared or the session is relaunched, or when the operator asks for a handoff. It brings the state card, HANDOFF.md, decisions/CHANGELOG.md and decisions/LESSONS.md up to date, then commits and pushes, so the next router generation acts from its first turn.
 ---
 
 Source `router/config` in the router data checkout. Decision rows and rules go to
@@ -33,9 +33,9 @@ configured upstream before committing or pushing a handoff.
    - `## Done` = everything finished since the previous card, one line each: UTC stamp, id, sha or PR#n (`-` only when nothing was committed), evidence.
    - Goal and channel go under `## Goal`; next 1..n with shas and lanes under `## Planned`; open items and open operator steps under `## Open` (an operator step: `BLOCKED OS-nnn <what> | default <x> | deadline <ts>`).
    - Router extras go under `## Traps` (only measured ones: state of fleet, gateway and hosts, heartbeat and handoff lines such as the CronList reminder) or `## Drill-down` (pointers).
-2. **HANDOFF.md**: §3 session ids, §4 what runs and waits, §6 crons (exact cron prompts), §7 new traps.
-3. **CHANGELOG.md**: today's section, one line per landed or decided item, with D-ids.
-4. **docs/LESSONS.md**: each new measured lesson with its D-id or incident. Mechanical ones are candidates for code (D-103): also send them to the build L1.
+2. **HANDOFF.md** (router state under `ROUTER_HOME`, not ledger): §3 session ids, §4 what runs and waits, §6 crons (exact cron prompts), §7 new traps.
+3. **decisions/CHANGELOG.md**: today's section, one line per landed or decided item, with D-ids.
+4. **decisions/LESSONS.md**: each new measured lesson with its D-id or incident. Mechanical ones are candidates for code (D-103): also send them to the build L1.
 5. Update the progress record named in the handoff with plan percentages and workstreams. No plan page or plan artifact (D-1277): the plan lives only in the plan graph (plangraph keeper); never republish the retired plan artifacts.
 6. `git add -A && git commit` (with the attribution trailer) and push to the verified upstream of the current branch. Check `git status -sb` shows no `ahead`.
 7. `cd "$ROUTER_HOME" && bin/handoff-check "$ROUTER_CARD" --log`. It must exit 0; otherwise it prints one reason per line: fix the card, redo step 6, run it again. `--log` adds the card's new Done lines to `FLEET_WORKLOG`, which `bin/work-summary` reads.

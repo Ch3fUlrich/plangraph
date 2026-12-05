@@ -45,11 +45,11 @@ Read before a landing, a close, or a keeper verb.
   holds a 2 h lease). `define --file` takes `{"items": [{"project", "id", ...}]}`; a new item
   needs a goal reaching it through `depends_on`; add the gate edge yourself.
 - Closing after a rollout is one step, run once per train, never a reason to wait:
-  1. GO row: one decision row in the router data repository's decisions log (and its changelog
+  1. GO row: one decision row in `decisions/decisions-log.md` of plangraph (and its changelog
      line) of the form `GO #<pr> GO-HEAD <40-hex head> merged as <merge sha> (CI <run> green;
      rollout done, schema <n>) GO-KEYS [<Plan-Item keys of the train commits>]`. Check the cell
      with `go-row check --repo <repo> --head <head> --exclude <previous main>` (must print
-     `accept`), open the data pull request and merge it when its checks pass.
+     `accept`), open the plangraph pull request and merge it when its checks pass.
   2. Deploy rows (l1 role): `evidence <key> --kind deploy --ref '{"host":..,"unit":..,
      "is_active":"active"|"installed"}'` for the unit or binary the item changed, dated after the
      landing; one verified row per item is enough.

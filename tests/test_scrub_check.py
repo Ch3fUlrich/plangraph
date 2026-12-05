@@ -276,3 +276,25 @@ def test_preflight_scrub_receives_pushed_range(tmp_path, monkeypatch):
     assert Path(command[1]).name == 'scrub_check.py'
     assert command[command.index('--base') + 1] == base
     assert command[command.index('--head') + 1] == tip
+
+
+HEX40 = "0123456789abcdef" * 2 + "01234567"
+
+
+def _entropy_flagged(line):
+    return "high-entropy" in sc.scan_line(line, sc.build_config(), lambda t: [])
+
+
+@pytest.mark.parametrize("word", ["token", "GITHUB_TOKEN", "tokens", "private", "auth", "secret:"])
+def test_long_hex_is_reported_next_to_a_whole_secret_word(word):
+    assert _entropy_flagged(word + " " + HEX40)
+
+
+@pytest.mark.parametrize("word", ["author", "authorize", "AUTH-DOOR", "token-shape", "authelia"])
+def test_long_hex_is_not_reported_next_to_a_longer_word(word):
+    assert not _entropy_flagged(word + " " + HEX40)
+
+
+def test_go_row_commit_ids_are_not_reported_but_other_rows_are():
+    assert not _entropy_flagged("| D-9 | demo | GO #1 GO-HEAD " + HEX40 + " | router | token " + HEX40 + " |")
+    assert _entropy_flagged("| D-9 | demo | token " + HEX40 + " | router | |")

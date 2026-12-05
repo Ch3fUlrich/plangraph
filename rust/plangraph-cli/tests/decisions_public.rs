@@ -17,17 +17,13 @@ fn decisions_dir_passes_the_public_scrub() {
 }
 
 #[test]
-fn decisions_dir_holds_the_ledger() {
+fn decisions_dir_holds_the_whole_ledger() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in [
-        pg_worker_core::decisions_paths::RULES,
-        pg_worker_core::decisions_paths::LOG,
-    ] {
-        let text = std::fs::read_to_string(root.join(file)).unwrap();
-        assert!(
-            text.lines()
-                .any(|l| l.starts_with("| D-") || l.contains("D-")),
-            "{file}"
-        );
+    for file in pg_worker_core::decisions_paths::LEDGER {
+        let text =
+            std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert!(text.contains("D-"), "{file} names no decision");
     }
+    let log = std::fs::read_to_string(root.join(pg_worker_core::decisions_paths::LOG)).unwrap();
+    assert!(log.lines().filter(|l| l.starts_with("| D-")).count() > 1000);
 }

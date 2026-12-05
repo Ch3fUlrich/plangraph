@@ -159,13 +159,28 @@ pub(super) fn long_hex() -> &'static Regex {
     re(&R, r"\b[0-9a-fA-F]{32,}\b")
 }
 
-/// A line naming a secret: the scan reports long hex only on such a line.
-pub(super) fn secret_word() -> &'static Regex {
+/// Secret words: the scan reports long hex only on a line naming one as a whole word.
+fn secret_word() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(
         &R,
-        r"(?i)secret|token|api[_-]?key|passw|private|credential|auth",
+        r"(?i)secrets?|tokens?|api[_-]?keys?|passw(?:or)?ds?|private|credentials?|auth",
     )
+}
+
+/// True when `line` names a secret word whole: no letter, digit or `-` next to it (`_` is a
+/// separator, so `GITHUB_TOKEN` counts and `author`, `AUTH-DOOR` or `token-shape` do not).
+pub(super) fn names_secret(line: &str) -> bool {
+    let joined = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '-');
+    secret_word().find_iter(line).any(|m| {
+        !joined(line[..m.start()].chars().next_back()) && !joined(line[m.end()..].chars().next())
+    })
+}
+
+/// A decisions-log GO row: its `GO-HEAD` and part heads are commit ids by construction.
+pub(super) fn go_row(line: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    line.starts_with("| D-") && re(&R, r"\bGO-HEAD [0-9a-f]{40}\b").is_match(line)
 }
 
 pub(super) fn entropy_candidate() -> &'static Regex {

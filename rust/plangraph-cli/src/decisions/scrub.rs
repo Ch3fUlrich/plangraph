@@ -13,7 +13,8 @@
 use super::detect;
 use regex::Regex;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 /// What the scrubber replaces beyond the public patterns.
 #[derive(Default)]
@@ -136,9 +137,43 @@ impl Rules {
         Rules::from_parts(&strs(&hosts), &strs(&words), &map_refs, &strs(&commits))
     }
 
+    /// Rules for new log rows: the private inputs of the pre-push scan (`row_inputs`) and every
+    /// full sha kept. An input named by the environment must exist.
+    pub fn for_rows() -> Result<Self, String> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let (rules, words, map) = row_inputs(&|k| std::env::var_os(k), home.as_deref());
+        let mut out = Rules::load(rules.as_deref(), words.as_deref(), map.as_deref(), None)?;
+        out.all_commits = true;
+        Ok(out)
+    }
+
     fn commit(&self, hex: &str) -> bool {
         hex.len() == 40 && (self.all_commits || self.commits.contains(&hex.to_ascii_lowercase()))
     }
+}
+
+/// Private scrub inputs for new rows: `PLANGRAPH_SCRUB_RULES`, `PLANGRAPH_SCRUB_WORDS` (else
+/// `~/.config/plangraph/scrub-words.txt`, the pre-push list) and `PLANGRAPH_SCRUB_MAP` (else
+/// `~/.config/plangraph/scrub-map.toml`). An empty variable counts as unset; a default that
+/// does not exist is skipped.
+pub fn row_inputs(
+    env: &dyn Fn(&str) -> Option<OsString>,
+    home: Option<&Path>,
+) -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+    let pick = |key: &str, default: Option<&str>| {
+        env(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let path = home?.join(".config/plangraph").join(default?);
+                path.is_file().then_some(path)
+            })
+    };
+    (
+        pick("PLANGRAPH_SCRUB_RULES", None),
+        pick("PLANGRAPH_SCRUB_WORDS", Some("scrub-words.txt")),
+        pick("PLANGRAPH_SCRUB_MAP", Some("scrub-map.toml")),
+    )
 }
 
 fn strs(values: &[String]) -> Vec<&str> {
@@ -253,9 +288,11 @@ fn scrub_line(line: &str, rules: &Rules) -> String {
 }
 
 /// Long hex: a known commit, a `run-` id or a `sha256` digest stays (12-hex abbreviation on a
-/// line naming a secret, where the scan reports long hex); any other value is redacted.
+/// line naming a secret word, where the scan reports long hex, except a GO row's full commit
+/// ids); any other value is redacted.
 fn scrub_hex(line: &str, rules: &Rules) -> String {
-    let secretish = detect::secret_word().is_match(line);
+    let secretish = detect::names_secret(line);
+    let go_row = detect::go_row(line);
     replace(line, detect::long_hex(), |t, c| {
         let m = c.get(0).expect("group 0");
         let hex = m.as_str();
@@ -267,7 +304,8 @@ fn scrub_hex(line: &str, rules: &Rules) -> String {
                 && ["sha256", "sha256 ", "sha256:", "sha256="]
                     .iter()
                     .any(|p| digest.ends_with(p)));
-        Some(match (kept, secretish) {
+        let shorten = secretish && !(go_row && hex.len() == 40);
+        Some(match (kept, shorten) {
             (false, _) => REDACTED.to_owned(),
             (true, true) => hex[..12].to_owned(),
             (true, false) => return None,
