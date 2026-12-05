@@ -534,6 +534,19 @@ def test_a_base_origin_carries_stays_with_the_worker(tmp_path):
     at_origin = o.native_placement(str(work), dict(stale_main, base_ref='refs/heads/lane/at-origin'), tmp_path)
     assert at_origin['staged'] is None
     assert at_origin['sha'] == _fixture_git(work, 'rev-parse', 'origin/main')
+    # A local tag is not known to be on origin, even at an origin commit.
+    _fixture_git(work, 'tag', 'local-only', 'origin/main')
+    tagged = o.native_placement(str(work), dict(stale_main, base_ref='refs/tags/local-only'), tmp_path)
+    assert tagged['staged'] is None and tagged['sha'] == at_origin['sha']
+    # A local main moved onto another origin branch is not what origin's main serves.
+    _fixture_git(other, 'checkout', '-qb', 'side', 'HEAD~1')
+    _fixture_git(other, 'commit', '--allow-empty', '-qm', 'side work')
+    _fixture_git(other, 'push', '-q', 'origin', 'side')
+    _fixture_git(work, 'fetch', '-q', 'origin')
+    _fixture_git(work, 'branch', '-f', 'main', 'origin/side')
+    moved = o.native_placement(str(work), stale_main, tmp_path)
+    assert moved['staged'] is None
+    assert moved['sha'] == _fixture_git(work, 'rev-parse', 'origin/side')
 
 
 def test_a_run_from_the_worker_checkout_needs_its_head_at_the_card_commit(tmp_path, monkeypatch):

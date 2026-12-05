@@ -114,6 +114,10 @@ fn installed_host_policy_copy_is_read_without_fleet_ops() {
     )
     .unwrap();
     assert!(refusal(check().output().unwrap()).contains("placement is on"));
+    // Without HOME the copy is where host-sync writes it: under USERPROFILE.
+    let mut profile = check();
+    profile.env_remove("HOME").env("USERPROFILE", root);
+    assert!(refusal(profile.output().unwrap()).contains("placement is on"));
     fs::remove_file(&policy).unwrap();
     let missing = refusal(check().output().unwrap());
     assert!(

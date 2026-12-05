@@ -457,6 +457,20 @@ def test_orchestration_local_fallback(orchestration, monkeypatch, memory, swap, 
     remote.assert_not_called()
 
 
+@pytest.mark.parametrize('roles,max_runs,refused', [
+    ([], 0, True), ([], 10, True), (['implement'], 0, True),
+    (['implement'], 10, False), (['research'], 10, False), (None, 10, False)])
+def test_only_an_orchestrating_host_is_a_development_last_resort(monkeypatch, roles, max_runs, refused):
+    monkeypatch.delenv('PLANGRAPH_HOST_NAME', raising=False)
+    host = dict(id='host-a', caps={'max_runs': max_runs, 'mem_floor_mb': 1024})
+    if roles is not None:
+        host['roles'] = roles
+    registry = {'self': 'host-a', 'hosts': [host]}
+    # A worker host with any development role keeps a role it does not list local-first.
+    assert overflow.local_development_refused(registry, 'review') is refused
+    assert overflow.local_development_refused(registry, 'seat') is False
+
+
 def test_controller_takes_a_development_role_only_after_every_worker_refuses(orchestration):
     service, rows, remote, _, registry = orchestration
     registry.write_text(json.dumps({'self': 'host-a', 'hosts': [
