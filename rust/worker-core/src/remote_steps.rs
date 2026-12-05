@@ -3,16 +3,17 @@
 //! `pg-spawnd steps` reads a [`Plan`] on stdin. The WSL hop carries it because
 //! `wsl.exe --exec` runs no shell and the steps need ordering, an environment file,
 //! file writes, a commit-presence fallback and a bracketed receipt.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Instant,
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     /// Load the guest's missing Keeper connection settings and host identity.
@@ -29,7 +30,7 @@ pub struct Plan {
     pub steps: Vec<Step>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     #[serde(default)]
@@ -56,21 +57,21 @@ pub struct Step {
     pub fail_code: Option<i32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WriteFile {
     pub path: String,
     pub mode: u32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnsureCommit {
     pub sha: String,
     pub fetch_argv: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
     pub begin: String,
@@ -313,15 +314,38 @@ fn run_action(
     run_argv(argv, &env, cwd, content.as_deref(), out)
 }
 
+/// One executed step: its plan position, exit code and wall seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepReport {
+    pub index: usize,
+    pub code: i32,
+    pub seconds: f64,
+}
+
+/// The plan's exit code and the steps that actually ran (a stop leaves later steps out).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunReport {
+    pub exit_code: i32,
+    pub steps: Vec<StepReport>,
+}
+
 /// Run the plan; the result is the exit code (the first failing step's, else 0).
 /// A step that cannot start or a bad env file counts as code 1 and is reported on stderr.
 pub fn run(plan: &Plan, out: &mut dyn Write) -> i32 {
+    run_collect(plan, out).exit_code
+}
+
+/// Run the plan and report every executed step, so a caller can bind a receipt to each one.
+pub fn run_collect(plan: &Plan, out: &mut dyn Write) -> RunReport {
     let mut env = if plan.host_env_defaults {
         match host_env_defaults() {
             Ok(pairs) => pairs,
             Err(error) => {
                 eprintln!("host environment: {error}");
-                return 1;
+                return RunReport {
+                    exit_code: 1,
+                    steps: Vec::new(),
+                };
             }
         }
     } else {
@@ -335,7 +359,10 @@ pub fn run(plan: &Plan, out: &mut dyn Write) -> i32 {
             Ok(pairs) => env.extend(pairs),
             Err(error) => {
                 eprintln!("env file: {error}");
-                return 1;
+                return RunReport {
+                    exit_code: 1,
+                    steps: Vec::new(),
+                };
             }
         }
     }
@@ -344,14 +371,24 @@ pub fn run(plan: &Plan, out: &mut dyn Write) -> i32 {
     if let Some(dir) = cwd {
         if !dir.is_dir() {
             eprintln!("cwd is not a directory");
-            return 1;
+            return RunReport {
+                exit_code: 1,
+                steps: Vec::new(),
+            };
         }
     }
     let mut first_failure = 0;
-    for step in &plan.steps {
+    let mut steps = Vec::new();
+    for (index, step) in plan.steps.iter().enumerate() {
+        let started = Instant::now();
         let code = run_step(step, &env, cwd, out).unwrap_or_else(|error| {
             eprintln!("step failed: {error}");
             1
+        });
+        steps.push(StepReport {
+            index,
+            code,
+            seconds: started.elapsed().as_secs_f64(),
         });
         if code != 0 {
             if first_failure == 0 {
@@ -362,7 +399,10 @@ pub fn run(plan: &Plan, out: &mut dyn Write) -> i32 {
             }
         }
     }
-    first_failure
+    RunReport {
+        exit_code: first_failure,
+        steps,
+    }
 }
 
 /// Parse a plan from JSON text.
