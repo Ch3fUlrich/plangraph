@@ -124,12 +124,13 @@ pub fn keeper_section(input: &KeeperInput) -> Vec<String> {
         .get("generated")
         .and_then(time)
         .unwrap_or(input.generated_fallback);
-    let mins = (input.now - generated).num_minutes();
+    let secs = (input.now - generated).num_seconds();
+    let mins = secs.div_euclid(60);
     let mut out = vec![format!(
         "== Keeper snapshot {} old ({}){}",
         age(mins * 60),
         generated.format("%Y-%m-%dT%H:%MZ"),
-        if mins > input.stale_minutes {
+        if secs > input.stale_minutes * 60 {
             " STALE"
         } else {
             ""

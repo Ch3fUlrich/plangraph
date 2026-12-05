@@ -29,6 +29,7 @@ fn home_fixture(home: &Path) -> std::path::PathBuf {
     write(&bin.join("plangraph"), "release bytes", 0o755);
     write(&bin.join("pg-spawnd"), "edited bytes", 0o755);
     write(&bin.join("fleet-tick"), "#!/bin/bash\necho tick\n", 0o755);
+    write(&bin.join("lost-exec"), "#!/bin/sh\necho\n", 0o644);
     write(&bin.join("tool.bak-1"), "old", 0o755);
     write(&bin.join("uv"), "\x7fELF", 0o755);
     write(&bin.join("helper"), "\x7fELF", 0o755);
@@ -75,6 +76,7 @@ fn every_case_is_classified() {
             ("~/.local/bin/digest".to_owned(), Kind::Link),
             ("~/.local/bin/fleet-tick".to_owned(), Kind::Script),
             ("~/.local/bin/helper".to_owned(), Kind::Binary),
+            ("~/.local/bin/lost-exec".to_owned(), Kind::Script),
             ("~/.local/bin/pg-spawnd".to_owned(), Kind::Modified),
             ("~/.local/bin/tool.bak-1".to_owned(), Kind::Backup),
             ("~/handoffs/kit/ws-test.sh".to_owned(), Kind::Script),
@@ -91,7 +93,7 @@ fn every_case_is_classified() {
     );
     assert_eq!(
         summary(&report),
-        "site-check: unmanaged=6 (script=2 binary=1 link=1 backup=1 modified=1) installed=2 allowed=1 dirs=2 missing_dirs=1"
+        "site-check: unmanaged=7 (script=3 binary=1 link=1 backup=1 modified=1) installed=2 allowed=1 dirs=2 missing_dirs=1"
     );
 }
 

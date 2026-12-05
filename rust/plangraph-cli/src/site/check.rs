@@ -127,7 +127,9 @@ impl Ctx<'_> {
         let is_file = meta.as_ref().is_some_and(|m| m.is_file());
         let script_name = SCRIPT_SUFFIXES.iter().any(|s| name.ends_with(s));
         let exec = meta.as_ref().is_some_and(executable);
-        if !(link || (is_file && (exec || script_name))) {
+        // A shebang file counts without its executable bit: `sh FILE` still runs it.
+        let shebang = is_file && !exec && !script_name && starts_with_shebang(path);
+        if !(link || (is_file && (exec || script_name || shebang))) {
             return None;
         }
         if self.allow.iter().any(|a| a == name) {

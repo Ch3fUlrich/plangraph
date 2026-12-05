@@ -309,6 +309,28 @@ fn snapshot_age_and_the_stale_flag() {
         stale[0],
         "== Keeper snapshot 2h05m old (2026-10-31T05:55Z) STALE"
     );
+    let at = |secs: i64| {
+        (now() - Duration::seconds(secs))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    };
+    let edge = page_snap(
+        json!({"generated": at(30 * 60), "items": []}),
+        "w",
+        None,
+        None,
+    );
+    assert!(!edge[0].ends_with("STALE"), "{}", edge[0]);
+    let past = page_snap(
+        json!({"generated": at(30 * 60 + 30), "items": []}),
+        "w",
+        None,
+        None,
+    );
+    assert_eq!(
+        past[0],
+        "== Keeper snapshot 30m old (2026-10-31T07:29Z) STALE"
+    );
 }
 
 #[test]
