@@ -21,4 +21,4 @@ R-lead-06: Before any statement about seat families the L1 calls the spawner `ro
 R-lead-07: No worker or session starts on a base behind the origin default branch.
   Fetch first, cut the worktree at the fetched origin default head, and name the base sha in the card.
   A review seat may start on a lagging base only when `git merge-tree` shows the reviewed head merges into the fetched origin head without a conflict, and the run records the lag as `base_behind`.
-  A stale writer base, a review conflict or a failed fetch stops the spawn. (why: writers need a fresh base, a clean-merging review of a fixed head stays valid; source: D-5661, D-7171)
+  A stale writer base, a review conflict or a failed fetch stops the spawn. (why: writers need a fresh base, clean-merging reviews stay valid; source: D-5661, D-7171)
