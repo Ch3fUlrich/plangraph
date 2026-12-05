@@ -6,7 +6,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import re
 import secrets
 import shlex
 import subprocess
@@ -428,13 +427,13 @@ def target_checkout(host, card):
     """Map only registered public repository identities to the target checkout."""
     source = (card.get('diff_ref') or {}).get('repo') or card.get('repo')
     other = card.get('repo')
-    if source is not None and other is not None and Path(source).resolve() != Path(other).resolve():
+    if source is not None and other is not None and repository_identity(source) != repository_identity(other):
         raise RemoteRefusal('checkout and diff name different repositories')
     if source is None or not host.get('registry'):
         return host['repo']
-    path = Path(source).expanduser().resolve()
+    identity = repository_identity(source)
     for name, root in host['public_repo_ids'].items():
-        if path == Path(root).expanduser().resolve() and name in host['repos']:
+        if identity == repository_identity(root) and name in host['repos']:
             return host['repos'][name]
     raise RemoteRefusal('public repository checkout unavailable on target')
 
@@ -446,40 +445,50 @@ def _git_output(repo, *args, timeout=30):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def card_commit(repo, card):
-    """The exact commit a starting checkout names, if it is a Git checkout.
+#: Worker branch namespace for a placed commit; a native writer bases only on refs/heads/ or refs/tags/.
+PLACEMENT_BRANCHES = 'refs/heads/plangraph-placement/'
 
-    ``head_sha`` or ``sha`` names it directly, ``base_ref`` resolves against the
-    checkout (a lane ref never pushed), and otherwise the checkout HEAD is the
-    commit the worker would start from.
-    """
+
+def card_commit(repo, card):
+    """The commit a run started from the named checkout begins at: ``base_ref``, else HEAD."""
     if not isinstance(repo, str) or not Path(repo).is_absolute() or not Path(repo).is_dir():
         return None
-    for key in ('head_sha', 'sha'):
-        value = card.get(key)
-        if isinstance(value, str):
-            return value if re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', value) else None
     ref = card.get('base_ref')
     revision = ref + '^{commit}' if isinstance(ref, str) and ref else 'HEAD^{commit}'
     return _git_output(repo, 'rev-parse', '--verify', '--end-of-options', revision)
 
 
-def stage_checkout_commits(repo, sha, directory):
-    """Bundle the commits of ``sha`` that no origin ref contains.
+def _origin_serves(repo, ref, sha, excludes):
+    """Whether a worker can take ``ref`` from origin: origin carries the ref and contains ``sha``.
+
+    The native writer pins a pushed ref over the local one, so such a base stays
+    as the card names it; a stale local ``main`` thus never replaces origin's.
+    """
+    if not isinstance(ref, str) or not ref.startswith(('refs/heads/', 'refs/tags/')):
+        return False
+    tracking = 'refs/remotes/origin/' + ref.removeprefix('refs/heads/')
+    if ref.startswith('refs/heads/') and tracking not in excludes:
+        return False
+    return _git_output(repo, 'rev-list', '--count', sha, '--not', *excludes) == '0'
+
+
+def stage_checkout_commits(repo, sha, directory, excludes):
+    """Bundle the commits of ``sha`` that no origin ref contains, or None if there are none.
 
     The worker's registered checkout has origin's history; only the lane's
-    local commits and their objects travel. A commit already on origin ships
-    nothing. Git bundles a named ref, so the exact commit is pinned under a
-    private ref while the bundle is written and the ref is removed afterwards.
+    local commits and their objects travel. Git bundles a named ref, so the
+    exact commit is pinned under a private ref while the bundle is written and
+    the ref is removed afterwards. ``prerequisites`` are the origin commits the
+    bundle builds on.
     """
     from .prompt_input import _MAX_REVIEW_BUNDLE, checkout_env
-    refs = _git_output(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin')
-    excludes = [ref for ref in (refs or '').splitlines() if ref]
-    count = _git_output(repo, 'rev-list', '--count', sha, *(['--not', *excludes] if excludes else []))
-    if count is None:
+    not_origin = ['--not', *excludes] if excludes else []
+    listed = _git_output(repo, 'rev-list', '--boundary', sha, *not_origin)
+    if listed is None:
         raise ValueError('could not read the checkout commits')
-    if int(count) == 0:
-        return []
+    rows = listed.splitlines()
+    if not any(row and not row.startswith('-') for row in rows):
+        return None
     bundle_ref = 'refs/plangraph/placement/' + uuid.uuid4().hex
     git = lambda *args: subprocess.run(['git', '-C', os.fspath(repo), *args], capture_output=True,
                                       text=True, encoding='utf-8', errors='replace',
@@ -488,16 +497,34 @@ def stage_checkout_commits(repo, sha, directory):
         raise ValueError('could not pin the checkout commit')
     try:
         bundle = directory / 'placement.bundle'
-        args = ['bundle', 'create', os.fspath(bundle), bundle_ref,
-                *(['--not', *excludes] if excludes else [])]
-        created = git(*args)
+        created = git('bundle', 'create', os.fspath(bundle), bundle_ref, *not_origin)
     finally:
         git('update-ref', '-d', bundle_ref)
     if created.returncode or not bundle.is_file():
         raise ValueError('could not bundle the checkout commits')
     if bundle.stat().st_size > _MAX_REVIEW_BUNDLE:
         raise ValueError('checkout bundle exceeds transfer limit')
-    return [(bundle, bundle_ref)]
+    return dict(path=bundle, ref=bundle_ref, prerequisites=[row[1:] for row in rows if row.startswith('-')])
+
+
+def native_placement(repo, card, directory):
+    """What a native writer's base needs on a worker: None when origin serves it.
+
+    Otherwise ``sha`` is the base commit, ``staged`` its bundle (None when origin
+    already has the commit) and ``ref`` the worker branch the card's
+    ``base_ref`` is rewritten to.
+    """
+    sha = card_commit(repo, card)
+    if not sha:
+        return None
+    refs = _git_output(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin')
+    if refs is None:
+        raise ValueError('could not read the origin refs')
+    excludes = [ref for ref in refs.splitlines() if ref]
+    if _origin_serves(repo, card.get('base_ref'), sha, excludes):
+        return None
+    return dict(sha=sha, staged=stage_checkout_commits(repo, sha, directory, excludes),
+                ref=PLACEMENT_BRANCHES + secrets.token_hex(16))
 
 
 def stage_review_diff(diff, directory):
@@ -531,7 +558,7 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
     if 'cwd' in card or any(v == '--cwd' or v.startswith('--cwd=') for v in options):
         raise RemoteRefusal('explicit cwd cannot overflow to another checkout')
     from .remote_ps import invocation
-    from .prompt_input import review_bundle_input, review_transfer_steps
+    from .prompt_input import placement_transfer_steps, review_bundle_input, review_transfer_steps
     if not automatic and (refusal := named_spawn_refusal(name)) is not None:
         raise RemoteRefusal(refusal)
     alias = host['ssh']
@@ -556,7 +583,7 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
         raise RemoteRefusal('remote staging path invalid')
     q = shlex.quote
     bundle_files, bundle_proof = [], None
-    placement_bundle, placement_bundle_ref, placement_sha, placement_ref = None, None, None, None
+    placement, start_sha = None, None
     try:
         with tempfile.TemporaryDirectory() as local:
             rewritten = json.loads(json.dumps(card))
@@ -582,22 +609,20 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
                         raise RemoteRefusal('could not verify review bundle and prompt' if declared else
                                             'could not prepare exact review commits') from None
                 diff['repo'] = checkout
-            else:
-                placement_sha = card_commit(source_repo, rewritten)
-                if placement_sha:
-                    try:
-                        staged = stage_checkout_commits(source_repo, placement_sha, Path(local))
-                    except (OSError, ValueError, subprocess.SubprocessError):
-                        raise RemoteRefusal('could not prepare the checkout commits') from None
-                    placement_bundle, placement_bundle_ref = staged[0] if staged else (None, None)
-                    placement_ref = 'refs/plangraph/placement/' + secrets.token_hex(16)
-                    rewritten['placement_head'] = placement_sha
-                    if rewritten.get('run_kind') == 'native-codex':
-                        rewritten['base_ref'] = placement_ref
+            elif rewritten.get('run_kind') == 'native-codex':
+                try:
+                    placement = native_placement(source_repo, rewritten, Path(local))
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    raise RemoteRefusal('could not prepare the checkout commits') from None
+                if placement:
+                    rewritten['base_ref'] = placement['ref']
+            elif '--run-worktree' not in options:
+                # Such a run starts from the worker checkout as it is.
+                start_sha = card_commit(source_repo, rewritten)
             atomic_write_private(Path(local) / 'card.json', json.dumps(rewritten))
             atomic_write_private(Path(local) / 'prompt.txt', prompt)
             files = [Path(local) / 'card.json', Path(local) / 'prompt.txt', *bundle_files,
-                     *([placement_bundle] if placement_bundle else [])]
+                     *([placement['staged']['path']] if placement and placement['staged'] else [])]
             if host.get('wsl_distro'):
                 for path in files:
                     target = directory + '/' + path.name
@@ -621,22 +646,17 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
                 checkout, directory, diff, bool(bundle_files), bundle_proof)
             if ssh(' && '.join(prepare), steps=prepare_steps, plan={'cwd': checkout}).returncode:
                 raise RemoteRefusal('remote checkout cannot resolve the reviewed commits')
-        if placement_ref:
-            prepare, prepare_steps = [], []
-            def transfer(argv):
-                prepare.append(shlex.join(argv))
-                prepare_steps.append({'argv': argv})
-            if placement_bundle:
-                transfer(['git', 'bundle', 'verify', directory + '/placement.bundle'])
-                transfer(['git', 'fetch', '--no-write-fetch-head', '--no-tags', '--',
-                          directory + '/placement.bundle', placement_bundle_ref])
-            transfer(['git', 'cat-file', '-e', placement_sha + '^{commit}'])
-            transfer(['git', 'update-ref', placement_ref, placement_sha])
+        if placement:
+            prepare, prepare_steps = placement_transfer_steps(
+                checkout, directory, placement['sha'], placement['ref'], placement['staged'])
             if ssh(' && '.join(prepare), steps=prepare_steps, plan={'cwd': checkout}).returncode:
                 raise RemoteRefusal('remote checkout cannot receive the card commit')
-            verify_argv = ['git', 'rev-parse', '--verify', '--end-of-options', placement_ref + '^{commit}']
-            checked = ssh(shlex.join(verify_argv), steps=[{'argv': verify_argv}], plan={'cwd': checkout})
-            if checked.returncode or checked.stdout.strip() != placement_sha:
+        if placement or start_sha:
+            pinned = placement['ref'] if placement else 'HEAD'
+            verify = ['git', 'rev-parse', '--verify', '--end-of-options', pinned + '^{commit}']
+            checked = ssh('cd ' + q(checkout) + ' && ' + shlex.join(verify),
+                          steps=[{'argv': verify}], plan={'cwd': checkout})
+            if checked.returncode or checked.stdout.strip() != (placement or {}).get('sha', start_sha):
                 raise RemoteRefusal('remote HEAD does not match the card commit')
         command = ['python3', '-m', 'plangraph.spawner.cli']
         if host.get('state_dir'):

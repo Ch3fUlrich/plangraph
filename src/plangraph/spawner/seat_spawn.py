@@ -365,7 +365,7 @@ def admit(service, options, *, card=None, preview=False):
                                        host_order=tuple(config.get('hosts', {})), compare_local=compare_local,
                                        local_fallback=local_host.get('placement_fallback', False),
                                        last_resort=development_last_resort)
-            if benchmark_local and decision.reason == 'local_fallback_no_remote':
+            if benchmark_local and decision.reason.startswith('local_fallback_no_remote'):
                 decision = overflow.Decision(None, 'local_benchmark_database')
             if options.get('benchmark') is not None and decision.host is not None:
                 decision = overflow.Decision(None, 'local benchmark database cannot be forwarded')

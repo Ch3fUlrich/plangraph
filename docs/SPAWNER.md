@@ -157,13 +157,17 @@ accepted; shell-init banners, env-file echoes and JSON after the end are ignored
 Missing, repeated or reversed sentinel pairs report `receipt_unbracketed` without
 retrying an already acknowledged spawn. Remote stderr stays private, and the
 existing credential-shape masking helper masks receipts before stdout exposure.
-Before a remote placement starts a writer from a Git checkout, the spawner
-resolves the card's commit (explicit `head_sha`/`sha`, `base_ref`, or the
-checkout HEAD), bundles only commits that no `origin` ref contains, and fetches
-them into a private `refs/plangraph/placement/<nonce>` ref on the target. It
-rewrites a native writer's `base_ref` to that ref and refuses with
-`remote HEAD does not match the card commit` unless the target ref resolves to
-the same commit. A review keeps using its existing exact base/head bundle path.
+Before a remote placement starts a native writer, the spawner resolves the
+card's `base_ref` in the named checkout. A base that origin carries and contains
+stays as named (the worker pins origin's ref, so a stale local `main` never
+replaces it). Any other base commit goes to the target: the commits no `origin`
+ref contains travel as a bundle, the origin commits it builds on are fetched
+there, and the commit lands on a branch `refs/heads/plangraph-placement/<nonce>`
+that becomes the writer's `base_ref`. A run that starts from the target checkout
+as it is (no `native-codex`, no `--run-worktree`) and names a checkout needs the
+target HEAD at that checkout's commit. Both refuse with
+`remote HEAD does not match the card commit` otherwise. A review keeps using its
+existing exact base/head bundle path.
 Unreadable receipts or receipts without a nonblank remote run ID produce a
 local tracking ID, `acknowledged_unknown=true` and `status=unknown` on the
 selected host; they are never refused or retried.

@@ -13,10 +13,11 @@ produce per-host safe refusal reasons.
 A controller registered with `roles: []` and zero run capacity does not take a
 development role while any connected worker admits one; when every worker
 refuses, its local fallback decision names each `host: reason`.
-Remote placement resolves the card's commit, bundles commits not present on any
-`origin` ref, fetches them into a private placement ref on the target, and
-refuses unless that ref resolves to the same commit. Native writers receive the
-private ref as their `base_ref`.
+A native writer whose base origin does not serve gets that commit on a
+placement branch of the target (commits not on any `origin` ref travel as a
+bundle) as its `base_ref`; a run from the target checkout needs the target HEAD
+at the named checkout's commit. Either refuses unless the target resolves to the
+same commit (docs/SPAWNER.md).
 Without an overflow config, local admission still applies: admitted local runs
 have no overflow annotation; below-floor queued records carry matching `reason`
 and `overflow_reason` with the memory refusal and absent/unknown allowlist reason.
