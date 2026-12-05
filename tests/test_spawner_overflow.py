@@ -549,6 +549,7 @@ def test_a_run_from_the_worker_checkout_needs_its_head_at_the_card_commit(tmp_pa
         o.remote_spawn('worker', host, {'repo': str(work)}, 'fixture', [], automatic=True)
     assert not any('plangraph.spawner.cli' in command for command in calls)
     _fixture_git(work, 'checkout', '-q', 'main')
+    stage.mkdir()  # the refused launch removed its staging directory
     assert o.remote_spawn('worker', host, {'repo': str(work)}, 'fixture', [], automatic=True)['run_id'] == 'run-r'
 
 
