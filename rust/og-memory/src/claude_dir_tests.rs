@@ -49,6 +49,10 @@ fn slug_comes_from_the_launch_directory_and_home_is_global() {
         slug_for("C:\\Users\\U", "c:\\users\\u\\"),
         Some("global".into())
     );
+    assert_eq!(
+        slug_for("E:\\profiles\\X\\", "e:/profiles/x"),
+        Some("global".into())
+    );
     assert_eq!(slug_for("/", ""), None);
 }
 #[test]

@@ -4,10 +4,14 @@ Description=Scan Claude memory files into the shared memory graph (does nothing 
 [Service]
 Type=oneshot
 # The actor must equal the one the host's first import used, or a later edit of an
-# imported file reads as another host's conflicting fact; og-memory.env may override it.
+# imported file reads as another host's conflicting fact. og-memory.env may override
+# these defaults, e.g. a WSL host reading the Windows profile (OG_MEMORY_ROOT under
+# /mnt/c, OG_MEMORY_HOME as the Windows home written with forward slashes).
 Environment=OG_MEMORY_ACTOR=claude-auto-memory@%H
+Environment=OG_MEMORY_ROOT=%h/.claude/projects
+Environment=OG_MEMORY_HOME=%h
 # OG_MEMORY_BASE_URL (graph route), OG_MEMORY_TOKEN_FILE (path of a 0600 token file).
 EnvironmentFile=-%h/.config/plangraph/og-memory.env
-ExecStart=%h/.local/bin/og-memory sync --actor ${OG_MEMORY_ACTOR}
+ExecStart=%h/.local/bin/og-memory sync --actor ${OG_MEMORY_ACTOR} --root ${OG_MEMORY_ROOT} --home ${OG_MEMORY_HOME}
 # Exit 2 means only content refusals (retained-blocked, originals kept): not a failure.
 SuccessExitStatus=2

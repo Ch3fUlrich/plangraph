@@ -25,10 +25,15 @@ fn trim_separators(path: &str) -> &str {
 }
 
 /// Slug of a launch directory: `global` for the home directory, else its last
-/// path component.
+/// path component. Separators compare equal, so a Windows home may be given
+/// with forward slashes (a backslash is awkward in a systemd environment file).
 pub fn slug_for(cwd: &str, home: &str) -> Option<String> {
     let cwd = trim_separators(cwd);
-    if !home.is_empty() && cwd.eq_ignore_ascii_case(trim_separators(home)) {
+    let same = |a: &str, b: &str| {
+        a.replace('\\', "/")
+            .eq_ignore_ascii_case(&b.replace('\\', "/"))
+    };
+    if !home.is_empty() && same(cwd, trim_separators(home)) {
         return Some("global".into());
     }
     let base = cwd.rsplit(['/', '\\']).find(|s| !s.is_empty())?;
