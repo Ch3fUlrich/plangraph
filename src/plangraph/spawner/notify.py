@@ -462,7 +462,7 @@ def spawn_command(*args):
     """A shell command line for the spawn CLI that works on this host.
 
     This checkout's executable ``tools/plangraph-spawn`` by absolute path (it puts ``src`` on
-    sys.path itself), else ``plangraph-spawn`` on PATH (``pip install`` provides it), else the
+    sys.path itself), else ``plangraph-spawn`` on PATH, else the
     module form. The head is resolved once per process: every record save names it.
     """
     return ' '.join([_spawn_head(), *map(shlex.quote, args)])
