@@ -1,7 +1,7 @@
 # Answers (answered questions and finished operator steps)
 
 Moved here from [`QUESTIONS.md`](QUESTIONS.md) once answered or done (D-292). Newest first. The decision that records each
-answer is in [`docs/decisions-log.md`](decisions-log.md).
+answer is in [`decisions/decisions-log.md`](decisions-log.md).
 
 ## OS-<build-host>-POWER-CYCLE — power-cycle <build-host> (D-6818, D-6821, 2026-11-24)
 - Asked D-6818 (18:32Z, push): <build-host> hung since ~17:50Z, ssh and Tailscale dead, <l1-session> found no remote power path.
