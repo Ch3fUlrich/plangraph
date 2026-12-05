@@ -63,40 +63,40 @@ receipt, timestamp, superseded flag, or project property may be written.
 ### Parameterized recall projections (query route)
 
 Bind `$project: String` to the validated caller scope, never interpolate it.
-These are exact scalar projection blocks using the repository's GQ
-`match`/`where`/`return` form. They return candidates, **not complete
-Envelopes**: the approved companion records are needed for `Transport::read`.
-Hub-linked candidates must not be assumed to belong exclusively to that hub.
+These are exact scalar projection blocks in the live 0.13 grammar (checked
+against the server): parameters are always declared, filters are property
+matches inside `match` (there is no `where` clause), and each column is
+aliased, because an unaliased column comes back keyed `var.prop`. They return
+candidates, **not complete Envelopes**: the approved companion records are
+needed for `Transport::read`. Hub-linked candidates must not be assumed to
+belong exclusively to that hub.
 
 ```gq
 query memoryRecallDecisions($project: String) {
-  match { $n: Decision $n decidedIn $p: Project }
-  where { $p.slug == $project }
-  return { $n.slug, $n.title, $n.rationale, $n.status, $n.date }
+  match { $p: Project { slug: $project } $n: Decision $n decidedIn $p }
+  return { $n.slug as slug, $n.title as title, $n.rationale as rationale,
+           $n.status as status, $n.date as date }
 }
 ```
 
 ```gq
 query memoryRecallRules($project: String) {
-  match { $n: Rule $n constrainsProject $p: Project }
-  where { $p.slug == $project }
-  return { $n.slug, $n.statement, $n.severity }
+  match { $p: Project { slug: $project } $n: Rule $n constrainsProject $p }
+  return { $n.slug as slug, $n.statement as statement, $n.severity as severity }
 }
 ```
 
 ```gq
 query memoryRecallConventions($project: String) {
-  match { $n: Convention $n appliesTo $p: Project }
-  where { $p.slug == $project }
-  return { $n.slug, $n.name, $n.example }
+  match { $p: Project { slug: $project } $n: Convention $n appliesTo $p }
+  return { $n.slug as slug, $n.name as name, $n.example as example }
 }
 ```
 
 ```gq
 query memoryRecallPreferences($project: String) {
-  match { $n: Preference }
-  where { $n.scope == $project }
-  return { $n.slug, $n.statement, $n.scope }
+  match { $n: Preference { scope: $project } }
+  return { $n.slug as slug, $n.statement as statement, $n.scope as scope }
 }
 ```
 

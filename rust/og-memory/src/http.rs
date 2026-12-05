@@ -109,7 +109,7 @@ impl Http {
         }
 
         let request = Request {
-            query: "query plangraphHub($slug: String) { match { $p: Project { slug: $slug } } return { $p.slug } limit 2 }",
+            query: "query plangraphHub($slug: String) { match { $p: Project { slug: $slug } } return { $p.slug as slug } limit 2 }",
             params: serde_json::json!({"slug": "plangraph"}),
         };
         let body = serde_json::to_vec(&request).map_err(|_| AccessError::ReadUnavailable)?;
