@@ -249,7 +249,10 @@ mod tests {
         assert!(on_path(path, &cli_names("git", true, Some(""))));
         assert!(!on_path(path, &cli_names("git", false, None)));
         assert_eq!(cli_names("git.exe", true, None), ["git.exe".to_owned()]);
-        assert_eq!(cli_names("cargo", false, Some(".EXE")), ["cargo".to_owned()]);
+        assert_eq!(
+            cli_names("cargo", false, Some(".EXE")),
+            ["cargo".to_owned()]
+        );
     }
 
     #[test]
