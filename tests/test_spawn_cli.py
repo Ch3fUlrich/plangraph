@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shutil
 import subprocess
 import time
 import uuid
@@ -397,3 +398,81 @@ def test_cli_wait_returns_after_the_dispatcher_died(tmp_path):
 def test_route_and_refusal(tmp_path, capsys):
     from test_route_free_first import test_route_and_refusal as check
     check(tmp_path, capsys)
+
+
+def _fake_check_binary(tmp_path, head, *, status='completed', exit_code=0, error=None, preflight='ok', rc=0):
+    """A stand-in pg-spawnd that records its stdin card and prints one check result."""
+    capture = tmp_path / 'check-card.json'
+    binary = tmp_path / 'pg-spawnd'
+    payload = {'run_kind': 'check', 'head_sha': head, 'status': status, 'exit_code': exit_code,
+               'preflight': preflight, 'checks': [{'label': 'command-1', 'rc': rc, 'seconds': 0.1}],
+               'tail': 'checked', 'output_hash': 'hash', 'stamp': '/state/stamp', 'error': error}
+    binary.write_text('#!' + sys.executable + '\n'
+                      'import json, sys\n'
+                      f'open({str(capture)!r}, "w").write(sys.stdin.read())\n'
+                      f'print(json.dumps({payload!r}))\n'
+                      f'raise SystemExit({exit_code})\n')
+    binary.chmod(0o755)
+    return binary, capture
+
+
+def test_check_role_needs_no_model_leg_and_saves_the_result(tmp_path, monkeypatch):
+    from plangraph.spawner import overflow
+    head = 'a' * 40
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    binary, capture = _fake_check_binary(tmp_path, head)
+    monkeypatch.setattr(shutil, 'which', lambda name: str(binary) if name == 'pg-spawnd' else None)
+    monkeypatch.setattr(overflow, 'repo_interpreter', lambda registry, path: sys.executable)
+    service = spawn_service(SpawnerRunner(), tmp_path)
+    record = asyncio.run(service._spawn(card={'sha': head, 'commands': [['true']]}, role='check',
+                                        cwd=str(repo), wait_seconds=None))
+    assert record['run_kind'] == 'check' and record['role'] == 'check'
+    assert record['status'] == 'completed' and record['exit_code'] == 0
+    assert record['head_sha'] == head and record['check_preflight'] == 'ok'
+    assert record['checks'] == [{'label': 'command-1', 'rc': 0, 'seconds': 0.1}]
+    assert record.get('chosen_leg') is None
+    assert json.loads(capture.read_text()) == {'sha': head, 'commands': [['true']]}
+    assert service.result(record['run_id'])['status'] == 'completed'   # wait/result read it
+
+
+def test_check_role_refuses_before_any_command_when_the_preflight_fails(tmp_path, monkeypatch):
+    from plangraph.spawner import overflow
+    head = 'b' * 40
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    binary, capture = _fake_check_binary(
+        tmp_path, head, status='refused', exit_code=20, preflight='failed:venv',
+        error='env check failed: venv: interpreter missing', rc=20)
+    monkeypatch.setattr(shutil, 'which', lambda name: str(binary) if name == 'pg-spawnd' else None)
+    monkeypatch.setattr(overflow, 'repo_interpreter', lambda registry, path: sys.executable)
+    service = spawn_service(SpawnerRunner(), tmp_path)
+    record = asyncio.run(service._spawn(card={'sha': head, 'commands': [['true']]}, role='check',
+                                        cwd=str(repo), wait_seconds=None))
+    assert record['status'] == 'refused' and record['exit_code'] == 20
+    assert record['check_preflight'] == 'failed:venv'
+    assert 'venv' in record['error']
+    assert capture.exists()   # pg-spawnd received the card and named the failing check
+
+
+def test_check_role_refuses_without_a_registry_interpreter(tmp_path, monkeypatch):
+    from plangraph.spawner import overflow
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    monkeypatch.setattr(overflow, 'repo_interpreter', lambda registry, path: None)
+    service = spawn_service(SpawnerRunner(), tmp_path)
+    record = asyncio.run(service._spawn(card={'sha': 'c' * 40, 'commands': [['true']]}, role='check',
+                                        cwd=str(repo), wait_seconds=None))
+    assert record['status'] == 'refused' and record['exit_code'] == 2
+    assert 'venv' in record['error']
+
+
+def test_check_role_cli_needs_no_prompt_or_model_leg(tmp_path, capsys):
+    code = main(['--state', str(tmp_path), 'spawn', '--card',
+                 json.dumps({'sha': 'd' * 40, 'commands': [['true']]}),
+                 '--role', 'check', '--dry-run'])
+    assert code == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record['role'] == 'check' and record['run_kind'] == 'check'
+    assert record['status'] == 'dry_run' and record['head_sha'] == 'd' * 40
+    assert record.get('chosen_leg') is None

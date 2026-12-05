@@ -394,6 +394,94 @@ class SpawnService(SeatSpawnMixin):
         vars(exc).setdefault('run_id', record['run_id'])   # callers reload this exact record, never match error text
         return record
 
+    async def _spawn_check(self, *, card, cwd=None, dry_run=False, wait_seconds=0, _placement=None):
+        """Run one model-less check card through pg-spawnd; no leg and no routing.
+
+        The card names the sha and argv commands (or a ci_select class). The result
+        keeps the exit code, tail and the receipt stamp bound to that sha, so
+        ``wait``/``result`` and review seats read the same record.
+        """
+        from . import overflow
+        from .item_key import annotate_item
+        from .notify import annotate_native
+        from plangraph.planner.routing import SpawnRefused
+        import shutil, subprocess
+        head = card.get('sha') if isinstance(card, dict) else None
+        record = dict(run_id='run-' + uuid.uuid4().hex, role='check', run_kind='check',
+                      head_sha=head, status='running', exit_code=None,
+                      card_hash=hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest(),
+                      started=time.time(), ended=None,
+                      cwd=cwd or getattr(self.runner, 'default_cwd', os.getcwd()),
+                      attempts=[], stdout_tail='', plan=dict(p_source='check'))
+        if _placement:
+            record.update(placement=_placement, host=_placement.get('host'))
+        annotate_item(record, card)
+        annotate_native(record, card)
+        self._save(record)
+        if dry_run:
+            record.update(status='dry_run', ended=time.time())
+            self._save(record)
+            return record
+
+        async def execute():
+            try:
+                if not isinstance(card, dict):
+                    raise SpawnRefused('check card required')
+                repo = Path(record['cwd']).resolve()
+                python = await asyncio.to_thread(overflow.repo_interpreter, overflow.registry_caps(), repo)
+                if not python:
+                    raise SpawnRefused('check: venv: no interpreter in hosts registry (repos.<repo>.python)')
+                binary = shutil.which('pg-spawnd')
+                if not binary:
+                    raise SpawnRefused('check: cli: pg-spawnd is missing from PATH')
+                argv = [binary, 'check', '--repo', str(repo), '--python', python]
+                if plangraph := shutil.which('plangraph'):
+                    argv.extend(['--plangraph', plangraph])
+                timeout = float(os.environ.get('PLANGRAPH_CHECK_TIMEOUT', '0') or 0) or None
+                done = await asyncio.to_thread(
+                    subprocess.run, argv, input=json.dumps(card), capture_output=True,
+                    text=True, encoding='utf-8', errors='replace', timeout=timeout, env=dict(os.environ))
+                lines = [line for line in done.stdout.splitlines() if line.strip()]
+                try:
+                    result = json.loads(lines[-1]) if lines else None
+                except ValueError:
+                    result = None
+                if not isinstance(result, dict) or result.get('run_kind') != 'check':
+                    record.update(status='failed', exit_code=done.returncode or 1,
+                                  error='check result unreadable')
+                else:
+                    record.update(status=result.get('status') or ('completed' if done.returncode == 0 else 'failed'),
+                                  exit_code=result.get('exit_code', done.returncode),
+                                  head_sha=result.get('head_sha') or head,
+                                  checks=result.get('checks') or [],
+                                  check_preflight=result.get('preflight'),
+                                  check_stamp=result.get('stamp'),
+                                  check_output_hash=result.get('output_hash'),
+                                  stdout_tail=result.get('tail') or '')
+                    if result.get('error'):
+                        record['error'] = result['error']
+                if done.stderr.strip():
+                    record['check_stderr'] = done.stderr[-4000:]
+            except SpawnRefused as exc:
+                record.update(status='refused', exit_code=2, refusal=type(exc).__name__, error=str(exc))
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                record.update(status='failed', exit_code=1,
+                              error='check run failed: ' + type(exc).__name__)
+            finally:
+                record['ended'] = time.time()
+                self._save(record)
+
+        task = asyncio.create_task(execute())
+        self.tasks[record['run_id']] = task
+        if wait_seconds is None:
+            await task
+        elif wait_seconds > 0:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), wait_seconds)
+            except asyncio.TimeoutError:
+                pass
+        return self.result(record['run_id'], attempts=SAVE_READ_ATTEMPTS)
+
     async def _spawn(self, card=None, prompt='', role='implement', writer_families=(),
                     review_of=None, model=None, leg=None, override_reason=None,
                     dry_run=False, wait_seconds=0, no_fallthrough=False, benchmark=None, require_bench=False, review_scope=None,
@@ -403,6 +491,9 @@ class SpawnService(SeatSpawnMixin):
         from plangraph.planner.routing import hand_picked, SpawnRefused, SpawnPlan
         from plangraph.planner.legs import mimo_pro_review, spawnable_legs
         if not card: raise ParameterRefused('spawn by card; card required')
+        if role == 'check':
+            return await self._spawn_check(card=card, cwd=cwd, dry_run=dry_run,
+                                           wait_seconds=wait_seconds, _placement=_placement)
         from .prompt_input import workspace_review
         disposable = workspace_review(card, role)
         if 'review_archive' in card and not disposable:
