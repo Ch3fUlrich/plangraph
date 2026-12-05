@@ -517,3 +517,48 @@ def test_check_role_accepts_the_remote_empty_prompt_file_form(tmp_path, capsys):
     assert code == 0
     record = json.loads(capsys.readouterr().out)
     assert record['run_kind'] == 'check' and record['status'] == 'dry_run'
+
+
+def test_a_check_placed_on_another_host_is_refreshed_from_that_host(tmp_path, monkeypatch):
+    from plangraph.spawner import remote_ps
+    from plangraph.spawner.service import remote_native_running
+    run_id = 'run-' + uuid.uuid4().hex
+    receipt = dict(run_id=run_id, role='check', run_kind='check', status='running', ended=None,
+                   exit_code=None, started=time.time(), host='worker', overflow_remote=True,
+                   head_sha='a' * 40, attempts=[])
+    assert remote_native_running(receipt)
+    service = spawn_service(SpawnerRunner(), tmp_path)
+    service._save(dict(receipt))
+    assert service.result(run_id)['origin_receipt'] is True
+    finished = dict(service.result(run_id), status='completed', exit_code=0, ended=time.time(),
+                    checks=[{'label': 'command-1', 'rc': 0, 'seconds': 0.1}], check_preflight='ok')
+    asked = []
+    monkeypatch.setattr(remote_ps, 'native_result',
+                        lambda record, **kwargs: asked.append(record['run_id']) or dict(finished))
+    record = asyncio.run(service.wait(run_id, timeout=5))
+    assert asked and asked[0] == run_id
+    assert record['status'] == 'completed' and record['checks'][0]['rc'] == 0
+
+
+def test_the_check_process_path_finds_cargo_in_the_user_cargo_bin(tmp_path, monkeypatch):
+    from plangraph.spawner import overflow
+    head = '9' * 40
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    home = tmp_path / 'home'
+    (home / '.cargo/bin').mkdir(parents=True)
+    binary, _ = _fake_check_binary(tmp_path, head)
+    monkeypatch.setattr(shutil, 'which', _which(binary))
+    monkeypatch.setattr(overflow, 'repo_interpreter', lambda registry, path: sys.executable)
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('PATH', '/usr/bin:/bin')   # a bare service PATH without cargo
+    from plangraph.spawner import host_ready
+    seen = {}
+    real = host_ready.harness_path
+    monkeypatch.setattr(host_ready, 'harness_path',
+                        lambda env, **kwargs: seen.setdefault('path', real(env, **kwargs)))
+    service = spawn_service(SpawnerRunner(), tmp_path)
+    record = asyncio.run(service._spawn(card={'sha': head, 'commands': [['true']]}, role='check',
+                                        cwd=str(repo), wait_seconds=None))
+    assert record['status'] == 'completed'
+    assert str(home / '.cargo/bin') in seen['path'].split(os.pathsep)

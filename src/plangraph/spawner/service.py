@@ -50,10 +50,12 @@ def exact_inline_diff_ref(reference, timeout):
 
 
 def remote_native_running(record):
-    """True for a native Codex run placed on another host that is not settled yet; only these need a remote refresh.
+    """True for a native Codex, review or check run placed on another host that is not settled yet;
+    only these need a remote refresh.
 
     A receipt saved with a terminal status but no `ended` is unsettled too: the target writes the status first."""
-    return ((record.get('run_kind') == 'native-codex' or record.get('role') == 'review')
+    from .remote_ps import refreshed_remotely
+    return (refreshed_remotely(record)
             and bool(record.get('overflow_remote'))
             and (record.get('status') == 'running'
                  or (record.get('ended') is None and record.get('status') not in ('queued', 'dry_run'))))
@@ -448,7 +450,7 @@ class SpawnService(SeatSpawnMixin):
                 # The same toolchain PATH and shared Cargo target a writer leg gets, so a
                 # check reuses the builds of this host instead of compiling from scratch.
                 env = dict(os.environ)
-                env['PATH'] = harness_path(env)
+                env['PATH'] = harness_path(env, native_writer=True)
                 env = cargo_child_env(env, pin_configured=True)
                 plangraph = shutil.which('plangraph', path=env['PATH'])
                 if not plangraph:
