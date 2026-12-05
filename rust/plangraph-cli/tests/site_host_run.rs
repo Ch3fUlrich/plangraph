@@ -162,16 +162,10 @@ mod e2e {
             let bin = p.join("bin");
             fs::create_dir_all(&bin).unwrap();
             // ssh joins its remote words into one command line for the remote shell.
-            fs::write(
+            pg_worker_core::executable_test_support::write_executable(
                 bin.join("ssh"),
                 "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nexec sh -c \"$*\"\n",
-            )
-            .unwrap();
-            Command::new("chmod")
-                .arg("+x")
-                .arg(bin.join("ssh"))
-                .status()
-                .unwrap();
+            );
             fs::write(
                 p.join("site.toml"),
                 format!(

@@ -41,7 +41,7 @@ fn relative_file_arguments_resolve_from_the_callers_directory() {
     );
 }
 
-fn world(token_mode: u32) -> (tempfile::TempDir, SiteConfig) {
+fn world(private_token: bool) -> (tempfile::TempDir, SiteConfig) {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path();
     fs::create_dir_all(p.join("checkout/src/plangraph/keeper")).unwrap();
@@ -50,10 +50,15 @@ fn world(token_mode: u32) -> (tempfile::TempDir, SiteConfig) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(p.join("po.token"), fs::Permissions::from_mode(token_mode)).unwrap();
+        let mode = if private_token {
+            fs::Permissions::from_mode(0o600)
+        } else {
+            fs::Permissions::from_mode(0o644)
+        };
+        fs::set_permissions(p.join("po.token"), mode).unwrap();
     }
     #[cfg(not(unix))]
-    let _ = token_mode;
+    let _ = private_token;
     let cfg = SiteConfig::parse(&format!(
         "[paths]\ncheckout = \"{}\"\n[keeper]\nurl = \"http://keeper.invalid:1\"\ntimeout_s = 60\n[keeper.profiles.plan-order]\ntoken_file = \"~/po.token\"\ntimeout_s = 120\n[keeper.profiles.other]\ntoken_file = \"~/po.token\"\nurl = \"http://other.invalid:2\"\n",
         p.join("checkout").display()
@@ -64,7 +69,7 @@ fn world(token_mode: u32) -> (tempfile::TempDir, SiteConfig) {
 
 #[test]
 fn a_profile_sets_url_token_file_pythonpath_and_timeout() {
-    let (dir, cfg) = world(0o600);
+    let (dir, cfg) = world(true);
     let home = dir.path();
     let inv = plan(
         home,
@@ -97,7 +102,7 @@ fn a_profile_sets_url_token_file_pythonpath_and_timeout() {
 
 #[test]
 fn refusals_name_the_missing_key_never_a_value() {
-    let (dir, cfg) = world(0o600);
+    let (dir, cfg) = world(true);
     let err = plan(dir.path(), &cfg, "nobody", &[], Path::new("/x")).unwrap_err();
     assert_eq!(
         err,
@@ -118,7 +123,7 @@ fn refusals_name_the_missing_key_never_a_value() {
 #[cfg(unix)]
 #[test]
 fn a_token_file_other_accounts_can_read_is_refused() {
-    let (dir, cfg) = world(0o644);
+    let (dir, cfg) = world(false);
     let err = plan(dir.path(), &cfg, "plan-order", &[], Path::new("/x")).unwrap_err();
     assert!(err.contains("readable by other accounts"), "{err}");
 }
@@ -137,19 +142,13 @@ fn an_inline_token_is_not_a_config_key() {
 #[cfg(unix)]
 #[test]
 fn the_cli_runs_the_client_in_the_checkout_and_passes_its_exit_code() {
-    let (dir, _) = world(0o600);
+    let (dir, _) = world(true);
     let p = dir.path();
     let fake = p.join("fake-python");
-    fs::write(
+    pg_worker_core::executable_test_support::write_executable(
         &fake,
         "#!/bin/sh\necho \"cwd=$(pwd) url=$PG_URL args=$*\"\nexit 7\n",
-    )
-    .unwrap();
-    std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&fake)
-        .status()
-        .unwrap();
+    );
     fs::write(
         p.join("site.toml"),
         format!(

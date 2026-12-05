@@ -1,6 +1,7 @@
 //! `plangraph doctor site`: unmanaged executables in the site directories fail the check;
 //! receipted release binaries, links into the product checkout and allowed tools pass.
 #![cfg(unix)]
+use pg_worker_core::executable_test_support::write_executable;
 use plangraph_cli::site::check::{scan, summary, Kind};
 use plangraph_cli::site::config::SiteConfig;
 use sha2::{Digest, Sha256};
@@ -9,10 +10,17 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
-fn write(path: &Path, text: &str, mode: u32) {
+/// A non-executable file (mode 0644).
+fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// An executable fixture, published by the shared writer.
+fn write_exec(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_executable(path, text);
 }
 
 fn config(home: &Path) -> SiteConfig {
@@ -26,25 +34,21 @@ fn config(home: &Path) -> SiteConfig {
 /// A home with one of every case; returns the state dir holding the release receipt.
 fn home_fixture(home: &Path) -> std::path::PathBuf {
     let bin = home.join(".local/bin");
-    write(&bin.join("plangraph"), "release bytes", 0o755);
-    write(&bin.join("pg-spawnd"), "edited bytes", 0o755);
-    write(&bin.join("fleet-tick"), "#!/bin/bash\necho tick\n", 0o755);
-    write(&bin.join("lost-exec"), "#!/bin/sh\necho\n", 0o644);
-    write(&bin.join("tool.bak-1"), "old", 0o755);
-    write(&bin.join("uv"), "\x7fELF", 0o755);
-    write(&bin.join("helper"), "\x7fELF", 0o755);
-    write(&bin.join("notes.txt"), "not executable", 0o644);
-    write(&home.join("code/product/tools/run"), "#!/bin/sh\n", 0o755);
-    write(
-        &home.join("data/bin/digest"),
-        "#!/usr/bin/env python3\n",
-        0o755,
-    );
+    write_exec(&bin.join("plangraph"), "release bytes");
+    write_exec(&bin.join("pg-spawnd"), "edited bytes");
+    write_exec(&bin.join("fleet-tick"), "#!/bin/bash\necho tick\n");
+    write(&bin.join("lost-exec"), "#!/bin/sh\necho\n");
+    write_exec(&bin.join("tool.bak-1"), "old");
+    write_exec(&bin.join("uv"), "\x7fELF");
+    write_exec(&bin.join("helper"), "\x7fELF");
+    write(&bin.join("notes.txt"), "not executable");
+    write_exec(&home.join("code/product/tools/run"), "#!/bin/sh\n");
+    write_exec(&home.join("data/bin/digest"), "#!/usr/bin/env python3\n");
     symlink(home.join("code/product/tools/run"), bin.join("product-run")).unwrap();
     symlink(home.join("data/bin/digest"), bin.join("digest")).unwrap();
-    write(&home.join("handoffs/kit/ws-test.sh"), "echo\n", 0o644);
-    write(&home.join("handoffs/kit/deep/too-deep.sh"), "echo\n", 0o755);
-    write(&home.join("handoffs/copy-wt/run.sh"), "echo\n", 0o755);
+    write(&home.join("handoffs/kit/ws-test.sh"), "echo\n");
+    write_exec(&home.join("handoffs/kit/deep/too-deep.sh"), "echo\n");
+    write_exec(&home.join("handoffs/copy-wt/run.sh"), "echo\n");
     fs::create_dir_all(home.join("handoffs/copy-wt/.git")).unwrap();
     let state = home.join("state");
     let sha = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
@@ -54,7 +58,6 @@ fn home_fixture(home: &Path) -> std::path::PathBuf {
             "plangraph": {"sha256": sha("release bytes"), "release_stamp": "s"},
             "pg-spawnd": {"sha256": sha("release bytes"), "release_stamp": "s"}}})
         .to_string(),
-        0o600,
     );
     state
 }
@@ -114,11 +117,10 @@ fn the_cli_fails_on_findings_and_passes_a_clean_home() {
     write(
         &home.join("site.toml"),
         "[site_check]\ndirs = [{ path = \"~/.local/bin\" }]\n",
-        0o600,
     );
-    write(&home.join(".local/bin/a.sh"), "echo\n", 0o755);
-    write(&home.join(".local/bin/b.sh"), "echo\n", 0o755);
-    write(&home.join(".local/bin/c.sh"), "echo\n", 0o755);
+    write_exec(&home.join(".local/bin/a.sh"), "echo\n");
+    write_exec(&home.join(".local/bin/b.sh"), "echo\n");
+    write_exec(&home.join(".local/bin/c.sh"), "echo\n");
     let out = doctor(home);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
