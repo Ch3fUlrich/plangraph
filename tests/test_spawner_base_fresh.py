@@ -1201,6 +1201,8 @@ def test_clean_native_review_binds_exact_head_and_observed_main(repository):
         assert record['base_sha'] == main
         assert record['review_base'] == binding
         assert not admit(launch, native_writer_run=None, review_base=binding)[0]
+        # A native review card without its writer run never takes the clean-lag admission (D-7171).
+        assert not admit(launch, native_writer_run=None)[0]
         assert not admit(launch, diff_ref=dict(card['diff_ref'], head=base))[0]
         assert not admit(launch, diff_ref=dict(card['diff_ref'], base=main))[0]
         binding['main'] = base

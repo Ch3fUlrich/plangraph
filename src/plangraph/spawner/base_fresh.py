@@ -314,7 +314,7 @@ async def admit_base(service, record, card, *, launch=False):
     # rebase for freshness): a lagging checkout or head passes when the reviewed head merges
     # into the observed origin tip without a conflict. Writers, fetch failures and native
     # review bindings (also a claimed binding without its writer run) keep the strict check.
-    claimed = 'review_base' in card or card.get('native_writer_run') is not None
+    claimed = 'review_base' in card or 'native_writer_run' in card
     review_head = diff.get('head') if native is None and not claimed and isinstance(diff, dict) else None
     review_repo = (diff.get('repo') or repo) if review_head else None
     async def accepted(check):
