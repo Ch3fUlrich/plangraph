@@ -977,19 +977,9 @@ def spawn_service(*args, **kwargs):
                     record.setdefault('skipped', []).append(skipped)
                     record['attempts'].append(dict(leg=skipped.get('leg'), status='skipped',
                         skip_reason=skipped.get('skip_reason') or skipped.get('reason')))
-            if not plan.legs or plan.error:
-                # A routing refusal is booked before base admission (a fetch) and the context pack.
-                from plangraph.planner.seats import plan_refusal_reason
-                from .item_key import annotate_refused_card
-                annotate_refused_card(record, card)
-                host_skips = [s for s in plan.skipped if any(marker in str(s) for marker in ('not_served_on_host', 'harness_missing'))]
-                from plangraph.routing_support.liveness import provider_exhausted
-                exhausted = not plan.legs and (not plan.error or provider_exhausted(plan.skipped))
-                record.update(status='failed' if host_skips else 'limited' if exhausted else 'refused',
-                              exit_code=1 if host_skips else 4 if exhausted else 2, ended=time.time(),
-                              error='; '.join(s.get('skip_reason') or s.get('reason', '') for s in host_skips) if host_skips
-                              else plan_refusal_reason(plan) if plan.error else None,
-                              skipped=plan.to_dict()['skipped'], evidence=plan.to_dict()['skipped'])
+            if not plan.legs or plan.error:   # booked before base admission (a fetch) and the context pack
+                from .run_refusal import book_plan_refusal
+                book_plan_refusal(record, plan, card)
                 self._save(record)
                 return self.result(run_id, attempts=SAVE_READ_ATTEMPTS)
             if not (run_worktree and not dry_run) and not await admit_base(self, record, card): return self.result(run_id)
