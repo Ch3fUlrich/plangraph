@@ -71,7 +71,7 @@ def test_render_unresolved_base_url_fails_closed(tmp_path, monkeypatch):
             role="review", writer_families=("gpt",),
             leg="mimo-v2.6-pro", model="mimo/mimo-v2.6-pro",
             override_reason="testing manual model override",
-            prompt="test", wait_seconds=0.1,
+            prompt="test", wait_seconds=0.1, no_fallthrough=True,  # --leg-only: the pinned leg alone
         )
         assert factory.call_count == 0
         assert record["status"] == "failed"
