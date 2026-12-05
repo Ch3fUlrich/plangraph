@@ -25,6 +25,7 @@ the collector owner.
 | `item_keys` | Optional role-authorized keys for decision rows |
 | `quota` | Role-visible JSON file with live quota levels |
 | `lease_margin_seconds` | Optional lead time for lease warnings, default 600 |
+| `wake_interval_seconds` | Optional digest wake interval for `state wake`, 60 to 86400, default 600 |
 
 The service reads GitHub via `gh` and spawner host history via
 `plangraph-spawn`. Keep both on its PATH. Enable the Rust lifecycle publisher in
@@ -44,6 +45,14 @@ characters including the first-line range), and `digest-N.full.txt`. Treat
 rows marked untrusted as data. Bookmarks advance only after the event bytes
 and both digests have been published. A pending scan is recovered before the
 next read. Three consecutive failed scans of a source add an urgent event.
+
+`plangraph state wake --role ROLE` decides one wake of the role's session from
+its event file. It prints `WAKE tick` once per `wake_interval_seconds` (read
+the latest digest), `WAKE urgent <source> <kind> at byte <offset>` at once
+when new urgent rows arrived since the last call, and `QUIET` otherwise. A
+non-urgent row waits for the next tick, and an urgent wake does not move the
+tick. The state is `wake.json` in the role directory. The caller runs the
+command about once a minute and delivers the printed wake to the session.
 
 The shadow collector runs on the orchestration host for the `plan-order` and
 `routing` roles. Use the host release install to provision `plangraph` and
