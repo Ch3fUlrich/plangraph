@@ -78,11 +78,21 @@ class RefusalGate:
             self.pending = self.late = None   # REMOVE-AT-R10 (D-3769)
             self.refused.set()
 
+    def book_now(self, runner):
+        """Confirm a candidate that the exit or a cancel/stall verdict interrupts and write its
+        harness limit to leg state before any reap, so concurrent spawns see it at admission."""
+        if self._expired():
+            self.pending = None
+        if self.pending:
+            self.poll(float('inf'))
+        from .exit_outcome import book_live_limit
+        book_live_limit(runner, self.job)
+
     async def finish(self, runner, job_id, proc, result):
         if self._expired():
             self.pending = None   # F2: the window closed: dropped, never booked
         if proc.returncode and self.pending:   # exited non-zero with a pending candidate: book it at once
-            self.poll(float('inf'))
+            self.book_now(runner)
             if self.job.status not in ('cancelled', 'stalled', 'timeout'):   # same booking as the watchdog loop
                 self.job.status, self.job.exit_code = 'failed', 7
                 self.job.events.append({'event': 'dispatch_refused', 'reason': self.job.refusal})

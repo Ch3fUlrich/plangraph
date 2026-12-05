@@ -49,6 +49,16 @@ def read_leg_model(read, leg, model, **scope):
     return read(model, **scope)
 
 
+def pin_fallthrough(pin, routed_legs):
+    """The route's other eligible legs, in route order, behind a hand-picked leg.
+
+    The route already applied the excluded families and leg state; the pin's own model in its own
+    harness never runs twice.
+    """
+    return tuple(leg for leg in routed_legs
+                 if leg.id != pin.id and (leg.model, leg.harness) != (pin.model, pin.harness))
+
+
 def require_available(leg, reader, card):
     """Overrides cannot bypass the same state boundary used by routing."""
     from .leg_state import leg_status

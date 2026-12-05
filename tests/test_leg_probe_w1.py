@@ -349,6 +349,8 @@ def test_probe_many_selection_errors():
 @pytest.mark.parametrize('routed', [True, False])
 @pytest.mark.parametrize('retry_age', [3600, 3601])
 def test_scheduled_agy_probe_clears_a_model_limit_within_an_hour(tmp_path, monkeypatch, scope, routed, retry_age):
+    """The hourly OK probe runs within the hour; its pass does not exercise real quota, so the
+    real 429 holds until its reset (ROUTE-HOST-DEAD-LEG-SKIP-BEFORE-SPAWN)."""
     from plangraph.planner import legs
     from plangraph.planner.routing import plan_spawn
     from plangraph.spawner import leg_probe
@@ -395,7 +397,8 @@ def test_scheduled_agy_probe_clears_a_model_limit_within_an_hour(tmp_path, monke
         return
     assert second['probes'][0]['ok']
     assert calls == [('agy', leg.model, leg_probe.REVIEW_PROMPT)]
-    assert store.leg_status(model, now=clock[0], **scope)['state'] == 'ok'
+    assert store.leg_status(model, now=clock[0], **scope)['state'] == 'limited'
+    assert store.leg_status(model, now=10_000 + 7200, **scope)['state'] == 'ok'
     plan = plan_spawn({'estimate_tokens': 1000, **scope}, role='review', writer_families=('gpt',),
                       legs=(leg,), leg_reader=store, now=clock[0], catalog_rows=())
     assert plan.agy_quota_states['agy:gemini-4-argon']['last_probe_at'] == clock[0]

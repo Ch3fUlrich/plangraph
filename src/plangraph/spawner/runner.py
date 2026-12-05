@@ -429,7 +429,7 @@ class SpawnerRunner:
             job._watchdog_limits = watchdog or thresholds(role=role)
             if job._inline_review:
                 job._watchdog_limits = inline_review_limits(job._watchdog_limits, job.start_time)
-            job._live_log = live_log
+            job._live_log, job._leg = live_log, leg   # the watchdog books a first harness-limit refusal on _leg
             job._watchdog_baseline = await asyncio.to_thread(edit_signature, work_dir) if role in ('implement', 'fix') else None
             if tools_event:
                 job.events.append(tools_event)
@@ -948,7 +948,7 @@ def spawn_service(*args, **kwargs):
                 return await super()._spawn(
                     card=card, prompt=prompt, role=role, writer_families=writer_families,
                     review_of=review_of, model=model, leg=leg, override_reason=override_reason,
-                    dry_run=dry_run, wait_seconds=wait_seconds, no_fallthrough=no_fallthrough or not (seats or disposable),
+                    dry_run=dry_run, wait_seconds=wait_seconds, no_fallthrough=no_fallthrough or not (seats or disposable or model is not None or leg is not None),
                     benchmark=benchmark, require_bench=require_bench, review_scope=review_scope,
                     seats=seats, run_worktree=run_worktree, _plan=_plan, _placement=_placement, cwd=cwd,
                 )

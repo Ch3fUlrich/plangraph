@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from plangraph.planner.legs import launch_model, leg_active, opencode_counterpart
-from plangraph.routing_errors import SpawnRefused
+from plangraph.routing_errors import ParameterRefused, SpawnRefused
 
 QUOTA_EXEMPT_ROLES = frozenset({'basic-analysis'})
 
@@ -49,6 +49,14 @@ def quota_paused(state=None, role=None, leg=None):
     except (OSError, ValueError):
         return True
     return True
+
+
+def strict_pin(no_fallthrough, leg_only, *, pinned):
+    """``--leg-only`` keeps a pinned spawn on its one leg, as ``no_fallthrough`` does: without it a
+    pin keeps the route's other eligible legs as fallthrough behind a dead pinned leg."""
+    if leg_only and not pinned:
+        raise ParameterRefused('--leg-only needs --leg or --model')
+    return bool(no_fallthrough or leg_only)
 
 
 def admit_leg(leg):
