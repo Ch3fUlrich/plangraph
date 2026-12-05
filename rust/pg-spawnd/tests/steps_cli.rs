@@ -116,10 +116,7 @@ fn check_runs_the_preflight_then_the_card_commands_and_prints_the_result() {
     let (code, out) = check(repo.path(), &plangraph, &card);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("checked"), "{out}");
-    let result = out
-        .lines()
-        .rfind(|line| !line.is_empty())
-        .unwrap();
+    let result = out.lines().rfind(|line| !line.is_empty()).unwrap();
     let result: serde_json::Value = serde_json::from_str(result).unwrap();
     assert_eq!(result["run_kind"], "check");
     assert_eq!(result["status"], "completed");
@@ -150,10 +147,7 @@ fn check_refuses_before_commands_and_exits_20_when_the_preflight_fails() {
         !marker.exists(),
         "no command may run after a refused preflight"
     );
-    let result = out
-        .lines()
-        .rfind(|line| !line.is_empty())
-        .unwrap();
+    let result = out.lines().rfind(|line| !line.is_empty()).unwrap();
     let result: serde_json::Value = serde_json::from_str(result).unwrap();
     assert_eq!(result["status"], "refused");
     assert_eq!(result["preflight"], "failed:toolchain");

@@ -179,10 +179,7 @@ fn args(repo: &Path, plangraph: &str) -> Vec<String> {
 
 #[cfg(unix)]
 fn last_json(out: &[u8]) -> serde_json::Value {
-    let line = out
-        .split(|b| *b == b'\n')
-        .rfind(|l| !l.is_empty())
-        .unwrap();
+    let line = out.split(|b| *b == b'\n').rfind(|l| !l.is_empty()).unwrap();
     serde_json::from_slice(line).unwrap()
 }
 
@@ -222,12 +219,9 @@ fn a_passing_preflight_runs_every_command_and_publishes_a_green_receipt() {
     .unwrap();
     assert_eq!(code, 0);
     assert!(marker.exists(), "commands ran after the preflight");
-    let result: serde_json::Value = serde_json::from_slice(
-        out.split(|b| *b == b'\n')
-            .rfind(|l| !l.is_empty())
-            .unwrap(),
-    )
-    .unwrap();
+    let result: serde_json::Value =
+        serde_json::from_slice(out.split(|b| *b == b'\n').rfind(|l| !l.is_empty()).unwrap())
+            .unwrap();
     assert_eq!(result["run_kind"], "check");
     assert_eq!(result["status"], "completed");
     assert_eq!(result["preflight"], "ok");
@@ -271,12 +265,9 @@ fn a_failing_preflight_refuses_before_any_command_and_names_the_check() {
         !marker.exists(),
         "no command may run after a refused preflight"
     );
-    let result: serde_json::Value = serde_json::from_slice(
-        out.split(|b| *b == b'\n')
-            .rfind(|l| !l.is_empty())
-            .unwrap(),
-    )
-    .unwrap();
+    let result: serde_json::Value =
+        serde_json::from_slice(out.split(|b| *b == b'\n').rfind(|l| !l.is_empty()).unwrap())
+            .unwrap();
     assert_eq!(result["status"], "refused");
     assert_eq!(result["preflight"], "failed:venv");
     assert!(result["error"].as_str().unwrap().contains("venv"));
