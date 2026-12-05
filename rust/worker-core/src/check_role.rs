@@ -44,6 +44,8 @@ pub enum Source {
 pub struct CheckRole {
     pub head: String,
     pub source: Source,
+    /// CLIs the preflight must find on the target before a command runs.
+    pub required_clis: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +55,8 @@ struct Raw {
     commands: Option<Vec<Vec<String>>>,
     #[serde(default)]
     ci_select: Option<String>,
+    #[serde(default)]
+    required_clis: Option<Vec<String>>,
 }
 
 fn full_sha(text: &str) -> bool {
@@ -90,7 +94,13 @@ impl CheckRole {
             }
             _ => return Err("check card needs exactly one of commands or ci_select".into()),
         };
-        Ok(CheckRole { head, source })
+        let required_clis = raw.required_clis.unwrap_or_default();
+        for name in &required_clis {
+            if name.trim().is_empty() || name.contains(',') || name.contains('\0') {
+                return Err("check card required_clis has an invalid name".into());
+            }
+        }
+        Ok(CheckRole { head, source, required_clis })
     }
 
     /// The argv steps, with the `ci_select` class run through the existing selector.
@@ -131,18 +141,19 @@ impl CheckRole {
 
     /// The `pg-spawnd steps` plan: `plangraph env check` first, then the commands.
     pub fn plan(&self, repo: &Path, python: &str, plangraph: &str) -> Plan {
-        let mut steps = vec![argv_step(
-            vec![
-                plangraph.to_owned(),
-                "env".into(),
-                "check".into(),
-                "--repo".into(),
-                repo.display().to_string(),
-                "--python".into(),
-                python.to_owned(),
-            ],
-            Some(PREFLIGHT_EXIT),
-        )];
+        let mut preflight = vec![
+            plangraph.to_owned(),
+            "env".into(),
+            "check".into(),
+            "--repo".into(),
+            repo.display().to_string(),
+            "--python".into(),
+            python.to_owned(),
+        ];
+        if !self.required_clis.is_empty() {
+            preflight.extend(["--require".into(), self.required_clis.join(",")]);
+        }
+        let mut steps = vec![argv_step(preflight, Some(PREFLIGHT_EXIT))];
         steps.extend(self.commands(repo, python).into_iter().map(|argv| argv_step(argv, None)));
         Plan {
             host_env_defaults: false,
@@ -350,6 +361,7 @@ mod tests {
             format!(r#"{{"sha":"{SHA}","commands":[[""]]}}"#),
             format!(r#"{{"sha":"{SHA}","commands":[["true"]],"ci_select":"rust"}}"#),
             format!(r#"{{"sha":"{SHA}","ci_select":"unknown"}}"#),
+            format!(r#"{{"sha":"{SHA}","commands":[["true"]],"required_clis":["a,b"]}}"#),
         ] {
             assert!(CheckRole::parse(&bad).is_err(), "accepted {bad}");
         }
@@ -387,7 +399,7 @@ mod tests {
     #[test]
     fn the_plan_runs_the_env_preflight_first_with_exit_20() {
         let role = CheckRole::parse(&format!(
-            r#"{{"sha":"{SHA}","commands":[["git","status"],["cargo","test"]]}}"#
+            r#"{{"sha":"{SHA}","commands":[["git","status"],["cargo","test"]],"required_clis":["git","cargo"]}}"#
         ))
         .unwrap();
         let plan = role.plan(Path::new("/repo"), "/venv/python", "plangraph");
@@ -403,6 +415,8 @@ mod tests {
                     "/repo",
                     "--python",
                     "/venv/python",
+                    "--require",
+                    "git,cargo",
                 ]
                 .map(String::from)
                 .as_slice()
