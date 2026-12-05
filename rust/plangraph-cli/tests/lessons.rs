@@ -218,3 +218,54 @@ fn a_line_missing_a_required_field_is_refused_with_its_line_number() {
     assert!(stderr.contains("line 5"), "{stderr}");
     assert!(stderr.contains("title"), "{stderr}");
 }
+
+#[test]
+fn search_and_seen_find_the_catalogue_above_a_nested_working_directory() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("lessons")).unwrap();
+    let path = root.path().join("lessons/catalogue.jsonl");
+    fs::write(&path, FIXTURE).unwrap();
+    let nested = root.path().join("rust/plangraph-cli/src");
+    fs::create_dir_all(&nested).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .arg("lessons")
+            .args(args)
+            .current_dir(&nested)
+            .output()
+            .unwrap()
+    };
+    let search = run(&["search", "cargo"]);
+    assert!(search.status.success(), "{search:?}");
+    assert!(stdout(&search).contains("plangraph:LE-SHARED-TARGET-LOCK"));
+    let seen = run(&["seen", "plangraph:LE-DISK-FULL", "--note", "nested"]);
+    assert!(seen.status.success(), "{seen:?}");
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(line_of(&after, "plangraph:LE-DISK-FULL").contains("\"recurrences\":2"));
+}
+
+#[test]
+fn a_term_found_only_in_a_fix_is_listed_below_a_title_and_cause_match() {
+    let (_root, path) = catalogue();
+    let text = stdout(&lessons(&path, &["search", "pool"]));
+    let title_hit = text.find("plangraph:LE-SEAT-QUOTA").unwrap();
+    let fix_hit = text.find("plangraph:LE-SHARED-TARGET-LOCK").unwrap();
+    assert!(title_hit < fix_hit, "{text}");
+    let only_fix = stdout(&lessons(&path, &["search", "slot"]));
+    assert!(
+        only_fix.contains("plangraph:LE-SHARED-TARGET-LOCK"),
+        "{only_fix}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn seen_keeps_the_catalogue_file_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_root, path) = catalogue();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let output = lessons(&path, &["seen", "plangraph:LE-DISK-FULL", "--note", "mode"]);
+    assert!(output.status.success(), "{output:?}");
+    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644);
+}
