@@ -20,6 +20,8 @@ tests/test_check_changelog_docs.py -> CONTRIBUTING.md
 tests/test_keeper_mcp_snapshot.py -> docs/keeper/mcp-rust.md
 tests/test_seat_record_finish.py -> CONTRIBUTING.md
 tools/** -> CONTRIBUTING.md
+capabilities.toml -> CONTRIBUTING.md
+rust/plangraph-cli/src/capabilities* -> CONTRIBUTING.md
 src/plangraph/routing_support/leg_state.py -> docs/spawner-leg-state.md
 # Shared rust/Cargo.toml and rust/Cargo.lock are not owned by a single crate.
 src/plangraph/routing_support/opencode_render.py -> docs/opencode-gateway.md
