@@ -17,7 +17,11 @@ impl Model {
         if overdue.next().is_some() {
             out.push(Invariant::SessionBound);
         }
-        if self.asleep_age > Params::ticks(self.p.supervisor_secs) && self.unattended() {
+        // A stopped role with no slot left owes the explicit alarm one pass after the
+        // obligation started; the lack of a launchable slot never masks the miss.
+        if (self.asleep_age > Params::ticks(self.p.supervisor_secs) && self.unattended())
+            || self.exhaustion_due()
+        {
             out.push(Invariant::Unattended);
         }
         out

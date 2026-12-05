@@ -11,6 +11,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 mod consumers;
+pub mod fleet;
+#[cfg(test)]
+mod fleet_tests;
 pub mod fleet_view;
 pub mod guard;
 #[cfg(test)]

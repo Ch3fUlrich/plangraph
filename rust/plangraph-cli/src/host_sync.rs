@@ -88,6 +88,9 @@ pub fn run_cli(args: &[OsString]) -> i32 {
     if matches!(args.first(), Some(flag) if flag == "--plan-release-restart") {
         return release::plan_restart(&args[1..]);
     }
+    if matches!(args.first(), Some(flag) if flag == "--apply-release-restart") {
+        return release::apply_restart(&args[1..]);
+    }
     if matches!(args, [flag] if flag == "--check-protoc") {
         return protoc::run();
     }
@@ -98,7 +101,7 @@ pub fn run_cli(args: &[OsString]) -> i32 {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}");
-            eprintln!("usage: host-sync [--data-dir PATH] [--bin-dir PATH] | --install-release REPO | --check-release REPO HEAD [--with-keeper-backup] | --plan-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --install-env FAMILY | --check-protoc | --install-wsl-guard POLICY HOST");
+            eprintln!("usage: host-sync [--data-dir PATH] [--bin-dir PATH] | --install-release REPO | --check-release REPO HEAD [--with-keeper-backup] | --plan-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --apply-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --install-env FAMILY | --check-protoc | --install-wsl-guard POLICY HOST");
             return 2;
         }
     };

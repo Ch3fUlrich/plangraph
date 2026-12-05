@@ -117,6 +117,8 @@ impl Model {
                 // Busy sessions report a miss. An idle/dead session must act at the bound.
                 || (self.session.life != Life::Active && e.age == self.at(e, |b| b.bound_secs))
         }) || (self.unattended() && self.asleep_age >= self.sup())
+            || self.launch_overdue()
+            || self.exhaustion_due()
     }
 
     /// Recovery hands the successor only fallback payloads; fired waits belong to the old session.
@@ -127,8 +129,7 @@ impl Model {
                     .pending()
                     .any(|e| e.fallback_at.is_some() && e.age >= self.at(e, |b| b.alarm_secs)),
         )?;
-        self.clear_wait();
-        self.session = Session::new(Life::Idle);
+        self.recover_slot()?;
         self.asleep_age = 0;
         self.receive();
         Ok(())
@@ -141,8 +142,19 @@ impl Model {
         if self.unattended() {
             self.asleep_age += 1;
         }
+        if self.exhausted() {
+            self.exhausted_age = self.exhausted_age.saturating_add(1);
+        }
         for e in self.events.iter_mut().filter(|e| e.open()) {
             e.age = (e.age + 1).min(MAX_TICKS as u8);
+        }
+        if let Some(r) = self.recycle.as_mut() {
+            if r.phase != Phase::StopPending {
+                r.age = r.age.saturating_add(1);
+            }
+        }
+        if let Some(arm) = self.arm.as_mut() {
+            arm.elapsed = arm.elapsed.saturating_add(1);
         }
         Ok(())
     }
