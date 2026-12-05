@@ -122,6 +122,19 @@ fn malformed_files_and_batch_duplicates_are_retained_blocked_with_reasons() {
     assert!(entries.iter().all(|e| !e.transport_failure()));
 }
 #[test]
+fn a_blocked_file_does_not_make_a_later_twin_a_duplicate() {
+    let mut m = Memory::new(MockTransport::default());
+    let secret = format!("{}{}", "sk-", "privatevalue123");
+    let blocked = mem("user", &format!("key {secret}"));
+    let input = files(&[("Leak.md", blocked.clone()), ("leak.md", blocked)]);
+    let entries = run(&mut m, "importer@a", &input, false);
+    assert_eq!(statuses(&entries), [Status::Blocked, Status::Blocked]);
+    assert!(entries
+        .iter()
+        .all(|e| e.reason.as_deref() == Some("RefusedSecret")));
+    assert_eq!(m.transport.writes, 0);
+}
+#[test]
 fn unicode_and_long_bodies_import_whole() {
     let mut m = Memory::new(MockTransport::default());
     let long = "ä".repeat(60_000);

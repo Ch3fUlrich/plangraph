@@ -154,9 +154,14 @@ pub fn prepare(caps: &Capabilities, plan: &Plan, files: &[(String, Vec<u8>)]) ->
             }));
             continue;
         }
-        seen.insert(envelope.slug.clone(), envelope.source.hash.clone());
         match validate(&envelope, caps) {
-            Ok(_) => out.push(Candidate::Ready { file, envelope }),
+            Ok(_) => {
+                // Only a candidate that can be written makes its slug seen; a
+                // blocked first file must not turn a later identical one into a
+                // duplicate even though nothing was saved.
+                seen.insert(envelope.slug.clone(), envelope.source.hash.clone());
+                out.push(Candidate::Ready { file, envelope });
+            }
             Err(refusal) => {
                 let mut entry = Entry::of(&file, &envelope, Status::Blocked);
                 if refusal == Refusal::Secret {
