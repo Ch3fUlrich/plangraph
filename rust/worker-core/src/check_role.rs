@@ -1,20 +1,23 @@
 //! The model-less `check` role: validate a check card, preflight the host and run argv.
 //!
 //! A check card names one exact `sha` and either argv `commands` or one `ci_select`
-//! class. The role has no model leg: it runs [`pg-spawnd steps`](crate::remote_steps)
-//! after `plangraph env check`, then publishes a receipt bound to that sha.
+//! class. The role has no model leg: it makes sure the commit is present (fetching it
+//! from `origin` when it is not), checks it out in a disposable detached worktree, runs
+//! [`pg-spawnd steps`](crate::remote_steps) there after `plangraph env check`, then
+//! publishes a receipt bound to that sha. The caller's own checkout is never tested.
 
 use crate::fast_check_stamp::{publish, Check};
 use crate::hash::hash_bytes;
 use crate::redact;
-use crate::remote_steps::{run_collect, Plan, Step};
+use crate::remote_steps::{run_collect, EnsureCommit, Plan, RunReport, Step};
+use crate::worktree::Detached;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-/// The exit code the role uses when the preflight or a command refuses before tests finish.
-pub const PREFLIGHT_EXIT: i32 = 20;
+/// The exit code of a refusal before any command runs (one value with `plangraph env check`).
+pub use crate::env_check::PREFLIGHT_EXIT;
 /// The saved run kind of a check role (documented in docs/SPAWNER.md).
 pub const RUN_KIND: &str = "check";
 /// Lines kept from the combined step output.
@@ -29,6 +32,8 @@ pub const CLASSES: [&str; 7] = [
     "rust-spike",
     "browser",
 ];
+/// The classes whose selected commands may include `cargo test`.
+const RUST_CLASSES: [&str; 4] = ["entry-set", "rust", "rust-worker", "rust-spike"];
 
 /// Where a check card's argv comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,15 +105,21 @@ impl CheckRole {
                 return Err("check card required_clis has an invalid name".into());
             }
         }
-        Ok(CheckRole { head, source, required_clis })
+        Ok(CheckRole {
+            head,
+            source,
+            required_clis,
+        })
     }
 
     /// The argv steps, with the `ci_select` class run through the existing selector.
+    ///
+    /// The selector diffs `origin/main...<sha>`, so a head of several commits selects the
+    /// tests of all of them, as CI does; a stale `origin/main` only selects more.
     pub fn commands(&self, repo: &Path, python: &str) -> Vec<Vec<String>> {
         match &self.source {
             Source::Commands(commands) => commands.clone(),
             Source::CiSelect(class) => {
-                let base = format!("{}^", self.head);
                 let mut argv = vec![
                     python.to_owned(),
                     "tools/ci_select.py".into(),
@@ -116,7 +127,7 @@ impl CheckRole {
                     "--root".into(),
                     repo.display().to_string(),
                     "--base".into(),
-                    base,
+                    "origin/main".into(),
                     "--head".into(),
                     self.head.clone(),
                     "--run".into(),
@@ -127,6 +138,28 @@ impl CheckRole {
                 vec![argv]
             }
         }
+    }
+
+    /// The CLIs the preflight requires: the card's `required_clis`, `git`, each command's
+    /// program when it is named without a path, and `cargo` for a class that may run Rust.
+    pub fn required(&self) -> Vec<String> {
+        let mut names = self.required_clis.clone();
+        names.push("git".into());
+        match &self.source {
+            Source::Commands(commands) => names.extend(
+                commands
+                    .iter()
+                    .map(|argv| argv[0].clone())
+                    .filter(|program| !program.contains(['/', '\\'])),
+            ),
+            Source::CiSelect(class) if RUST_CLASSES.contains(&class.as_str()) => {
+                names.push("cargo".into())
+            }
+            Source::CiSelect(_) => {}
+        }
+        let mut seen = BTreeSet::new();
+        names.retain(|name| seen.insert(name.clone()));
+        names
     }
 
     /// The one label used for the receipt's check lines.
@@ -140,8 +173,9 @@ impl CheckRole {
     }
 
     /// The `pg-spawnd steps` plan: `plangraph env check` first, then the commands.
+    /// `repo` is the disposable checkout of the card's sha.
     pub fn plan(&self, repo: &Path, python: &str, plangraph: &str) -> Plan {
-        let mut preflight = vec![
+        let preflight = vec![
             plangraph.to_owned(),
             "env".into(),
             "check".into(),
@@ -149,22 +183,31 @@ impl CheckRole {
             repo.display().to_string(),
             "--python".into(),
             python.to_owned(),
+            "--require".into(),
+            self.required().join(","),
         ];
-        if !self.required_clis.is_empty() {
-            preflight.extend(["--require".into(), self.required_clis.join(",")]);
-        }
         let mut steps = vec![argv_step(preflight, Some(PREFLIGHT_EXIT))];
-        steps.extend(self.commands(repo, python).into_iter().map(|argv| argv_step(argv, None)));
-        Plan {
-            host_env_defaults: false,
-            env_file: None,
-            cwd: Some(repo.display().to_string()),
-            keep_going: false,
-            steps,
-        }
+        steps.extend(
+            self.commands(repo, python)
+                .into_iter()
+                .map(|argv| argv_step(argv, None)),
+        );
+        plan_in(repo, steps)
     }
 }
 
+fn plan_in(cwd: &Path, steps: Vec<Step>) -> Plan {
+    Plan {
+        host_env_defaults: false,
+        env_file: None,
+        cwd: Some(cwd.display().to_string()),
+        keep_going: false,
+        steps,
+    }
+}
+
+/// A step whose stdout and stderr both reach the kept output (the tail and the
+/// preflight's named failure live on stderr).
 fn argv_step(argv: Vec<String>, fail_code: Option<i32>) -> Step {
     Step {
         argv: Some(argv),
@@ -176,7 +219,31 @@ fn argv_step(argv: Vec<String>, fail_code: Option<i32>) -> Step {
         receipt: None,
         cwd: None,
         fail_code,
+        merge_stderr: true,
     }
+}
+
+/// The one-step plan that makes `head` present in `repo`, through the step engine's
+/// commit-presence fallback: a missing commit is fetched from `origin` by its sha.
+pub fn commit_plan(repo: &Path, head: &str) -> Plan {
+    let fetch = [
+        "git",
+        "fetch",
+        "--no-write-fetch-head",
+        "-q",
+        "origin",
+        "--",
+        head,
+    ];
+    let step = Step {
+        argv: None,
+        ensure_commit: Some(EnsureCommit {
+            sha: head.to_owned(),
+            fetch_argv: fetch.map(String::from).to_vec(),
+        }),
+        ..argv_step(Vec::new(), None)
+    };
+    plan_in(repo, vec![step])
 }
 
 /// The saved result of a check role; the spawner merges it into the run record.
@@ -186,7 +253,8 @@ pub struct CheckRun {
     pub head_sha: String,
     pub status: &'static str,
     pub exit_code: i32,
-    /// `ok`, or `failed:<named check>` when the preflight refused before the commands.
+    /// `ok`, or `failed:<named check>` when the run refused before the commands
+    /// (`commit`, `checkout`, or a `plangraph env check` name such as `venv`).
     pub preflight: String,
     pub checks: Vec<CheckLine>,
     pub tail: String,
@@ -213,64 +281,100 @@ impl CheckLine {
     }
 }
 
-fn preflight_error(output: &str) -> (String, Option<String>) {
-    const MARKER: &str = "env check failed: ";
-    let Some(line) = output.lines().find(|line| line.contains(MARKER)) else {
-        return ("failed:env-check".into(), None);
-    };
-    let detail = line.split_once(MARKER).map(|(_, rest)| rest.trim()).unwrap_or("");
-    let name = detail.split(':').next().unwrap_or("env-check").trim();
-    let reason = if detail.is_empty() { None } else { Some(detail.to_owned()) };
-    (format!("failed:{name}"), reason)
+/// A refusal before any command ran: the named check, its detail and its wall seconds.
+struct Refusal {
+    name: String,
+    detail: Option<String>,
+    seconds: f64,
 }
 
-fn result_of(role: &CheckRole, report: &crate::remote_steps::RunReport, output: &str) -> CheckRun {
+fn preflight_refusal(output: &str, seconds: f64) -> Refusal {
+    const MARKER: &str = "env check failed: ";
+    let Some(line) = output.lines().find(|line| line.contains(MARKER)) else {
+        return Refusal {
+            name: "env-check".into(),
+            detail: None,
+            seconds,
+        };
+    };
+    let detail = line
+        .split_once(MARKER)
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or("");
+    let name = detail.split(':').next().unwrap_or("env-check").trim();
+    Refusal {
+        name: if name.is_empty() { "env-check" } else { name }.into(),
+        detail: (!detail.is_empty()).then(|| detail.to_owned()),
+        seconds,
+    }
+}
+
+fn run_of(role: &CheckRole, output: &str) -> CheckRun {
     let tail = redact::redacted_tail(output, TAIL_LINES, redact::MAX_TAIL_BYTES);
-    let (preflight, failure_detail) = if report.steps.first().is_some_and(|s| s.code == PREFLIGHT_EXIT) {
-        preflight_error(output)
-    } else if report.steps.is_empty() {
-        ("failed:host".into(), Some("the check plan did not run".into()))
-    } else {
-        ("ok".into(), None)
-    };
-    let labels = role.labels();
-    let checks: Vec<CheckLine> = if preflight.starts_with("failed:") {
-        vec![CheckLine {
-            label: "env-check".into(),
-            rc: PREFLIGHT_EXIT,
-            seconds: report.steps.first().map_or(0.0, |step| step.seconds),
-        }]
-    } else {
-        report
-            .steps
-            .iter()
-            .skip(1)
-            .zip(labels)
-            .map(|(step, label)| CheckLine {
-                label,
-                rc: step.code,
-                seconds: step.seconds,
-            })
-            .collect()
-    };
-    let status = if preflight.starts_with("failed:") {
-        "refused"
-    } else if report.exit_code == 0 {
-        "completed"
-    } else {
-        "failed"
-    };
     CheckRun {
         run_kind: RUN_KIND,
         head_sha: role.head.clone(),
-        status,
-        exit_code: report.exit_code,
-        preflight,
-        checks,
-        tail: tail.clone(),
+        status: "completed",
+        exit_code: 0,
+        preflight: "ok".into(),
+        checks: Vec::new(),
         output_hash: hash_bytes(tail.as_bytes()),
+        tail,
         stamp: None,
-        error: failure_detail,
+        error: None,
+    }
+}
+
+fn refused(role: &CheckRole, refusal: Refusal, output: &str) -> CheckRun {
+    CheckRun {
+        status: "refused",
+        exit_code: PREFLIGHT_EXIT,
+        preflight: format!("failed:{}", refusal.name),
+        checks: vec![CheckLine {
+            label: refusal.name,
+            rc: PREFLIGHT_EXIT,
+            seconds: refusal.seconds,
+        }],
+        error: refusal.detail,
+        ..run_of(role, output)
+    }
+}
+
+fn result_of(role: &CheckRole, report: &RunReport, output: &str) -> CheckRun {
+    let Some(first) = report.steps.first() else {
+        return refused(
+            role,
+            Refusal {
+                name: "host".into(),
+                detail: Some("the check plan did not run".into()),
+                seconds: 0.0,
+            },
+            output,
+        );
+    };
+    if first.code == PREFLIGHT_EXIT {
+        return refused(role, preflight_refusal(output, first.seconds), output);
+    }
+    let checks = report
+        .steps
+        .iter()
+        .skip(1)
+        .zip(role.labels())
+        .map(|(step, label)| CheckLine {
+            label,
+            rc: step.code,
+            seconds: step.seconds,
+        })
+        .collect();
+    CheckRun {
+        status: if report.exit_code == 0 {
+            "completed"
+        } else {
+            "failed"
+        },
+        exit_code: report.exit_code,
+        checks,
+        ..run_of(role, output)
     }
 }
 
@@ -292,7 +396,8 @@ impl Write for Tee<'_> {
 }
 
 fn parse_args(args: &[String]) -> Result<(String, String, String), String> {
-    let (mut repo, mut python, mut plangraph) = (".".to_owned(), "python3".to_owned(), "plangraph".to_owned());
+    let (mut repo, mut python, mut plangraph) =
+        (".".to_owned(), "python3".to_owned(), "plangraph".to_owned());
     let mut words = args.iter();
     while let Some(word) = words.next() {
         let value = words.next().ok_or_else(|| format!("{word} needs a value"))?;
@@ -306,32 +411,80 @@ fn parse_args(args: &[String]) -> Result<(String, String, String), String> {
     Ok((repo, python, plangraph))
 }
 
-/// Read a check card, run the preflight and commands through the step engine, publish a
-/// receipt for the sha and print the result JSON. Returns the run's exit code.
+/// Make the commit present, check it out disposably, run the plan there and remove the
+/// checkout. A failure before the plan is a refusal named `commit` or `checkout`; a
+/// checkout Git could not remove is reported in the returned cleanup error.
+fn run_at_head(
+    role: &CheckRole,
+    repo: &Path,
+    python: &str,
+    plangraph: &str,
+    out: &mut dyn Write,
+) -> (Result<RunReport, Refusal>, Option<String>) {
+    let present = run_collect(&commit_plan(repo, &role.head), out);
+    if present.exit_code != 0 {
+        let refusal = Refusal {
+            name: "commit".into(),
+            detail: Some(format!(
+                "commit: {} is not in the target repository and could not be fetched from origin",
+                role.head
+            )),
+            seconds: present.steps.first().map_or(0.0, |step| step.seconds),
+        };
+        return (Err(refusal), None);
+    }
+    let checkout = match Detached::add(repo, &role.head, "role") {
+        Ok(checkout) => checkout,
+        Err(error) => {
+            let refusal = Refusal {
+                name: "checkout".into(),
+                detail: Some(format!("checkout: {error}")),
+                seconds: 0.0,
+            };
+            return (Err(refusal), None);
+        }
+    };
+    let report = run_collect(&role.plan(checkout.path(), python, plangraph), out);
+    let cleanup = checkout
+        .remove()
+        .err()
+        .map(|error| format!("checkout cleanup: {error}"));
+    (Ok(report), cleanup)
+}
+
+fn add_error(result: &mut CheckRun, error: String) {
+    result.error = Some(match result.error.take() {
+        Some(existing) => format!("{existing}; {error}"),
+        None => error,
+    });
+}
+
+/// Read a check card, test its sha in a disposable checkout through the step engine,
+/// publish a receipt for the sha and print the result JSON. Returns the run's exit code.
 pub fn execute(args: &[String], mut input: impl Read, out: &mut dyn Write) -> Result<i32, String> {
     let (repo, python, plangraph) = parse_args(args)?;
     let mut text = String::new();
     input.read_to_string(&mut text).map_err(|e| e.to_string())?;
     let role = CheckRole::parse(&text)?;
     let repo = Path::new(&repo);
-    let plan = role.plan(repo, &python, &plangraph);
     let mut tee = Tee {
         out,
         capture: Vec::new(),
     };
-    let report = run_collect(&plan, &mut tee);
+    let (outcome, cleanup) = run_at_head(&role, repo, &python, &plangraph, &mut tee);
     let capture = std::mem::take(&mut tee.capture);
     let output = String::from_utf8_lossy(&capture);
-    let mut result = result_of(&role, &report, &output);
+    let mut result = match outcome {
+        Ok(report) => result_of(&role, &report, &output),
+        Err(refusal) => refused(&role, refusal, &output),
+    };
+    if let Some(error) = cleanup {
+        add_error(&mut result, error);
+    }
     let checks: Vec<Check> = result.checks.iter().map(CheckLine::to_check).collect();
     match publish(repo, &role.head, &checks) {
         Ok(path) => result.stamp = Some(path.display().to_string()),
-        Err(error) => {
-            result.error = Some(match result.error {
-                Some(existing) => format!("{existing}; stamp: {error}"),
-                None => format!("stamp: {error}"),
-            });
-        }
+        Err(error) => add_error(&mut result, format!("stamp: {error}")),
     }
     let line = serde_json::to_string(&result).map_err(|e| e.to_string())?;
     writeln!(tee.out, "{line}").map_err(|e| e.to_string())?;
@@ -340,207 +493,4 @@ pub fn execute(args: &[String], mut input: impl Read, out: &mut dyn Write) -> Re
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
-
-    #[test]
-    fn a_check_card_needs_a_full_sha_and_exactly_one_source() {
-        let ok = format!(r#"{{"sha":"{SHA}","commands":[["true"]]}}"#);
-        assert_eq!(
-            CheckRole::parse(&ok).unwrap().source,
-            Source::Commands(vec![vec!["true".into()]])
-        );
-        for bad in [
-            r#"{"commands":[["true"]]}"#.to_owned(),
-            r#"{"sha":"abc","commands":[["true"]]}"#.to_owned(),
-            format!(r#"{{"sha":"{SHA}"}}"#),
-            format!(r#"{{"sha":"{SHA}","commands":[],"ci_select":"rust"}}"#),
-            format!(r#"{{"sha":"{SHA}","commands":[]}}"#),
-            format!(r#"{{"sha":"{SHA}","commands":[[""]]}}"#),
-            format!(r#"{{"sha":"{SHA}","commands":[["true"]],"ci_select":"rust"}}"#),
-            format!(r#"{{"sha":"{SHA}","ci_select":"unknown"}}"#),
-            format!(r#"{{"sha":"{SHA}","commands":[["true"]],"required_clis":["a,b"]}}"#),
-        ] {
-            assert!(CheckRole::parse(&bad).is_err(), "accepted {bad}");
-        }
-    }
-
-    #[test]
-    fn a_ci_select_class_uses_the_existing_entry_set_selector() {
-        let role = CheckRole::parse(&format!(r#"{{"sha":"{SHA}","ci_select":"rust"}}"#)).unwrap();
-        let argv = role.commands(Path::new("/repo"), "/venv/python").remove(0);
-        assert_eq!(
-            argv,
-            [
-                "/venv/python",
-                "tools/ci_select.py",
-                "entry-set",
-                "--root",
-                "/repo",
-                "--base",
-                &format!("{SHA}^"),
-                "--head",
-                SHA,
-                "--run",
-                "--class",
-                "rust",
-            ]
-        );
-        let plain = CheckRole::parse(&format!(r#"{{"sha":"{SHA}","ci_select":"entry-set"}}"#)).unwrap();
-        assert!(!plain
-            .commands(Path::new("/repo"), "python")
-            .remove(0)
-            .contains(&"--class".to_string()));
-        assert_eq!(plain.labels(), vec!["entry-set".to_string()]);
-    }
-
-    #[test]
-    fn the_plan_runs_the_env_preflight_first_with_exit_20() {
-        let role = CheckRole::parse(&format!(
-            r#"{{"sha":"{SHA}","commands":[["git","status"],["cargo","test"]],"required_clis":["git","cargo"]}}"#
-        ))
-        .unwrap();
-        let plan = role.plan(Path::new("/repo"), "/venv/python", "plangraph");
-        assert_eq!(plan.steps.len(), 3);
-        assert_eq!(
-            plan.steps[0].argv.as_deref(),
-            Some(
-                [
-                    "plangraph",
-                    "env",
-                    "check",
-                    "--repo",
-                    "/repo",
-                    "--python",
-                    "/venv/python",
-                    "--require",
-                    "git,cargo",
-                ]
-                .map(String::from)
-                .as_slice()
-            )
-        );
-        assert_eq!(plan.steps[0].fail_code, Some(PREFLIGHT_EXIT));
-        assert_eq!(
-            plan.steps[1].argv.as_deref().unwrap(),
-            ["git".to_owned(), "status".to_owned()].as_slice()
-        );
-        assert_eq!(plan.steps[2].fail_code, None);
-        assert_eq!(role.labels(), vec!["command-1".to_string(), "command-2".to_string()]);
-    }
-
-    #[cfg(unix)]
-    fn executable(dir: &Path, name: &str, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path.display().to_string()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_passing_preflight_runs_every_command_and_publishes_a_green_receipt() {
-        let (git_repo, head) = crate::testutil::repo();
-        let tools = tempfile::tempdir().unwrap();
-        let plangraph = executable(tools.path(), "plangraph", "exit 0");
-        let marker = git_repo.path().join("ran");
-        let card = format!(
-            r#"{{"sha":"{head}","commands":[["touch","{}"],["true"]]}}"#,
-            marker.display()
-        );
-        let mut out = Vec::new();
-        let code = execute(
-            &[
-                "--repo".into(),
-                git_repo.path().display().to_string(),
-                "--python".into(),
-                "python3".into(),
-                "--plangraph".into(),
-                plangraph,
-            ],
-            card.as_bytes(),
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(code, 0);
-        assert!(marker.exists(), "commands ran after the preflight");
-        let result: serde_json::Value =
-            serde_json::from_slice(out.split(|b| *b == b'\n').filter(|l| !l.is_empty()).next_back().unwrap())
-                .unwrap();
-        assert_eq!(result["run_kind"], "check");
-        assert_eq!(result["status"], "completed");
-        assert_eq!(result["preflight"], "ok");
-        assert_eq!(result["head_sha"], head);
-        assert_eq!(result["checks"][0]["label"], "command-1");
-        assert!(result["stamp"].is_string());
-        assert!(crate::fast_check_stamp::green(git_repo.path(), &head));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_failing_preflight_refuses_before_any_command_and_names_the_check() {
-        let (git_repo, head) = crate::testutil::repo();
-        let tools = tempfile::tempdir().unwrap();
-        let plangraph = executable(
-            tools.path(),
-            "plangraph",
-            "echo 'env check failed: venv: interpreter missing' >&2; exit 20",
-        );
-        let marker = git_repo.path().join("ran");
-        let card = format!(
-            r#"{{"sha":"{head}","commands":[["touch","{}"]]}}"#,
-            marker.display()
-        );
-        let mut out = Vec::new();
-        let code = execute(
-            &[
-                "--repo".into(),
-                git_repo.path().display().to_string(),
-                "--python".into(),
-                "python3".into(),
-                "--plangraph".into(),
-                plangraph,
-            ],
-            card.as_bytes(),
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(code, PREFLIGHT_EXIT);
-        assert!(!marker.exists(), "no command may run after a refused preflight");
-        let result: serde_json::Value =
-            serde_json::from_slice(out.split(|b| *b == b'\n').filter(|l| !l.is_empty()).next_back().unwrap())
-                .unwrap();
-        assert_eq!(result["status"], "refused");
-        assert_eq!(result["preflight"], "failed:venv");
-        assert!(result["error"].as_str().unwrap().contains("venv"));
-        assert!(!crate::fast_check_stamp::green(git_repo.path(), &head));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_red_command_publishes_a_red_receipt_with_its_exit_code() {
-        let (git_repo, head) = crate::testutil::repo();
-        let tools = tempfile::tempdir().unwrap();
-        let plangraph = executable(tools.path(), "plangraph", "exit 0");
-        let card = format!(r#"{{"sha":"{head}","commands":[["false"]]}}"#);
-        let mut out = Vec::new();
-        let code = execute(
-            &[
-                "--repo".into(),
-                git_repo.path().display().to_string(),
-                "--python".into(),
-                "python3".into(),
-                "--plangraph".into(),
-                plangraph,
-            ],
-            card.as_bytes(),
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(code, 1);
-        assert!(!crate::fast_check_stamp::green(git_repo.path(), &head));
-    }
-}
+mod tests;
