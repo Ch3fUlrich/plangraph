@@ -173,7 +173,7 @@ pub(crate) fn execute(
     }
     if verb.as_deref() == Some("check") {
         // The card arrives on stdin; the exit code is the check's, not a usage error's.
-        let code = pg_worker_core::check_role::execute(&rest, std::io::stdin(), &mut out)?;
+        let code = pg_worker_core::check_role::execute(&rest, std::io::stdin(), out)?;
         if code != 0 {
             let _ = out.flush();
             std::process::exit(code);
