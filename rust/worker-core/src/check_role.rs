@@ -71,7 +71,8 @@ fn full_sha(text: &str) -> bool {
 impl CheckRole {
     /// Parse and validate a card: one full sha and exactly one command source.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let raw: Raw = serde_json::from_str(text).map_err(|e| format!("check card invalid: {e}"))?;
+        let raw: Raw =
+            serde_json::from_str(text).map_err(|e| format!("check card invalid: {e}"))?;
         let head = raw
             .sha
             .filter(|sha| full_sha(sha))
@@ -400,7 +401,9 @@ fn parse_args(args: &[String]) -> Result<(String, String, String), String> {
         (".".to_owned(), "python3".to_owned(), "plangraph".to_owned());
     let mut words = args.iter();
     while let Some(word) = words.next() {
-        let value = words.next().ok_or_else(|| format!("{word} needs a value"))?;
+        let value = words
+            .next()
+            .ok_or_else(|| format!("{word} needs a value"))?;
         match word.as_str() {
             "--repo" => repo = value.clone(),
             "--python" => python = value.clone(),

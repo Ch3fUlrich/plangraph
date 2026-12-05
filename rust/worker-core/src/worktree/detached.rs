@@ -28,7 +28,10 @@ impl Detached {
             .tempdir_in(&state)?;
         let checkout = directory.path().to_string_lossy().into_owned();
         let _lock = mutation_lock(repo)?;
-        git(repo, &["worktree", "add", "--detach", "--", &checkout, head])?;
+        git(
+            repo,
+            &["worktree", "add", "--detach", "--", &checkout, head],
+        )?;
         Ok(Detached {
             repo: repo.to_path_buf(),
             directory,
@@ -44,7 +47,10 @@ impl Detached {
         let checkout = self.directory.path().to_string_lossy().into_owned();
         let removed = (|| {
             let _lock = mutation_lock(&self.repo)?;
-            git(&self.repo, &["worktree", "remove", "--force", "--", &checkout])
+            git(
+                &self.repo,
+                &["worktree", "remove", "--force", "--", &checkout],
+            )
         })();
         if removed.is_err() {
             let _ = self.directory.keep();

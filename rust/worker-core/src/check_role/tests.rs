@@ -86,7 +86,10 @@ fn the_plan_runs_the_env_preflight_first_with_exit_20() {
     );
     assert_eq!(plan.steps[2].fail_code, None);
     assert!(plan.steps.iter().all(|step| step.merge_stderr));
-    assert_eq!(role.labels(), vec!["command-1".to_string(), "command-2".to_string()]);
+    assert_eq!(
+        role.labels(),
+        vec!["command-1".to_string(), "command-2".to_string()]
+    );
 }
 
 #[test]
@@ -95,7 +98,10 @@ fn the_preflight_requires_git_and_every_command_program_without_a_card_list() {
         r#"{{"sha":"{SHA}","commands":[["cargo","test"],["/abs/tool"],["cargo","fmt"],["pytest"]]}}"#
     ))
     .unwrap();
-    assert_eq!(role.required(), ["git", "cargo", "pytest"].map(String::from));
+    assert_eq!(
+        role.required(),
+        ["git", "cargo", "pytest"].map(String::from)
+    );
     let rust = CheckRole::parse(&format!(r#"{{"sha":"{SHA}","ci_select":"rust"}}"#)).unwrap();
     assert_eq!(rust.required(), ["git", "cargo"].map(String::from));
     let python = CheckRole::parse(&format!(r#"{{"sha":"{SHA}","ci_select":"pytest"}}"#)).unwrap();
@@ -113,7 +119,12 @@ fn an_older_sha_is_tested_in_its_own_checkout_and_the_caller_tree_is_left_alone(
     // The command passes only in a tree of `first`, where README.md still says hello.
     let card = format!(r#"{{"sha":"{first}","commands":[["grep","-qx","hello","README.md"]]}}"#);
     let mut out = Vec::new();
-    let code = execute(&args(git_repo.path(), &plangraph), card.as_bytes(), &mut out).unwrap();
+    let code = execute(
+        &args(git_repo.path(), &plangraph),
+        card.as_bytes(),
+        &mut out,
+    )
+    .unwrap();
     assert_eq!(code, 0, "{}", String::from_utf8_lossy(&out));
     let result = last_json(&out);
     assert_eq!(result["head_sha"], first);
@@ -138,7 +149,12 @@ fn a_sha_the_target_cannot_resolve_refuses_as_commit_before_any_command() {
         marker.display()
     );
     let mut out = Vec::new();
-    let code = execute(&args(git_repo.path(), &plangraph), card.as_bytes(), &mut out).unwrap();
+    let code = execute(
+        &args(git_repo.path(), &plangraph),
+        card.as_bytes(),
+        &mut out,
+    )
+    .unwrap();
     assert_eq!(code, PREFLIGHT_EXIT);
     assert!(!marker.exists(), "no command may run without the commit");
     let result = last_json(&out);
@@ -207,9 +223,13 @@ fn a_passing_preflight_runs_every_command_and_publishes_a_green_receipt() {
     .unwrap();
     assert_eq!(code, 0);
     assert!(marker.exists(), "commands ran after the preflight");
-    let result: serde_json::Value =
-        serde_json::from_slice(out.split(|b| *b == b'\n').filter(|l| !l.is_empty()).next_back().unwrap())
-            .unwrap();
+    let result: serde_json::Value = serde_json::from_slice(
+        out.split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .next_back()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(result["run_kind"], "check");
     assert_eq!(result["status"], "completed");
     assert_eq!(result["preflight"], "ok");
@@ -249,10 +269,17 @@ fn a_failing_preflight_refuses_before_any_command_and_names_the_check() {
     )
     .unwrap();
     assert_eq!(code, PREFLIGHT_EXIT);
-    assert!(!marker.exists(), "no command may run after a refused preflight");
-    let result: serde_json::Value =
-        serde_json::from_slice(out.split(|b| *b == b'\n').filter(|l| !l.is_empty()).next_back().unwrap())
-            .unwrap();
+    assert!(
+        !marker.exists(),
+        "no command may run after a refused preflight"
+    );
+    let result: serde_json::Value = serde_json::from_slice(
+        out.split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .next_back()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(result["status"], "refused");
     assert_eq!(result["preflight"], "failed:venv");
     assert!(result["error"].as_str().unwrap().contains("venv"));

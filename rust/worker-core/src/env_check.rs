@@ -64,7 +64,8 @@ fn toolchain(root: &Path) -> Result<(), String> {
 /// A registry interpreter must exist, be executable and run.
 fn venv(python: &Path) -> Result<(), String> {
     let path = python.display();
-    let metadata = std::fs::metadata(python).map_err(|_| format!("interpreter {path} is missing"))?;
+    let metadata =
+        std::fs::metadata(python).map_err(|_| format!("interpreter {path} is missing"))?;
     if !metadata.is_file() {
         return Err(format!("interpreter {path} is not a file"));
     }
