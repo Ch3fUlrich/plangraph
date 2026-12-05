@@ -5,6 +5,7 @@ Keeper delivery is an item-event outbox, not authorization to close an item.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 from pathlib import Path
@@ -446,16 +447,23 @@ def annotate_parent(record):
 def spawn_command(*args):
     """A shell command line for the spawn CLI that works on this host.
 
-    ``plangraph-spawn`` when it is on PATH (``pip install`` provides it), else this checkout's executable
-    ``tools/plangraph-spawn`` (it puts ``src`` on sys.path itself), else the module form.
+    This checkout's executable ``tools/plangraph-spawn`` by absolute path (it puts ``src`` on
+    sys.path itself), else ``plangraph-spawn`` on PATH (``pip install`` provides it), else the
+    module form. The head is resolved once per process: every record save names it.
     """
-    import shutil
-    if shutil.which('plangraph-spawn'):
-        head = 'plangraph-spawn'
-    else:
-        tool = Path(__file__).resolve().parents[3] / 'tools' / 'plangraph-spawn'
-        head = shlex.quote(str(tool)) if os.access(tool, os.X_OK) else 'python3 -m plangraph.spawner.cli'
-    return ' '.join([head, *map(shlex.quote, args)])
+    return ' '.join([_spawn_head(), *map(shlex.quote, args)])
+
+
+@functools.lru_cache(maxsize=1)
+def _spawn_head():
+    tool = Path(__file__).resolve().parents[3] / 'tools' / 'plangraph-spawn'
+    if os.access(tool, os.X_OK):
+        return shlex.quote(str(tool))
+    # A plain PATH scan: shutil.which takes a Windows-only branch whenever sys.platform says win32.
+    if any(os.access(os.path.join(d, 'plangraph-spawn'), os.X_OK)
+           for d in os.environ.get('PATH', '').split(os.pathsep) if d):
+        return 'plangraph-spawn'
+    return 'python3 -m plangraph.spawner.cli'
 
 
 def completion_recipient(recipient, record):
