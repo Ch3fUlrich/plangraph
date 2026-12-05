@@ -189,8 +189,9 @@ def test_harness_limit_is_booked_before_the_run_is_reaped(tmp_path, monkeypatch,
         return job
     job = asyncio.run(run())
     assert store.leg_status('vendor/m')['state'] == 'limited'
-    if verdict:
-        assert job.status == 'cancelled'
+    if verdict:   # the cancel or the timeout it ran into stands; the refusal never stomps it
+        assert job.status in ('cancelled', 'timeout') and job.exit_code != 7
+        assert not any(e['event'] == 'dispatch_refused' for e in job.events)
     else:
         assert seen and seen[0] == 'limited'
         assert job.exit_code == 7
