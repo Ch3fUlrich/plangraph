@@ -8,9 +8,17 @@ use std::{fs, path::Path, process::Command};
 
 fn three_file_part(work: &Path) -> String {
     git(work, &["checkout", "-b", "feat"]);
-    for (dir, name, fill) in [("alpha", "a.rs", "a"), ("beta", "b.rs", "b"), ("gamma", "c.rs", "c")] {
+    for (dir, name, fill) in [
+        ("alpha", "a.rs", "a"),
+        ("beta", "b.rs", "b"),
+        ("gamma", "c.rs", "c"),
+    ] {
         fs::create_dir_all(work.join(dir)).unwrap();
-        fs::write(work.join(dir).join(name), format!("// {}\n", fill.repeat(260))).unwrap();
+        fs::write(
+            work.join(dir).join(name),
+            format!("// {}\n", fill.repeat(260)),
+        )
+        .unwrap();
     }
     git(work, &["add", "."]);
     git(work, &["commit", "-m", "part\n\nWriter: gemini run-1"]);
@@ -31,7 +39,15 @@ fn review(
     let mock = write_mock_spawner(tmp, &state, &log, mode);
     let mut cmd = Command::new(plangraph_bin());
     // The head is a branch name: the card must carry the SHA it resolves to.
-    cmd.args(["review", "--repo", work.to_str().unwrap(), "--base", base, "--head", "feat"]);
+    cmd.args([
+        "review",
+        "--repo",
+        work.to_str().unwrap(),
+        "--base",
+        base,
+        "--head",
+        "feat",
+    ]);
     for key in items {
         cmd.args(["--item", key]);
     }
@@ -66,11 +82,21 @@ fn review_part_passes_every_key_and_the_resolved_head() {
         let (out, rows) = review(tmp.path(), &work, &base, mode, &items, run);
         assert_eq!(out.status.code(), Some(0), "{mode}: {out:?}");
         let spawns = rows.iter().filter(|row| row["verb"] == "spawn").count();
-        assert!(rows.iter().any(|row| row["verb"] == "route"), "{mode}: {rows:?}");
-        assert!(spawns >= if mode == "split_pass" { 2 } else { 1 }, "{mode}: {rows:?}");
+        assert!(
+            rows.iter().any(|row| row["verb"] == "route"),
+            "{mode}: {rows:?}"
+        );
+        assert!(
+            spawns >= if mode == "split_pass" { 2 } else { 1 },
+            "{mode}: {rows:?}"
+        );
         for row in &rows {
             assert_eq!(row["item"], "demo:A", "{mode}: {row}");
-            assert_eq!(row["item_keys"], json!(["demo:A", "demo:B"]), "{mode}: {row}");
+            assert_eq!(
+                row["item_keys"],
+                json!(["demo:A", "demo:B"]),
+                "{mode}: {row}"
+            );
             assert_eq!(row["diff_ref"]["head"], head, "{mode}: {row}");
         }
     }
@@ -98,7 +124,10 @@ fn review_part_passes_every_key_and_the_resolved_head() {
         run += 1;
         let (out, rows) = review(tmp.path(), &work, &base, "fenced_pass", &items, run);
         assert_eq!(out.status.code(), Some(2), "{out:?}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains(reason), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
         assert!(rows.is_empty(), "{rows:?}");
     }
 }

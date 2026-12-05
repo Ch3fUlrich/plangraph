@@ -20,8 +20,18 @@ const PLACEMENT_KEYS: [&str; 4] = [
 ];
 /// Conversions that keep the probe's value: `str(target)`, `Path(env[...])` and the like.
 const CASTS: [&str; 12] = [
-    "str", "Path", "PurePath", "PosixPath", "fspath", "repr", "bytes", "list", "tuple", "sorted",
-    "set", "dict",
+    "str",
+    "Path",
+    "PurePath",
+    "PosixPath",
+    "fspath",
+    "repr",
+    "bytes",
+    "list",
+    "tuple",
+    "sorted",
+    "set",
+    "dict",
 ];
 const MARKER: &str = "real_build_probe";
 const CAPTURE: &str = "build_probe_argv";
@@ -77,17 +87,27 @@ impl<'a> Module<'a> {
             "attribute" => text(func.child_by_field_name("attribute")?, self.src),
             _ => return None,
         };
-        Some(self.aliases.get(name).cloned().unwrap_or_else(|| name.to_owned()))
+        Some(
+            self.aliases
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| name.to_owned()),
+        )
     }
 
     fn eval(&self, node: Node, env: &HashMap<String, Taint>) -> Taint {
-        let any = |nodes: Vec<Node>| {
-            nodes.into_iter().any(|n| self.eval(n, env) == Taint::Probe)
-        };
+        let any = |nodes: Vec<Node>| nodes.into_iter().any(|n| self.eval(n, env) == Taint::Probe);
         match node.kind() {
-            "identifier" => env.get(text(node, self.src)).copied().unwrap_or(Taint::Clean),
-            "parenthesized_expression" | "await" | "conditional_expression" | "binary_operator"
-            | "interpolation" | "string" => {
+            "identifier" => env
+                .get(text(node, self.src))
+                .copied()
+                .unwrap_or(Taint::Clean),
+            "parenthesized_expression"
+            | "await"
+            | "conditional_expression"
+            | "binary_operator"
+            | "interpolation"
+            | "string" => {
                 if any(children(node)) {
                     Taint::Probe
                 } else {
@@ -104,9 +124,13 @@ impl<'a> Module<'a> {
                 };
                 match self.eval(value, env) {
                     Taint::Probe => Taint::Probe,
-                    Taint::Env if node
-                        .child_by_field_name("subscript")
-                        .is_some_and(|key| self.placement_key(key)) => Taint::Probe,
+                    Taint::Env
+                        if node
+                            .child_by_field_name("subscript")
+                            .is_some_and(|key| self.placement_key(key)) =>
+                    {
+                        Taint::Probe
+                    }
                     _ => Taint::Clean,
                 }
             }
@@ -141,7 +165,9 @@ impl<'a> Module<'a> {
                 .map_or(Taint::Clean, |object| self.eval(object, env));
             match receiver {
                 Taint::Probe => return Taint::Probe,
-                Taint::Env if name == "get" && args.first().is_some_and(|k| self.placement_key(*k)) => {
+                Taint::Env
+                    if name == "get" && args.first().is_some_and(|k| self.placement_key(*k)) =>
+                {
                     return Taint::Probe
                 }
                 Taint::Env if name == "copy" => return Taint::Env,
@@ -163,12 +189,15 @@ impl<'a> Module<'a> {
     /// Any expression inside `node` evaluates to a probe value.
     fn mentions_probe(&self, node: Node, env: &HashMap<String, Taint>) -> bool {
         self.eval(node, env) == Taint::Probe
-            || children(node).into_iter().any(|c| self.mentions_probe(c, env))
+            || children(node)
+                .into_iter()
+                .any(|c| self.mentions_probe(c, env))
     }
 
     /// An assertion on a capture's command words: `host`, `build-target` at positions 1 and 2.
     fn qualifies(&self, assert: Node, captures: &HashSet<String>) -> bool {
-        let (mut capture, mut words, mut slice, mut indexes) = (false, Vec::new(), false, BTreeSet::new());
+        let (mut capture, mut words, mut slice, mut indexes) =
+            (false, Vec::new(), false, BTreeSet::new());
         let mut stack = vec![assert];
         while let Some(node) = stack.pop() {
             match node.kind() {
@@ -206,7 +235,13 @@ impl<'a> Module<'a> {
         }
     }
 
-    fn walk(&self, node: Node, env: &mut HashMap<String, Taint>, captures: &HashSet<String>, facts: &mut Facts) {
+    fn walk(
+        &self,
+        node: Node,
+        env: &mut HashMap<String, Taint>,
+        captures: &HashSet<String>,
+        facts: &mut Facts,
+    ) {
         match node.kind() {
             "assignment" | "augmented_assignment" => {
                 if let Some(right) = node.child_by_field_name("right") {
@@ -220,7 +255,9 @@ impl<'a> Module<'a> {
             }
             "as_pattern" => {
                 let parts = children(node);
-                if let (Some(value), Some(alias)) = (parts.first(), node.child_by_field_name("alias")) {
+                if let (Some(value), Some(alias)) =
+                    (parts.first(), node.child_by_field_name("alias"))
+                {
                     self.walk(*value, env, captures, facts);
                     let taint = self.eval(*value, env);
                     self.bind(alias, taint, env);
@@ -228,9 +265,10 @@ impl<'a> Module<'a> {
                 return;
             }
             "for_statement" => {
-                if let (Some(left), Some(right)) =
-                    (node.child_by_field_name("left"), node.child_by_field_name("right"))
-                {
+                if let (Some(left), Some(right)) = (
+                    node.child_by_field_name("left"),
+                    node.child_by_field_name("right"),
+                ) {
                     let taint = self.eval(right, env);
                     self.bind(left, taint, env);
                 }
@@ -243,10 +281,16 @@ impl<'a> Module<'a> {
                 }
             }
             "call" => {
-                if let Some(func) = node.child_by_field_name("function").filter(|f| f.kind() == "identifier") {
+                if let Some(func) = node
+                    .child_by_field_name("function")
+                    .filter(|f| f.kind() == "identifier")
+                {
                     let name = text(func, self.src);
                     if let Some(helper) = self.helpers.get(name) {
-                        facts.calls.push((name.to_owned(), self.passed_captures(node, *helper, captures)));
+                        facts.calls.push((
+                            name.to_owned(),
+                            self.passed_captures(node, *helper, captures),
+                        ));
                     }
                 }
             }
@@ -258,10 +302,18 @@ impl<'a> Module<'a> {
     }
 
     /// The helper's parameter names that receive one of the caller's capture names.
-    fn passed_captures(&self, call: Node, helper: Node, captures: &HashSet<String>) -> HashSet<String> {
+    fn passed_captures(
+        &self,
+        call: Node,
+        helper: Node,
+        captures: &HashSet<String>,
+    ) -> HashSet<String> {
         let params = parameters(helper, self.src);
         let mut passed = HashSet::new();
-        let args = call.child_by_field_name("arguments").map(children).unwrap_or_default();
+        let args = call
+            .child_by_field_name("arguments")
+            .map(children)
+            .unwrap_or_default();
         let mut position = 0;
         for arg in args {
             if arg.kind() == "keyword_argument" {
@@ -298,10 +350,16 @@ impl<'a> Module<'a> {
 fn parameters(function: Node, src: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut positional = true;
-    for param in function.child_by_field_name("parameters").map(children).unwrap_or_default() {
+    for param in function
+        .child_by_field_name("parameters")
+        .map(children)
+        .unwrap_or_default()
+    {
         let name = match param.kind() {
             "identifier" => Some(param),
-            "typed_parameter" => children(param).into_iter().find(|c| c.kind() == "identifier"),
+            "typed_parameter" => children(param)
+                .into_iter()
+                .find(|c| c.kind() == "identifier"),
             "default_parameter" | "typed_default_parameter" => param.child_by_field_name("name"),
             "keyword_separator" | "list_splat_pattern" => {
                 positional = false;
@@ -323,7 +381,10 @@ fn decorated<'a>(node: Node<'a>, src: &str) -> (Node<'a>, bool) {
     let marked = children(node)
         .iter()
         .any(|c| c.kind() == "decorator" && text(*c, src).contains(MARKER));
-    (node.child_by_field_name("definition").unwrap_or(node), marked)
+    (
+        node.child_by_field_name("definition").unwrap_or(node),
+        marked,
+    )
 }
 
 /// Diagnostics for one Python test module, sorted by line.
@@ -335,9 +396,15 @@ pub(crate) fn check(name: &str, src: &str) -> Result<Vec<String>, String> {
     parser
         .set_language(&tree_sitter_python::LANGUAGE.into())
         .map_err(|e| format!("{name}: {e}"))?;
-    let tree = parser.parse(src, None).ok_or_else(|| format!("{name}: parse failed"))?;
+    let tree = parser
+        .parse(src, None)
+        .ok_or_else(|| format!("{name}: parse failed"))?;
     let root = tree.root_node();
-    let mut module = Module { src, aliases: HashMap::new(), helpers: HashMap::new() };
+    let mut module = Module {
+        src,
+        aliases: HashMap::new(),
+        helpers: HashMap::new(),
+    };
     let mut module_marked = false;
     // (test name, definition, marked) for module functions and class methods.
     let mut tests = Vec::new();
@@ -355,14 +422,17 @@ pub(crate) fn check(name: &str, src: &str) -> Result<Vec<String>, String> {
                     if let (Some(original), Some(alias)) = (original, alias) {
                         let original = text(original, src).rsplit('.').next().unwrap_or("");
                         if PROBES.contains(&original) || original == ENV {
-                            module.aliases.insert(text(alias, src).to_owned(), original.to_owned());
+                            module
+                                .aliases
+                                .insert(text(alias, src).to_owned(), original.to_owned());
                         }
                     }
                 }
             }
             "expression_statement" => {
                 let line = text(item, src);
-                module_marked |= line.trim_start().starts_with("pytestmark") && line.contains(MARKER);
+                module_marked |=
+                    line.trim_start().starts_with("pytestmark") && line.contains(MARKER);
             }
             _ => {
                 let (definition, marked) = decorated(item, src);
@@ -376,13 +446,24 @@ pub(crate) fn check(name: &str, src: &str) -> Result<Vec<String>, String> {
                         }
                     }
                     "class_definition" => {
-                        let body = definition.child_by_field_name("body").map(children).unwrap_or_default();
+                        let body = definition
+                            .child_by_field_name("body")
+                            .map(children)
+                            .unwrap_or_default();
                         for member in body {
                             let (method, method_marked) = decorated(member, src);
-                            let Some(method_name) = method.child_by_field_name("name") else { continue };
+                            let Some(method_name) = method.child_by_field_name("name") else {
+                                continue;
+                            };
                             let method_name = text(method_name, src);
-                            if method.kind() == "function_definition" && method_name.starts_with("test") {
-                                tests.push((method_name.to_owned(), method, marked || method_marked));
+                            if method.kind() == "function_definition"
+                                && method_name.starts_with("test")
+                            {
+                                tests.push((
+                                    method_name.to_owned(),
+                                    method,
+                                    marked || method_marked,
+                                ));
                             }
                         }
                     }

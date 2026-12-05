@@ -195,7 +195,12 @@ fn host_agent_refuses_stamp_without_the_train_cli_and_wrong_path_digest() {
     let bin = PathBuf::from(&checkout.worker_path);
 
     // A missing, empty or relative worker PATH refuses, even with the CLI on the ambient PATH.
-    for path in [Value::Null, json!(""), json!("worker bin"), json!(format!("{}:bin", bin.display()))] {
+    for path in [
+        Value::Null,
+        json!(""),
+        json!("worker bin"),
+        json!(format!("{}:bin", bin.display())),
+    ] {
         refused(
             checkout.agent_request(with_path(path), Some(&bin)),
             "push worker PATH is missing or not a list of absolute directories",
@@ -214,11 +219,20 @@ fn host_agent_refuses_stamp_without_the_train_cli_and_wrong_path_digest() {
     let shadow = checkout.directory.path().join("shadow bin");
     fs::create_dir(&shadow).unwrap();
     let shadow_cli = shadow.join("plangraph");
-    pg_worker_core::executable_test_support::write_private_executable(&shadow_cli, "#!/bin/sh\nexit 1\n");
-    let shadowed = std::env::join_paths([&shadow, &bin]).unwrap().into_string().unwrap();
+    pg_worker_core::executable_test_support::write_private_executable(
+        &shadow_cli,
+        "#!/bin/sh\nexit 1\n",
+    );
+    let shadowed = std::env::join_paths([&shadow, &bin])
+        .unwrap()
+        .into_string()
+        .unwrap();
     let receipt = checkout.agent_request(with_path(json!(shadowed)), Some(&bin));
     refused(receipt.clone(), "whose bytes the build stamp does not list");
-    assert!(receipt["reason"].as_str().unwrap().contains(&shadow_cli.display().to_string()));
+    assert!(receipt["reason"]
+        .as_str()
+        .unwrap()
+        .contains(&shadow_cli.display().to_string()));
 
     // The matching worker bytes pass while the ambient PATH resolves the shadow copy first.
     let passed = checkout.agent_request(with_path(json!(checkout.worker_path)), Some(&shadow));

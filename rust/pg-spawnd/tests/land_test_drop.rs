@@ -16,7 +16,11 @@ fn inventory(source: &[u8]) -> Vec<String> {
         .unwrap();
     child.stdin.take().unwrap().write_all(source).unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
@@ -42,14 +46,20 @@ mod second {
 
 #[test]
 fn rust_test_inventory_matches_the_cargo_test_harness() {
-    let source = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/land_test_drop.rs")).unwrap();
+    let source =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/land_test_drop.rs"))
+            .unwrap();
     let names = inventory(&source);
 
     let listed = Command::new(std::env::current_exe().unwrap())
         .args(["--list", "--format", "terse"])
         .output()
         .unwrap();
-    assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
     let mut harness: Vec<String> = String::from_utf8(listed.stdout)
         .unwrap()
         .lines()
@@ -58,10 +68,16 @@ fn rust_test_inventory_matches_the_cargo_test_harness() {
     harness.sort();
     assert!(!harness.is_empty());
     assert_eq!(names, harness);
-    for name in ["first::same_leaf", "second::same_leaf", "rust_test_inventory_matches_the_cargo_test_harness"] {
+    for name in [
+        "first::same_leaf",
+        "second::same_leaf",
+        "rust_test_inventory_matches_the_cargo_test_harness",
+    ] {
         assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
     }
-    assert!(!names.iter().any(|n| n.contains("helper_named_like_a_test") || n.contains("not_collected")));
+    assert!(!names
+        .iter()
+        .any(|n| n.contains("helper_named_like_a_test") || n.contains("not_collected")));
 }
 
 #[test]
@@ -73,7 +89,12 @@ fn test_inventory_refuses_input_that_is_not_rust() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(b"fn broken( {").unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"fn broken( {")
+        .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());

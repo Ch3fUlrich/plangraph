@@ -6,9 +6,12 @@ use std::io::{Read, Write};
 use syn::{Attribute, Item};
 
 fn is_test(attrs: &[Attribute]) -> bool {
-    attrs
-        .iter()
-        .any(|attr| attr.path().segments.last().is_some_and(|s| s.ident == "test"))
+    attrs.iter().any(|attr| {
+        attr.path()
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "test")
+    })
 }
 
 fn collect(items: &[Item], path: &mut Vec<String>, names: &mut Vec<String>) {
@@ -33,7 +36,8 @@ fn collect(items: &[Item], path: &mut Vec<String>, names: &mut Vec<String>) {
 
 /// The sorted, deduplicated test names of one Rust source file.
 pub(crate) fn names(source: &str) -> Result<Vec<String>, String> {
-    let file = syn::parse_file(source).map_err(|e| format!("test-inventory: not Rust source: {e}"))?;
+    let file =
+        syn::parse_file(source).map_err(|e| format!("test-inventory: not Rust source: {e}"))?;
     let mut names = Vec::new();
     collect(&file.items, &mut Vec::new(), &mut names);
     names.sort();
@@ -41,7 +45,11 @@ pub(crate) fn names(source: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-pub(crate) fn execute(args: &[String], mut input: impl Read, out: &mut dyn Write) -> Result<(), String> {
+pub(crate) fn execute(
+    args: &[String],
+    mut input: impl Read,
+    out: &mut dyn Write,
+) -> Result<(), String> {
     if !args.is_empty() {
         return Err("usage: pg-spawnd test-inventory < SOURCE.rs".into());
     }

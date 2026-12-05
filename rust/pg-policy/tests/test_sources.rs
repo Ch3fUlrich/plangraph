@@ -105,19 +105,28 @@ fn check_python(source: &str) -> (bool, String) {
         .arg(dir.path())
         .output()
         .unwrap();
-    (output.status.success(), String::from_utf8(output.stdout).unwrap())
+    (
+        output.status.success(),
+        String::from_utf8(output.stdout).unwrap(),
+    )
 }
 
 fn assert_refused(source: &str, line: usize, test: &str) {
     let (ok, stdout) = check_python(source);
     assert!(!ok, "{source}");
     let expected = format!("tests/test_case.py:{line}: {test} asserts a build-target probe value");
-    assert!(stdout.lines().any(|l| l.starts_with(&expected)), "{expected}\n{stdout}");
+    assert!(
+        stdout.lines().any(|l| l.starts_with(&expected)),
+        "{expected}\n{stdout}"
+    );
 }
 
 fn assert_accepted(source: &str) {
     let (ok, stdout) = check_python(source);
-    assert!(ok && !stdout.contains("build-target probe"), "{source}\n{stdout}");
+    assert!(
+        ok && !stdout.contains("build-target probe"),
+        "{source}\n{stdout}"
+    );
 }
 
 #[test]
@@ -177,9 +186,7 @@ fn build_probe_policy_requires_marker_or_recorded_argv() {
         assert_refused(&source, 4, "test_weak");
     }
     // Test, class and module markers each accept.
-    assert_accepted(&format!(
-        "{probe}\n{MARKED}\ndef test_marked():\n{body}"
-    ));
+    assert_accepted(&format!("{probe}\n{MARKED}\ndef test_marked():\n{body}"));
     assert_accepted(&format!(
         "{probe}\n{MARKED}\nclass TestReal:\n    def test_method(self):\n    {body}"
     ));

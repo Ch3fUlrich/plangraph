@@ -130,18 +130,21 @@ fn verify(request: &Request) -> Result<(), String> {
 fn verify_train_cli(stamp: &BuildStamp, worker_path: Option<&str>) -> Result<(), String> {
     let name = format!("plangraph{}", std::env::consts::EXE_SUFFIX);
     let worker_path = worker_path
-        .filter(|path| {
-            !path.is_empty()
-                && std::env::split_paths(path).all(|dir| dir.is_absolute())
-        })
+        .filter(|path| !path.is_empty() && std::env::split_paths(path).all(|dir| dir.is_absolute()))
         .ok_or("push worker PATH is missing or not a list of absolute directories")?;
     let cli = stamp
         .binaries
         .iter()
-        .find(|binary| binary.path.file_name().is_some_and(|file| file == name.as_str()))
+        .find(|binary| {
+            binary
+                .path
+                .file_name()
+                .is_some_and(|file| file == name.as_str())
+        })
         .ok_or("build stamp lists no plangraph train CLI")?;
-    let resolved = crate::host_sync::resolve_on_path(&name, Some(std::ffi::OsStr::new(worker_path)))
-        .ok_or("plangraph is not on the push worker PATH")?;
+    let resolved =
+        crate::host_sync::resolve_on_path(&name, Some(std::ffi::OsStr::new(worker_path)))
+            .ok_or("plangraph is not on the push worker PATH")?;
     if hash_file(&resolved)? != cli.sha256 {
         return Err(format!(
             "push worker PATH resolves plangraph to {} whose bytes the build stamp does not list",
@@ -423,7 +426,10 @@ mod tests {
         })
         .unwrap_err();
         let missing = registry.hosts[2].id.clone();
-        assert_eq!(refused, format!("{missing}: push worker PATH is unspecified"));
+        assert_eq!(
+            refused,
+            format!("{missing}: push worker PATH is unspecified")
+        );
         assert!(!invoked.contains(&missing));
     }
 }
