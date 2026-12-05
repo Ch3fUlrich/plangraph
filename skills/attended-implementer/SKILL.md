@@ -99,6 +99,7 @@ memory and CPU. Measure and place before every job that needs resources
 
 ## Oversee
 
+- On any incident run `plangraph lessons search <symptom words>` first: a match means apply its fix or reopen its item (`plangraph lessons seen <key> --note <what recurred>`), not new research.
 - On a fixed beat read the findings inbox first, then every plan line. Liveness, context use and
   quota of each coordinator come from scripts, not from asking it: `tools/liveness_watchdog.py`
   for stamps and relaunch (`docs/liveness-watchdog.md`), the context guard state for context,

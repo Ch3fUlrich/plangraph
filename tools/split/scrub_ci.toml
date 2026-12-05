@@ -883,3 +883,21 @@ path = "configuration/opencode/plugins/bash-guard/index.mjs"
 rule = "credential-shape"
 value_sha256 = "fc27ccfa93f112c61779d5d8e15c2a47633c1a27a17cc66b5021e490d76d347a"
 why = "AutoOS bash-guard plugin comment naming a guarded path (byte copy @f806c42b, D-4844)"
+
+[[scrub.allow_value]]
+path = "lessons/catalogue.jsonl"
+rule = "credential-shape"
+value_sha256 = "cc304a0bbafd0f9a7c8ce06e2fb85bbdc124c90cb6f8b27d1c62b95c99dd3cb1"
+why = "repository source path fragment next to the word login in a lesson symptom; not a credential"
+
+[[scrub.allow_value]]
+path = "lessons/catalogue.jsonl"
+rule = "credential-shape"
+value_sha256 = "df975f9eec74c578220ce7ef5f068a2880d46d700054fe2b31d2c99033458935"
+why = "repository source path fragment next to the word login in a lesson symptom; not a credential"
+
+[[scrub.allow_value]]
+path = "lessons/catalogue.jsonl"
+rule = "credential-shape"
+value_sha256 = "0c6210ff310c81f88f6e9ca8e1645feade99768b5cc961b15afe73ebc30efb31"
+why = "repository test path in a lesson's enforced_by next to the word credential; not a credential"
