@@ -1,4 +1,7 @@
-//! One commit-stamped navigation index for CLI and context consumers.
+//! One navigation index per commit and auxiliary inputs, shared by every worktree of the
+//! repository, for CLI and context consumers.
+mod build;
+mod cache;
 mod git;
 mod markdown;
 mod query;
@@ -6,12 +9,20 @@ mod semantic;
 mod syntax;
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Write};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
+pub use cache::{INDEX_CAP_ENV, SYNTAX_CAP_ENV};
+
 pub type NavResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// Version of the assembled index layout; part of every index identity.
+pub const INDEX_SCHEMA_VERSION: u32 = 2;
+/// Version of the syntax extractor and its grammars; part of every artifact key and identity.
+pub const EXTRACTOR_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct Location {
@@ -53,6 +64,8 @@ pub struct RecentCommit {
 
 #[derive(Debug, Default)]
 pub struct BuildOptions {
+    /// Build for this commit instead of the checked-out HEAD.
+    pub commit: Option<String>,
     pub scip: Vec<ScipInput>,
     pub links: Option<PathBuf>,
     pub rules: Option<PathBuf>,
@@ -64,8 +77,16 @@ pub struct ScipInput {
     pub prefix: String,
 }
 
+/// An explicit index selection: both the identity and the commit it was built for.
+#[derive(Debug)]
+pub struct Pin {
+    pub commit: String,
+    pub index_identity: String,
+}
+
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct Index {
+    index_identity: String,
     index_commit: String,
     tracked_paths: BTreeSet<String>,
     symbols: Vec<Symbol>,
@@ -75,106 +96,39 @@ struct Index {
     scip_covered_files: BTreeSet<String>,
 }
 
+/// The per-worktree record of the last unpinned build.
+#[derive(Deserialize, Serialize)]
+struct Pointer {
+    index_identity: String,
+    index_commit: String,
+}
+
 #[derive(Serialize)]
 pub struct BuildReport {
+    pub index_identity: String,
     pub index_commit: String,
     pub index: PathBuf,
     pub symbols: usize,
     pub sections: usize,
     pub items: usize,
     pub scip_covered_files: usize,
+    /// Files parsed for this build; files served from the syntax cache.
+    pub syntax_parsed: usize,
+    pub syntax_reused: usize,
+    /// True when the assembled index of this identity was already cached.
+    pub reused: bool,
 }
 
 pub use query::Navigation;
 pub use semantic::{Definition as ScipDefinition, Reference as ScipReference, ScipSymbol};
 
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 /// Build from committed blobs and publish the completed index atomically.
 pub fn build(cwd: &Path, options: &BuildOptions) -> NavResult<BuildReport> {
-    let root = git::root(cwd)?;
-    let commit = git::head(&root)?;
-    let mut index = Index {
-        index_commit: commit.clone(),
-        ..Index::default()
-    };
-    let inputs = semantic::Inputs::read(&options.scip)?;
-    let semantic_paths = inputs.paths();
-    let mut source_maps = BTreeMap::new();
-    let repo = gix::open_opts(&root, gix::open::Options::isolated())?;
-    for (path, id) in git::files(&root, &commit)? {
-        index.tracked_paths.insert(path.clone());
-        let language = syntax::language(&path);
-        let is_markdown = path.ends_with(".md");
-        let extensionless = !path.rsplit('/').next().unwrap_or("").contains('.');
-        if language.is_none() && !extensionless && !semantic_paths.contains(&path) {
-            continue;
-        }
-        let blob = repo.find_blob(id)?;
-        let source = match std::str::from_utf8(&blob.data) {
-            Ok(source) => source,
-            Err(_) if language.is_none() => continue,
-            Err(error) => return Err(format!("{path}: {error}").into()),
-        };
-        if is_markdown {
-            if !(markdown::is_rule(&path) && options.rules.is_some()) {
-                index.add_markdown(&path, source)?;
-            }
-            continue;
-        }
-        let syntax = language
-            .or_else(|| {
-                extensionless
-                    .then(|| syntax::shell_script(source))
-                    .flatten()
-            })
-            .map(|language| {
-                let tree = syntax::parse(&language, source)?;
-                Ok::<_, Box<dyn std::error::Error>>(syntax::extract(&path, source, &tree))
-            })
-            .transpose()?;
-        let is_semantic = semantic_paths.contains(&path);
-        if is_semantic {
-            source_maps.insert(
-                path.clone(),
-                semantic::SourceMap::new(source, syntax.as_ref(), index.symbols.len()),
-            );
-        }
-        if let Some(syntax) = syntax {
-            index
-                .symbols
-                .extend(syntax.definitions.into_iter().map(|def| def.symbol));
-        }
-    }
-    if let Some(path) = &options.rules {
-        index.add_markdown("router/DECISIONS.md", &fs::read_to_string(path)?)?;
-    }
-    if let Some(path) = &options.links {
-        index.items = serde_json::from_reader(BufReader::new(File::open(path)?))?;
-    }
-    index.retain_section_links();
-    index.scip_covered_files = source_maps.keys().cloned().collect();
-    index.semantic = inputs.resolve(&source_maps)?;
-    if git::head(&root)? != commit {
-        return Err("HEAD changed during navigation index build; rebuild at the new HEAD".into());
-    }
-    let destination = git::default_index(&root)?;
-    let parent = destination
-        .parent()
-        .ok_or("navigation index path has no parent")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    {
-        let mut writer = BufWriter::new(temporary.as_file_mut());
-        serde_json::to_writer(&mut writer, &index)?;
-        writer.flush()?;
-    }
-    temporary.persist(&destination)?;
-    Ok(BuildReport {
-        index_commit: commit,
-        index: destination,
-        symbols: index.symbols.len(),
-        sections: index.sections.len(),
-        items: index.items.len(),
-        scip_covered_files: index.scip_covered_files.len(),
-    })
+    build::build(cwd, options)
 }
 
 impl Index {
@@ -209,12 +163,44 @@ impl Index {
     }
 }
 
-/// Resolve an exact symbol, tracked path, or keeper key against the worktree index.
-pub fn navigate(cwd: &Path, key: &str) -> NavResult<Navigation> {
+/// Resolve an exact symbol, tracked path, or keeper key. Unpinned, against the index of the
+/// worktree's last build, reporting staleness against its HEAD. Pinned, against exactly the
+/// named index, refusing an absent index, one built for another commit, or a key it does
+/// not resolve.
+pub fn navigate(cwd: &Path, key: &str, pin: Option<&Pin>) -> NavResult<Navigation> {
     let root = git::root(cwd)?;
-    let path = git::default_index(&root)?;
-    let file = File::open(&path)
-        .map_err(|error| format!("{}: {error}; run pg-ctx nav-build", path.display()))?;
-    let index: Index = serde_json::from_reader(BufReader::new(file))?;
-    query::lookup(index, &root, key)
+    let cache = cache::Cache::open(git::cache_root(&root)?)?;
+    let (identity, commit) = match pin {
+        Some(pin) => (
+            pin.index_identity.clone(),
+            git::resolve(&root, &pin.commit)?,
+        ),
+        None => {
+            let path = git::default_index(&root)?;
+            let pointer: Pointer = File::open(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|file| {
+                    serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string())
+                })
+                .map_err(|error| format!("{}: {error}; run pg-ctx nav-build", path.display()))?;
+            (pointer.index_identity, pointer.index_commit)
+        }
+    };
+    // The shared lock keeps a concurrent build from evicting the entry during extraction.
+    let _shared = cache.shared()?;
+    let index: Index = cache.read(cache::Layer::Index, &identity)?.ok_or_else(|| {
+        format!("navigation index {identity} is absent (never built or evicted); run pg-ctx nav-build --commit {commit}")
+    })?;
+    if index.index_commit != commit {
+        return Err(format!(
+            "navigation index {identity} was built for {}, not {commit}",
+            index.index_commit
+        )
+        .into());
+    }
+    let navigation = query::lookup(index, &root, key, pin.is_some())?;
+    if pin.is_some() && !navigation.resolved {
+        return Err(format!("unresolved reference {key:?} at {commit}").into());
+    }
+    Ok(navigation)
 }
