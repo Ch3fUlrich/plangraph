@@ -102,7 +102,9 @@ or `~/.config/plangraph/hosts.json`), the same location used by fleet-sync.
 Local identity is `PLANGRAPH_HOST_NAME` when set, otherwise registry `self`;
 IDs and aliases resolve case-insensitively. The registry also supplies SSH
 routes, eligible roles, and the `public_repos` list of approved repository
-IDs (default `plangraph`). A host takes remote work only with `remote_placement: true`. Missing registry caps exclude a host from overflow. Local admission uses
+IDs (default `plangraph`). A public repository is matched by its Git common
+directory, so a linked worktree at any depth counts as the registered
+checkout it belongs to. A host takes remote work only with `remote_placement: true`. Missing registry caps exclude a host from overflow. Local admission uses
 conservative defaults of floor 3000 MB and role 2048 MB when the registry is
 unavailable. The independent OOM guard (D-5057/D-5075) still applies.
 
@@ -112,6 +114,11 @@ freshness and launches from a disposable checkout at the reviewed head with no G
 Native reviews that need a private freshness proof stay on the owning writer's host.
 Each candidate must meet its memory floor and role reservation. The most free RAM above
 the floor wins, with `placement_fallback` hosts considered after the ready workers.
+A host registered with `roles: []` (or no development role) and zero `max_runs`
+orchestrates: it takes an implement, review, research, judge or check role only
+after every connected worker refuses. That local fallback is recorded with
+`local_fallback_no_remote; refused: <host>: <reason>; ...` so the decision row
+names every refusal.
 Spawn records carry `placement` with `host`, `reason`, and `free_mb`. Route planning accepts
 a placement snapshot. Other eligible spawns try SSH overflow when local admission refuses.
 Dry runs launch nothing; a workspace review's dry run still records the `placement` host. Private or unknown repositories and local benchmark databases stay local.
@@ -127,9 +134,15 @@ applies through that date in UTC. Spawn admission and explicit overflow use
 the same policy as fleet sessions, including the `FLEET_HOST_POLICY` override.
 For installed spawners, set `FLEET_HOST_POLICY` to the policy file or
 `PLANGRAPH_FLEET_OPS` to the fleet ops directory. `ROUTER_HOME/ops` and an
-installed router's adjacent `ops` directory are also recognized. A missing
-default file at a known location means placement is off. Invalid or unreadable
-policy and an unresolved fleet ops location refuse caller-selected hosts.
+installed router's adjacent `ops` directory are also recognized. The host
+installer (`host-sync`, or `host-sync --install-host-policy SOURCE` on a host
+without the router data checkout) writes a mode-0600 copy at
+`${XDG_CONFIG_HOME:-$HOME/.config}/plangraph/fleet-launch-policy.json`, which
+`pg-spawnd` reads from every host. A missing default file at a configured fleet
+ops location means placement is off. Invalid or unreadable policy, and a host
+with neither a configured location nor an installed copy, refuse
+caller-selected hosts; the refusal names the `host-sync --install-host-policy`
+setup step.
 
 Python MCP and explicit overflow require a local `pg-spawnd` that supports
 `host check-spawn-host`. Stage the matching Rust helper with the Python
@@ -144,6 +157,13 @@ accepted; shell-init banners, env-file echoes and JSON after the end are ignored
 Missing, repeated or reversed sentinel pairs report `receipt_unbracketed` without
 retrying an already acknowledged spawn. Remote stderr stays private, and the
 existing credential-shape masking helper masks receipts before stdout exposure.
+Before a remote placement starts a writer from a Git checkout, the spawner
+resolves the card's commit (explicit `head_sha`/`sha`, `base_ref`, or the
+checkout HEAD), bundles only commits that no `origin` ref contains, and fetches
+them into a private `refs/plangraph/placement/<nonce>` ref on the target. It
+rewrites a native writer's `base_ref` to that ref and refuses with
+`remote HEAD does not match the card commit` unless the target ref resolves to
+the same commit. A review keeps using its existing exact base/head bundle path.
 Unreadable receipts or receipts without a nonblank remote run ID produce a
 local tracking ID, `acknowledged_unknown=true` and `status=unknown` on the
 selected host; they are never refused or retried.

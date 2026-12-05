@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import subprocess
@@ -119,6 +120,30 @@ def placement_policy(registry, config):
                   isinstance(local, dict) and local.get('orchestration_only') is True)
 
 
+#: Roles whose work must run on a worker when one is connected; an orchestrator
+#: whose registry lists none of them takes one only after every worker refuses.
+DEVELOPMENT_ROLES = frozenset({'implement', 'review', 'research', 'judge', 'check'})
+
+
+def local_development_refused(registry, role='implement'):
+    """Whether this host is registered without the role or with no run capacity.
+
+    The controller registry can carry ``roles: []`` and zero caps so it
+    orchestrates rather than developing. It is still a valid last resort.
+    """
+    if role not in DEVELOPMENT_ROLES:
+        return False
+    name = os.environ.get('PLANGRAPH_HOST_NAME') or registry.get('self')
+    host = host_config(registry, name)
+    if not host:
+        return False
+    roles = host.get('roles')
+    if isinstance(roles, list) and role not in roles:
+        return True
+    caps = host.get('caps')
+    return isinstance(caps, dict) and caps.get('max_runs') == 0
+
+
 def host_caps(registry, name, role='implement'):
     host = host_config(registry, name)
     if host:
@@ -185,8 +210,12 @@ def _disk_refusal(row):
 
 def decide(local_mem_mb, role_mb, floor_mb, ready_records, public, *,
             remote_first=False, local_refusal=None, host_order=(),
-            compare_local=False, local_fallback=False):
-    """Select from config-enriched readiness records; age is computed on read."""
+            compare_local=False, local_fallback=False, last_resort=False):
+    """Select from config-enriched readiness records; age is computed on read.
+
+    ``last_resort`` records why an orchestrator is running a development role
+    itself: the decision names every connected host's refusal.
+    """
     local_reason = local_refusal or memory_refusal(local_mem_mb, role_mb, floor_mb)
     if not local_reason and not remote_first and not compare_local:
         return Decision(None, 'local room')
@@ -230,7 +259,11 @@ def decide(local_mem_mb, role_mb, floor_mb, ready_records, public, *,
             return Decision(name, f"{'fallback: ' if fallback else ''}{-neg_headroom} MB above memory floor")
         return Decision(name, 'remote_most_free_ram' if remote_first else local_reason)
     if remote_first:
-        return Decision(None, local_reason or 'local_fallback_no_remote')
+        if not last_resort:
+            return Decision(None, local_reason or 'local_fallback_no_remote')
+        named = '; '.join(refused) or 'no overflow hosts configured'
+        return Decision(None, (local_reason + '; ' if local_reason else '') +
+                        'local_fallback_no_remote; refused: ' + named)
     return Decision(None, local_reason + '; queue: ' + ('; '.join(refused) or 'no overflow hosts configured'))
 
 
@@ -354,12 +387,40 @@ def local_health_refusal(config, memory):
     return None
 
 
+def repository_identity(path):
+    """The repository a checkout belongs to, shared by every worktree of it.
+
+    A linked worktree (at any depth) records the same Git common directory as the
+    registered checkout, so its path is not its repository identity. A path that
+    is not inside Git keeps its resolved path, so a plain fixture directory still
+    compares as itself.
+    """
+    from .prompt_input import checkout_env
+    path = Path(path).expanduser()
+    try:
+        found = subprocess.run(
+            ['git', '-C', os.fspath(path), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+            capture_output=True, text=True, encoding='utf-8', errors='replace',
+            timeout=10, env=checkout_env())
+        if found.returncode == 0 and found.stdout.strip():
+            common = Path(found.stdout.strip())
+            if not common.is_absolute():
+                common = path / common
+            return os.path.normcase(os.path.realpath(common))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    try:
+        return os.path.normcase(os.path.realpath(path.resolve()))
+    except OSError:
+        return os.path.normcase(str(path))
+
+
 def repos_public(config, repo, diff=None):
     """Every repository contributing checkout or diff context must be public."""
     if diff is not None and not diff.get('repo'):
         raise ParameterRefused('diff_ref requires repo')
-    allowed = {Path(p).expanduser().resolve() for p in config.get('public_repos', [])}
-    return all(Path(p).expanduser().resolve() in allowed
+    allowed = {repository_identity(p) for p in config.get('public_repos', [])}
+    return all(repository_identity(p) in allowed
                for p in [repo, *([diff.get('repo')] if diff is not None else [])])
 
 
@@ -376,6 +437,67 @@ def target_checkout(host, card):
         if path == Path(root).expanduser().resolve() and name in host['repos']:
             return host['repos'][name]
     raise RemoteRefusal('public repository checkout unavailable on target')
+
+
+def _git_output(repo, *args, timeout=30):
+    from .prompt_input import checkout_env
+    result = subprocess.run(['git', '-C', os.fspath(repo), *args], capture_output=True, text=True,
+                            encoding='utf-8', errors='replace', env=checkout_env(), timeout=timeout)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def card_commit(repo, card):
+    """The exact commit a starting checkout names, if it is a Git checkout.
+
+    ``head_sha`` or ``sha`` names it directly, ``base_ref`` resolves against the
+    checkout (a lane ref never pushed), and otherwise the checkout HEAD is the
+    commit the worker would start from.
+    """
+    if not isinstance(repo, str) or not Path(repo).is_absolute() or not Path(repo).is_dir():
+        return None
+    for key in ('head_sha', 'sha'):
+        value = card.get(key)
+        if isinstance(value, str):
+            return value if re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', value) else None
+    ref = card.get('base_ref')
+    revision = ref + '^{commit}' if isinstance(ref, str) and ref else 'HEAD^{commit}'
+    return _git_output(repo, 'rev-parse', '--verify', '--end-of-options', revision)
+
+
+def stage_checkout_commits(repo, sha, directory):
+    """Bundle the commits of ``sha`` that no origin ref contains.
+
+    The worker's registered checkout has origin's history; only the lane's
+    local commits and their objects travel. A commit already on origin ships
+    nothing. Git bundles a named ref, so the exact commit is pinned under a
+    private ref while the bundle is written and the ref is removed afterwards.
+    """
+    from .prompt_input import _MAX_REVIEW_BUNDLE, checkout_env
+    refs = _git_output(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin')
+    excludes = [ref for ref in (refs or '').splitlines() if ref]
+    count = _git_output(repo, 'rev-list', '--count', sha, *(['--not', *excludes] if excludes else []))
+    if count is None:
+        raise ValueError('could not read the checkout commits')
+    if int(count) == 0:
+        return []
+    bundle_ref = 'refs/plangraph/placement/' + uuid.uuid4().hex
+    git = lambda *args: subprocess.run(['git', '-C', os.fspath(repo), *args], capture_output=True,
+                                      text=True, encoding='utf-8', errors='replace',
+                                      env=checkout_env(), timeout=60)
+    if git('update-ref', bundle_ref, sha).returncode:
+        raise ValueError('could not pin the checkout commit')
+    try:
+        bundle = directory / 'placement.bundle'
+        args = ['bundle', 'create', os.fspath(bundle), bundle_ref,
+                *(['--not', *excludes] if excludes else [])]
+        created = git(*args)
+    finally:
+        git('update-ref', '-d', bundle_ref)
+    if created.returncode or not bundle.is_file():
+        raise ValueError('could not bundle the checkout commits')
+    if bundle.stat().st_size > _MAX_REVIEW_BUNDLE:
+        raise ValueError('checkout bundle exceeds transfer limit')
+    return [(bundle, bundle_ref)]
 
 
 def stage_review_diff(diff, directory):
@@ -434,10 +556,12 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
         raise RemoteRefusal('remote staging path invalid')
     q = shlex.quote
     bundle_files, bundle_proof = [], None
+    placement_bundle, placement_bundle_ref, placement_sha, placement_ref = None, None, None, None
     try:
         with tempfile.TemporaryDirectory() as local:
             rewritten = json.loads(json.dumps(card))
             rewritten.pop('cargo_build', None)
+            source_repo = (card.get('diff_ref') or {}).get('repo') or card.get('repo')
             if rewritten.get('run_kind') == 'native-codex':
                 rewritten['repo'] = checkout
             diff = rewritten.get('diff_ref')
@@ -458,9 +582,22 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
                         raise RemoteRefusal('could not verify review bundle and prompt' if declared else
                                             'could not prepare exact review commits') from None
                 diff['repo'] = checkout
+            else:
+                placement_sha = card_commit(source_repo, rewritten)
+                if placement_sha:
+                    try:
+                        staged = stage_checkout_commits(source_repo, placement_sha, Path(local))
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        raise RemoteRefusal('could not prepare the checkout commits') from None
+                    placement_bundle, placement_bundle_ref = staged[0] if staged else (None, None)
+                    placement_ref = 'refs/plangraph/placement/' + secrets.token_hex(16)
+                    rewritten['placement_head'] = placement_sha
+                    if rewritten.get('run_kind') == 'native-codex':
+                        rewritten['base_ref'] = placement_ref
             atomic_write_private(Path(local) / 'card.json', json.dumps(rewritten))
             atomic_write_private(Path(local) / 'prompt.txt', prompt)
-            files = [Path(local) / 'card.json', Path(local) / 'prompt.txt', *bundle_files]
+            files = [Path(local) / 'card.json', Path(local) / 'prompt.txt', *bundle_files,
+                     *([placement_bundle] if placement_bundle else [])]
             if host.get('wsl_distro'):
                 for path in files:
                     target = directory + '/' + path.name
@@ -484,6 +621,23 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
                 checkout, directory, diff, bool(bundle_files), bundle_proof)
             if ssh(' && '.join(prepare), steps=prepare_steps, plan={'cwd': checkout}).returncode:
                 raise RemoteRefusal('remote checkout cannot resolve the reviewed commits')
+        if placement_ref:
+            prepare, prepare_steps = [], []
+            def transfer(argv):
+                prepare.append(shlex.join(argv))
+                prepare_steps.append({'argv': argv})
+            if placement_bundle:
+                transfer(['git', 'bundle', 'verify', directory + '/placement.bundle'])
+                transfer(['git', 'fetch', '--no-write-fetch-head', '--no-tags', '--',
+                          directory + '/placement.bundle', placement_bundle_ref])
+            transfer(['git', 'cat-file', '-e', placement_sha + '^{commit}'])
+            transfer(['git', 'update-ref', placement_ref, placement_sha])
+            if ssh(' && '.join(prepare), steps=prepare_steps, plan={'cwd': checkout}).returncode:
+                raise RemoteRefusal('remote checkout cannot receive the card commit')
+            verify_argv = ['git', 'rev-parse', '--verify', '--end-of-options', placement_ref + '^{commit}']
+            checked = ssh(shlex.join(verify_argv), steps=[{'argv': verify_argv}], plan={'cwd': checkout})
+            if checked.returncode or checked.stdout.strip() != placement_sha:
+                raise RemoteRefusal('remote HEAD does not match the card commit')
         command = ['python3', '-m', 'plangraph.spawner.cli']
         if host.get('state_dir'):
             command.extend(['--state', host['state_dir']])
@@ -546,7 +700,8 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
         raise RemoteRefusal('remote preparation failed before launch') from None
     finally:
         try:
-            staged = [directory + '/' + name for name in ('card.json', 'prompt.txt', 'review.bundle')]
+            staged = [directory + '/' + name for name in
+                      ('card.json', 'prompt.txt', 'review.bundle', 'placement.bundle')]
             ssh('rm -f -- ' + ' '.join(q(path) for path in staged) + '; rmdir -- ' + q(directory),
                 steps=[{'argv': ['rm', '-f', '--', *staged]}, {'argv': ['rmdir', '--', directory]}],
                 plan={'keep_going': True})

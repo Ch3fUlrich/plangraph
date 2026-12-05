@@ -457,6 +457,26 @@ def test_orchestration_local_fallback(orchestration, monkeypatch, memory, swap, 
     remote.assert_not_called()
 
 
+def test_controller_takes_a_development_role_only_after_every_worker_refuses(orchestration):
+    service, rows, remote, _, registry = orchestration
+    registry.write_text(json.dumps({'self': 'host-a', 'hosts': [
+        dict(id='host-a', roles=[], caps={'max_runs': 0, 'mem_floor_mb': 1024},
+             warmup={'ramp_mb': {'implement': 1024}}),
+        dict(id='host-b', roles=['implement'], caps={'max_runs': 10, 'mem_floor_mb': 1024},
+             warmup={'ramp_mb': {'implement': 1024}})]}))
+    record = service.admit_spawn({'role': 'implement', 'prompt': 'task'})
+    assert record['placement']['host'] == 'host-b'
+    remote.assert_called_once()
+
+    rows['host-b']['ok'] = False
+    options = {}
+    assert service.admit_spawn(options, card={}) is None
+    placement = options['_placement']
+    assert placement['host'] == 'host-a'
+    assert placement['reason'].startswith('local_fallback_no_remote; refused: ')
+    assert 'host-b: failed readiness' in placement['reason']
+
+
 def test_orchestration_route_record(orchestration, monkeypatch):
     from plangraph.planner.routing import SpawnPlan
     service, _, remote, _, _ = orchestration

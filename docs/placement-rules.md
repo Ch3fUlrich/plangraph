@@ -7,13 +7,23 @@ reservation above `caps.mem_floor_mb`; live run counts do not limit admission.
 Healthy, fresh targets are ranked by available RAM above their floor, then name.
 The overflow routing file supplies `hosts`, the `public_repos` allowlist and
 the orchestration thresholds below; legacy local limit overrides are ignored. A repository absent from the allowlist
-queues without copying. Exhausted targets produce per-host safe refusal reasons.
+queues without copying. Repository identity is the Git common directory, so a
+linked worktree at any depth of a public checkout is public. Exhausted targets
+produce per-host safe refusal reasons.
+A controller registered with `roles: []` and zero run capacity does not take a
+development role while any connected worker admits one; when every worker
+refuses, its local fallback decision names each `host: reason`.
+Remote placement resolves the card's commit, bundles commits not present on any
+`origin` ref, fetches them into a private placement ref on the target, and
+refuses unless that ref resolves to the same commit. Native writers receive the
+private ref as their `base_ref`.
 Without an overflow config, local admission still applies: admitted local runs
 have no overflow annotation; below-floor queued records carry matching `reason`
 and `overflow_reason` with the memory refusal and absent/unknown allowlist reason.
 Missing or unreadable receipt IDs produce `acknowledged_unknown=true`,
 `status=unknown` records on the selected host, never a refusal or retry.
-See docs/SPAWNER.md for registry defaults and receipt boundaries. This Python
+See docs/SPAWNER.md for registry defaults, host policy installation and receipt
+boundaries. This Python
 integration does not change the Rust placement-rule rollout gates below.
 
 ### Remote-first orchestration (D-5188, slice 1)
