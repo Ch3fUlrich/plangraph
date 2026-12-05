@@ -287,7 +287,12 @@ fn rollout_contract_revision_order_and_rollback_guard_hold_under_the_lock() {
         .write(true)
         .open(fixture.tree.join("journal.json.plangraph-lock"))
         .unwrap();
-    lock.try_lock().unwrap();
+    // A parallel test that forks while holding an inherited copy can keep the lock busy briefly.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while lock.try_lock().is_err() {
+        assert!(std::time::Instant::now() < deadline, "fixture lock stayed busy");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     fake.calls.clear();
     assert!(matches!(
         apply(&other, &mut fake, Step::Backups),

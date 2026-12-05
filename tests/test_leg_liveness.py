@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -50,7 +51,8 @@ def test_commit_probe_and_timeout(monkeypatch, tmp_path, success):
     # so the timeout still fires after the real probe launch.
     stub = tmp_path / 'bin'
     stub.mkdir()
-    monkeypatch.setenv('PATH', os.pathsep.join([str(stub), '/usr/bin', '/bin']))
+    git_dir = os.path.dirname(shutil.which('git') or '/usr/bin/git')
+    monkeypatch.setenv('PATH', os.pathsep.join(dict.fromkeys([str(stub), git_dir, '/usr/bin', '/bin'])))
     leg = replace(next(l for l in DEFAULT_LEGS if l.harness == 'agy'), roles=('implement',))
     roots = []
     async def factory(*args, **kwargs):
