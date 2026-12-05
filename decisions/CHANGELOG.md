@@ -1,0 +1,1967 @@
+# CHANGELOG (frozen 2026-10-31)
+- D-7170: CI-WORKSTATION-RUNNER Live clause verified (two runners online, router-tests run 47436822433 on the workst runner); decision-ref for its close; attended-impl-0991.
+- D-7169: GO row for plangraph PR #1347 (WS-ONLY-TEST-FAILURES-HERMETIC, merge 2b6e677d9, head e4349e064, CI run 47488100687 green), written and given by attended-impl-0991 under rule 3.125; go-row check accept; 1 key.
+- D-7168: GO row for plangraph PR #1346 (train 3 of 2026-12-04, merge 12300331d, head 899f72db2, CI run 47411974958 green), written and given by attended-impl-0990 under rule 3.125; go-row check accept; 8 keys.
+- D-7167: GO row for plangraph PR #1345 (train 2 of 2026-12-04, merge c5017be23, head ea0bfb366, CI run 47342483826 green), written and given by attended-impl-0990 under rule 3.125; go-row check accept; 37 keys.
+- D-7166: operator ruling "B21 can be tested yes" recorded by attended-impl-0988: supervisor fallback at 70 s without alarm, operator alarm at 90 s without a receipt (SSA-CUT-TIME-BUDGET parameters).
+- D-7165: GO row for plangraph PR #1342 (train 1 of 2026-12-04, merge e57e94756, head 34510e884, CI run 47259800790 green), written and given by attended-impl-0988 under rule 3.125; go-row check accept; keys LE-KEEPER-MERGE-INDEX-REFRESH-OVER-BUDGET-AFTER-RESTART, LE-BUS-DELIVERY-CONFIRMED-AND-STUCK-SESSION-ALARM, KEEPER-READY-AND-CLAIM-SCOPED-TO-OWN-PROJECT-INVENTORY.
+- D-7164: result of D-7163: keeper proxy restored from the 2026-10-24 backup (not 11-22) into <user-path>/apps/plangraph-keeper-proxy, healthz 200, cert chain verified against the hop CA with no new leaf, edge 502 -> 404 (router read 401 on /v1/whoami without bearer; <l1-session> verified whoami with a bearer and removed the empty remnant, path gone), lesson item LE-LIVE-COMPOSE-NEVER-FROM-A-WORKTREE-AND-EDGE-LIVENESS defined.
+- D-7163: keeper edge down since 2026-11-28 (container mounts in a deleted worktree, healthz dead, keeper.<domain>.<domain>.com 502, read back by the router 05:03Z): repair assigned to attended-impl-0986 with <l1-session>; restore of the live nginx.conf and tls from the PBS backup covered, minting a new leaf with the operator-only CA key not covered; the reported operator order is not verified.
+- D-7162: operator order (attended chat 2026-12-04 ~04:45Z) written by attended-impl-0986 under rule 3.125: Gate-Edit for CI-ONE-FULL-RUN-PER-COMMIT, a commit with a green full run gets its PR ci-gate from that run; no double full CI.
+- D-7161: operator answer "Yes also the mains file size limit should be 1000 lines" (same turn) recorded: the pre-push hook may check a pushed tree against its own file-size limits and main's limit becomes 1000 lines; Gate-Edit: D-7161 for tools/hooks/pre-push and tools/check_file_size.py, spawned writer only (rule 3.13).
+- D-7160: operator answer "B24 test removal is fine if it not break something or make it less secure" (attended-impl-0986 transcript line 3362, 2026-12-04T04:09:18Z, human) recorded: Test-Removal: D-7160 covers test_lane_nextest_reports_a_timed_out_test_and_cleans_its_child only when replaced by the same checks under --fast and nothing is lost or less secure.
+- D-7159: operator answer "Yes, to your decision regarding the test removal and gate edit for the SQLite shard retirement" (attended-impl-0978 transcript line 4884, 2026-12-03T20:12:52Z, human) recorded: a reasoned Test-Removal or Gate-Edit trailer citing D-7159 is enough for the SQLite shard retirement and batches B5, B17, B9, B9a, B00; no other scope.
+- D-7158: retro GO row for plangraph PR #1341 (train 20261203-sol1, merge bb9a494fc, head de5219e83, CI run 47182685080 green) recorded as an operator-authority row on attended-impl-0986's GO-REQ under rule 3.125 (2); keeper go-row check accept; deploy and seat gates stay with the keeper.
+- D-7157: result of D-7156 recorded: pg-sshd-guard task Ready (last_result 0, hash as ordered) and OpenSSH/Operational maxSize 33554432, read back by the router over ssh <workstation-ssh> at 20:26Z; no new decision.
+- D-7156: operator order verified in the worskt-spawner transcript (line 7860 "Accept both", answering the 2026-11-27 proposal): plan-roadmap-0983 installs the pg-sshd-guard SYSTEM task and raises the OpenSSH/Operational log to 32 MB on <workstation-ssh> over administrator SSH, one shot, exactly the proposed lines.
+- D-7155: fact-only review row for <workstation-session><private-repo-b>:WEB-UI-P3-RULE4 on the project's REQ (seq 1126): local commit 5400462f and its files verified on the workstation, not on GitHub or main; review verdict, tests and browser runs not verified; no merge, no closure.
+- D-7154: fact-only review row for <workstation-session><private-repo-b>:WEB-R2-CLEAN-COUNT-CATALOG on the project's REQ (seq 1124): three local commits verified on the workstation, not on GitHub or main; review verdict and test counts not verified; no merge, no closure.
+- D-7153: follow-up grant to <l1-session> for the 6 further zero-byte objects (all 2026-11-28 14:06) found in the same <private-repo-a> checkout after the first fetch retry; fsck stops on any object a local ref needs.
+- D-7152: one-shot grant to <l1-session>: move the empty loose object c4/1023b9... aside in <user-path>/code/<private-repo-a> on <controller-host>, refetch, fsck; its failing fetch left the keeper's PR index for server unverified and refused claims in other projects (reproduced by <private-repo-b>).
+- D-7150, D-7151: keeper batches 2026-12-01-post-pac-curation (10 creates, 2 edits) and 2026-12-01-post-pac-lorenzo (3 edits) of project <workstation-session><private-repo-b> applied once by the router under rule 1.9 on the planner's BATCH-REQ (operations 0e871f367e64 and 34156e4ae174, atomic, all items absent or unclaimed before).
+- D-7149: bin/merge-part, bin/go-row-gate, bin/merge_paths.py and their tests deleted after attended-impl-0978's batch PR #1340 reached plangraph main (e90c7e20d, rule 3.124 (5)); parse_go_row kept in bin/go_row_parse.py for bin/inreview-backfill; skill, README and rule text updated.
+- D-7148: server:GPU-VM100-UEFI and server:GPU-JELLYFIN-IMMICH created on <l1-session>'s DEFINE-REQs under PH-GPU-RX9070, edges from GPU-VM-ATTACH and the GRUB LE item, gaming lanes raised to p4.
+- D-7147: RX 9070 project recorded on <l1-session>'s report of the operator order (target <cloud-host>, order of value, lane priorities 3/3/3/2/1) and server:LE-UBUNTU-GRUB-STUB-ON-FIRST-OVMF-BOOT created (D-5852 DEFINE-REQ).
+- D-7146: rule 3.125, operator order typed in the router session: the attended implementer writes and gives its own GO decisions (GO-HEAD rows for close-merged included); the router records them as operator-authority rows on request.
+- D-7145: item plangraph:LEG-EFFORT-LEVELS-SPAWNABLE-WITHOUT-EFFORT-DECISION (p10, under GOAL-PG-FLEET) created on attended-impl-0978's DEFINE-REQ for D-6985; old-item closure stopped at 1 of 12 (deploy debt reported by attended-impl).
+- D-7132 to D-7144: WSL guest memory-reclaim timer on the workstation (operator order via Post-PAC execution 12, plan-roadmap installed it); rule 3.124 no GO row per pull request, merge trains only, one full CI at the merge (operator order verified in attended-impl's transcript, effective when batch/attended-fixes is on plangraph main; merge-part and go-row-gate then deleted); 11 retro GO rows for the close-merged cleanup (attended-impl-0978 GO-REQ).
+- D-7131: GOAL-SRV-SERVICES edge to the cancelled ALERT-TRACKER-CORE removed; the old GitHub PAT item (server:LE-SEMAPHORE-CLONE-PAT-IN-REMOTE) gets its Closes and CLOSE tokens, closed by the router after md-sync moves it to in_review.
+- D-7130: GPU project items for the RX 9070 (gate server:PH-GPU-RX9070 and ten lanes) and the Authelia passkey split into server:HMN-AUTHELIA-PASSKEY, gated on the GPU phase (<l1-session>, operator order D-7129).
+- D-7129: operator orders in the <server-host> chat (relayed by <l1-session>): server:SEC-TIER-A cancelled and dropped from PH-SECRETS, deferred server:UBUNTU-26-04-UPGRADE created; the old GitHub PAT item server:LE-SEMAPHORE-CLONE-PAT-IN-REMOTE is closed on decision after this row merges.
+- D-7128: operator order in the <server-host> chat (2026-11-28T04:47Z, relayed by <l1-session>): server:SEC-OIDC cancelled and dropped from server:PH-SECRETS deps in one keeper batch; SEC-TIER-A stays open until his answer.
+- D-7127: second keeper principal attended-impl-l1 (role l1, project plangraph) for attended-impl-0978: the router role cannot claim or define; token 0600, wrapper pgk-attended-impl-l1.sh; rule 3.123 names both principals.
+- D-7126: ruling option a on plan-order's BLOCKED train-20261128-1/2: plan-order parks, evidence and claims go to attended-impl-0978, whose batch/attended-fixes carries #1338, #1339, #1330 and the three plan-roadmap heads.
+- D-7125: operator order of 2026-11-28T04:28:30Z recorded as rule 3.123 (attended Opus-high implementer session attended-impl-0978 works with the operator authority); keeper principal attended-impl (role router, project plangraph) minted, token 0600, wrapper pgk-attended-impl.sh.
+- D-7124: operator order of 2026-11-28T04:06:29Z recorded as rule 3.122 (stop work on the plangraph: nothing new, running items and the two trains land); train 2 carries three running heads (732e9d4f, f15841a3, ba529a13).
+- D-7123: ruling on the ws root disk (68 GB free, pr-wsdiskguard froze every cargo): three finished cargo target trees (127 GB, rebuildable) deleted after a reference check, 194 GB free, guard resumed.
+- D-7122: operator order of 2026-11-28T03:35:49Z (execute the CI text-only fast path fix yourself, next train) verified and scoped: parts 1 and 2 in tools/ci_select.py only, not a gate path, no Gate-Edit grant, full suite stays for any non-text path, loosening row for all-text diffs.
+- D-7121: ruling on the D-6991 md-sync 30-minute drop-in: keep until a no-op run takes under 2 minutes.
+- D-7120: ruling on #1339 (D-7117 correction round, Sonnet REQUEST_CHANGES with one test-only MED): a test-only commit verified by mutation instead of a new review, keeper seat check decides at the merge, joins train land/train-20261128-1 if ready in time, else merges alone only when nothing else is ready (rule 3.121).
+- D-7119: <private-repo-b> merge reports B9f (1e0698fe) and B9g (3dab0f4b) logged, red test on main since B9b repaired by B10d; the WSL fast-checks hang killed by plan-order.
+- D-7118: operator order of 2026-11-28T03:20:02Z recorded as rule 3.121 (orchestrators work in batches of related items; a single item merges alone only when no other item is ready; amends rule 3.39).
+- D-7117: incident ruling after the #1336 keeper restart (three refreshes at 183.7 to 185.5 s, S2 projection wrong): no rollback, the seat's NEW-REQ as the implementer's open points plus the unused S2 correction round, projection from the measured counters and a 1/2/4 worker sweep, guard and atomic publish untouched, first How half checked as its own lane.
+- D-7116: ruling on the landers item after D-7115: no land-go DEPLOY-REQ (land-go refuses behind-main heads), plan-order released its claim, spec waits for rule 3.119 (2) or an operator word, landing races ruled by the router on the D-7113 pattern.
+- D-7115: ruling on the spec for LE-PARALLEL-LANDERS-VOID-EACH-OTHERS-GO-UNDER-STRICT-PROTECTION: no router exemption from rule 3.119 (2); plan-order checks the existing LAND-AUTO-ON-GO and LAND-PARALLEL-TRAINS-GO-VERIFY-REMERGE specs and sends one DEPLOY-REQ for the land-go unit; exemption question kept for the operator's return.
+- D-7114: DEPLOY GO for #1336 (one restart of plangraph-keeper.service on <controller-host> at 0dbf6395, CI 46092159090 green, readback of merge_index_refresh under 180 s); item stays claimed.
+- D-7113: ruling on the #1337 landing race (main moved four times in 3.5 h, every re-merge costs about 45 min): #1337 takes the plangraph landing slot, plan-order holds the re-merge of #1338 until #1337 lands or 02:45Z, plan-order is asked to claim LE-PARALLEL-LANDERS-VOID-EACH-OTHERS-GO-UNDER-STRICT-PROTECTION; no GO granted, nothing closed.
+- D-7112: GO #1336 plangraph at 63f8c511 (Keeper merge refresh overlaps deploy reads, slice 2 of D-7107; gpt writer, claude-sonnet-5-5-high review ACCEPT at 6d5d5b47, delta to head = spec files only, CI run 46087375320 green, CLEAN); item stays claimed, keeper restart is a separate DEPLOY-REQ.
+- D-7111: ruling on the NATIVE-CARGO-COMMAND-LEASE close preview blocked by lane refs after the #1332 merge: item stays open, plan-order defines one keeper fix (close-merged accepts lanes that are ancestors of main or superseded), one operator task for the land App; nothing closed around the verb.
+- D-7110: GO #1332 plangraph at f2f04a8d (replaces void D-7109 after #1334 landed; spec bytes unchanged, CI run 46082385893 green, CLEAN); same scope ruling, item closes only by its own preview.
+- D-7109: GO #1332 plangraph at 930d1dee (approved NATIVE-CARGO-COMMAND-LEASE design record, docs only, one review plus one correction round, CI run 46075566303 green, CLEAN); scope ruling: the card write_set is historical, the tree is the active scope and has no open write row; the item closes only by its own preview.
+- D-7108: GO #1334 plangraph at 0f75114d (spec-creation skill, one review plus one correction round, skill text only, CI run 46075998634 green, CLEAN); item LE-SPEC-AGENTS-BRIEFED-WITHOUT-THE-PLANNING-SKILL stays open.
+- D-7107: incident ruling on LE-MERGE-CLOSE-UNIT-FAILS-ON-THE-REFRESH-DEADLINE after the D-7103 restart: the new counters are live and the refresh still ends budget_exceeded (about 180 s, 98 attempts per stage); item stays open, next slice chosen by plan-order from the numbers, no further restart before a new head.
+- D-7106: GO #1335 plangraph at d1e9437f (oversight detection checks, skill text only, CI run 46068666026 green, CLEAN); item STABILITY-W1 stays open.
+- D-7105: 33 dependency edges for STABILITY-W1..W5 applied (29 children, order W1/W4/W5 then W2 then W3), 33 of 33 (plan-roadmap request, rule 3.120).
+- D-7104: operator orders of 20:13:00Z and 20:19:21Z recorded as rule 3.120 (MiMo tools only if safe else Sonnet-high, one stability plan first, detection in the oversight skill, operator away 24 h).
+- D-7103: DEPLOY GO for #1331 (keeper restart once after host-sync reaches 64f7a223 and post-merge CI run 46066358331 is green); item stays open.
+- D-7102: GO #1331 plangraph at 76b75d37 (D-7095 void: head moved, now CLEAN, CI green, delta = skill file only); keeper restart is a separate DEPLOY-REQ.
+- D-7101: #1332 gets one correction after its Sonnet REQUEST_CHANGES and is then final; the MiMo batch head is reviewed on the trusted interpreter by a Sonnet-high route seat.
+- D-7100: #1332 delta seat answered: a Sonnet-high seat from the route table reviews the one delta (hydrogen out until 12-03), no wait.
+- D-7099: #1332 scope ruling: the scrub config stays out of the spec-only PR, reword the spec, one delta for the same design seat, a single allow entry only as its own item.
+- D-7098: MiMo batch-capacity design revision 3 (035bdd06) DESIGN-OK, file read; the writer proceeds, no further design round.
+- D-7097: operator order of 19:27:06Z amends rule 3.119: spec review = one review plus one correction round, no spec writer for items with a reviewed spec, spec creation its own skill, feeder stays off; D-7095 GO void (head BEHIND).
+- D-7096: first reading of the D-7092 experiment (86 blocks in round 1 on 25 specs, 33 in round 2 on 16, 4 of 16 design-OK in round 2): cap stays 3, no proposal.
+- D-7095: GO #1331 plangraph at 391712a7 (Keeper merge refresh stage counters, hydrogen ACCEPT with tests run, CI green at the head); keeper restart is a separate DEPLOY-REQ.
+- D-7094: GO #1333 plangraph at 3b8fa9f4 (spec-writer list in the planning skill, skill text only); commit has no Plan-Item trailer, the PR body does; item stays open for part (2).
+- D-7093: plan-order BLOCKED on #1332 answered: #1332 held, lane to be re-pushed with the revision-2 files the seats read, fresh GO-REQ; PR #847 closed unmerged.
+- D-7092: operator orders of 18:50:57Z and 18:55:35Z recorded as rule 3.119 (spec reviews max 3 rounds, no new specs until finishable items are finished, GPT writes and Gemini reviews after the reset, specs follow the spec skill).
+- D-7091: GO #1332 not granted; row rewritten as NO-GO (no GO-HEAD token), digest mismatch kept as audit trail.
+- D-7090: MiMo design seat REQUEST_CHANGES with 1 MED = REVISE (revision 3 is the last design round, delta check by the same seat); docker-skip item closes by token (test-only, live witness by plan-order).
+- D-7089: md-sync read 18:09Z: OP install task in_review (no-deploy note added), pg-process-cwds inventory ends ESRCH, close-merged of the two #1329 keys refused (spec lane unmerged, live evidence missing), no force.
+- D-7088: plan-roadmap's five dependency edges applied 5 of 5 (shared write sets and two content dependencies read in its specs); LE-CHATGPT-MAIN sandbox item stays open, live check not passed.
+- D-7087: review seat for gpt heads is claude-sonnet-5-5-high (rule 3.103 (2)) while hydrogen is limited until 2026-12-03T08:01Z and mimo is tools-denied; route lesson to plan-order on ROUTE-ORDER-D6804.
+- D-7086: operator step pg-process-cwds install and setcap done; the OP item is closed by token.
+- D-7085: GO #1329 restated with one readable key block (D-7078 had a comma after the bracket); no new permission.
+- D-7084: MiMo design seat head moved to revision 2 3e865820 (the first seat ended REQUEST_CHANGES with two findings, both addressed); host-profiles draft withdrawn under rule 3.118.
+- D-7083: operator order of 16:51:30Z recorded as rule 3.118 (specs written by the planning session, checked by gpt-6.2-sol-high, several per plan, plan by plan; amends rule 3.114).
+- D-7082: plan-order's design-seat report logged (D-7068 bound, MiMo head revised after a HIGH).
+- D-7081: operator order of 16:36:39Z recorded as rule 3.117 (setcap done, host setups in configuration, oversight rhythm 30 to 45 minutes, parallelism cap not tied to hardware).
+- D-7080: <private-repo-b> execution 8 information logged (four sol-high writer runs B9a to B9d, CORE-T6-TEST-FAMILY-REGISTRY in_review without a reviewer).
+- D-7079: DEPLOY GO for #1329 (host-sync only, no restart); plangraph main 443bf493; close previews refused pending the decisions snapshot.
+- D-7078: GO #1329 plangraph at GO-HEAD 442d0046 (native writer Cargo lease slice and the Docker skip; CI 46026341863 green; hydrogen ACCEPT at the exact head; delivered in part, remainder R2; merge only, no deploy).
+- D-7077: <private-repo-b> merge reports B8d (8f21b21c) and the B8b follow-up (cb2e6472) logged; the successor of that session could not start (client not logged in).
+- D-7076: rulings recorded: repeat of the D-7059 (a) cache trim (<controller-host> 23 -> 45 GB), the staged pg-process-cwds and the operator's root install step, the Cargo #1329 no-reclaim disposition, the two design seats.
+- D-7075: <private-repo-b> merge reports (B8a notes, B7e follow-up b5065803, third seam guard pin 53d13e4a, B8d on main) logged.
+- D-7074: retroactive restatement of GO #28 <private-repo-a> (one key block, nine keys) after the keeper read two markers in D-7073.
+- D-7073: GO #28 <private-repo-a> (improve into main, 1,834 commits ahead, no CI exists, operator order) at GO-HEAD 9000ae38.
+- D-7070: operator order of 14:36Z recorded as rules 3.115 (no work always on <controller-host>, builds reused, <private-repo-a> improve into main, ssh fix stays fixed) and 3.116 (successors and oversight act on their own).
+- D-7065..D-7069, D-7071, D-7072: MiMo capacity ruling (inline seat), <build-host> host-ready partial, sshd children stopped on <workstation-ssh>, stage counters scope, NATIVE-CARGO-COMMAND-LEASE edge move, retroactive GO #140, <private-repo-b> reports (D-7058 result, d1b31d06, B8a).
+- D-7061..D-7064: retroactive GO rows for the merged PRs 1320 (three keys), 160, 552 and AutoOS 104 so that close-merged can read a GO verdict (operator order D-7046).
+- D-7060: merged-cleanup ruling (D-7048 bad_state came from --from-open; plain close-merged works with a GO row), two LE items raised to p10.
+- D-7059: build-capacity grants (<controller-host> trim 19 -> 48 GB free, <build-host> remote_placement as the one-host canary after host-ready, host L1 repairs).
+- D-7058: one-shot grant to <private-repo-b> to start Docker Desktop on the workstation (Postgres for read-only runs), guard 90 percent commit.
+- D-7057: MIMO-BATCH-CAPACITY-D6357 scope extension granted now: spawn.rs plus one launch test for not_served_on_host on a review seat trying the next seat (plan-order option a).
+- D-7056: <private-repo-b> B8b merge f34a0f35 (ACTIVE-FRAMES-CHECK, three references side by side, one fix round) logged, read on <workstation-ssh>; lesson on test files in the brief sent to plan-order.
+- D-7055: <private-repo-b> B8c merge 90d4cc6f (UPPHASE-VALIDATION-PROTOCOL, operator answers in the draft protocol, hash renewed, no approval file) logged, read on <workstation-ssh>.
+- D-7054: one-shot trim grant on <controller-host> (cargo-target build entries, dead /tmp scratch, own finished worktree targets) to plan-roadmap, df 47 -> 26 GB free in 53 min.
+- D-7053: rules 3.113 (documentation current with every change, checked after every train) and 3.114 (specs: claimed items first, ready items one at a time) from the operator turn of 13:04Z, line 2915 read and pinned.
+- D-7052: LE-FAST-CHECKS-POOL-SLOT-WAIT-OF-30-S-REFUSES-THE-STAMP p8->p10 and LE-CI-SELECT-SKILL-EVALS-JSON-SELECTS-THE-FULL-SUITE p9->p10 at plan-roadmap's ask (flaky tests, 8 of 8 slot refusals, 977 s full suite), readback; nightly stress CI is a keeper experiment item, no rule.
+- D-7051: operator order of 12:35Z restated (writers take several related items, one review per batch; rule 3.56 (1) clause added, no new rule); transcript line 1024 read and pinned.
+- D-7050: <private-repo-b> batch 2026-11-27-post-pac-d40 applied by the router (create RP-FITTED-NOISE-ACCESSOR, edit 5, 6 of 6, readback), no item closed.
+- D-7047..D-7049: operator order 12:07Z (rule 3.112, gates: one-host canary before more hosts, owned holds with deadline and idle alarm); the D-7046 release and close of old claims is refused by the keeper verbs (needs an operator-class verb); <private-repo-b> direct commit adaffb17 logged.
+- D-7043..D-7046: keeper forward <port> as a user unit on the workstation guest; feeders paused after 34 no_commit runs and 108 dead claims released; <controller-host> disk trimmed 13 to 47 GB; operator answers 12:01Z/12:02Z (release old claims and close merged items; chatgpt-main without the Codex sandbox, rule 3.111).
+- D-7042: feeder live on <controller-host>, the workstation and <build-host> (readbacks of D-7041 (a)-(d) logged, three oversize run dirs of <build-host> quarantined, quota push extended to the workstation, four p10 LE items); the host-change veto stays until the operator returns.
+- D-7041: operator orders 10:02:17Z (rule 3.110): feeder.off off per host by D-id (<controller-host>, workstation with PowerShell PATH drop-in, <build-host> with quota snapshot timer), no-progress alarm item, chatgpt-main over ssh, plan-roadmap successor Opus high; the 28 of 28 failed runs of D-7038 are no_commit labels.
+- D-7040: <private-repo-b> B7e merge e6c390f7 (UPPHASE-SIM-RECOVERY, hydrogen ACCEPT in two rounds, 2 GB output of the smallest run open) logged; all four open batches merged.
+- D-7039: readbacks recorded (D-7035 forward and wake unit done, launch records clean, #820 merged d57b7032). D-7038: operator turn 09:38:34Z, rule 3.109 (ordered speed-ups urgent, parallel on <build-host> and the workstation).
+- D-7037: GO #820 <data-repo> at GO-HEAD b78efc63 (ctx-watchdog writes one restart line; CI 45970177022 green; one hydrogen seat ACCEPT at the exact head; merge only, partial fix of LE-ROUTER-LAUNCH-RECORD-HANDOFF-STALE).
+- D-7036: operator order 08:55:22Z, rule 3.108 (a restart prompt is one line; prompt_file never names the watchdog's output); PR #820 awaits its GO row. D-7035: worskt-spawner may restore the workstation <port> forward and chatgpt-main-wake (nothing on 8765); D-7034 unit-file lesson sits as an incident on DEPLOY-INSTALL-APPLY.
+- D-7034: WSL-back and #1328 release readbacks accepted (<controller-host> read current at 506c0cf4); unit-file hand copy not granted (host-sync only, option b); bus route to chatgpt-main down, keeper loopback 8765 open.
+- D-7033: <private-repo-b> B4d merge 9c4d8f6e (CORE-T6-TEST-FAMILY-REGISTRY, two Sonnet reviews before the 27 Nov rule, measure-to-prediction map left to the operator) logged; B7e not merged.
+- D-7032: plangraph-wsl-keepalive scheduled task approved (rule 3.106 (6)). D-7031: operator order 08:04:57Z, rule 3.107, item plangraph:SKILL-EFFICIENCY-REVIEW defined p9.
+- D-7030: rulings on the lease Docker condition and Cargo base under D-7023 (a). D-7029: DEPLOY GO #1328 (host-sync install only, readback and rollback rules, stopgap removal not granted). D-7028: operator order 08:00:03Z, rule 3.106 (AppXSvc restart, WSL cap 64 GB, spawnd test fix p10).
+- D-7027: <private-repo-b> B7d merge 62ca2de7 (RP-EXPRESSION-TIME-COVARIATE step, hydrogen ACCEPT recorded failed files_read_missing) logged; LE-REVIEW-PASS-ANSWER-WITHOUT-FILES-READ-LINE-FAILS-THE-SEAT defined p9.
+- D-7026: GO #1328 plangraph at GO-HEAD 99599d7d (per-path disk hygiene while builds run; CI 45957253870 green; one hydrogen seat ACCEPT at the exact head; merge only, no deploy OK).
+- D-7025: <private-repo-b> B7c merge 823558c4 (ACTIVE-FRAMES-CHECK, hydrogen ACCEPT, 2,499 tests before and after) logged; base_stale incident appended to LE-MERGED-HEAD-SEATS-BASE-STALE.
+- D-7024: operator orders 05:12Z and 05:42Z in the <private-repo-b> session, rule 3.105 (handoff 400k/450k, small fixes directly, one review family, incidents into skill text, all matrices), rule 3.104 (2d) amended.
+- D-7023: lease docker-skip ruling (a) logged; D-id for the seven remaining CI-FIX cancels (#1276, #1293, #1317, main), pg-ci-watch cancel loop stopped by plan-order.
+- D-7022: router rulings on the MiMo Pro lane (RL28-LIVE-OPENCODE-PROOF out, one policy owner = apply_review_permissions edited in place).
+- D-7021: D-7018 keeper restart result (MainPID 579813, 0 client timeouts), deploy evidence and close-merged of both #1325 keys.
+- D-7020: operator orders 05:17Z, rule 3.104 (MiMo Pro tools denial fixed at p10, reuse of writer and reviewer sessions, no Claude conductors, <private-repo-b> batches finish now).
+- D-7019: operator order 05:08Z, rule 3.103 (no Claude writers, reviews hydrogen-high then mimo-v2.6-pro then Sonnet, Claude orchestrates), rule 3.101 (2) amended, route gap to plan-order; <private-repo-b> B7b answer logged.
+- D-7018: DEPLOY GO keeper restart on <controller-host> at plangraph c3cdc174 (#1325), pre-checks, baseline, rollback, measurement in the row.
+- D-7017: GO #1325 plangraph at GO-HEAD 54aa4b23 (K1 keeper snapshot rebuild off the global lock plus the fast-check base-env test fix; CI 45938956530 green; Hydrogen and Sonnet ACCEPT at the exact head; no deploy, no restart).
+- D-7016: UPPHASE-INDICATOR-PARAM close step (CLOSE token, decision evidence, no-deploy note); <private-repo-b> B7b merge 72568434 logged (SIG-REFERENCE-DETECTORS step 1, stays open).
+- D-7015: <private-repo-b> B1-f (red test green again) and B7a merges logged; UPPHASE-INDICATOR-PARAM carries a Closes: token (local merge, push held by the operator).
+- D-7014: ROUTE-ORDER-D6804 stays open (deploy gate wants a proof for the held-off probe unit; no valid waiver path); host readback rows added; LE-CLOSE-MERGED-NO-PATH-FOR-UNIT-HELD-OFF-BY-DECISION filed.
+- D-7013: host-ready units on <controller-host> run (timer active, first sweep exit 1 = hosts not ready, no invalid host name); HOSTS-READY-TIMER-<controller-host> closed by close-merged under D-7002; <private-repo-b> B1 merge 453dbcb6 reported (local main, red test follow-up B1-f).
+- D-7012: DEPLOY GO host-ready.service and host-ready.timer on <controller-host> (second attempt after the registry id rename), D-7011 measurement met on <build-host> and <controller-host>.
+- D-7011: registry host id `<controller-host>` renamed to `<controller-host>` per host (backup first, ssh_target keeps the name; <build-host> first) to unblock <build-host> release stamp and the host-ready timer; #1321 merged 5b37376e under D-7010; lease writer run-556041f4 started.
+- D-7010: GO #1321 plangraph at GO-HEAD f332e1aa (one Antigravity Gemini quota pool, agy Sonnet before the Claude subscription; CI 45930321052 green; hydrogen ACCEPT at the exact head; no deploy, no restart).
+- D-7009: #1327 deploy result (<controller-host> and workstation current, <build-host> release stamp stuck at 4caf9a94 on a registry projection failure since #1326, LESSON to plan-order), lease design ACCEPT at de6a27cd (rebind seat run-f2ce39c2), B5b merge report.
+- D-7008: DEPLOY GO plangraph #1327 binary on <build-host> and workstation WSL (readback first, install only when the host timer has not by 02:51:35Z, rollback named; <controller-host> already current), lease design rebind ruling (host_ready_source.py overlap), B4b merge report.
+- D-7007: NATIVE-CARGO-COMMAND-LEASE premise re-bound in the keeper (edit applied 1 of 1), D-7001 path correction (plangraph-cli/src, not pg-spawnd/src), base = main after #1327; B0-f merge report (ancestry read on the workstation).
+- D-7006: GO #1327 plangraph at GO-HEAD a25e7ff2 (fast-check wall budget reports and does not refuse; experiment tests of D-7005 met: 9 files disjoint from #1326, diff sha256 equal; CI 45924088475 green; hydrogen ACCEPT at the exact head; no deploy, no restart).
+- D-7005: #1327 delta-seat EXPERIMENT (byte-equal diff and disjoint files), #1326 close result (4 of 5 done), D-7004 install FAILED on the dotted host id <controller-host> and was rolled back (timer item stays open behind LE-HOST-READY-REFUSES-DOTTED-LOCAL-HOST-ID-<controller-host>), B2-f and B4c merge reports (ancestry read on the workstation), lease relay recorded.
+- D-7004: DEPLOY GO host-ready.service and host-ready.timer on <controller-host> (plan-order-0952 installs, user units from #1326 11aa38ea, rollback named).
+- D-7003: six <private-repo-b> items closed through D-7000 (keeper), B6-f merge report, LE-CLOSES-TOKEN item filed.
+- D-7002: GO #1326 plangraph at GO-HEAD 0f482ecd (WSL hop readiness, host-ready timer units, 5 keys; CI 45917581279 green; hydrogen ACCEPT at the exact head; no deploy, no restart, timer install needs its own row).
+- D-7001: NATIVE-CARGO-COMMAND-LEASE limited premise bound on 4caf9a94 (fixture blob equal, fast_checks files unchanged), one independent design seat next; #1327 queued behind #1326.
+- D-7000: #1324 merged (4caf9a94) and its five FEEDER keys closed, D-6993 keys done; CLOSE tokens for six <private-repo-b> items (md-sync moved the D-6997 Closes: items to in_review, the router closes them by decision evidence).
+- D-6999: BIN-SINGLE-SOURCE-PARAMS closed by row (B3a and follow-up B3a-f merges read on the <private-repo-b> local main, push held by the operator), two red guards of the sender's merges recorded.
+- D-6998: GO #1324 plangraph at GO-HEAD 8b5feeda (feeder multi-item batches by default, per-run status, slot fill, WSL pressure, hand lanes, center quota; 5 keys; CI 45905464774 green; hydrogen ACCEPT at every part head; no deploy, no restart).
+- D-6997: five <private-repo-b> items closed by row (SSOT-DUPLICATE-CENSUS, PLAN-ITEM-SPEC-GUARD, EVENT-REPRESENTATION-CONTRACT, NULL-CONTRACT, CORE-T1A-PROVENANCE-AUDIT), merges read on the local main, push held by the operator.
+- D-6996: second <private-repo-b> merge report (B5a part A, B6c, B4a, B6a draft; B3a size guard red, fix in review) and the D-6993 close state (one key previews close, two in_review keys refused live_evidence_missing, chatgpt-main asked).
+- D-6995: merge reports of <l1-session>-<private-repo-b> recorded (B3b, B0, B3a, B2, B6b local merges, rule 3.101), spawner faults filed as LE items, rule 9.14 reach for <private-repo-b> put to the operator (return list 10).
+- D-6994: D-6991 md-sync experiment KEEP (corrected baseline 9 of 2,015 vs 0 of 4,978), #1327 joins #1324 in one batch PR if the train tool works, #1322 merged 22:32:02Z (06fae296), D-6993 row prefix corrected so the keeper reads its GO verdict.
+- D-6993: GO #1322 plangraph at GO-HEAD 54c220bd (replay skips, resume prompts, metadata attempts; 3 keys): CI run 45889991543 14 success 3 path-filtered skips, hydrogen and Sonnet seats ACCEPT at the part head, hydrogen delta ACCEPT at this head, no gate path, no deploy OK, no restart OK; #1324 and #1327 wait for main merged in and fresh GO-REQs.
+- D-6992: OPERATOR order (plan-roadmap chat 20:17Z): Claude usage limit about 16 % a day, orchestrator tick 30 min (interval file 1800, EXPERIMENT), most work by ChatGPT sessions, router watcher wakes only on URGENT or GO-REQ rows, K2 to chatgpt-main, rule 3.102.
+- D-6991: EXPERIMENT: plangraph-md-sync timer every 30 min (user drop-in applied 20:10:30Z by plan-roadmap) until K2 merges; baseline 120 of 2,015 keeper requests of 19:00-20:00Z over 10 s wait or hold, read the 20:30-22:30Z window at about 22:35Z.
+- D-6989: GO #1323 plangraph at GO-HEAD 65b72a9d (keeper live-close repair, no deploy, no keeper restart); plan-order merged it as 7e670ebe2027.
+- D-6988: Post-PAC round 5 batch for <workstation-session><private-repo-b> applied by the router: 149 of 150 ops (59 creates, 90 edits) after refusals of v1 (caps, size), v2 and v3 (unreachable_goal); the LONG-BENCH-SCORE edit dropped and returned to the sender.
+- D-6987: plan-roadmap owns plangraph:WS-WORK-DRIVES-BUILD-POOL as an urgent own lane (WSL root 129 G falling 2 G/min); WSL work disk /mnt/work-f (F: vhdx, max 700 G, 688 G free) recorded, F: free figure in D-6986 corrected to 1,049 G.
+- D-6986: operator answers 19:28Z (WSL virtual disks on other drives and Codex --add-dir are fine, plan-roadmap and worskt-spawner act); pg#1325 K1 scope ruling (K2 design files out of the PR, no GO until CI green and both seats ACCEPT the exact head); effort-levels DEFINE-REQ to plan-order still undefined at 19:35Z.
+- D-6985: operator order 19:22Z: <private-repo-b> is a special project (sol-high batches, Sonnet xhigh reviews, merge without a routing GO, 30 min progress check), all effort levels available (interim effort_decision D-6985), rule 3.101.
+- D-6984: operator answers 19:15Z: one xhigh review run granted, sleep transformer stage 0 and 1 GO recorded (Q-SLEEP-TRANSFORMER-GO closed), PHD-FOLDER-PARTS already done (D-6396).
+- D-6983: LE-FAST-CHECKS-WALL-BUDGET-REFUSES-A-GREEN-HEAD-ON-A-LOADED-HOST p8 to p10, owner plan-roadmap (own urgent lane); hand push to a non-lane branch with a spawner review seat is the interim form.
+- D-6982: K1 round 2 (run-8c6a9ee7) plus LE-FAST-CHECK-BASE-ENV-LEAKS admitted as one two-part batch (test-side fix only, no gate-file edit), keeper stale flag on K1 confirmed unchanged, pg#1324 no GO until its reds are explained.
+- D-6981: <build-host> root disk 99% -> 67 G free (<build-host>-spawner 37 G, plan-order 28 G), K1 writer run-855e35a2 launched and claimed by chatgpt-main (epoch 2), plan-roadmap's disk-hygiene writer run-c0cd63ce launched.
+- D-6980: guard cleanup OK at sha 8a81257b (CLEAN=1 running), K1 DESIGN-OK at 62c76b1b, chatgpt-main WSL cutover verified and activated (rule 3.100 (10)).
+- D-6979: ws disk guard unit approved, guard cleanup on the D-6841 pattern (script read first), plan-roadmap claims LE-DISK-HYGIENE-DEFERS, wake experiment thresholds accepted, launcher audit blockers.
+- D-6978: operator orders 14:57Z and 15:22Z (long-running chatgpt-main successor on the WSL with bus wakes), ruling on CHATGPT-ORCH-LAUNCH, rule 3.100 (10).
+- D-6977, D-6976, D-6975: spec-gate dir removal approved, no flat disk floor on ws; workstation WSL disk incident (12 G to 176 G free, owners clean their own, no Rust run below 60 G); D-6973 addendum (no keeper principal, bus inventory entry removed).
+- D-6967: operator order 14:11Z: heavy work load balanced, workstation first (rule 3.99); D-6954 (1) placement on <controller-host> ended.
+- D-6966: pg#1303 fix batch scope (four files), lease limited stage, <controller-host> disk order, review credits.
+- D-6965: operator answers 13:42:55Z (registry, spec set, plan go-ahead, routing-gpt retired, rule 3.98), xhigh effort decision, pg1321 overlap, W7 workstation untested.
+- D-6964: two runs started without a spec file (feeder batch run-f2217d6e, pg#1321) finish; spec card files follow in their next fix round.
+- D-6963: scope of the pg#1313 review-finding repair bound (three paths, one writer batch with pg#1320 repairs).
+- D-6962: operator order 12:53:45Z (plan 8.1-8.6 accepted, rules into the database, oversight agent only, rule 3.97).
+- D-6961: PR 738 merged (rule 3.88 re-pinned), operator order several items per writer (rule 3.96 (5)), telemetry roles verified, W7 <controller-host> conforms, keys cleaned, review credits.
+- D-6960: operator lifted rule 3.79 (smart batch admission, rule 3.96), answers on PR 738 (conditional), wake, W7, OpenCode Go, telemetry roles, nine held cards (already done).
+- D-6959: lease-deadlock fix scope (NATIVE-CARGO-COMMAND-LEASE barred by rule 3.79, private CARGO_TARGET_DIR workaround, operator question default no), D-6958 corrections (probe timer stopped by chatgpt-main, rc6 took 659-694 s), neon-disable resume.
+- D-6958: hydrogen booking was a cargo-lease-wait artifact (probe ok 12:31Z, booking cleared by itself); review-probe timer left disarmed under the neon hold; first-seat launcher po0938-first-seats running; router merge-unit incident (relative path).
+- D-6957: operator cost hold verified (Codex chat line 6837): no neon-medium seat, hydrogen booking checked, Sonnet no-verdict is a defect (cargo-target flock deadlock); rule 3.95.
+- D-6956: router ruling: neon-medium single counted seat on four claude+gpt heads (route refuses two families), pg#1305 waits for hydrogen; OS-WS-MCP-AUTOOS-ENTRY closed on the names-only file readback.
+- D-6955: router orders: review first seat by route (hydrogen booked down, neon-medium first), OS-WS-MCP-AUTOOS-ENTRY readback without a Claude restart, OG-MEM-OP-GO packet retained as blocked, relays.
+- D-6954: router rulings: review seats launch on <controller-host> through plan-order (WSL has no hosts registry), host-sync install is observed state not a DEPLOY, plan-roadmap answered, PR 738 not merged, routing-gpt model blocker closed.
+- D-6953: router ruling: route pool (argon+hydrogen one quota) and order (antigravity Sonnet before the subscription) fix as one gpt-6.2-sol-high writer on two existing items; interim seat order; MEM-OMNIGRAPH-MERGE re-scope source named.
+- D-6952: operator order 11:10Z recorded as rule 3.94: Claude and antigravity reset, reviews again, argon and hydrogen one quota, antigravity Sonnet before the Claude subscription.
+- D-6951: GO #1320 plangraph batch (b146+b181+b164) at 73bb75e0, Gate-Edit D-6946 read at the batch head, source only, no DEPLOY.
+- D-6949: b164 syntax scope, #1318 Gate-Edit read, D-6950 withdrawn (rule 3.39), one batch PR ordered.
+- D-6948: b164 CONTRIBUTING.md note and fixture scope approved, AGY readback requested, live doctor verification not authorized.
+- D-6946: b164 consumer ruled, W7 probe blocked on management auth (wait), b146 test-isolation file approved, Gate-Edit D-6946 for fast_checks.rs PG_JAIL_BIN.
+- D-6947: GO #749 <data-repo> W7-GATEWAY-RECORD at 69aa37fd (docs only, conforms=no, P1c stays gated).
+- D-6945: W0-REST closed, W7 spawned (cargo PATH defect logged), b146 attempts scope file approved, OG-MEM packet answered without a live step.
+- D-6944: b146 flow-snapshot open points accepted, REVIEW.md v1 digest recorded, AUTOOS entry step and AGY doctor owner ruled, OG-MEM packet requested.
+- D-6943: W0-REST released and noted (no-deploy line) so md-sync closes it; chatgpt-main writes through attended gpt-6.2-sol-high subagents; W7 review pin allowed.
+- D-6942: operator order 08:29Z recorded as rule 3.93: no review waits, review-missing items reviewed after the Claude reset, fixes in bigger batches.
+- D-6941: operator order 08:22Z recorded as rule 3.92: chatgpt-main checks the bus at every orchestration step, spec waiver until the Claude reset, review of waived items afterwards.
+- D-6940: agent git email domain corrected to <host> (readiness rejects .invalid), both writer hosts READY, W0-REST closed by token, W7 to plan-order, wake gap for the desktop chat open.
+- D-6939: operator orders, rule 3.91: Claude trust entry by hand on the hosts after a refusal, HMN paused until the Claude reset, <l1-session> on its plangraph items, <build-host> hook script exists (no removal), chatgpt-main to start now.
+- D-6938: operator orders, rule 3.90: agent git identity per host (plangraph host-hash, operator name as reference), operator-list steps delegated to chatgpt-main and <l1-session>, OS-PURGE-COMMIT-78276DCA and OP-D3-KEYS closed, Claude limit nearly reached.
+- D-6937: writer host readiness ruling: Codex update check off on <build-host> and the workstation WSL (host sessions), identity stays (D-6101), trust steps stay with the operator.
+- D-6936: operator order, rule 3.89: chatgpt-main lands present items to review-missing, then claims new ready items until the Claude reset; spec gate and review hold unchanged.
+- D-6935: operator P3 exception for the five specs of b146, b181 and b164 (rule 3.88); design_ref and premise edits applied 5 of 5; the five keeper cards still need a write path, no claim before.
+- D-6934: operator approved plan-roadmap's SPEC-CARD-PLAN (rule 3.87): card update phase starts, scoped admission of the eligible existing keys of b146, b181 and b164 on gpt writers, reviews stay on hold (D-6932), rule 3.79 stays for the rest.
+- D-6933: ruling on chatgpt-main's BLOCKED SPEC-GATE (bus seq 420/421): no canonical spec path until the operator accepts plan-roadmap's proposal (3.80 (5)), drafts stay files, premises read from DECISIONS.md, b181 waits for a spec, installs need DEPLOY plus ATTEST (3.85).
+- D-6932: ruling on plan-roadmap's BLOCKED seq 410: the Claude week reset is not in force (rules 3.82 to 3.84 stand), plan-order owns the post-land Sonnet review queue once it flips (one review per merged head).
+- D-6931 routing-gpt GO #1316 at e985c981/tree 827c11b9: deploy-runner library, probe/MCP fixes and D-6907 skill carry; complete exact Actions 17/17, corrected POSIX fixtures; standard seven-binary host-sync only, separate post-publication ATTEST, no live runner activation or item closure.
+- D-6930 routing-gpt GO for data #731 at 0f297273: preserve the byte-identical follow-up document; re-cut after D-6929 router-only main movement, exact router-tests green; no proposal adoption, keeper change or installation.
+- D-6929: #1310 landed 92d90109 (readback verified on <controller-host>), forward fix #1313 landed 207a18d5 (conditions of D-6925 closed), routing-gpt seat model ruling (rule 3.86 (9)); renumbered from D-6927 after the seat's D-6927 and D-6928.
+- D-6928 routing-gpt GO #1313 at 07cba3ab/tree 6a24b38e: full Actions 17/17, exact-tree draft and metadata witnesses, existing D-6922/D-6925 scope; standard seven-binary host-sync authorization only, separate post-publication ATTEST.
+- D-6927 routing-gpt GO for data #717 at 03c02ba7: preserve the unchanged efficiency follow-up document only; exact-head router-tests green, behind 0; no proposal adoption, keeper change or deployment.
+- D-6925 corrected: the block declares non-conformance (gate refuses a yes with a stated deviation, chatgpt-main seq 323); DEPLOY line unchanged.
+- D-6926 rule 3.86 (operator order 15:03:20Z): a second router seat on GPT with its own keeper principal routing-gpt, no impersonation of <router-session>; scope, two-party check and ATTEST list in the rule.
+- D-6925 GO #1310 plangraph (combined train #1307, #1308, #1309; CI-SMART-SELECT) at GO-HEAD b1b8ce76: CI run 45633497854 17 of 17, scans of the whole diff, draft-lane deviation and the forward fix e5b03253 named, reviews waived by D-6903; the row carries the DEPLOY line for <controller-host>, <build-host>, workstation (rule 3.85).
+- D-6923 router skill update #723 merged bfeb80b1 on the operator's 13:30:43Z note, b154 publication granted, #1306 readback complete on three hosts.
+- D-6924 combined train of #1307, #1308 and #1309 allowed, #1308 read in full with three conditions, rule 3.85 deploy authorization (DEPLOY line plus bus ATTEST of <router-session>).
+- D-6922 Gate-Edit grant for the duplicate full CI run on PR title/body edits (tests.yml, test_ci_job_names.py, merge_batch_build/land/util.py), operator order 13:19:28Z verified in the Codex transcript; tree-bound at its GO, ci-gate semantics unchanged.
+- D-6921 GO #1306 plangraph (host-binaries marks for flow-watchdog and pg-worktree-sweep) at GO-HEAD 1f00b37c: CI run 45621035924 17 of 17, own read of the 3-file diff, reviews waived by D-6903; the row also authorizes the host-sync install that follows the merge (no separate deploy GO).
+- D-6920 answer to BLOCKED D-6919: the host-binaries metadata follow-up may carry Plan-Item trailers of the existing #1305 owners with no claim or keeper mutation (rule 3.79 (3)); own GO-REQ, own deploy GO; main run 45616360761 green so D-6918 proceeds.
+- D-6919 ruling: no hand install of flow-watchdog or pg-worktree-sweep; the supported route is a host-binaries metadata follow-up in worker-core, carried without a new item (rule 3.79).
+- D-6918 deploy GO (binaries only) for plangraph #1305 (c062df6b) through each host's plangraph-host-sync, conditioned on main run 45616360761 green; no restart, no unit enabled.
+- D-6917 GO #1305 plangraph (landing train: lane cleanup, admission, disk alerts, request bounds) at GO-HEAD 26e0dd52: CI run 45607401404 17 of 17, the router's own read of the code diffs, reviews waived by D-6903; merge GO only, lane cleanup stays not_deployed, binaries need a separate deploy GO.
+- D-6916 Test-Removal grant for the relocation of five danger_full_access cases (tests/test_admission_overflow.py to tests/test_spawner_overflow.py), conditions at the GO row.
+- D-6915 answer to FAIL partial D-6914: one PATH line in <controller-host>'s watchdog.env (pg-spawnd not found by the stall-watchdog tick), no binary rollback, WSL timer a separate GO, D-6913 unused.
+- D-6914 deploy GO (binaries only) for plangraph #1304 at 3cee3fe0: host-sync route on <controller-host>, <build-host> and WSL after main CI green, no unit restart named, readback and rollback to the newest .bak, wait cap goes live for writer-named sessions.
+- D-6913 path scope grant for the existing item LE-MERGE-CLOSE-UNIT-FAILS-ON-THE-REFRESH-DEADLINE (keeper api_routes.py and store_runs.py summaries, counters only), bound at the later GO row.
+- D-6912 router applied the reviewed efficiency batch (data #712, 1 create + 6 edits, 7 of 7) on the operator's verified order of 10:07Z (Codex chat line 560); scoped exception to rule 3.79, no card import, no claim.
+- D-6911 GO #1304 plangraph (landing train: worktree live ownership pr37, lane admission pr26, round telemetry and wait watchdog wt6) at GO-HEAD 7010ce1c: CI run 45591011901 17 of 17, the router's own read of the code diffs, reviews waived by D-6903; merge GO only, pg-spawnd release and install are a separate step.
+- D-6910 Gate-Edit grant for plangraph wt4 (lane branch lifetime) and pr41 (premise event watermark): trailer `Gate-Edit: D-6910`, scoped by behaviour, bound at the GO row to the exact head and tree; the hook may delete only refs/heads/lane/*; the App and ruleset are operator settings, not granted.
+- D-6909 DEPLOY GO plangraph #1303 on <controller-host> (executor chatgpt-main): keeper restart loading 8c51fdae plus install of pg-merge-close.service, pg-merge-close-continue.service and .timer; D-6898 conditions, rollback at 449eba86; no item settlement.
+- D-6908 GO #1303 plangraph (landing train: merge-close refresh wt8, deploy evidence pr25, quota pool readout pr34, disk-floor test) at GO-HEAD 579c6592: CI run 45581988751 17 of 17, the router's own read of the keeper, tools and deploy diff against the D-6906 scope, reviews waived by D-6903; merge GO only, keeper deploy and restart are a separate GO.
+- D-6907 OPERATOR orders, rule 3.84: agent sessions talk on the fleet bus only (replaces the PR #701 comment channel); items close only after a review (no more waiver rows); bus to chatgpt-main refused until receivers run on workstation and <build-host>.
+- D-6906 Gate-Edit grant for plangraph pr25 (DEPLOY-KEEPER-LIVE-CLOSE, LE-MERGE-CLOSE-UNIT-FAILS-ON-THE-REFRESH-DEADLINE): trailer `Gate-Edit: D-6906`, bound at the GO row to the exact head and tree; no review, keeper pytest + CI + the router's read instead.
+- D-6905 Waiver: merged-without-witnesses for the four keys of train 68 (#1301, merged 08:30:31Z) on the operator order D-6903; the GO row D-6904 gets the Date token the keeper reads.
+- D-6904 GO #1301 plangraph (landing train 68: pr42 native-parent-env-ci-input + b161 prompt-order) at GO-HEAD 90c751b6: CI run 45570358799 17 of 17, the router's own read of the pr42 credential diff, reviews waived by D-6903.
+- D-6903 OPERATOR order, rule 3.83: no review rounds until the Claude week resets (a train needs green CI, fast-checks, a head-bound GO row and the router's read of HIGH diffs; the keeper closes through one waiver row per merged train), planning on gpt-6.2-sol xhigh, GitHub comments on #701 are the channel to the ChatGPT session; #701 merged 382e65c9, follow-up #703.
+- D-6902 OPERATOR order, rule 3.82: all plangraph work moves to one ChatGPT Codex session on the workstation until the Claude week resets; own keeper principal chatgpt-main, claims released by plan-order and plan-roadmap, handover folder PR #701.
+- D-6901 GO #1299 plangraph (skills: one stamp and one push per round) at GO-HEAD 7be5e1c1: CI run 45565064486 17 of 17, gpt seat ACCEPT, no gate path.
+- D-6900 REOPEN of three keys over-closed by merge-close on D-6897 (b142 commit trailers, S2 not delivered).
+- D-6899 OPERATOR order, rule 3.81: Claude only for crucial parts (5% of the week left), every Claude writer stops, GPT Astra plans, item spec links or no 2000 cap, merge close waits for the production check of items that need an installation.
+- D-6898 DEPLOY GO keeper restart on <controller-host> after train 66 (#1298, 02518b33, pr22 keeper code, no migration), D-6893 conditions, rollback at d76c59d6.
+- D-6897 GO #1298 plangraph (landing train 66, pr18 pr36 b163 b142 pr22 pr29 pr33 plus one resolver commit, 9 keys, rebuild of trains 64 and 65) at GO-HEAD bac58815: CI run 45556743138 17 of 17, a gpt seat at each part head and an ACCEPT on the resolver delta, no GATE_PATHS match, no restart OK for the keeper change.
+- D-6896 operator order (rule 3.80): no new Claude writer, new writing on gpt-6.2-sol-high effort high, nearly finished batches end their round, other Claude lanes paused; card update phase only after the operator accepts plan-roadmap's proposal.
+- D-6895 ruling: ws lane pushes blocked by a stale fast-checks release; worskt-spawner verifies the release at d76c59d6 and moves the untracked paths aside only if needed, hooks never pinned back.
+- D-6894 experiment: a Claude-written credential head (pr42) counts on the non-Claude gpt-6.2-sol-high ACCEPT plus the router's read of the whole diff; the witnessed Sonnet seat is excluded by the route for that writer family.
+- D-6893 deploy GO: keeper restart on <controller-host> after train 63 (pr30 keeper files, no migration), backup and rollback at 9b41f001, no further restart OK.
+- D-6892 GO #1297 plangraph (landing train 64, pr18 pr36, 2 keys, stacked on train 63) at GO-HEAD df15e336: CI run 45547375962 17 of 17, a gpt seat at each part head and on the delta, no gate path in the own part, no restart OK for the keeper change.
+- D-6891 GO #1296 plangraph (landing train 63, pr20 pr30 pr10 pr31 pr28 b156 pr32, 12 keys) at GO-HEAD 093f26d1: CI run 45543863172 17 of 17, a gpt seat at each part head and on the delta, go_verify.rs one line under D-6876, no restart OK for the keeper change.
+- D-6890 operator order 04:24Z, rule 3.79: stop new items, finish what is present, feeder.off on every host, no replans.
+- D-6889 pr8 and pr13 replans: roots only, the other 19 slices wait for the operator question at about 07:00Z (D-6880 pattern).
+- D-6888 pr23 replan: 5 depends_on edges on the 6-slice chain applied 5 of 5.
+- D-6887 pr14 replan: 16 depends_on edges on 7 open disk slices applied 7 of 7, roots stay p9.
+- D-6886 TEST-HANG-DETECTION falsely done: option (b), the item stays done, delivery tracked on an open item (keeper refuses reopen of done, D-6789).
+- D-6885 D-6882 outcome: 1 of 2 HIGH confirmed on pr13, replan continues, measure unchanged.
+- D-6884 record: #1284 merged at 02:51:48Z (9b41f001), both served items stay open.
+- D-6883 Gate-Edit grant for .github/workflows/tests.yml (add-only MIGRATION enforcement) to b150 slice 2.
+- D-6882 experiment on pr13's two verdicts at one head: a second reader adjudicates the 2 HIGH, both refuted means the delta verdict counts, any confirmed means replan.
+- D-6881 priority 9 for LE-WRITER-FAST-CHECKS-SKIP-TREE-WIDE-GUARD-TESTS (incidents 3 and 4, trains 60 and 61 red).
+- D-6880 pr35 option (b): only the root WRITER-PROBE-RESULT launches, the other 11 slices become one operator question at about 07:00Z; plan-roadmap's handoff ready step: watchdog recycle at the cap, no run-dir prune.
+- D-6879 priority 10 for LE-REVIEW-SEAT-HAS-NO-SEVERITY-RUBRIC-OR-SCOPE-FENCE (second incident, review-count speed group).
+- D-6878 GO #1284 (skills design step, plan-roadmap hand edit) at 5da33ca9, one gpt ACCEPT, CI success, EXCEPTION:only-one-ready-pr while train 60 has no GO row.
+- D-6877 host-state grant: ~/.config/plangraph/feeder.off on the workstation (kill switch, reversible with rm) for pr29, removal logged with its own D-id after slice 2 lands.
+- D-6876 Gate-Edit grant for go_verify.rs (visibility-only edit of operator_class) to lane pr32, conditions in the row.
+- D-6875 apply_batch edges 3 of 3: redefined review-launch slice needs RISK-RULE-33-TABLE-IN-CLASSIFIER and blocks RL28-RUST-SEAT-TOOLS-IN-LAUNCH and LESSONS-ENFORCE-A.
+- D-6874 apply_batch withdraw 2 of 2: the item stored under the key plangraph:[REDACTED] (broke every merge scan) and the wrong-cause lazy-import item cancelled; plan-roadmap redefines the slice, router re-adds its two edges.
+- D-6873 apply_batch pr15 replan edges 5 ops (7 edges) applied 5 of 5; roots POOL-WINDOW-READOUT and CODEX-BOOKING-RECOVERY.
+- D-6870 experiment: pr8 second extra round (use 5 of 6) on the Windows path form test, assertion stays exact; D-6871 experiment: record-only Class-Search repair after a rebase is no fix round (tree equal, pg-policy --class-search exit 0); D-6872 amends D-6863 (lifts in the tsv row, chars and text_path dropped).
+- D-6868 DEPLOY GO keeper restart on <controller-host> (pg-merge-close AttributeError from lazy imports of a moving checkout), D-6869 priority 9 for LE-<workstation-ssh>-WINDOWS-CARGO-NOT-RUNNABLE-OVER-SSH.
+- D-6867 apply_batch pr27 edges 5 ops (7 edges) applied 5 of 5; root slice OPERATOR-TURNS-TSV-FORMAT-AND-FIXTURE.
+- D-6866 experiment: rule 3.35 counting keeps the practice (3 in a row without a new best, ceiling 8); the half-of-round-1 clause only at a declared last round; share above the half line that reach ACCEPT measured for the 05:57Z digest.
+- D-6865 experiment: pr10 gets a second extra round (use 4 of 6 of D-6859) with the train-CI checks run first; no ACCEPT 0/0 means the 17-slice replan starts at once.
+- D-6864 apply_batch pr24 replan edges 5 of 5 (LAND-CUT chain, RELANE re-parented off the held parent); Gate-Edit for the root slice issued on a GO-REQ with the exact head.
+- D-6863 ruling: the decision-index builder reads a git-tracked router/operator-turns.tsv (router-written at pin time, sha-checked in CI); host transcripts stay router-side; pr27 codes against a fixture; 10-row audit experiment.
+- D-6862 experiment: writer-test lanes (D-6843) count the Sonnet-high ACCEPT at the exact head when not HIGH tier, test evidence = fast checks + CI; driver defect to LESSONS-ENFORCE-A-A p9.
+- D-6861 GO #1290 plangraph (landing train 56, pr11 pr7 pr21, 9 keys) at GO-HEAD 328afe6f: CI run 45512645064 17 of 17, gpt seat at each part head and on the delta, no deploy OK, no restart OK.
+- D-6860: plan-order FAIL b172 read; SEAT-GATE lane folded into b172 S1 (writer-0840), b185 cancelled, seat non-Claude.
+- D-6859 experiment: one extra review round at the ceiling of 8 without asking (last verdict at most 3 HIGH+MED, local findings, ACCEPT only 0/0), ends at the 05:57Z digest or after 6 uses.
+- D-6858: D-6857 corrected: the train path never reaches the seat gate; the hold is lifted; the gate lane is not the top lane.
+- D-6857: landing seat gate: option c (SEAT-GATE-UNWITNESSED-HARNESS-DECISION first, native codex writer); no admissible review leg today; train 47 seats carry the same markers.
+- D-6856 experiment: pr24 gets one more round (verdict 10), no ACCEPT means the replan starts at once.
+- D-6855: split gate LESSONS-ENFORCE-A-A created (LESSONS-ENFORCE-A at 201 open dependencies).
+- D-6854: pair 4 stays on <build-host> (D-6851 amended), wt5 second start ok, D-6843 is the effort_decision of the 8 test lanes only, plan-order FAIL HOSTS-REGISTRY-OVERFLOW-FIX read.
+- D-6853: pr16 replan edges applied (8 ops, 11 edges, rollout deps on LE-FEEDER-AUTHORIZED-HOST-ROLL-OUT).
+- D-6852: pr19 replan edges applied (4 ops, 5 edges; parent edge bound by D-row, claimed).
+- D-6851 experiment: D-6844 stop condition pauses the writer-test pass instead of ending it, resume at each tick inside the bounds, ends at 8 lanes or the 05:57Z digest.
+- D-6850: LE-NATIVE-WRITER-STOPS-ON-THE-DETACHED-CHECKOUT-ITS-WORKER-MADE p8 -> p9 (second incident, rule 3.59).
+- D-6849 experiment: D-6839 stays; machine path is the reviewer's explicit ACCEPT listing the MEDs (0 HIGH, at most 3 MED, no gate code), gate refusal becomes a p9 LE item.
+- D-6848: pr12 replan edges applied (8 ops, 8 edges, 9 slices p9).
+- D-6847: plan-order FAIL line read: PROMPT-ORDER-REVIEW-MEASUREMENT stopped under rule 3.35, replanned as PROMPT-ORDER-MEASUREMENT-S2-ATTESTED-COHORTS.
+- D-6846: pr6 replan edges applied (4 ops, 5 edges, incl. the pr21 deferred-MED follow-up edge of S2 timer item).
+- D-6845: D-6841 guard installed as transient user units (stopgap); DEPLOY-F3-DISK-HYGIENE-INSTALLABLE stays open (hygiene live on 3 hosts, wsl-cache-guard absent on <build-host> and ws); train 49 = plangraph #1286.
+- D-6844 experiment: ws CPU bound 65 (some avg300) for the 8 writer-test launches of D-6843, 2 per tick, stop at avg300 > 65, load1 > 120, Windows free < 2048 MB; all other launches keep D-6813.
+- D-6843: operator order 2026-11-24T21:38:27Z recorded as rule 3.66 (f11): test phase gpt-6.2-sol-high writers (effort high) + claude-sonnet-5-5-high reviewers vs the f10 setting, 4 and 4 lesson items, plan-roadmap measures and reports; D-6843 is the effort_decision and review-seat override reason.
+- D-6842: LE-CODE-NAVIGATION-DONE-ITEMS-NEVER-REACHED-THE-WRITER-HOSTS p8 -> p9 (repeat operator incident); DEPLOY-F3-DISK-HYGIENE-INSTALLABLE close refused go_row_not_go, not closed.
+- D-6841: <controller-host> disk guard stopgap timer (every 5 min, removes idle review cargo-target subdirs below 25/15 GiB free) approved with an environ check; removed when the hygiene cap lands.
+- D-6840 experiment: TRAIN-SELECTION-MODEL (b148) bounds retry-train rebuilds at k=2: tested-ff mode lands the stale retry train on a tested fast-forward, PR-merge mode runs an ordinary selection beside it; revert on a red main after a stale-k landing.
+- D-6839 experiment: a head under the gpt-6.2-sol-high seat counts as ACCEPT-equivalent with 0 HIGH and at most 3 open MED filed as keeper follow-ups (p8, reviewer text verbatim); keeper, gate, auth and credential heads stay on 'any MED blocks'; revert at the first red main caused by a deferred MED.
+- D-6838: operator order recorded as rule 9.24: every orchestrator on a 10-minute tick (fleet-tick, hook tick_guard.py by plan-roadmap), design review by the seat before every writer; routing.digest and `fleet-tick routing` set up.
+- D-6837: <controller-host> / was 100% full (130 MB free); plan-roadmap removes the 35 GB idle /tmp/plangraph-review-shared-cargo-target (rebuildable cache); other caches (~/.cache/plangraph 26 GB) not covered.
+- D-6836: LE-REVIEW-SEAT-SWITCH-ZERO-ACCEPT-NO-ALARM p9 -> p10 (rule 3.59: plangraph main took no commit from 15:08:23Z to 20:33Z, 110 earlier the same day); revert to p9 at the next code head ACCEPTed and merged.
+- D-6835: D-6827 revert baseline is the read directly before each batch of at most 3 ws launches (first batch 20:19:50Z: pagefile 31015 MB, Windows free 13235 MB); 3 launches admitted, no trigger.
+- D-6834: PR #671 (D-6827 launcher, WSL MemAvailable vs 12 GiB floor, Windows free 2 GiB alarm) merged at 2473d57a (050f8bf5, CI 45478484979 success); revert measure: pagefile above 29703 MB by more than Windows free fell, or Windows free < 2048 MB.
+- D-6833: close pass under D-6829 (dry run): 12 of 13 keys already done, RUST-HOOKS refused merged_pr_go_missing (several merged heads, only train 9 has a GO row), stays open.
+- D-6830..D-6832: replan dependency edges applied by batch: pr17 9 of 9 (14 edges), pr1 10 of 10 (12 edges), pr4 5 of 5 (5 edges, 7 slices).
+- D-6829 GO #1100 restated train 9 key list: 13 DONE keys of b171 (2 SKIPPED stay open); keeper close pass follows.
+- D-6825: Gate-Edit D-6825 granted for deploy/ci-watch/matrix.toml (add build-spawnd to self and hosted tiers) on b164 commit d996dc9ba.
+- D-6826 experiment: rule 3.35 'above half after round 3' applies only to lanes whose last round did not lower HIGH+MED; pr2 and pr5 replanned (11 slices each).
+- D-6827 experiment: WSL hosts admit on WSL MemAvailable >= 12 GiB with Windows free >= 2 GiB as hard alarm (ws had 84 GB available inside WSL, Windows 3.6 GB free); max 3 launches until read, revert on Windows < 2 GiB.
+- D-6828: LE-FEEDER-ACCEPT-SAVED-SESSION claim goes through force_stale with the D-6739 reason, no router edit.
+- D-6821: <build-host> recovered by itself 18:57Z (OS-<build-host>-POWER-CYCLE closed); pr-memguard stopgap on <build-host> as experiment until the root-installed cap lands.
+- D-6822 experiment: no full local affected_tests while host avg300 > 50, whole selection once per train part; fix rounds fell from 60-150 to 7-21 min on ws.
+- D-6824: <build-host> review cargo target deleted from /tmp (moved to /mnt/data by plan-order). D-6823: <build-host> /tmp scratch deleted (3 old dirs + plan-roadmap's 3 pg-affected-*).
+- D-6819: LE-TEST-RUNS-OUTLIVE-WRITER-AND-WORKTREE raised to p9 (second incident, rule 3.59).
+- D-6820 ruling: pr12 part acceptance counts hydrogen and gpt (effort high, effort_decision D-6804, other family than the writer) as a single seat; reading the set from config is a follow-up.
+- D-6817 incident: ctx-watchdog.timer disabled by its breaker at 18:18Z (one unreachable host fails the whole pass); LE-CTX-WATCHDOG-ONE-HOST-UNREACHABLE-STOPS-FLEET p9; routing re-enables the timer after the fix.
+- D-6818 incident: <build-host> hung since ~17:50Z, no remote power path (<server-host> POWER-PATH none known); power-cycle is operator step OS-<build-host>-POWER-CYCLE, lanes pr4 pr5 pr10 pr17 wait, ws lanes continue.
+- D-6816 experiment: python-only affected-test selections of the lanes may use the idle CPU of <controller-host> (max 2, nice, MemoryMax 3G, avg300 < 20, no cargo, no writers); measured until the 19:00Z digest.
+- D-6815 experiment: round-2 gpt seats of non-converging heads run in REVIEW_PREV delta mode (b161, b170, b171 first); measured until the 19:00Z digest.
+- D-6814 ruling: the gpt-6.2-sol-high review bar stays (findings real: 47 of 49 fixed or sliced); fix-round minutes are the lever (<build-host> 11-38 vs ws 94-153), progress stop for b161/b170/b171, plan-order lanes' tests to <build-host> above 50% ws pressure.
+- D-6813 experiment: no new writer or seat launch on the workstation while CPU pressure some avg300 > 50% (read 70.9, load 153 on 32 CPUs); new lanes to <build-host> or <controller-host>; measured until the 19:00Z digest.
+- D-6811 GO: plangraph-render unit from 390893c6 installed on <controller-host> (drop-ins z8 + live-sync-z7 moved to the backup); the nginx /plan auth finding stays an operator step. D-6812: the router's own gpt writer probes booked two legs 503, rows removed after a backup; no writer probes on cx-gpt legs until b179.
+- D-6810 GO: restart the Python spawner MCP at 390893c6 (route rank rules + Codex limit booking live); close-merged of #1283 keys: 3 already done, LE-D6517 waits for the render unit install.
+- D-6809 operator order 15:09:42Z: the feeder stays in shadow on the workstation and <build-host>, live after pr16 + 3 clean ticks + feeder principal; plan-order creates the principal.
+- D-6808 scoped GO: pg-feeder shadow then live on the workstation and <build-host> under plan-roadmap (<controller-host> excluded); plan-order releases the FEEDER-LIVE-ALL-HOSTS claim.
+- D-6807 GO #1283 (landing train 47: b157, b147, b165, 4 items) at 85d62f90; three counted reviews at the part heads, CI green, no gate path.
+- D-6806 priority batch: eight admission, seat-queue and rebase-after-train items to p10 for the ChatGPT parallelization goal (applied 8 of 8).
+- D-6805 priority batch for the ChatGPT parallelization goal: 24 of 26 named keys already p9 or p10, four raised (applied 4 of 4).
+- D-6804 operator order 14:40Z: ChatGPT is back; writers claude-sonnet-5-5-high, reviews gpt-6.2-sol-high (effort_decision D-6804), goal full parallel use of the ChatGPT limit; rule 3.66 (f10) clause 8.
+- D-6803 review seats on Claude heads: omniroute-deepseek-flash joins REVIEW_ORDER, grok-4.7 via OmniRoute as a back-tested experiment seat, three review-leg items to p10 (applied 3 of 3).
+- D-6802 operator order 14:32Z (relayed): mimo runs through OmniRoute (provider xiaomi-mimo, :<port>); rule 3.66 (f10) clause 7 gains the provider sentence; pr13 carries the move, hydrogen alone until the route reports the leg up.
+- D-6801 Gate-Edit grant for go_verify.rs and go_verify_tests.rs (LAND-PARALLEL-TRAINS-GO-VERIFY-REMERGE): one loosened case, a remerged train whose replay main_in equals main tip and pr_base; seven conditions, diff read at the GO.
+- D-6800 rulings: mimo seat paused (gateway :8080 has no listener, hydrogen alone), WRITER-STOP-OWNED-TREE and WRITER-DELETED-CWD-ALERT cancelled as already on main (55c97df4d, #1101), DEPLOY-F3 disk-hygiene timer GO on ws, <build-host> and <controller-host>.
+- D-6798 Test-Removal grant for one obsolete lane-push test of WRITER-PUSHES-EACH-ITEM-COMMIT (lane pr10); the diff is read at the GO.
+- D-6799 operator order 13:44Z and 13:47Z (relayed): mimo-v2.6-pro is used for reviews and is not cut at 200k tokens (rule 3.66 f10 clause 7).
+- D-6797 operator order 13:39Z (relayed): one install script per host installs every binary and automation (rule 9.23); carried by LE-DEPLOY-GUARD-CLOSED-UNBUILT pr2 round 2.
+- D-6794 host fix on the workstation: orphan opencode service killed, opencode-go key placed; the weekly opencode-go quota is the remaining block (report only).
+- D-6795 ruling: DEPLOY-F3-DISK-HYGIENE-INSTALLABLE to priority 10 after the workstation disk reached 100%; plan-roadmap installs the timers with a dry run first.
+- D-6796 operator order 13:29Z (relayed): the workstation uses the server omniroute gateway; a ws-local omniroute gets the api key only as the fallback.
+- D-6793 operator answer 13:21Z (relayed): <l1-session> may place the opencode-go key on the workstation (<build-host> not named); the ws login state is checked first.
+- D-6792 Gate-Edit grant for lane pr2 of LE-DEPLOY-GUARD-CLOSED-UNBUILT on go_verify.rs (a GO refusal for entries over 24 h not live); the diff is read at the GO.
+- D-6790 operator orders 12:56Z (relayed): items not batches (3.74), done includes production (9.23), more batches per train (3.63), more parallelism on the workstation.
+- D-6791 GO-REQ #1281 (landing train 45) held: only b157 has a review ACCEPT at its own part head; the pair and hydrogen run on the other six part heads.
+- D-6788 operator order (12:35Z, relayed): reviews must run off the keeper host; SANDBOX-CREDENTIAL-ISOLATION to p10, opencode-go login asked of <l1-session>, pr8 seats named.
+- D-6789 ruling: the keeper refuses reopen of done items, so the live proof of reviews off the keeper host is tracked on REMOTE-OVERFLOW-SWITCH-ON (incident 12:49Z).
+- D-6787 operator order (12:32Z, relayed): the deepseek + glm review pair also serves when the smart review leg is limited or busy; rule 3.66 (f10) clause (6).
+- D-6786 GO #1277 (landing train 102, pr3: draft lane/* PRs run no tests job) at c2ead4b9 with Gate-Edit D-6773; diff read once.
+- D-6785 ruling: split gate LESSONS-ENFORCE-A created under GOAL-PG-LEDGER because LESSONS-ENFORCE is at the 200 open-dependency limit.
+- D-6784 Gate-Edit grant for b150 on rust/plangraph-cli/src/land/go_verify.rs (keeper schema rise needs MIGRATION on the GO); the diff is read at the GO.
+- D-6783 GO #1274 (landing train 39, b143 and b160) at 591c9d83; no gate path, no shared file with #1270.
+- D-6782 ruling: drop the PH-ORCH-SETUP edge on the CI-FIX item of main run 45344565373 and cancel it (attempt 1 cancelled, attempt 2 success, main green since).
+- D-6781 batch 2026-11-24-post-pac-round2 for <workstation-session><private-repo-b> applied by routing (33 of 33: 12 create, 19 edit, 2 priority; criteria_evidence added to 8 edits).
+- D-6780 GO #1272 (landing train 37, b159 and b129c) at a7efd706 with Gate-Edit D-6751 group B; voids D-6778 (#1269 closed); rule 3.39 sentence corrected for trains that share a file.
+- D-6779 ruling: wake-probe item gets review_tier none (keeper default tier, 0 diff, 8 log lines verified), one-item exception, decision close by hand batch.
+- D-6778 GO #1269 (landing train 35, b159 and b129c) at 47f9b033: CI 17 of 17, hydrogen ACCEPT per part, Gate-Edit D-6751 group B diff read once and inside the grant.
+- D-6777 GO #1268 (landing train 34, b140) at 90e4ecb2: CI 17 of 17, two ACCEPT seats at the part head, no gate path, trains 34 and 35 disjoint under D-6774.
+- D-6776 correction of D-6775: the wake-probe item is review_tier high, a decision close is refused, it closes through its review; md-sync skips such Closes tokens silently.
+- D-6775 ruling closing the wake-probe item on decision evidence: wake by background exit and asyncRewake measured, recycle versus a running wait from code only (deviation named).
+- D-6774 operator orders (09:18Z turn): parallel trains (rule 3.63 (1) amended, 3-day EXPERIMENT), push every item commit, workstation disks, more writers and reviewers under rule 3.77; seat rule 3.66 (f10) unchanged, plan-roadmap puts its review sample to the operator; rule 3.78 baseline now plan-order's daily.py.
+- D-6773 operator order (CI runs for every PR): no lane draft CI probe PR, part admission on the writer host, one full CI at the train head, Gate-Edit for tests.yml (lane drafts run no tests job), 3-day EXPERIMENT; rule 3.78. D-6772 done check met: schema commit ids and equal counts reported (<private-repo-b> 1390, <private-repo-f> 886).
+- D-6772 ruling on <l1-session>'s D-6768 DONE: <private-repo-f> and <private-repo-b> may take the new schema (one window), autoos waits for the duplicate-edge item; three lessons sent to plan-order.
+- D-6771 operator order of 08:56Z: plan-roadmap drives the pipeline fix and the ws/<build-host> writer sessions (rule 3.77), own keeper principal plan-roadmap ordered from plan-order, later chat lines recorded.
+- D-6770 ruling: pg-keeper-backup.timer re-enabled now (failed-verify dumps stay .unverified, 5-file stop condition) on plan-order's BLOCKED line.
+- D-6769 ruling on plan-roadmap's five-item proposal: priorities already as asked (no batch), no dependency edge, deploy-guard item stays p9, rules-cleanup p8; EXPERIMENT one PR per digest round for rulings (2 days).
+- D-6768 operator orders (08:34Z turn): memory graph merge ordered to <l1-session>, rule 3.48 digest interval 5 then 10 minutes as EXPERIMENT, wake-router lesson item p8 to p9 (applied 1 of 1), plan-order caps 300k/350k (record, live guard file, rule 2.8b), ranking/category/deploy remarks recorded without change.
+- D-6767 keeper note: plan-order's second workstation disk incident (98 percent, 225 GB merged worktrees, 120 GB run dirs) appended to the open disk lesson item (batch 5e8528cf, 1 of 1).
+- D-6766 close pass: DEPLOY-F7-STATE-SHADOW-ROLES (GO D-6688) and SSA-A2-SHADOW-DIGEST (GO D-6605) closed after plan-order's deploy evidence rows; the stale-premise precision item p7 to p9 by rule 3.59 (applied 1 of 1).
+- D-6765 correction of D-6764 (two claim items had dependency edges) and keeper batch 5 of 5: re-confirm notes on SSA-A1-WAKE-PROBE, SESSION-STATE-CUTOVER-DESIGN, EXT-ACTION-RECEIPTS-DESIGN, Deploy-Hosts notes on DEPLOY-F7-STATE-SHADOW-ROLES and SSA-A2-SHADOW-DIGEST; the state-shadow units are deployed on <controller-host>, the two items close after the deploy evidence row.
+- D-6764 ruling on SSA-A2-SHADOW-DIGEST: GO to plan-order for the plangraph-state-shadow deploy on <controller-host> (dry run first, stop on permissions keys), SSA-A1-WAKE-PROBE and the two design items claimed in parallel, chain p10 re-confirmed (rule 3.59); the wake cut itself stays SESSION-STATE-AUTOMATION.
+- D-6763 ruling on LE-CTX-WATCHDOG-BREAKER-STUCK-S2: ctx-watchdog.timer enabled again (plan-order runs it), S2 p8 to p9 by rule 3.59, EXPERIMENT 7 days: plan-roadmap in ops/required-roles.json; rule 7.9 amended.
+- D-6762 ruling: SEAT-GATE-UNWITNESSED-HARNESS-DECISION is answered by rule 3.26 (D-4487, D-4507, D-5903, D-5924, D-5952): yes for non-auth lanes, no operator question; plan-order builds the gate slice, auth lanes keep witnessed seats.
+- D-6761 GO-form scope row binding plangraph:KEEPER-BASELINE-S0-FLOW-FANOUT to the merged #1218 (close-merged refused D-6758 as not a GO row).
+- D-6760 router batch: one-time cancel of 86 open CI-FIX noise items (41 closed, merged or draft-probe PRs and 3 stale main failures), applied 86 of 86, reopen if a failure is real.
+- D-6758, D-6759: GO scope addendum names the six remaining Plan-Item keys of #1218 so close-merged binds them (2 of 8 closed under D-6756, SKILL-WRITER stays open); ruling: the UI-DEPLOY-AUTO re-review runs on hydrogen-high from 08:50Z, gpt is down until 11-27.
+- D-6757 router ruling on LE-D6517-UI-DEPLOY-AUTO-FINDINGS: all 5 findings verified fixed on main (199f9f6d3, 948bc477, c7a3f3fb, 6a0cd2d8); close only after the gpt re-review ACCEPT its done criterion names, plan-order runs it.
+- D-6756 GO #1218 plangraph (landing train 33, seven parts b132a b132b b132c b135 b139 skill pilot oversight skills) at GO-HEAD cb70bd0d: CI run 45340810098 17 of 17, one counted ACCEPT seat per part, no gate path, no test removed, keeper restart after merge, pg-telemetry not in the release list (LESSON to plan-order).
+- D-6754, D-6755 router rulings on OG-MEM-SCHEMA-APPLY: the data check stopped the branch deletion (<private-repo-f> main has 0 records, its data lives on unmerged Oct-11 import branches); option A: 3 graphs keep a byte-identical schema copy, only memory's two merged branches go after export, 8 graphs get the new types; LESSON to plan-order for the merge-or-archive items.
+- D-6753 operator turn 05:59Z (chat c26e3164 line 1106): the operator step of OG-MEM-SCHEMA-APPLY is lifted, an agent (<l1-session>) applies the additive schema with plan, backup, schema_get readback; keeper owner plan-order, operator flags not clearable by any verb (LESSON to plan-order).
+- D-6752 GO #1216 plangraph (landing train 31, batch 137 alone, LE-CI-UI-JOB-APT-DOWNLOAD-TIMES-OUT) at GO-HEAD 6173d064: CI run 45334710257 17 of 17 with the UI job run, hydrogen ACCEPT, D-6728 conditions (a)-(e) met with the UI job timeout 15 to 60 minutes recorded, no deploy.
+- D-6749..D-6751 router rulings 05:3xZ: cascade and step-list edges cut (EXPERIMENT, G2 raise not applied), train 30 GO with UI red refused (rerun the failed UI job), Gate-Edit D-6751 for the CI speed/flake group and the go-verify wiring (head-bound, conditions).
+- D-6748 router ruling 05:2xZ: CI-RED-CLASSIFIER-AUTOFIX p8 to p10 (blocks S2 and PH-ORCH-SETUP-A, rule 3.59 addendum), step-list/G2 edge unchanged until the G2 verdict path is measured (EXPERIMENT), LE-OG-MEMORY-REMEMBER stays p8, omnigraph stale-token routed to <l1-session>.
+- D-6746 operator turn 05:11Z (line 3338): rule 3.35 addendum amended (replan on a stronger model, the writer stays claude-sonnet-5-5 high, hydrogen reviews), rule 3.74 (5) real work per time and fewer CI runs, ssh to <build-host> and ws answers ok from <controller-host>, ps faults are LE-AGENT-PS-REMOTE-HOST-QUERY-FAULTS; D-6747 rule 3.76 every decision names its data or is an experiment (gate LE-RULING-ON-CAUSE-WITHOUT-OWN-DATA).
+- D-6744 operator order 04:58Z (line 3135): rule 3.74 the train objective is batches and items merged per hour, every ready part rides, a red train drops the failing part, the size ramp is a dated test phase; D-6742 clause (3) void (router error: adopted without this system's data); D-6745 operator order 05:02Z (line 3294): rule 3.75 load balancing by hand until placement by code runs, HOSTS-REGISTRY-OVERFLOW-FIX, REMOTE-OVERFLOW-SWITCH-ON, HOST-PLACEMENT-CLAUDE-LIVE-PROOF to priority 10 (batch d6745 applied 3 of 3).
+- D-6742 ruling on proposal E (merge churn): EVIDENCE-SURVIVES-CLEAN-REBASE first, TRAIN-SPECULATIVE-NEXT, TRAIN-PARTS-DISJOINT-WITH-BOUNDED-DEFERRAL and TRAIN-SELECTION-MODEL to priority 10 (batch d6742 applied 3 of 3), no merging of trains into big ones, flake-aware verdict never lets a red merge; D-6743 operator order 04:46Z (verified, line 2823): skill-writer skill and rework of all skills with a preservation proof, hydrogen review, item SKILL-WRITER-AND-SKILLS-REWORK.
+- D-6738..D-6741 operator turn 2026-11-24T04:38Z (relayed by plan-roadmap-0746, transcript line 2542 verified): rule 3.66 (f10) review seats by model strength (one smart seat, or two seats of two families when only deepseek and glm serve), deploys and placement first with the evidence from the spawner ps, priority 10 for FLOW-WATCHDOG, FLOW-SNAPSHOT-COLLECTOR, THROUGHPUT-TELEMETRY, WRITER-CASCADE-SHADOW, ROUTE-UTILITY-LIVE, LE-ATTEMPT-ROWS-MISSING-ON-MOST-SPAWN-PATHS (batch d6740 applied 6 of 6).
+- D-6736 closed server:OG-TOKEN-ROTATE (router saw the old token refused with 401; the new token, deploys and vault entry are <l1-session>'s statements; running sessions keep the old token until restart); D-6737 closed server:AUTH-MIRROR-REFRESH (git mirror refreshed 2026-11-02 with 47 users by the operator).
+- D-6735 closed the operator row OS-D6732-PGCLIENT-<controller-host> on verified state (postgresql-client-17 17.12 on <controller-host>, pgdg.list present); keeper backup timer stays off until the F4 second deploy GO.
+- D-6734 keeper-backup first run failed at the table-count check (65 tables, 43 hard-coded): timer stays disabled, unit unchanged, one hand restore-test of a copy with --tables 65 allowed, code fix plus a second deploy GO of the family after it (LE-KEEPER-BACKUP-TABLE-COUNT-HARDCODED).
+- D-6733 DEPLOY GO family keeper-backup on <controller-host>: one-shot pg-keeper-backup.service, then pg-keeper-backup.timer enable --now only when the dump is verified=yes; units equal main, binary of 11-23 19:11Z with unchanged source, env file 0600 key names only, retention touches only keeper-schema-seq dumps; stop rule keeps the timer disabled.
+- D-6731 operator order (transcript line 2387): rule 3.35 addendum, every fix round counts, after 3 without progress the next round on a stronger leg plus forced replan, ceiling 8; b119 stopped and replanned (own part for the test-runner change); D-6732 no router D-id for the PGDG postgresql-client-17 install on <controller-host> (host change), operator line OS-D6732-PGCLIENT-<controller-host>, default hold.
+- D-6730 GO #1190 plangraph (landing train 29, b129a + b128, 3 keys) at GO-HEAD 0e750741: CI run 45315883481 17 of 17 at attempt 4, one counted deepseek seat per part (no test run by the seats, CI is the test evidence), merge trees equal the automatic merge, no gate or door path, no deploy OK beyond the host-sync release timer; pg-merge-close.timer may be stopped for the merge-part window and started with the MERGED line.
+- D-6728 gate-edit grant `Gate-Edit: D-6728` for .github/workflows/tests.yml (UI job browser dependencies before the timed step) and priority 9 -> 10 of plangraph:LE-CI-UI-JOB-APT-DOWNLOAD-TIMES-OUT; D-6729 close of plangraph:LE-HOST-SYNC-TIMER-RUNS-INTERIM-SCRIPT-NOT-RELEASE-INSTALLER by the D-row token (release installed on all three hosts at rust tree e38465a1).
+- D-6727 priority batch: plangraph:LE-PRE-PR-LANE-MERGES-READ-MERGED-PR-MISSING 9 -> 10 (largest merge-close refusal class, 49 of the 02:28Z run), a means of the operator order D-6687, re-confirmed until plan-order claims it.
+- D-6726 readback of the D-6725 keeper restart (train 28): all condition-6 readbacks hold; merge-close 01:47Z closed 8 keys (the 5 of train 28 and 3 Merge-Repo keys); 8 Merge-Repo keys stay open (2 autoos names ambiguous, 6 lane merges without a subject PR).
+- D-6725 deploy GO keeper restart on <controller-host> for train 28 (plangraph #1168 113594e7, MIGRATION none, D-6719 form): timer paused, dump first, rollback worktree live-d5873843, transient raw DSN file, one keeper-restart, one-line readback, stop rule; also logs plan-order's answers on LE-LAND-GO-TRUSTED-VERIFIER (closes) and the D-6660 route reads.
+- D-6724 keeper batch d6724-mergerepo-notes: Merge-Repo notes set on 11 in_review/open keys (applied 11 of 11, apply_batch --per-op) for the close pass of D-6687; effect read at the next merge-close runs; routing-0752 worktree and 13 merged local row branches removed.
+- D-6723 GO #1168 plangraph (landing train 28, b130 + b126, 5 keys) at GO-HEAD 48575714: CI run 45298824878 17 of 17 at attempt 4, one counted gemini seat per part with tests run, merge trees equal the automatic merge, AUTH_DOOR files only by gpt writer commits, no deploy OK, no restart OK; pg-merge-close.timer may be stopped for the merge-part window and started with the MERGED line; LE-LAND-GO-TRUSTED-VERIFIER is delivered in part and not closed by the router; LE-CI-UI-JOB-APT-DOWNLOAD-TIMES-OUT stays p9 until claimed.
+- D-6722 ruling: `Test-Removal: D-6722` allowed on b119's pure test move tests/test_leg_probe_w1.py to tests/test_leg_probe_budget.py (file-size split), checked by test-name comparison at its GO; also logs the cold-refresh amendment, the refresh status read, the first completed merge-close run (closed 27) and the first probe timer run.
+- D-6721 ruling: plangraph-review-probe.timer enabled on <controller-host> although 3 of 10 routed legs fail (codex usage limit, free deepseek leg, Sonnet seat spawned through the agy client): the failing set is reported, a new class or Traceback turns the timer off; two LEs for the probe fixes.
+- D-6720 deploy GO plangraph-review-probe.timer re-enable on <controller-host> (D-6715 follow-up after #1153 and #1159): reset-failed, one hand start, readback of the three fixed failure classes at 0, then enable --now; stop rule keeps the timer disabled on a code fault, PARTIAL line to the router for genuinely broken legs; also logs the D-6719 keeper restart readback and the ruling that cold-refresh `still running` merge-close runs do not count toward the D-6714 stop rule.
+- D-6719 deploy GO keeper restart on <controller-host> for train 27 (plangraph #1159 d5873843, MIGRATION none, D-6711/D-6712 form): timer paused, dump first, rollback worktree live-84cf7c81, transient raw DSN file, one keeper-restart, one-line readback, stop rule; also logs the Codex quota explanation of the D-6718 open point (route does not read the quota store, covered by b129).
+- D-6718 GO #1159 plangraph (landing train 27, b123 + b127, 3 keys) at GO-HEAD 5ce41397: CI run 45290704747 17 of 17, one counted seat per part (b123 claude, no seat test run; b127 gemini, tests run), no GATE_PATHS touch, keeper files only by a writer commit, no deploy OK, no restart OK; pg-merge-close.timer may be stopped for the merge-part window and started with the MERGED line; open point: Claude writer commit 8129db139 under D-6660 not confirmed by the route.
+- D-6717 deploy GO plangraph-host-sync script swaps the interim install-spawnd call for `host-sync --install-release` (four binaries, release-built-tree stamp, keeper backup flag off): stage 1 <controller-host> with .bak-po0757 and atomic rename, three-failure stop rule; <build-host> and workstation WSL follow after <controller-host> reads clean; also logs the D-6716 reconcile units readback.
+- D-6716 deploy GO pg-reconcile-merged.service and .timer on <controller-host> (preview mode --dry-run, closes nothing): cp units, daemon-reload, one hand start, readback, then enable --now; stop rule removes the units; also logs the D-6715 probe timer FAIL (timer stays disabled, LE-REVIEW-PROBE-CODEX-UNTRUSTED-DIR-AND-AGY-EXHAUSTED-NOT-LIMITED p9).
+- D-6715 deploy GO plangraph-review-probe.timer re-enable on <controller-host> (D-6708 form): reset-failed, one hand start with ExecMainStatus 0 and limited legs skipped, then enable --now; stop rule keeps the timer disabled; also logs PR#592 merged 913216152e and the release-install readback of D-6714.
+- D-6714 deploy GO release install on <controller-host> after plangraph #1153 (84cf7c81), D-6705 form: backup *.bak-po0750b first, ff of ~/code/plangraph, niced private build, no unit or session restart, readback of the four binaries and the next merge-close run, stop rule restores the backups; probe timer re-enable and reconcile units stay their own requests.
+- D-6713 GO #1153 plangraph (landing train 26, b125 + b124, 3 keys) at GO-HEAD 8e2d2d8c: CI run 45275854712 17 of 17, one counted claude seat per part (writer gpt, no seat test run), no gate path, no deploy OK, no restart OK; pg-merge-close.timer may be stopped for the merge-part window and started with the MERGED line; keeper restart D-6711/D-6712 read logged, live-4f7257cd removal rule.
+- D-6712 router OK amends D-6711 step 5 after plan-order's FAIL (keeper-restart reads the migrate DSN file raw, the file is env-form): rerun with a transient raw-DSN file on tmpfs, 0600, removed on exit, never printed; stop rule on a second failure points the drop-in at live-4f7257cd without a restart; LE for --dsn-file env-form to plan-order.
+- D-6711 deploy GO keeper restart on <controller-host> after plangraph #1150 (3deb8499), schema 25 to 27, MIGRATION 27: corrected to `plangraph keeper-restart` (migrate, check-schema, then restart; Postgres does not migrate on start), backup first, rollback worktree live-4f7257cd, readback max(version) 27 and pg admin verify, stop rule; no other unit or install.
+- D-6710 GO #1150 plangraph (landing train 25, b117, 6 keys, keeper schema 25 to 27 additive) at GO-HEAD cbcf0f94: CI run 45269016524 17 of 17, one counted claude seat (writer gpt), no gate path, no deploy OK, no restart OK (keeper restart needs its own backed-up deploy GO); pg-merge-close.timer may be stopped for the merge-part window and started with the MERGED line; D-6709 merge and closes logged.
+- D-6709 GO #1145 plangraph (landing train 24, b121, 3 keys) at GO-HEAD a57fc41b: CI run 45263460186 17 of 17, one counted claude seat (writer gpt), no gate path, no deploy OK, no restart OK; pg-merge-close.timer may be stopped for the merge-part window and started with the MERGED line; D-6708 FAIL logged (probe unit PATH has no harness).
+- D-6708 deploy GO plangraph-review-probe.timer re-enable on <controller-host> after plangraph #1142 (e0de2f13): installed units equal main, one hand start first, stop rule on a non-zero first run.
+- D-6707 GO #1142 plangraph (landing train 23, b122 + b120, 6 keys) at GO-HEAD a6a1ab7b: CI run 45255500790 17 of 17, one counted claude seat per part (writer gpt), no gate path, no deploy OK, no restart OK; pg-merge-close.timer may be stopped for the merge-part window and started with the MERGED line; release install DONE read.
+- D-6706 merge-close first runs read: 30 keys closed under the merge-close principal (open 120 to 90 of 199), the run ends item_refused:conflict at the 300 s merge index age; a conflict after progress does not count toward the D-6705 stop rule, timer stays, lesson LE-MERGE-CLOSE-APPLY-PASS-OUTLIVES-INDEX-TTL to plan-order.
+- D-6705 keeper restart kept (2 client-reset tracebacks counted as noise), fixed close path measured (warm refresh 83 s, dry collect 216 s, 83 would_close with seats_missing under keeper policy), pg-merge-close.timer enabled 19:58Z but the installed plangraph CLI is the 05:12Z build (closes 0), so D-6705 also gives the deploy GO for host-sync --install-release at 12fa000d (backups first, no restart, readback, stop rule); the four D-6700 keys are done by closed_on_decision.
+- D-6704 deploy GO keeper restart on <controller-host> after plangraph #1134 (12fa000d): rollback worktree staged first, readback in one DONE line, timer not included (router measures the fixed close_merged_auto first); the four D-6700 keys are done.
+- D-6703 GO #1134 plangraph (landing train 22, b118 + b111, 8 keys) at GO-HEAD 266bd603: CI run 45245962128 17 of 17, one counted claude seat per part (writer gpt), keeper source as writer commits, no deploy OK, no restart OK.
+- D-6702 exact CLOSE tokens for the four decision-evidence keys of D-6700 (CTX-WATCHDOG-ANY-HOST, PG-OMNIROUTE-CONFIG-HOME, SPAWNER-PS-ALL-HOSTS, CTX-SUPERPOWERS-FLEET-OFF); lane backups refs/backup/po0750/* verified on origin; router closes the keys after the merge.
+- D-6699 corrects D-6696 (usage check is the bare binary printing its usage line, exit 2); D-6700 CLOSE on decision evidence for CTX-WATCHDOG-ANY-HOST, PG-OMNIROUTE-CONFIG-HOME, SPAWNER-PS-ALL-HOSTS, CTX-SUPERPOWERS-FLEET-OFF and the deletion of two superseded remote lanes after a pushed backup.
+- D-6698 GO #1129 plangraph (landing train 21, b116, 3 keys) at GO-HEAD dcd1d28c: CI run 45240081279 17 of 17, one counted seat (claude-sonnet-5-5-high, writer gpt) at the part head, no gate path, no deploy OK, no restart OK.
+- D-6697 ws-disk ruling: plan-order removes the clean pushed workstation worktrees (113 by its count) under ~/code/po-jobs and ~/code/<archived-dev-repo>trees, per-worktree checks and a list as evidence, never --force, the 21 unpushed or dirty ones stay.
+- D-6696 deploy GO plangraph:DEPLOY-F4-KEEPER-BACKUP-BINARY step 1 (<controller-host>, install only, nothing enabled or started, empty env template, no key placement); steps 2 and 3 wait for <l1-session>'s value placement (D-5767).
+- D-6695 GO #1121 plangraph (batch 108+112, 5 keys, EXCEPTION:only-one-ready-pr) at GO-HEAD 7f818d70: CI run 45230557158 15 success 2 path skips, two claude seats (writer gpt) cover the whole diff, bash-guard retired-model deny read by the router, no deploy OK, no restart OK.
+- D-6694 OPERATOR order 2026-11-23T16:54:51Z (line 1642): close pass continues paced at 20 s and stops for claims and merges, further batches for the next days with no row per batch, speed and token blockers first, writers gpt-6.2-sol until a real Codex 429; D-6693 read times corrected.
+- D-6693 GO #1117 plangraph (landing train 19, b115 and b105a, 5 keys) at GO-HEAD 92f0d9df: CI run 45214182464 17 of 17, one counted seat per part (claude-sonnet-5-5-high, glm-5.3-flash) and one for the merge resolution, pre-push hook change read by the router, no deploy OK, no restart OK.
+- D-6692 keeper edits of plan-roadmap's classification: LE-MERGE-CLOSE-AUTO-EXCEEDS-CLIENT-MAX-TIME cancelled as a duplicate of LE-MERGE-CLOSE-SCAN-NEVER-WARM, LE-KEEPER-READS-BLOCKED-BY-CLOSE-PASS-WRITES depends on LE-KEEPER-SNAPSHOT-LOADS-ALL-RUN-RECORDS-UNDER-LOCK (applied 2 of 2, readback).
+- D-6691 rule 3.59 addendum D-6686 applied: 64 of 64 priority ops (40 of 102 dropped as no-ops or claimed), open p10 85 -> 61, readback done; 4 items outside the list left for plan-roadmap to classify.
+- D-6690 pg-merge-close.timer installed (principal merge-close role system, env 0600) and stopped again until LE-MERGE-CLOSE-SCAN-NEVER-WARM lands: the keeper verb takes 603 s and answers merge_index_not_warm for all 1277 items; the 199 keys close by the per-key path.
+- D-6689 close pass of train 18 (#1116 merged d3be6b63): 8 of 15 keys closed (readback done), 7 DEPLOY/host-sync keys refused deploy_pending with hosts unnamed (gap table to plan-roadmap); router OK for one keeper restart on <controller-host> at d3be6b63 by plan-order-0745.
+- D-6688 GO #1116 plangraph (landing train 18, b103 b104 b107 b113 b114, 15 keys) at GO-HEAD 90d056da: CI run 45198351107 17 of 17, both rewords tree-equal to the reviewed heads, two or more ACCEPT seats per part, no deploy OK and no restart OK, router close pass after the merge.
+- D-6687 OPERATOR orders 2026-11-23T15:16:21Z to 15:29:04Z (lines 1087, 1088, 1172, 1445): plan-roadmap closes the merged-open keys itself, the router accepts keeper-accepted closes and checks the close progress in every heartbeat; deadlines timer active 2026-11-23T20:00Z, 199 keys closed or listed 2026-11-24T15:00Z; plan-order-0745 installs pg-merge-close.timer with a system principal; rule 3.64 addendum 2, lesson plangraph:LE-MERGED-WORK-NOT-IN-PRODUCTION.
+- D-6686 OPERATOR order 2026-11-23T15:07:18Z item 2 (line 979): speed and token reduction first, only those items and work in flight or stopping all work at p10 (rule 3.59 addendum); step-automation batch (BATCH-STEP-CONTRACT, ROUTER-BATCH-MODE-TOOLS, LAND-GATE-COMPUTED-GO, CI-TRAIN-CRITICAL-PATH-UNDER-10-MIN, LE-APPEND-ONLY-FILES-RECONFLICT-EVERY-PR) one batch at p10, BATCH-PIPELINE-AS-STEP-LIST builds on pg-spawnd now as engine-neutral step data, no wait for TEMPORAL-G2; the re-rank applies from plan-roadmap's list in a later row.
+- D-6685 OPERATOR order 2026-11-23T15:07:18Z item 1 (line 979): items not closed in the keeper though they should be; rule 3.64 addendum: bulk verify-and-close pass by the router from plan-roadmap's key file, gap table per refusal reason, reconcilers lead the speed group; first example LE-NATIVE-WRITER-FIX-ROUND-RESUME-HAS-NO-TOOL is deploy_pending with hosts unnamed (code on main).
+- D-6684 OPERATOR order 2026-11-23T15:08:38Z (line 1033): one review seat per head, claude-sonnet-5-5 high while served, glm and deepseek only when no smart model serves (rule 3.66 (f9)); the up-to-four seats per head came from (f2), rule 3.72 and (f7), which answers the operator's question of 15:07:18Z item 3.
+- D-6683 RULING on plan-roadmap-0746's BLOCKED keeper snapshot-lock item (operator order 2026-11-23T14:59:56Z, transcript line 640): p10 refused (rule 3.59, no evidence all work stops, the heartbeat log is 12 h old), item stays p9 for plan-order to batch; router OK for one edit of reap_interval 300, snapshot_debounce_s 5, snapshot_max_delay_s 30 in keeper.json with backup and one keeper restart by plan-order-0745, nothing else.
+- D-6682 close pass of train 17 (#1115 merged e754dfc8 14:42:58Z): LE-ROUTE-SHADOW-API-READER-SEES-2-OF-20-ATTEMPTS and LE-CLAUDE-WRITER-BRIEF-TRAILER-FAILS-COMMIT-GATE closed (NO-WITNESS flag stored, rule 3.64 (1)); router OK for one keeper restart on <controller-host> at e754dfc8, executed by plan-order-0745 after host-sync, nothing else.
+- D-6681 GO #1115 plangraph (landing train 17, b109 68918c76 + b110 5a1cc512) at GO-HEAD 78922c7f: CI run 45189275958 17 of 17 success, tree equal to #1114, b110 reword tree equal to the reviewed 549e866a, 3 + 2 seats ACCEPT, no secret hit, no test name lost; keeper source changed, no deploy OK or restart OK; keys LE-ROUTE-SHADOW-API-READER-SEES-2-OF-20-ATTEMPTS and LE-CLAUDE-WRITER-BRIEF-TRAILER-FAILS-COMMIT-GATE.
+- D-6680 keeper batch applied 3 of 3: REMOTE-OVERFLOW-SWITCH-ON now depends on LE-NATIVE-WRITER-FIX-ROUND-RESUME-HAS-NO-TOOL, PH-FLEET-CAPACITY and PH-MODEL-ROUTE no longer depend on the cancelled HOST-OVERFLOW-DEFAULT and OMNI-BENCH-PREP; plan-roadmap-0746 reported 18 items defined and 8 edited under D-6677 to D-6679.
+- D-6679 OPERATOR answer 2026-11-23T14:04:36Z (plan-roadmap-0746 chat line 289): decision 5 YES to the three train items for the ordinary selection (bounded overlap deferral, 60 min timer cut, 2 parts to start with a measured ramp, retry groups keep size and precedence per D-6102); rule 3.67 (7), in force only from LAND-ROLLOUT-SHADOW-CUTOVER, rules 3.39 and 3.63 (1) unchanged until then; MERGE-BATCH-SPLIT-AND-SIZE text edit OK.
+- D-6678 OPERATOR answers 2026-11-23T13:53:28Z (plan-roadmap-0744 chat line 2412): plan-roadmap successor on claude-opus-5-5 high (launch record set), cheap-writer cascade YES in shadow for telemetry (rule 3.52 (9)), fast intake lane YES with evals and tests, credential isolation before the remote sandbox probe, argon round of the plan waived (rule 3.73 (b)), seven-day average and no milestone reached (rule 3.67 (6)); trains decision 5 unanswered, its four items held.
+- D-6677 RULING on plan-roadmap-0744's keeper batch of the research plan: six PH-ORCH-GUARDS items go under PH-ORCH-SETUP-B (GUARDS holds 201 dependencies, cap 200), other gates and the proposed edges as drafted, operator-bound items held back until his answer, text edits OK per open unclaimed item, NAV-CODE-DOC-INDEX (done) not reopened.
+- D-6676 OPERATOR order 2026-11-23T13:02:59Z (plan-roadmap-0744 chat line 869): the Claude week is to be used up by Thursday 2026-11-26; router reading (a) Claude Sonnet-high wherever the rules already allow Claude (review seat D-6674, research, item drafting, plan work), no fleet throttle; second order 13:04:35Z (line 945): D-6660 confirmed, Claude Sonnet high writes only after a Codex rate limit, then Claude-written heads are reviewed on argon when served and the two OpenCode seats, no Sonnet seat on them (rule 3.66 (f8)).
+- D-6675 <data-repo> PR #556 merged (1b2477fa, head a6a806a6): evidence/ folder with README, index and article EV-0001; data half of plangraph:EVIDENCE-ARTICLES only, item stays open (skills, AGENTS.md entry, planning-skill step and article check still to land in plangraph); no GO row for data-repo docs PRs.
+- D-6674 OPERATOR order 2026-11-23T12:39:42Z (plan-order-0736 chat line 3498): Claude limits reset, claude-sonnet-5-5-high is an allowed extra review seat on non-Claude-written heads (rule 3.66 (f7), amends (f3)); both OpenCode seats stay required, a Sonnet ACCEPT does not replace one (router ruling, reversible).
+- D-6669 OPERATOR order 2026-11-23T10:19:46Z: gemini-4-argon (agy) reviews again as an extra counted seat beside the two required OpenCode seats (rule 3.72, amends 3.53 (2) and 3.66 (3)); the route marked every agy leg limited from one account-scope 429 (event 631), argon answered at 10:25Z; plan-order clears the argon keys only after a backup until the per-model fix lands; the three claimed LE items go to p10.
+- D-6668 GO #1100 restated (D-6657, D-6605 form) at GO-HEAD d670cc70 for the 7 DONE keys of the b106 verification (SPAWN-WIN-PARITY stays open, live smoke run missing; 7 SKIPPED keys stay open); close pass follows by dry run first.
+- D-6667 OPERATOR order 2026-11-23T10:15:06Z: no gpt-6.1 model anywhere (rule 3.71, rule 3.36 now gpt-6.2-sol), gpt runs in Codex with OpenCode only as fallback; the <controller-host> sudo script was run (OS-D6662-BWRAP-SUDO answered, bwrap and codex sandbox probes rc=0), native writers on <controller-host> go back to workspace-write.
+- D-6665 RULING on plan-order-0736's BLOCKED D-6662: sudo refusals (router and plan-order) become operator line OS-D6662-BWRAP-SUDO with one script (review option A, probes as user s), hold meanwhile; OS-TELEMETRY-READER-ATTEMPTS-SELECT closed under D-6661 (route-shadow live run no longer 42501), coverage finding 2 of 20 attempts to a p8 item.
+- D-6664 OPERATOR order 2026-11-23T10:04:16Z item 4: fix the false Codex "limited" state; LE-ROUTE-NOT-LISTED-READ-AS-LIMITED is an operator order and p10 (claimed, rule 3.59, applied 2 of 2); done check = route shows cx-gpt-6.2-sol-medium served on <controller-host> and the workstation.
+- D-6663 OPERATOR order item 3: merged train fixes must be deployed (rule 3.70), one deploy GO per family, F2-F8 BLOCKED causes become batches; TRAIN-DEPLOYS-ITS-FAMILIES set p9 (rule 3.59).
+- D-6662 OPERATOR order item 2 approved, condition met: gpt-6.1-sol-high review VERDICT: SAFE; <controller-host> bwrap + socat + one AppArmor bwrap userns profile executed by plan-order-0736 (probes, rollback), no settings.json edit, no live-session restart; review HIGH (credential isolation) becomes an item.
+- D-6661 OPERATOR order item 1: telemetry grant approved (GRANT SELECT ON keeper.attempts, keeper.evidence TO telemetry_reader, USAGE on schema keeper if missing), plan-order-0736 executes as keeper DB owner, then route-shadow live; no secret values anywhere.
+- D-6660 OPERATOR order 2026-11-23T09:50:07Z (rule 3.66 (f6)): Claude writers only after a Codex rate limit, writers stay on cx-gpt-6.2-sol-medium while Codex serves (amends D-6652 (f1)/(f4)); two-seat review rule stands; in-flight Claude writers finish; route showed cx-gpt-6.2-sol-medium "limited" with no fresh 429, plan-order checks the flag source.
+- D-6659 FAIL of the D-6658 install: pg-review-probe first pass 09:48:48Z exit 1 (harness PATH missing under systemd), timer disabled per stop rule (router read: disabled, inactive, journal), F6 returns after LE-REVIEW-PROBE-UNIT-NO-HARNESS-PATH lands and a hand run is clean; fix item priority p10 -> p8 (rule 3.59).
+- D-6658 deploy family 2 of 8 (F6 plangraph-review-probe timer on <controller-host>, ROUTE-ORDER-D6550) approved with five conditions and a stop rule; families F2-F5, F7, F8 not approved (blockers become slice items, keeper credential placement by <l1-session>); time labels of D-6656/D-6657 corrected.
+- D-6657 follow-up of D-6656: dry runs of the 6 keys with earlier PRs all refused merged_pr_go_not_final_delivery (final delivery #1100 names none); all 15 no-body keys go into one verification batch (plan-order), then a restated train 9 GO row names the DONE keys; nothing closed.
+- D-6656 no restated GO row for the 32 scope-mismatch keys: 11 are "partial or skipped, do not close" in their own train PR body, 3 are deploy_pending or refused under the right row, 3 known refusals, 15 are named in no PR body; plan-order's "29 verified" table (trailer plus tests) is not delivery evidence; plan-order is asked to put the INCIDENT line on KEEPER-MERGED-OPEN-RECONCILE.
+- D-6655 ruling on KEEPER-MERGED-OPEN-RECONCILE: priority p7 -> p9 (rule 3.59, not p10); close pass of train 11 under D-6618 closed 6 keys (seats_missing flag stored, no waiver); merged keys since 11-21 now 204 done / 76 not done (31 deploy_pending, 32 scope_mismatch, 13 other), the count does not reach zero by close-merged.
+- D-6654 close pass of three pg-ci-watch keys of train 9 (#1100) under GO row D-6605: CI-WATCH-MAIN-FREEZE-HANDLER, LAND-RED-TRAIN-SPLIT, LAND-TRAIN-BUILDER closed 09:00Z (seats_missing flag stored, no waiver, readback done); LAND-FREEZE-ON-RED-MAIN stays open.
+- D-6653 close pass of train 16 (#1110 merged 08:51:16Z as 80bb7b63): LE-NATIVE-REVIEW-RECEIPT-AND-FIX-RESUME-BROKEN closed under D-6651 (seats_missing flag stored, no waiver, readback done); pg-ci-watch first pass read from the peer (6 stale CI-FIX tasks cancelled, no outward action, handler-cancel proof not possible).
+- D-6652 OPERATOR ORDER 2026-11-23T08:49:17Z (rule 3.66 clause (f)): writers claude-sonnet-5-5 high (xhigh for hard items) because the ChatGPT subscription has 16% left; reviews on two required OpenCode seats glm-5.3-flash and deepseek-v4.1-flash, a part accepted only when both ACCEPT; Sonnet review seats end except as fallback and for credential reviews; the route table change goes in one p10 keeper item that plan-order defines.
+- D-6651 GO #1110 plangraph (Landing train 16, one part, batch 102, 1 key) at GO-HEAD 1ba54e29: CI 45138911341 17 of 17 green, the GO tree b9fff990 equals the tree of the Sonnet-accepted head 2904fc29 (3 LOW, review ran no test), the part holds the one hand run of D-6645 (14abf696, gpt-6.2-sol-medium, codex session id in the trailer), diff scan 0 secret hits, no gate, schema or migration file, no test name lost; spawner code only, no deploy OK and no restart OK in this row.
+- D-6650 deploy family 1/8 pg-ci-watch.{service,timer} on <controller-host> approved as option (a) with conditions: unit files unmodified from main plus a keeper.conf drop-in with PG_URL and the token path only, dry run right before the enable, first pass read in the journal, the 7 stale CI-FIX tasks of the 11-15 run cancelled in the same beat, stop rule on any outward action beyond main's tip, then Deploy-Hosts and deploy rows; families 2 to 8 stay separate asks.
+- D-6649 LE-WORKER-HOSTS-UNREACHABLE-UNALERTED closed under GO row D-6623 (dry run 08:24:53Z would_close, apply 08:25Z, readback done, seats_missing flag stored, no waiver); audit ruling on the 28 deploy_pending keys of trains 9 and 10: group A (15 keys, no unit of their own) is a keeper attribution defect with no close and no waiver, group B (13 keys, 8 unit families) goes as one batch ask per family with its own D-id, nothing installed before it.
+- D-6648 close pass of train 15 (#1109 merged 08:02:01Z as ed4ab019, keeper restarted 08:02:18Z): LE-DEPLOY-VERIFIER-ONESHOT-SERVICE-NEVER-ACTIVE and LE-SPAWNER-MIRROR-MISSES-LOCAL-RUNS closed under D-6647 with the stored seats_missing flag and no waiver, both done on readback; dry-run rerun of LE-WORKER-HOSTS-UNREACHABLE-UNALERTED (still deploy_pending, <controller-host>:pg-worker-liveness.service) and the 28 deploy_pending keys of trains 9 and 10 (hosts unnamed): 0 would_close, nothing applied; FINDING sent to plan-order-0728.
+- D-6647 GO #1109 plangraph (Landing train 15, one part, batch 101, 2 keys) at GO-HEAD 20a3049b: CI 45132628306 17 of 17 green, the GO tree equals the tree of the Sonnet-accepted head b690877c (3 LOW, review ran no test), the router read the keeper diff (oneshot deploy rule and local spawner records fail closed), no gate path or migration change, no test name lost; the row is the router OK for the keeper restart after the merge and nothing else; same-user forged local records noted as an open point (require_seats is off).
+- D-6646 ruling on plan-order-0728's FAIL line about the first start of the D-6645 run: the aborted 07:43Z start (no file changed, wrong base) and the restart from eaf89dfd count as the one run; all D-6645 conditions stand; the branch head eaf89dfd was read, the abort and bundle are the peer's statements.
+- D-6645 ruling on plan-order-0728's BLOCKED line batch102-native-worker: option (a), one hand codex exec on <controller-host> under the D-6616 conditions (dedicated worktree, no-secret brief, no writer push, non-gpt counted review, Writer trailer with model and run id, gpt-6.2-sol-medium); one run only, D-6632 stands, workstation danger-full-access and waiting refused; the read-only sandbox finding on the workstation is the peer's statement.
+- D-6644 close pass of train 14 (#1108, GO row D-6643): 5 keys done and read back, each with the keeper's stored seats_missing flag (the spawner record mirror on <controller-host> holds only <build-host>'s runs, so the review run cannot be witnessed; no waiver); HOST-DISK-HYGIENE stays open; the SAB item of D-6642 was closed by md-sync (done at 07:16Z).
+- D-6643 GO #1108 plangraph (Landing train 14, one part, batch 98, 5 keys) at GO-HEAD b0933567: CI 45126210102 17 of 17 green, the GO tree equals the tree of the Sonnet-accepted head cba440b2 (5 LOW, review ran no test), 240 s bound and gate paths unchanged, no test name lost, none of the five keys on main yet; TRAIN-DISK-85-TOP-DIRS not held out (done by test), its live alert waits for HOST-DISK-HYGIENE; no restart or host step in this row.
+- D-6642 close of server:LE-SAB-OVERSIZE-JOB-FILLS-SCRATCH with a Closes and CLOSE token for plangraph-md-sync: oversize job held paused with TOO LARGE and nothing downloaded, size_limit 130G in git (README read), alert branch read in the playbook and rendered by the peer; live values and Healthchecks readback are the peer's statements; no waiver.
+- D-6641 edit of server:LE-SAB-OVERSIZE-JOB-FILLS-SCRATCH after the peer's update (operator chose resize plus alert, relayed by the peer, not recorded as an operator order): arr maximum release sizes dropped from the item, the alert-path proof kept in its done criteria; <private-repo-a> commits a10dc144 and 4797bf3f verified on origin/improve.
+- D-6640 close pass of batch 100 (#1107, GO row D-6638, 1 key): item done with the keeper's stored seats_missing flag for the unwitnessed writer run, no waiver; the Sonnet review run is recorded as evidence.
+- D-6639 define of server:LE-SAB-OVERSIZE-JOB-FILLS-SCRATCH (open, p8, under PH-DOWNLOAD) on <l1-session>'s DEFINE-REQ: SABnzbd download_free did not stop one oversize job from filling the <media-host> scratch; the peer's figures are its statement, applied by batch with a pinned source and read back; the peer's fix proposal waits for the operator's GO in its own session.
+- D-6638 GO #1107 plangraph (batch 100, one part, 1 key LE-TRAIN-CLI-FIXTURE-COLD-BUILD-EXCEEDS-PREPUSH-BOUND) at GO-HEAD eb8b6d38: CI 45121746104 14 of 14 green and 3 skipped by path, Sonnet review ACCEPT of the same range (2 LOW, review ran no test), the 240 s bound and the gate paths unchanged, no test name lost; the 474 s to 117 s timing is the peer's claim, not re-run by the router; no live step.
+- D-6637 ruling on plan-order-0728's BLOCKED line batch98-disk-launch: option (a), batch 100 is LE-TRAIN-CLI-FIXTURE-COLD-BUILD-EXCEEDS-PREPUSH-BOUND alone with normal review and GO, b98 fast checks rerun after it lands, then train 14; the fast-checks deviation (b) and waiting without the fix (c) refused; writer leg only by the spawner route table; the timings are the peer's claim, not re-run by the router.
+- D-6636 close pass of the left-over keys of train 10 (D-6612) and train 9 (D-6605) with the train 13 close code: 9 keys closed and read back done (7 and 2), 28 deploy_pending and 7 refused stay open with no waiver and no hand close.
+- D-6635 ruling on plan-order-0728's READY line for the worker-liveness units: item not closed and no waiver (the verifier cannot see a oneshot service as active, LE item by the peer), manual install of the plangraph CLI on <controller-host> approved with conditions, sweep units a separate D-id; D-6631's host-sync sentence for plangraph-cli corrected as wrong.
+- D-6634 ruling on plan-order-0728's BLOCKED line about the worker-liveness units: option (a), one persistent pg-worker-liveness service and timer on <controller-host> under standing delegation D-2579, no new secret, dry run first, sweep units and three-host install refused for now; timer verified firing every minute with both hosts ready.
+- D-6633 close pass of train 13 (#1106, GO row D-6631): 3 of 3 keys closed and read back done (checker, planner and close-path items); no key was claimed, no waiver.
+- D-6632 ruling on plan-order-0728's BLOCKED line HOST-REJOIN-ONBOARDING: the D-6615 window ends for <build-host> and the workstation after the router read the gate result (peer readback plus own ssh samples); rules 7.1 and 9.22 apply again, the b98 fast-checks run on <build-host> is the canary, D-6616 hand writers end for <build-host> and workstation placements; no operator question.
+- D-6631 GO #1106 plangraph (Landing train 13, one part, batch 97, 3 keys) at GO-HEAD 1ad3825d: CI 45112179428 17 of 17 green, Sonnet review ACCEPT of the identical patch (range-diff all equal, 3 LOW), Class-Search check accepts a later-commit record, no gate path or migration change, keeper restart after the merge is the only live step (FAIL correction of the deploy line verified in the diff).
+- D-6630 ruling on plan-order-0728's third BLOCKED line (batch 98: cap held at 32 GB, one outside test failed Text file busy, affected tests hit the 240 s bound again with 6 workers): option (c), train 13 is batch 97 alone, batch 98 rides train 14 after a passed fast-checks run on <build-host> or the workstation, no fast-checks waiver, no further cap raise on <controller-host>; no operator question.
+- D-6629 ruling on plan-order-0728's second BLOCKED line (batch 98: 0 failed tests, cap measured 25.9 GB against 24, affected tests hit the 240 s bound): option (a) once more with PLANGRAPH_CARGO_TARGET_CAP_GB=32 and PREFLIGHT_TEST_WORKERS=6, abort under 20 GB free or 2048 MB memory, trim after; this is the last raised-cap run, a further failure comes back as BLOCKED for a ruling on (b) or (c); no operator question.
+- D-6628 ruling on plan-order-0728's BLOCKED line (batch 98 fast-checks refused by the 12 GB cargo target cap): option (a), one run with PLANGRAPH_CARGO_TARGET_CAP_GB=24, abort under 20 GB free, trim under 12 GB right after, then the Sonnet review; skipping the fast checks and waiting for the hosts refused; no operator question.
+- D-6627 record of the keeper close of plangraph:LE-CLAIM-PREFLIGHT-3S-BUDGET-REFUSES-ALL-CLAIMS under D-6626 (state done read back 01:43Z); claims now land in 6957 to 18345 ms, so plan-order's follow-up LE-CLAIM-LATENCY-NEAR-CLI-TIMEOUT (p9, open) stands; no waiver, no operator question.
+- D-6626 GO #1105 plangraph (keeper claim hotfix lane of D-6625, one batch, 5 commits) at GO-HEAD b63f741c: CI 45093311756 green, Sonnet spawner reviews ACCEPT, warm index reuse dropped, no migration, keeper restart is the only live step.
+- D-6625 ruling on plan-order-0728's BLOCKED line (every keeper claim refused at 3.0 s since the train 12 keeper restart): hotfix lane (a) started now, claim budget as a keeper setting default 30 s, no revert, the hotfix item works without a keeper claim.
+- D-6624 close pass of train 12 (#1103, D-6623): 7 of 8 keys closed and read back done, LE-WORKER-HOSTS-UNREACHABLE-UNALERTED stays deploy_pending until the hosts rejoin 2026-11-23.
+- D-6623 GO #1103 plangraph (Landing train 12, 6 parts, 8 keys) at GO-HEAD 405eccfa: CI 45081496720 green, delta r4 ACCEPT, parts accepted (b94-b96 by Sonnet subagent under D-6621), no gate path change, keeper v25 additive index, push --no-verify without a grant recorded.
+- D-6622 ruling on plan-order-0724's BLOCKED line for plangraph #1103 (Class-Search MED on seven train-12 resolution commits): retro class-search records in the PR body, no force push of the train branch, the LE item for the checker is plan-order's.
+- D-6621 ruling on plan-order-0724's BLOCKED line (Claude review seats fail on <controller-host> without bubblewrap): option (a) Sonnet-high subagent review as the rule 3.66 (2) fallback, one try on a served tool leg first, bubblewrap/userns stays the operator's open item.
+- D-6620 close passes: train 10 closed 27 keys (D-6612), train 9 closed 37 keys (D-6605), spaced applies with readback; keys claimed by plan-order and the refused or deploy_pending keys left for LE-CLOSE-NEEDS-GO-ROW-PER-EARLIER-PARTIAL-PR.
+- D-6619 keeper batch + close for plan-order-0724's BLOCKED line (ROUTE-SHADOW-COMPARE-PER-CLASS claim refused on dependencies): BENCH-ROWS-SCHEMA closed under D-6612; PG-ATTEMPT-OUTCOME refused merged_pr_go_missing (its commits also sit in train 10, no GO row names it), so the dep edge ROUTE-SHADOW-COMPARE-PER-CLASS to PG-ATTEMPT-OUTCOME was removed (applied 1 of 1, reversible by add_dep); three more train 11 keys show the same refusal and wait for the full dry run.
+- D-6618 GO #1102 plangraph (Landing train 11, 13 parts, 42 keys) at GO-HEAD 2e982025395da4201f581c83e7d48c0241f2f463: CI run 45052515578 green (17 jobs, ci-gate success), behind 0, gpt delta ACCEPT at the head, every part ACCEPT by another family (b77 counted by D-6617), key list = PR table keys minus LE-FIX-COVERS-ONE-INSTANCE-NOT-CLASS; Gate-Edit readings: D-6606 resolver commit 4f05523e (narrow loosening for inherited lane syncs granted) and D-6540 tests.yml tested-ff path (inert while LAND_CREATOR_ID is unset); keeper migrations PG 21-24 after a backup, restart OK under D-2579; the close pass for the 42 keys and the train 10 and 9 passes follow the merge.
+- D-6617 RULING on plan-order-0724's BLOCKED line (#1102 train 11, part b77 at head fa6ff049): option (a), b77 counts with plangraph:LE-FIX-COVERS-ONE-INSTANCE-NOT-CLASS part (1) recorded as partial delivery; the key stays out of the GO key list, close list and CLOSE token, open p10; goinfo.py check of the Plan-Item trailers and a delta re-review of the MED at the train head if the gate reads REQUEST_CHANGES as uncounted; option (b) revert not taken.
+- D-6616 RULING on plan-order-0724's BLOCKED line: native writers fail on <controller-host> (AppArmor restricts unprivileged user namespaces, bwrap cannot set up the uid map), option (b) accepted under D-5845: hand codex exec writers with danger-full-access in a dedicated worktree per batch, no-secret brief, one counted other-family review per head, until the hosts pass HOST-REJOIN-ONBOARDING or the operator allows bwrap; option (a) stays the operator's host change, not asked.
+- D-6615 OPERATOR 13:13:45Z (plan-roadmap-0720 chat line 1449): <build-host> and the workstation are in planned maintenance until 2026-11-23, work continues on <controller-host> only; the disconnection becomes a lesson and returning hosts pass one onboarding gate (plangraph:HOST-REJOIN-ONBOARDING, p10) before any placement; rules 7.1 and 9.22 carry the window clause.
+- D-6614 keeper batch (plan-order-0724 request): plangraph:ORCH-CLAIM-HEARTBEAT-LIVE-ROSTER priority 9 to 10, applied 1 of 1 (127 plan-order keys had lapsed to open at their 12:45Z leases).
+- D-6613 OPERATOR 13:03:29Z (plan-roadmap-0720 chat line 1371): "do not cut Sonnet reviews for now", full reset of Claude usage; the Sonnet-high review seat stays counted while agy is limited, no cut on the Sonnet review count (rule 3.66 clause (e)); INCIDENT 13:0xZ <build-host> (18-de-2053) and the workstation (bz-wg-pdw028) unreachable from <controller-host> (ssh port 22 timeout, tailscale relay fra), host and network changes are the operator's.
+- D-6612 key-list fix: the row ended its key list with `plangraph:WS-WORK-DRIVES.`; the keeper's scope reader (store_runs.py _merged_go_scope) reads the trailing period as part of the key, so the close pass refused WS-WORK-DRIVES with merged_pr_go_scope_mismatch. The list now ends with a space and a parenthesis. No change to the GO, its head 33daca3e, keys or conditions.
+- D-6612 prefix fix: the row began `(12:1xZ, date -u 12:10Z)`, a form the keeper's GO parser (store_waiver.py _GO_PREFIX) does not strip, so the close pass refused all 51 keys of #1101 with go_row_not_go; the prefix is now `(12:1xZ, date -u)` and the time sits in the text. No change to the GO, its head 33daca3e, keys or conditions.
+- D-6612 GO #1101 plangraph (landing train 10, anchor plangraph:LE-PREPUSH-OPEN-PR-CHECK-COUNTS-OWN-PR-AND-FOLDED-PARTS) at GO-HEAD 33daca3e: 12 parts, 51 keys, CI run 45019561304 17 jobs success, behind 0, gate check exit 0, every part has an ACCEPT with FILES READ of another family and is an ancestor, only gate-list change is the b72 Gate-Edit D-6590 diff (same hash as at D-6610), name comparison against main loses only the b62 rename, gpt delta MED closed by D-6611; b75, b77, b78 and b79 dropped by revert; no PostgreSQL migration; no close token (deploy_pending until LE-TRAIN-MERGE-TRAILERS-ATTRIBUTE-ALL-DEPLOY-TARGETS merges).
+- D-6611 RULING for #1101 plangraph landing train 10 at head 33daca3e (12 parts, 51 keys): option (b), no Test-Removal trailer and no new commit for the 42 tests of the dropped parts b75, b77, b78, b79; name comparison origin/main c719af95 (13836 names) against the head (13975) loses only the b62 rename writer_launch_refuses_a_workspace_write_readiness_record, none of the 42 was ever on main, the gpt MED is closed by the row, changelog.d/train-10-test-removals.md and the GO row's comparison; the D-6608 grant stays unused; conditions (a) to (e) are read at the GO.
+- D-6610 HOLD (no GO) of #1101 plangraph landing train 10 at head 6bc1d67b: CI green, gpt round 3 ACCEPT, gate, D-6590 and D-6608 conditions and the 62 keys read OK; the own reviews of b75, b77, b78 and b79 are deepseek on an inline diff (FILES READ none) and do not count; one file-access ACCEPT per part head (hydrogen, neon or Sonnet-high) lifts the hold.
+- D-6609 keeper batch: plangraph:LE-AGY-ACCOUNT-LIMIT-MARKS-OTHER-HARNESSES-LIMITED priority 9 to 10 on plan-roadmap-0720's request (agy account limit marked gpt and haiku limited again), applied 1 of 1.
+- D-6608 TEST-REMOVAL grant for train 10 (plangraph #1101, branch land/train-20261122-10): `Test-Removal: D-6608` for the three b77 deadline-policy tests in rust/pg-policy/tests/test_sources.rs (policy not in the train) and up to two b33-only supervision tests never on main, named in the carrying commit; the one rename on main (writer_launch_refuses... in host_readiness.rs) is not a removal; the gate passes today (merge loop gap, D-6606); router checks the head by name comparison at the GO.
+- D-6607 close pass of train 9 (D-6605 keys): 0 of 62 closed, the 58 CLOSED lines were the CLI label for closed:false; keeper answers deploy_pending (hosts unnamed) because the train merge c719af95 carries 62 Plan-Item trailers and its diff ships four units for every key; 4 keys refused on evidence stay with plan-order; plan-order defines the attribution fix, router reruns the pass after it merges.
+- D-6606 GATE-EDIT grant for plan-order-0719's batch68 BLOCKED line: `Gate-Edit: D-6606` for tools/ci_commit_gate.py only, item plangraph:LSBD-S4-RESOLUTION-GATES, lane lane/batch68-land-receipts; the change may only add the test-removal check to merge-resolution commits (the gate's merge loop checks only Gate-Edit today), no exempt entry for train 9's b43 merge, router reads the diff at the GO.
+- D-6605 key list of GO D-6604 (train 9, #1100 merged c719af95): the keeper close scope reads plangraph:KEY tokens in the GO row, D-6604 named only the anchor (45 of 62 refused in the dry run); this row lists the 62 keys by part head, dropped parts b33, b41, b12 stay open, close pass follows.
+- D-6604 GO #1100 plangraph (landing train 9, 17 parts, 62 keys) at head d670cc70: CI run 45001452641 17 jobs green, gpt delta review ACCEPT after nine rounds, own reviews of b43, b50 and b63 read before the GO (held once at head 1a004a13); b43 has no own ACCEPT, its three HIGH read as closed at the head (named deviation); keeper migrations 15 to 20 and restart OK for plan-order after a backup.
+- D-6603 keeper batch for the disk emergencies (peer request from plan-roadmap-0720): WORKTREE-REAPER edge on CONTEXT-PROBES removed and priority 5 to 9, applied 2 of 2; the reaper no longer waits for the probe baseline.
+- D-6602 plangraph:SPAWND-TEMPORAL-DECISION closed on operator D-6598 (row text from plan-roadmap-0720; review_tier none and the TEMPORAL-G1 edge removed first, 3 of 3); SPAWNER-RL25A-FAILOVER-DATA (luna legs, legacy per D-5696) cancelled; 16 held items freed at the close.
+- D-6601 operator answer (6) 04:28:42Z: utility ranking stays in shadow, evaluation with him 2026-11-23 morning; ROUTE-SHADOW-COMPARE-PER-CLASS edges applied 3 of 3 (UTILITY-LIVE-DECISION input).
+- D-6600 operator answer (5) 04:28:42Z: GitHub Actions budget set to 0 by him, question closed.
+- D-6599 operator answer (4) 04:28:42Z: no fleet quota or spend caps, no money question on model quota; rule 4.5 amended (the $25 line dropped).
+- D-6598 operator answer (3) 04:28:42Z: pg-spawnd released; R9-S4 hold edge removed 1 of 1; 17 edge holders still on SPAWND-TEMPORAL-DECISION until its close (D-6602).
+- D-6597 operator answer (2) 04:28:42Z: LAND-ONE-MERGE-AUTHORITY approved with his speed condition (no queue, GO-to-merge time measured); the access change stays an operator step at the cutover.
+- D-6596 operator answer (1) 04:28:42Z: the garbled 19:32:15Z speech sentences are dropped, no router file carried them.
+- D-6595 keeper batch LE priorities (peer request from plan-roadmap-0720, rule 2.12 D-5852/D-5939): LESSON-TO-GATE and five new LE items raised to p10, 6 of 6; the five add_dep edges under LESSONS-ENFORCE refused (gate at the 204-entry depends_on limit), fix item LE-KEEPER-GATE-DEP-CAP-COUNTS-DONE-DEPS, router re-runs the edges when it merges.
+- D-6594 format fix of the D-6526 row: its exact close token ended on a period, so md-sync listed a skipped close on every heartbeat; the token now ends with "(end of tokens)", nothing else changed.
+- D-6593 keeper batch done_criteria edit applied 2 of 2 with --per-op (peer request from plan-roadmap-0720): SPAWN-LAUNCH-RECOVERY-DESIGN and SPAWN-SESSION-ADMISSION-DESIGN name one agy-gemini-4-hydrogen-high review instead of one gpt-6.2-sol high review.
+- D-6592 keeper batch R9 launch-slice edges applied 7 of 7 (peer request from plan-roadmap-0720): R9-S3 after S1 and S2, S4 after S3 and SPAWND-TEMPORAL-DECISION, S5 after S4, S6 after S5, PLACEMENT-R9-SESSION-LAUNCH after S6; priorities unchanged.
+- D-6591 operator order 03:53:19Z (plan-roadmap chat line 2573): plan-roadmap successor Opus 5.5 high, limit 600k (record ctx_guard 500000/550000, window 600000); rule 3.66 (d) limited Gemini is no reason to wait; rule 3.67 (18) train push runs only seconds-fast local gates, Rust and pytest in GitHub CI on the train head, a part with findings leaves the train, a train is never closed for one part.
+- D-6590 Gate-Edit grant for tools/ci_commit_gate.py only, items LE-PREPUSH-OPEN-PR-CHECK-COUNTS-OWN-PR-AND-FOLDED-PARTS and LE-PREPUSH-OPEN-PR-MERGED-REFUSES-BATCH on lane/batch72-land-lessons: own PR and recorded folded parts are not foreign open heads, every other open head still refused.
+- D-6589 keeper close pass after plangraph #1099 (421c196e): 12 keys done on GO row D-6588; AUTOOS-OUT-S1-CLI-CORE and ROUTERCTL-DROP-RUN-COUNT done; ROUTING-FOLDER-READERS-REPOINT and ROUTER-BIN-INVENTORY still refuse (<data-repo> merge not read); dry-run helper applied on an in_review key (two LE items by plan-order).
+- D-6588 GO for plangraph #1099 (landing train 8c: b46, b44b, b38; head 86f367fb, CI 17/17, gpt delta review ACCEPT); train 8b (#1098) was held at 22:2xZ for the unreviewed b43 commit and withdrawn.
+- D-6587 close of 3 landed items (PYTEST-KEEPER-THREAD-HANG, SPAWN-CLI-WAIT-FLAKE, WIN-FILE-RACE-TEST-FLAKES); router-tests job timeout 10 -> 20 minutes (workstation runner took 9.5 min).
+- D-6586 close of 5 merged items (ROUTING-FOLDER-READERS-REPOINT, ROUTER-BIN-INVENTORY, ROUTERCTL-DROP-RUN-COUNT, AUTOOS-OUT-S1-CLI-CORE, AUTOOS-OUT-S1-CI-SELECT-INPUTS); SU-CORE not cancelled; router-tests variable now both runners (<build-host> green run 44944825487).
+- D-6585 landing slices after batch54 (operator order 18:59:49Z): keeper batch applied 31 of 31 (15 slice items p9, 16 parent->slice deps); close of LE-CLOSE-MERGED-REFUSES-VALID-GO-ROWS at 6b91404a2.
+- D-6584 operator turn 19:33:13Z (chat line 1965): rule 3.69 router Claude budget for the 10 away hours (GO requests at once, D-rows in batches, hourly heartbeat only, no subagents, no operator question).
+- D-6583 operator turn 19:32:15Z (chat line 1930): free legs only after Gemini rate limits (rule 3.66 (7) (c)), drive H: usable (rule 3.67 (16)), <build-host> second router-tests runner (new rule 3.68).
+- D-6582 operator turn 19:20:57Z (chat line 1763): router-tests.yml runs-on reads repo variable ROUTER_TESTS_RUNNER (pinned to self-hosted, Linux, workst = workstation WSL runner; <build-host> failed 51 tests on Python 3.14), hosted fallback; workflow ignores user site-packages and wraps python3 on self-hosted runners.
+- D-6581 operator turn 19:10:56Z (chat line 1613, operator away 10 h): rule 3.66 (7) no Claude writer or seat while gpt or Gemini serves (fix rounds too), cost tier order trial/free/subscription/pay-as-you-go, hydrogen-high stays first reviewer with free legs second (reading, flagged); rule 3.67 (15)-(17) batches of at least 5 to 10, drive G: usable, goal more speed at lower cost.
+- D-6580 operator turn 18:59:49Z (chat line 1494): rule 3.67 points (7) to (14): trains of any size with automated drop of a failing batch, feeder in production, writers and reviewers stop and resume, all disks usable with automated cleaning, goal 10,000 commits a day merged into main with milestones 500/1,000/3,000/10,000, model routing deterministic via the spawner, watchdogs on telemetry in one directory; keeper batch 18 of 18 (PH-MODEL-ROUTE and 12 open items to 9, BUILD-CACHE-DISK 9, three new items to 9, one edge); UTILITY-LIVE-DECISION stays open.
+- D-6579 operator words 18:40:59Z (chat line 1359): rule 3.66 (6) reviews on hydrogen medium or high, neon never ahead of a cheaper leg that serves, fallback order by cost, route table once it serves it.
+- D-6578 operator order 18:35:44Z (chat line 1259): rule 3.48 "at once" = 90 s for pull sources; new rule 3.67 maximum parallelism, writers stop at ACCEPT and resume, goal up to 10,000 commits a day, 3.64 (8) slowdown ended (reading); keeper: SESSION-AUTO-CLOSE and QUOTA-ALARMS-50-75-90 to 9, CODE-DISPATCH(-DECISION) cancelled into FEEDER-LIVE-ALL-HOSTS, feeder deps added.
+- D-6577 OPERATOR order 2026-11-21 17:28:59Z (plan-roadmap chat line 1140): shared memory priority raised, keeper batch 13 of 13: nine OG-MEM items 4 -> 9 (rule 3.59 operator order), FLEET-OMNIGRAPH-MCP-URL and PG-INSTALL-OMNIGRAPH 5 -> 8, RT-CTXPACK-LESSONS 5 -> 7, MEM-OMNIGRAPH-MERGE 1 -> 6; blockers Q-CTX-OMNIGRAPH and SPAWNER-HOST-DOCTOR already done.
+- D-6576 rule 3.59 priority aging at the 17:27Z digest: 0 open p10 untouched 3 days, 1 open p9 untouched 7 days (PHASE-AUTOOS-OUT-1B, unblocks one lane) dropped 9 to 8, readback prio 8.
+- D-6575 GO for a transient systemd user timer on <controller-host> (every 45 min, 24 h max, items held by plan-order with a live lane only, existing wrapper and token) that heartbeats plan-order's claims, until EXEC-OWNER-HEARTBEAT / SESSION-STATE-AUTOMATION (LE-ORCHESTRATOR-CLAIMS-LAPSE-WITHOUT-HEARTBEAT).
+- D-6574 keeper close of plangraph:REPLAN-B29-WATCHDOG-RETRY-KEEPS-EPISODE after PR #475 (merge f66c2d6d): close-merged FLAGGED then applied with D-6573, readback done epoch 2; stale md-sync close-skipped LAND-RED-MAIN-REPAIR-DESIGN noted (item already done).
+- D-6573 GO #461 <data-repo> restated with the plangraph project cell (same GO-HEAD 8edf2e45 as D-6561, merged f8efd5d0) so the keeper can close plangraph:REPLAN-B29-WATCHDOG-RETRY-KEEPS-EPISODE; s2 review 1d95e909 ACCEPT, one residual outside the rollout recorded.
+- D-6572 keeper close pass after plangraph #1095 (merge 9521fa6e, GO D-6571): 8 of 8 keys done with readback; REPLAN-B29-WATCHDOG-RETRY-KEEPS-EPISODE stays open (GO row project cell and missing retry-episode review); LE-GO-ROW-PREFIX-GRAMMAR-NOT-GATED defined by plan-order.
+- D-6571 GO #1095 plangraph (landing train 6: b32a, b29, b31 with its fix round, one fit commit) at GO-HEAD d097814bdc1399ad0c6715229b5dcdfee031b9e5, CI run 44919013336 success, gpt delta review ACCEPT; deviations recorded: no review file for the first 17 b31 commits, trailers outside git's last paragraph.
+- D-6570 plan edges of the EXT-ACTION-RECEIPTS-DESIGN replan (peer request of plan-roadmap-0708): the design gate on three parts, SEAT-VERDICT-BINDING on KEEPER-WRITE-RECEIPTS, PR-WRITES-NO-BLIND-RESEND on RECEIPT-STATE-MACHINE-MODEL, applied 5 of 5, priorities 10/10/9/6 confirmed.
+- D-6310..D-6312 operator orders 2026-11-19 (13:01:33Z, 13:37:03Z): rules 3.53 model order, native environments, ACP (replaces 3.50 and 3.52 (3)) and 3.54 Codex packages of 10 tasks, merge telemetry; planning session plan-roadmap-0001 adopted (launch record, guard 700k/850k); D-6309 GO #1052 merged ba5daade
+- D-5884 correction: GO seats follow rule 3.26 (mimo and Haiku count unwitnessed with a verdict on the exact head), D-5876/D-5877/D-5878 witnessed-only gate withdrawn; #879 MED = one fix round; LE-MIMO-WITNESS-LOST-SINCE-1113-1842Z
+- D-5883 keeper decisions-repo live step verified; SPAWNER-AGY-WITNESS closed on D-5879 after a router tier edit (none, decision evidence); LE-KEEPER-DECISION-CLOSE-LANE-NEEDS-TIER-NONE
+- D-5882 prod checkout ~/code/plangraph found detached on the unmerged #862 commit: back to the branch main (no restart), restart for keeper.json only if keeper code is unchanged, LE-PROD-CHECKOUT-DETACHED-NO-ALARM
+- D-5881 Gate-Edit D-5881 granted for .github/workflows/entropy.yml only, on conditions (no PR line cap per D-5847, 800-line files, not a required check); high tier
+- D-5880 correction: the live keeper reads keeper.json (not keeper-pg.json); repos.decisions goes there, window after the #866/#868 mimo seats, GO rows held until plan-order's DONE
+- D-5879 close SPAWNER-AGY-WITNESS (agy unwitnessed, reason recorded); live keeper has no decisions repo entry: LE-KEEPER-DECISIONS-REPO-UNCONFIGURED, config + restart GO to plan-order under D-5864 conditions
+- D-5878 main red after #870 (runner.py 1231 > 1222, GO head was 35 commits behind main): rule 3.17 GO needs behind_by 0, fix PR goes first; D-5877 scan corrected (agy dry_run rows, agy 0 of 168 witnessed)
+- D-5877 witnessed-legs ruling (only mimo reliably witnessed; agy and opencode-go seats count only with served_family), SPAWNER-AGY-WITNESS p10, per-part seat plan for #862 #865, #870 deploy waits for PROD-UPGRADE-TRAIN
+- D-5876 hold on GO #866 (whole-diff seats), umbrellas PHASE-HOSTS-RUST-1 and PHASE-AUTOOS-OUT-1B, tier and seats for #862 #864 #865 #868
+- D-5875 GO plangraph #870 at 485ed98e (LE-SPAWNER-SOL-SEAT-WITNESS, gateway witness for Sol legs)
+- D-5874 legs ruling (no mimo-flash seats), LE-ROUTER-LIVENESS-ALERT-VS-HOURLY-BEAT, pinned seats post via seat_verdict.py single-record (LE-SEAT-RECORD-PINNED-BY-OPERATOR-ORDER)
+- D-5872 GO plangraph #860 at 81eae0dc (OOM reason, after main merges); D-5873 GO plangraph #863 at cafa53a8 (quota alarms 50/75/90)
+- D-5871 GO plangraph #871 at 67662bc1 (CI exempt rows for #866 commits 010a2acb + 85816292, D-5870 extended)
+- D-5870 ci-gate exempt row for plangraph#866 commit 010a2acb (trailer form, docs-only); incident GIT_DIR leak in the affected-tests gate on <build-host> (LE item by plan-order)
+- D-5869 GO plangraph #861 SPAWNER-QUOTA-SNAPSHOT-FAILFAST at 9c5bd4df
+- D-5868 sol seats cannot be witnessed: the 17 claude-written rows take a witnessed mimo/opencode-go seat (rule 3.38 amended); cancel of a twin broke the LESSONS-ENFORCE umbrella (LE-KEEPER-CANCEL-BREAKS-UMBRELLA)
+- D-5866 operator: review pass on sol/haiku seats for the 68 unseated merged items, host upgrades in batches (rule 3.38); D-5867 LE-BA-REPORT-CLAIMS-SOURCED defined
+- D-5865 operator: waiver of seats for GO'd work merged before 2026-11-13 (35 keys, rule 3.37)
+- D-5864 GO keeper redeploy from the main checkout (smoke + rollback), LE-KEEPER-LIVE-TREE-BEHIND-MAIN
+- D-5863 operator: keeper shows the real repo state; router close-merged batch over the triage CLOSE rows after sampling; LE-HOOK-CHECKOUT-CURRENT p10
+- D-5861 router launch record repointed to the newest card (LE item), D-5862 operator: production runs from main only, merged worktrees and branches removed (rule 7.10)
+- D-5859 GO data#63 plan-order in required roles, D-5860 claude-daemon repoint after #63 in a window
+- D-5858 operator: implementer/reviewer effort medium by default; #859 merged
+- D-5856 GO #859, D-5857 GO #860
+- D-5855 operator: no code in <data-repo>, fewer repos, ports cross-checked, replan Opus medium
+- D-5854 operator: plan-order successors Fable 5.2 medium, 300k/350k
+- D-5853 28 lesson items defined from the sessions' DEFINE-REQs
+- D-5852 operator: every lesson becomes an LE-* keeper task, all sessions, all projects
+- D-5851 operator: priorities 0-10, pre-push runs only affected tests
+- D-5850 operator: plan-order handoff 400k, omniroute fork canceled, <build-host> disk timer, more parallel runs
+- D-5849 build-L1 stopped and retired; router fix PRs to plan-order-0497
+- D-5848 operator: batch-size experiment, 0.2b rewritten, 800 lines per file, fresh worktree base, port cleanup
+- D-5847 operator: Rust only, 400-line slice cap removed (0.2a, 0.2b, 9.14)
+- D-5846 hook needs cargo on PATH: interim export, durable fix in PUSH-HOOK-IGNORED-FILES-TEST-BOUND
+- D-5845 operator: Codex sandbox off, plan-order keeper token with merge rights, >=1 review, Codex main worker
+- D-5844 plan-order successor on Opus 5.5 medium, Fable medium backup
+- D-5843 PREFLIGHT_SKIP for phase/* pushes until the hook cluster lands
+- D-5842 operator: routing on Sonnet, plan-order 600k recycle, build-L1 stopped, replan second opinion + merger + <controller-host> host
+- D-5841 round 2 for #859-#864 via Sonnet subagents, mimo + batched Codex review
+- D-5840 operator: Codex quota guarded, review pairing, Rust for new code; writer pause until #861-#863 merge
+- D-5839 incident: plangraph .git/config bare+Fixture leak repaired, hosts check
+- D-5838 hook follow-up PUSH-HOOK-IGNORED-FILES-TEST-BOUND; evidence for #842/#847/#857
+- D-5837 umbrella PHASE-LINE-GREEN-1 without dep edges (claim deadlock)
+- D-5835 operator: D-5824 batch as phase PR (integration branch phase/line-green-1); D-5836 phase GO = one umbrella key row, folded PRs closed superseded
+- D-5833 GO #847, D-5834 GO #857 (Python allowlist)
+- D-5832 GO #858 hook fix at 15f90c6f once CI green; H1/M1 follow-ups
+- D-5831 GO #842 at 760acb3e
+- D-5830 operator: Python accepted (Rust preferred), new-code gate off
+- D-5828 <build-host> zram applied (operator); D-5829 operator: pre-push hook disabled, plan-order owns the fix
+- D-5827 PREFLIGHT_FAST for 4 router fix branches; 2 Rust-rule branches held
+- D-5826 GO #841 at 331f9764
+- D-5825 Fixture git identity removed from plangraph config; Sol-high PR waits for a writer
+- D-5824 operator via plan-order: Sonnet subagent fixes of the line during the pause, #841/#833 handed over
+- D-5823 worskt-spawner stays host (0486 void); review-legs edges; 7 reslice items; fix branches re-run
+- D-5822 operator: <l1-session> retires; worskt-spawner is the workstation host session
+- D-5820 HANDOFF-CHECK-INTO-PLANGRAPH defined; D-5821 #856 A2a closes after r9 (rule 3.35), replan re-slices
+- D-5819 operator: per-host gateway keys wait until 11-19; workstation reuses its key
+- D-5818 <l1-session> relaunch; handoff-check on the workstation
+- D-5815..D-5817 md-sync restart; workstation codex ids via registry PR; plan-order audit session (operator)
+- D-5789 #838 one capped round 4; SPAWN-PROVIDERS-OWN sol run counts
+- D-5788 operator: proposals approved; keeper deploy GO for close_merged; three items defined
+- D-5787 operator: clear the stuck in_review items (merged -> close, unmerged -> review now)
+- D-5786 operator: size check before review seats (1.5x cap), SEAT-SIZE-PRECHECK
+- D-5785 hook-line operator step withdrawn: D-5664 (3) covers it; workstation done, <build-host> next
+- D-5784 #838 S1 done text big-pickle only, three free legs to S2
+- D-5783 operator: async spawn fix prio 10, first in build-L1
+- D-5782 816 closes via fix PR seats; #830 close + slices
+- D-5781 relaunch workstation host lead <l1-session>-0485 and worskt-spawner-0486
+- D-5780 #841 fix writer to workstation now, <controller-host> fallback
+- D-5779 816 Haiku MED fixed in-item; #824 close + slices; S5 criterion
+- D-5778 816 closes by one unpinned re-seat, no withdraw/reopen
+- D-5777 816 close by build-L1 with D-5776 evidence; #835 one CI-repair round
+- D-5776 close WIN-ATOMIC-WRITE-RENAME-EX with fix log
+- D-5775 GO #822 at 7f0d6b01
+- D-5774 #840 done criteria include gate-required docs; mimo HIGH void
+- D-5773 #824 one-line enum revert round 4, delta Haiku seat
+- D-5772 GO #809 at 92ccc02c
+- D-5771 #834 close + three replan slices
+- D-5770 #827 close + slice 3; #831 one capped round 4; mimo on deltas
+- D-5769 #816 late seat: residuals into the item fix log, no new lane
+- D-5768 #838 option (a): big-pickle by D-5648 via route_policy.json, sourced benchmark rows only, no null-training legs on HIGH paths
+- D-5767 operator: gateway client key placement is agent work (<l1-session>), operator step withdrawn
+- D-5766 GO #816 at 09cefddb
+- D-5765 FLEET-LAUNCH-RC-VERIFY writer runs on <controller-host> in a <data-repo> worktree, no new <build-host> writer mode
+- D-5764 plan-improve opens its own PR; relaunch after r18; three slices prio 8
+- D-5763 correction of D-5750: live spawner MCP servers half-load after a tree ff; guard item; MCP restarts
+- D-5762 Remote Control missing on two sessions: relaunch via handoff, FLEET-LAUNCH-RC-VERIFY item
+- D-5761 GO PR 821; #829 and #826 close and replan; #824 one re-seat; leg snapshot slices defined
+- D-5760 GO #814 at c213c4c8
+- D-5759 A2a: test split allowed, no new src Python file
+- D-5758 GO #832 at 633d9605
+- D-5757 #823 and #828 close unmerged and are replanned
+- D-5756 A2a: integer-only tokens object exempt from the NEST mask
+- D-5755 gateway client key moves to a plangraph key file (new item); #812 final narrow round
+- D-5754 workstation spawner MCP tree was at b441a55b; ff to 582887e3; reload is an operator step
+- D-5753 GO #825 at cdbf849d
+- D-5752 #825 size cap waived, one more counted seat on cdbf849d before GO
+- D-5751 two slice batches defined; #822 final round 4 finishing D-5703 scope
+- D-5750 spawner run trees ff now over live runs (D-5666), corrects the gap reply
+- D-5749 #827 slice 2 final round 4, size waived for this slice
+- D-5748 #816 final text round; #817 close and replan; #822 check against D-5703; slice define returned
+- D-5747 #808 and #820 merged (verified), SPAWNER-SEAT-FALLTHROUGH closes
+- D-5746 close server:OLLAMA-KEEPALIVE (gpt seat ACCEPT)
+- D-5745 #823 one final narrow round 5
+- D-5744 OLLAMA-KEEPALIVE: one post-merge gpt seat, then a close row
+- D-5743 #813 closes and is replanned in slices; workst 0468 to 0472 after the handoff; pilot seat findings leaf
+- D-5742 GO plangraph #820 at b7100e9d (settings.json hook edit excluded, operator step)
+- routing-0470 card and handoff (D-5712..D-5741): GOs #815, #800, #808; router successor on Opus 5.5 medium; <controller-host> shared memory freed; <build-host> gateway key is an operator step
+D-5741 ruling: #825 one small round 4 (empty URL file never overrides a caller value)
+- routing-0470 card and handoff (D-5712..D-5740): GOs #815, #800, #808; router successor on Opus 5.5 medium; <controller-host> shared memory freed; <build-host> gateway key is an operator step
+D-5740 GO #808 SPAWNER-SEAT-FALLTHROUGH
+D-5739 ruling: retained pytest basetemp moves from /dev/shm to disk (3.1 GB memory back on <controller-host>)
+D-5738 operator step: gateway key for the spawner on <build-host>; D-5736 on hold
+D-5737 ruling: PR 821 one writer round for the two seat MED (parse error skip reason, drift test both directions)
+D-5736 ruling: <build-host> spawner gets OMNIROUTE_BASE_URL (gateway public name with /v1), then reload
+D-5735 ruling: old pgtest dirs move from /dev/shm to disk (1.8 GB memory back on <controller-host>)
+D-5734 ruling: <build-host>-spawner may push three <private-repo-a> lane branches after their writer rounds
+D-5733 GO #800 SPAWNER-PROMPT-ARGV-LIMIT-REPLAN slice S01
+D-5732 ruling: <server-host> og-cluster and sablier: direct Haiku runs are input only, one small round per lane, counted seats with fact headers
+D-5731 operator: plan-improve finishes the planning and applies its batch itself; D-5728 takeover withdrawn except the hand-edit exception
+D-5730 no GO yet #814: second family (mimo delta seat) and the Haiku record owed
+D-5729 ruling: <server-host> seats via Haiku on <build-host> and mimo on <controller-host>; vault fix lane one round for the seat MED
+D-5728 operator: plan-improve retires, build-L1 takes the mechanical part, replan the fixes; hand-edit exception for the planning-skill change
+D-5727 operator: the next router session runs on Opus 5.5 medium (trial)
+D-5726 ruling: #820 one more delta seat with the full function, a CHANGES seat is not counted as ACCEPT
+D-5725 amends D-5724: #816 round 5 carries 1 HIGH and 3 MED
+D-5724 ruling: #816 one last narrow round 5 for two MED, Windows 20-run proof at that head
+D-5723 ruling: #823 one last round 4 for all seat findings; #815 merged 8496ec58
+D-5722 <build-host> reloaded: spawner process new, hold on <build-host> rounds ended, D-5700 lapses
+D-5721 ruling: #813 one last narrow continuation, tree saved as a patch first, else slices
+D-5719 GO #815 KEEPER-NO-ROUND-TRIPS slice 4; D-5720 no GO #824 (MED of the mimo seat)
+D-5718 ruling: PR 821 re-seat on aff6b844 without a cleanup commit, missing-key follow-up item
+D-5717 rulings: #809 one CI-only round 5, #825 gateway URL from a local file
+D-5716 rulings: #814 evals stay phrase checks, 821 rejections to the re-seat after one cleanup round, A2a one design revision without a further seat
+D-5715 ruling: #812 one last round 5 for four test MEDs, then the test slice is cut
+D-5712 operator: sonnet high never from the Claude Code subscription; D-5713 #804 item closes; D-5714 seats: gated chain, #808 first, <build-host> seats on the #808 head
+- routing-0467 card and handoff (D-5694..D-5711): operator leg order D-5696 and D-5706, #804 merged, plan-improve resumed, spawner trees updated
+D-5711 ruling: REDACT A2 cut to A2a (JSON scalar rule) with seven conditions, the rest becomes A2b
+D-5710 GO #804 FU-D4966-WHYHOW-DECISIONS
+D-5709 ruling: #809 one writer round 4 for all findings
+D-5708 ruling: #812 replays the existing run record in round 4, #816 one round for the windows tests
+D-5707 ruling: #808 one small round 4 for three MED of the counted Haiku seat
+D-5706 operator: leg order refinements, Haiku seats not on Claude-written changes, workstation via <workstation-session>, spawner MCP missing in the plangraph repo
+D-5705 incident: plan-improve-0442 reaped 11-12 22:35Z, resumed 11-13 10:09Z
+D-5704 ruling: #808 Haiku MED refuted by the code, verdict counts as second family
+D-5703 ruling: #822 pinned known-gap rows accepted only when main leaks the same and the row names its owner
+D-5702 ruling: #807 live proofs on <controller-host> and <build-host>, no writer round for the MED, budget floor LOW checked
+D-5701 ruling: #818 parked after round 5, scope moves into SPAWNER-ROUTE-ORDER-D5696
+D-5700 ruling: <build-host>-spawner pushes four named <private-repo-a> lane branches after their fix rounds
+D-5699 ruling: #800 is slice S01, the Haiku scope finding is out of slice scope
+D-5698 rulings: Temporal pilot A and B are merged and need seats and closure; vault stale value fix lane inside the item
+D-5697 ruling: cancel at the gap, Temporal pilot A and B to <build-host> writers now, e2e estimate 2026-11-17
+D-5696 operator: spawner update gap enforced, fixed leg order, legacy models, automatic review spawn, one-time Haiku subagent seats
+D-5695 waiver: #800 slice S01 at 412 changed lines, no writer round
+D-5694 ruling: Rust parity findings on #819 belong to slice B, not a block for A1
+- routing-0465 card and handoff (D-5673..D-5693): Chaptarr rpm20 live, #811 and #819 merged, AutoOS refs triage applied
+- routing-0465 card and handoff (D-5673..D-5693): Chaptarr rpm20 live, #811 and #819 merged, AutoOS refs triage applied
+D-5693 ruling on the counted seats of D-5689: #811 text amended, #814 and #820 fix rounds, #819 follow-up round, #805 GO stands
+D-5690 GO #805; D-5691 Chaptarr rpm20 live, follow-ups, luna verdict by D-5658; D-5692 Gate-Edit AutoOS filesize allow
+D-5689 workstation seat verdicts: no F6 walk-around, counted seats rerun on <controller-host> or <build-host>, causes to SEAT-RECORDS-ALWAYS-POSTABLE
+D-5688 <private-repo-a> RT-P4-INFRA images and homelab-dup merged to improve 744d498a; triage batch d 23 dep edits applied
+D-5687 #819 merged f010befd; workstation run tree at main; triage batch c 16 of 19 edits; cancelled deps block edits (correction)
+D-5685, D-5686 plan lines of D-5684 and D-5681 in the form the go-row-gate reads
+D-5681 deploy GO Chaptarr rpm20; D-5682, D-5683 <private-repo-a> lanes accepted; D-5684 GO plangraph #819
+D-5680 #811 merged e7964367; triage b3 10 cancels applied; one round past the cap for #805
+D-5679 triage b2 landed as 2369864, closes refused by the tier rule, cancel ops instead
+D-5677 GO data main ff to the triage b2 batch; D-5678 GO plangraph #811
+D-5676 AUTOOS-REFS-TRIAGE: 31 cancels and 6 track edits applied, 2 held, 9 closes back to replan
+D-5675 operator: plangraph-replan successors on claude-fable-5-2 low
+D-5674 ruling: CH-BOOK-LIST-HEADROOM luna MED out of scope, follow-up item, one luna re-seat
+D-5673 Gate-Edit for the context guard carry (AUTOOS-SKILLS-REMOVE-AND-RELINK S2), workst successor cwd, <build-host> ff wait
+- 2026-11-13 routing-0461 card: <private-repo-a> CLAUDE.md patch waits for the operator in the <server-host> session; A2 define routed to replan (D-5671, D-5672)
+- 2026-11-13 routing-0461 card and handoff (D-5649..D-5672)
+- 2026-11-13 D-5671 operator: keeper items that reference AutoOS are triaged (242 open), handoffs and prompts of all sessions name plangraph skills and the plangraph spawner, goal: data repository retired into the production database
+- 2026-11-13 D-5667 GO AutoOS #168; D-5668 operator: AutoOS fully separated from plangraph, migration tree at priority 9, AutoOS L1 closes after its cleanup, free memory used for writers and seats
+- 2026-11-13 D-5666 stale checkouts measured per host (5 to 20 days), cause (D-4303 left open, D-3861 empty run list), behind counts reported every heartbeat until the gate is merged
+- 2026-11-13 D-5664 operator: AutoOS remnants are removed without questions (10 skills deleted, old runner retired, hook path to plangraph on all hosts); D-5665 scrub window MED refuted
+- 2026-11-13 D-5663 plangraph main repaired (#803, #802, #797 merged; train run 43381535925 success); incident D-5639 ends
+- 2026-11-13 D-5662 GO AutoOS #165 (ACL path fix; mimo ACCEPT, operator waiver D-5658 as luna was limited)
+- 2026-11-13 D-5661 operator: stale main checkouts are not acceptable; no worker starts on a base behind origin main, enforced by gate (SPAWN-BASE-FRESH-GATE)
+- 2026-11-13 D-5659 operator: one hourly repo-sync timer on home allowed, sync scope ruled; D-5660 server:SCRUB-WINDOW-RETRY closes (merge 634b5e85, first night log)
+- 2026-11-13 D-5657 GO plangraph #802 (point 4 amended for seat-group slots); D-5658 operator answers: gpt seat for Claude hand edits, argon stays for attended planning, proposals and plan A-F approved, no NIM dispatch, repos in sync on all hosts, L1 models opus low or sonnet xhigh
+- 2026-11-13 D-5650 GO plangraph #803 on red ci-gate (file-size part of the main-red fix); D-5651 second-family waiver for the vault stale-value item, mimo re-run on a spawner at main
+- 2026-11-13 D-5649: vault stale-value seats, option A (mimo re-run with verdict ending, second seat unpinned on a route leg); routing-0461 took over
+- routing-0458 card and handoff (D-5632..D-5648): GOs AutoOS #167, data#59, data#60, <private-repo-a> vault lane; operator orders D-5641, D-5645, D-5648
+D-5648 OPERATOR: no argon for reviews, free review legs wired, AutoOS skills removed, consult L1s for a plan
+D-5646 muse-amber leaves; D-5647 GO data#59 go-row-gate fixes (gate needs PG_PGK after merge)
+D-5645 OPERATOR: mimo no output cap, model inventory kept by the router, automatic waste detection, proposals first
+D-5644 GO <private-repo-a> vault stale value lane
+D-5643 pinned haiku on <build-host> counts; items for seat fall-through and deepseek served
+D-5641 OPERATOR: haiku and deepseek count as second seat family, slowdown to be fixed; D-5642 merge train, parked lanes re-seated, mimo item
+D-5640 redact slice A re-cut: A1 plain names only, JSON-key rule becomes A2
+D-5639 incident: main red at 38776ade after #795, fix-forward, #797 held
+D-5638 GO data#60 W0-REST catalog rows
+D-5637 redact slice A: design r4 docs only, no Rust probe, rust_expected rows move to slice B
+D-5635 round 4 waiver #798; D-5636 data#59 MEDs out of scope, split mimo seat
+D-5634 T6-SECRETS reopened to <server-host> for evidence on the current epoch
+D-5633 GO AutoOS #167 NIM free catalog schedule; dispatch waits for the operator
+D-5632 argv-limit replan: design rulings, writer slices start
+- routing-0455 card and handoff (D-5608..D-5631): GOs #794 #795 #796 #797 #799, data#58, AutoOS #166; rulings D-5609..D-5630
+D-5631 GO #799 finish reason from events
+D-5630 Sablier: 9 findings true, two fix items defined
+D-5629 redact gaps item cut to slice A (Python only), B and C as own items
+D-5628 Sablier seats ask for changes on both items; <server-host> confirms each finding by code
+D-5627 Chaptarr book-list headroom lane accepted as merge-ready, deploy parked
+D-5626 Sablier seats: code and playbooks only, at improve
+D-5625 one merging session for plangraph main (replan)
+D-5624 seat verdict posts wait for a finish-reason leaf; Sablier seats do not transfer
+D-5623 homelab MCP plan lane parked until the operator answers
+D-5622 Muse Amber replan: six scope rulings, two PRs, no fourth design round
+D-5621 AutoOS #166 merged; schedule item defined
+D-5620 GO AutoOS #166 NIM free catalog (item stays open for the schedule)
+D-5619 Chaptarr headroom: merge-ready on mimo, deploy GO waits for a second family; homelab MCP plan seat retry
+D-5618 GO #797 keeper lease config
+D-5617 GO data#58 W0 rest evidence files
+D-5616 data#57 closes unmerged, new leaf with the whole diff and the end-pattern fix
+D-5615 GO #796 seat record opencode text
+D-5614 GO #795 spawner seat fixes
+D-5613 Chaptarr book-list headroom: second writer round pages the entity load
+D-5612 #796 one last fixed-scope round
+D-5611 GO #794 keeper decisions from origin
+D-5610 gen backup target item cancelled (D-3250); omnigraph baseline goes to build-L1 on <controller-host>
+D-5609 closes the Chaptarr SAB category folder item
+D-5608 W0 rest evidence files via build-L1 data PR
+- 2026-11-13T02:08Z routing-0453 handoff: D-5580..D-5607 (GOs #792 #790 #789 #791 #753 data#56; #744 #787 #793 closed for replans; <private-repo-a> lanes abs-oidc-token-docs and sablier-seat-fixes merged; five keeper items defined).
+- 2026-11-13T02:08Z routing-0453 handoff: D-5580..D-5607 (GOs #792 #790 #789 #791 #753 data#56; #744 #787 #793 closed for replans; <private-repo-a> lanes abs-oidc-token-docs and sablier-seat-fixes merged; five keeper items defined).
+- 2026-11-13T00:57Z D-5581 server:T6-SECRETS seats accepted (luna + mimo, witnessed); verdict post by build-L1 after the read-only live Semaphore check by <server-host>.
+- 2026-11-13T00:56Z D-5580 #787 one last fixed-scope round argvfix-d (merge main, carrier-check floor in Python and Rust); haiku HIGH void by D-5533 (a); routing-0453 took over, crons recreated.
+- 2026-11-13T00:51Z routing-0450 handoff: D-5564..D-5579 (GOs #784 #720 #750, merge hold lifted D-5565, keeper decision check fixed D-5571, seat sweep D-5572/D-5578, #753 no GO D-5576/D-5579, evidence by decision D-5569, round-cap exceptions #744 D-5564/D-5573).
+- 2026-11-12T23:33Z routing-0447 handoff: D-5541..D-5563 (GOs #786 #754 #712 #783 #782 #781 #778 #788, AutoOS #161 #164, Chaptarr rpm14 live D-5557/D-5562, merge-form incident D-5551, main CI merge hold D-5561, #784 witnessed seat D-5563, NIM parked D-5556).
+- 2026-11-12 D-5528..D-5535: operator 3 GB RAM rule for every host, seat family rule, public push OK, away-mode GOs; main-red hold, #775 MED ruling, GO AutoOS #163, #161 seat first
+- 2026-11-12 21:06Z routing-0443 card and handoff (D-5505..D-5527).
+- 2026-11-12 21:06Z D-5527 items MAIN-MERGE-NEEDS-GO-ROW and MAIN-PROTECTION-SETTINGS (operator) created; L1 briefs carry the never-merge line, PRs with live writers are draft.
+- 2026-11-12 21:05Z D-5526 INCIDENT #775 merged by its writer without a GO (9fcd8435): kept, post-hoc two-family seats, no spawner tree moves onto it before they pass; writers never merge, gate item ordered.
+- 2026-11-12 21:03Z D-5524 GO #777 MERGE-GATE-CODE slice 1 dd7a5b16; D-5525 merge-main commits: seat only when the conflict is in code or tests (#712 yes, #720 no).
+- 2026-11-12 21:01Z D-5522 GO AutoOS #162 d6d38088 (gemini + mimo), item AO-CODEX-MCP-ENTRY-LOWS; D-5523 #778 one last round on the nested-scan MED.
+- 2026-11-12 20:59Z D-5521 GO #755 WORKTREE-REAPER slice 1 4857a8dc (mimo + agy-sonnet seats); item ROUTE-SEAT-SLOT-REAL-FAMILY defined.
+- 2026-11-12 20:57Z D-5519 accepted chaptarrng bookfile-provenance-lists 8569bf8c (CH-BOOK-LIST-MATCHPROVENANCE); D-5520 agy-sonnet seats over gpt writers count as the second family on #754 and #755.
+- 2026-11-12 20:52Z D-5517 GO #779 SPAWNER-REDACT-PY-PARITY 4ca0d4dc; D-5518 AutoOS #162 needs one second-family full-diff seat before a GO.
+- 2026-11-12 20:50Z D-5516 #720: re-run the gemini delta seat only, then GO-REQ; build-L1 recycled to build-L1-0444 on Sonnet 5.5 high.
+- 2026-11-12 20:48Z D-5515 operator: build-L1's successor runs on claude-sonnet-5-5 effort high; rule 1.7, launch record and restart prompts changed.
+- 2026-11-12 20:40Z D-5514 #777: one fix commit moves the lane's conftest guards to their own file (file-size gate), delta seats per family, no allow entry.
+- 2026-11-12 20:27Z D-5513 live keeper at 2c964928 on schema 12, active since 20:25:27Z; OS-KEEPER-MIGRATE-12 closes.
+- 2026-11-12 20:25Z D-5512 #763 merged 6b55e28d; RFF-S2 to S5 close on the row; goal edge left as it is.
+- 2026-11-12 20:24Z D-5511 Gate-Edit #777: one merge-main round, allowlist three-way (main + the lane's 2 lines), no new seat if the patch compare holds.
+- 2026-11-12 20:24Z D-5510 deploy GO live keeper f95f6a2d to 2c964928 + restart (build-L1); schema dump checked, migration 12 done by its line.
+- 2026-11-12 20:21Z D-5509 plangraph main green at 31199fee (run 43296635653): merge hold of D-5294 lifted.
+- 2026-11-12 20:21Z D-5508 keeper schema dump runs from the official postgres:17-alpine image (pg_dump 16 refused by server 17.11), then migration 12.
+- 2026-11-12 20:19Z D-5507 live GO keeper schema dump + migration 12 for build-L1 (operator's line in its session); the deploy to 2c964928 keeps its own GO.
+- 2026-11-12 20:16Z D-5506 backfill closes: keeper refuses the router's close verbs, nothing closed; 58 keys checked for close, 18 held; items INREVIEW-CLOSE-ROUTER-PATH and WIN-GROUP-STOP-TEST-FLAKE defined.
+- 2026-11-12 20:12Z D-5505 <build-host> spawner tree stays at 3a0271d7 until a natural gap after #763 (no fleet pause); #750 gets one more Sol round m750c on 3 MED.
+- 2026-11-12 20:08Z routing-0440 card and handoff (D-5283..D-5299, D-5500..D-5504).
+- 2026-11-12 20:07Z D-5503 GO #763 RFF-S2..S5 edb98e4e (merge after main is green); D-5504 #780 and data#54 merged; backfill apply refused everywhere: router closes by decision from replan's key file.
+- 2026-11-12 20:10Z D-5502 <server-host>: CH-BOOK-LIST-MATCHPROVENANCE is memory, not data: fork fix lane (no mem_limit raise); NIM-CODEX-GATEWAY-APPLY re-owned to <l1-session>.
+- 2026-11-12 20:08Z D-5501 GO #780 main-red fix 04a76201 (full run 43288384692 green with all Rust jobs; rust-windows flake on the PR run waived).
+- 2026-11-12 20:07Z D-5500 build-L1: #712 and #777 GO after #780 (CI red on main; #777 open findings to slice 2), round 4 exceptions for #720 and #778 (last).
+- 2026-11-12 20:05Z D-5299 restart after the usage limit: RESUME lines to all live sessions, GO data#54 sent, #780 GO-REQ ordered; merge sessions kept until main is green plus one hour.
+- 2026-11-12 19:25Z D-5298 GO data#54 inreview-backfill abef7690 (Gate-Edit go-row-gate parse_go_row); apply only the approved 40 rows, the 4 new rows wait for a check.
+- 2026-11-12 19:03Z D-5297 seat trees moved (<controller-host>, <build-host> at 3a0271d7); pasted diffs stay masked by design: transport line now, item SEAT-DIFF-SOURCE-SPAN; #780 also fixes clippy 1.100.0, pin is item CI-RUST-TOOLCHAIN-PIN.
+- 2026-11-12 18:47Z D-5296 #779 PY-PARITY: no GO on a conflicting head, findings ruled (1 real MED to REDACT-WRAPPED-AFTER-ASSIGN); AutoOS #161 profile guard narrowed to redirected, -NonInteractive or agent marker.
+- 2026-11-12 18:21Z D-5295 <controller-host> seat tree spawner-main2 lacks #776: irb5 seats rerun on <build-host>; live GO to move spawner-main2 to 3a0271d7 (replan); spawner-main asked of build-L1.
+- 2026-11-12 18:14Z D-5294 plangraph main red at af1637b3 after #771 (Rust host schema test, jobs skipped on the PR): fix forward by replan, no merges until green, CI select gap item.
+- 2026-11-12 18:11Z D-5293 GO AutoOS #160 e53afdca (main CI red fix; gemini second family ACCEPT; LOWs in AO-RPI-INSTALLER-LOWS).
+- 2026-11-12 17:57Z D-5292 no GO yet AutoOS #160 e53afdca: tier high, both seats mimo; one agy-gemini full-diff seat needed.
+- 2026-11-12 17:52Z D-5291 GO #721 RFF-S1-TIER-PROPAGATION 71a6b665 (patchcmp: 23 of 25 patches identical, 2 read); data#53 remote cwd and prompt path noted.
+- 2026-11-12 17:43Z D-5290 <workstation-ssh>: clone <data-repo> in WSL and symlink ~/code/<router-repo> (<l1-session>), for the data#53 dry run; #772 #749 #771 merged (gh).
+- 2026-11-12 17:40Z D-5289 GO #771 HOST-CODE-SYNC-S4-LOWS 9eec1224 (tier high, so routing's; gemini HIGH void: scrubber artifact).
+- 2026-11-12 17:40Z D-5288 <workstation-ssh> incident: data#53 waits for two outputs (owner replan), overflow host is <build-host> (mimo) until then; merge sessions kept until 19:13Z.
+- 2026-11-12 17:38Z D-5285 GO #772 faa5003f; D-5286 GO #749 026c86ef (allowlist HIGH void, Gate-Edit map and allowlist); D-5287 live GO <build-host> spawner tree to 3a0271d7 between runs.
+- 2026-11-12 17:35Z D-5284 Gate-Edit for one allowlist row (redact_tokens.py) on SPAWNER-REDACT-PY-PARITY; CONTRIBUTING line ok; blob rule ships as is.
+- 2026-11-12 17:31Z D-5283 GO #768 FLOW-WATCHDOG quiet slice 253471ae (merge by build-L1); bin MEDs :22 and :148 refuted by CI, rest to one follow-up item.
+- 2026-11-12 17:22Z routing-0436 card and handoff (D-5261..D-5282); successor starts from handoffs/routing-0436-2026-11-12.card.md.
+- 2026-11-12 17:22Z D-5281 GO #762 mimo base URL d3f740d1 (merge by replan); D-5282 data#54 last round irb5 with a golden test, else hand-named rows.
+- 2026-11-12 17:18Z D-5280 <controller-host> seat pile-up (4.0 GiB free): no new seat under 6 GiB, max 4 review runs, overflow to <workstation-ssh>; parity GO-REQ order resent.
+- 2026-11-12 17:12Z D-5279 SPAWNER-REDACT-PY-PARITY scope: option A (token rules everywhere, long-hex and base64-blob on output paths only).
+- 2026-11-12 17:11Z D-5278 corrects D-5271: merge-main Gate-Edit is three-way only (main-deleted lines stay deleted); 3 PR heads had stray lines.
+- 2026-11-12 17:11Z D-5277 #776 merged c713b4f1; follow-up plangraph:SPAWNER-REDACT-PY-PARITY created (tier high).
+- 2026-11-12 17:09Z D-5276 GO #776 SPAWNER-REDACT-SOURCE-ASSIGN 48cc4d6e (merge by <l1-session>); 2 seat MEDs ruled (one residual, one refuted).
+- 2026-11-12 17:07Z D-5275 #754: replan owns it (keeper claimant), build-L1 stands down; one writer per branch, the claimant's.
+- 2026-11-12 16:58Z D-5274 replan recycled by ctx-watchdog to plangraph-replan-0438; <build-host> stash of models-bench stays until #773 is merged and compared.
+- 2026-11-12 16:57Z D-5273 no GO yet #750 (gemini full seat missing; Gate-Edit given), #721 (conflicting), #772 (gemini delta seat on a secrets lane); data#53 round wshost3.
+- 2026-11-12 16:52Z D-5272 #768 round-cap exception: one tests-only round 4, GO-REQ to routing.
+- 2026-11-12 16:38Z D-5271 Gate-Edit for merge-main conflicts on tools/new_code_allowlist.txt and .docs-map (line-set union only); other gate paths need their own D-id.
+- 2026-11-12 16:37Z D-5270 OPERATOR: the Windows workstation (<workstation-ssh>) is a build host until the operator says otherwise; rule 2.1B.
+- 2026-11-12 16:35Z D-5269 in_review backfill second pass: 31 of 46 close by decision, 15 need a seat; data#53 held for the operator's P-D answer; #764-#767 wait for #750.
+- 2026-11-12 16:31Z D-5268 OS-KEEPER-MIGRATE-12: one operator OK in build-L1 covers the schema dump and migration 12.
+- 2026-11-12 16:29Z D-5266 conflicting PRs count as red (8 PRs, merge main into lane); D-5267 #774 merged 2c964928, keeper migration 12 waits for the operator (OS-KEEPER-MIGRATE-12).
+- 2026-11-12 16:26Z D-5265 GO #774 HOST-SAMPLES-API re-land 4f79deec (merge by <l1-session>).
+- 2026-11-12 16:24Z D-5263 no GO data#53 (workstation enable fails live on <workstation-ssh>, P-D not decided); D-5264 batch D-id for 40 of 43 matched in_review backfill rows.
+- 2026-11-12 16:22Z D-5262: merge sessions unused -> replan and build-L1 ordered to send standard-tier GO-REQs to plangraph-prs-odd/even by parity.
+- 2026-11-12 16:15Z D-5261: AutoOS main CI red (run 42772440206) -> keeper item plangraph:AO-MAIN-CI-RED-RPI5 for <l1-session>; #761 #759 #769 merges verified.
+- 2026-11-12T16:06Z routing-0431 handoff: card + handoffs/routing-0431-2026-11-12.md; rows D-5241..D-5260.
+- 2026-11-12T16:05Z D-5257 GO #761 30e6d9c9; D-5258 GO #759 f031f513; D-5259 GO #769 447daae4 (gate script Gate-Edit); D-5260 no GO yet #762 and #721 (second family missing). #751 merged 1f187a82 (build-L1's line).
+- 2026-11-12T15:42Z D-5256 GO #751 QUOTA-PAUSE-GATE 813a74e1 (exemption now matches <l1-session>-<private-repo-b>-NNNN; deploy template Gate-Edit; unit install needs its own GO); #711 and #697 closed as superseded.
+- 2026-11-12T15:40Z D-5255 #710 merged b76d0e4a, leaf PYTEST-KEEPER-THREAD-HANG-LOWS; data-lane writers admitted by RAM, D-5211 load gate binds test-heavy code lanes; AO items get track AUTOOS after a release by the L1.
+- 2026-11-12T15:39Z D-5254 launched plangraph-prs-odd-0434 and plangraph-prs-even-0435 (D-5252); oversight-0433 live (operator order in init-0002); AO-CODEX-SPAWNER-MCP-ENTRY option (a) PLANGRAPH_ROOT, skipped when unset.
+- 2026-11-12T15:37Z D-5252 operator: two interim merge sessions (standard-tier GOs), at most 2 writers on <controller-host> above 6 GiB, CPU and RAM admission, replan wake rule now; D-5253 prompts, rowpush.sh, prsgate.sh, items MERGE-GATE-CODE and TURN-BUDGET-HOOK, correction to D-5241 (tier high).
+- 2026-11-12T15:31Z D-5251 GO #710 PYTEST-KEEPER-THREAD-HANG 8c9cbae2 (MED voided by two judge families, daemon.py Gate-Edit). #748 merged a97d4b5c, #730 merged 82cbe78d (replan's line).
+- 2026-11-12T15:30Z D-5250 SPAWNER-REDACT-SOURCE-ASSIGN: no value-shape exemptions; source mode for review diff blocks only (skips the credential-name rule, keeps token rules); new branch, #758 closed with a pointer.
+- 2026-11-12T15:28Z D-5246 GO #748 3f109a30; D-5247 GO #730 7526e9c6 (tests.yml Gate-Edit); D-5248 no GO #761 a4ba2f21 (.docs-map carries 5 duplicate lines); D-5249 #757 workflow hunk approved (shm-size), re-land on a new branch with the trailer, second-family seat. #770 merged dc7f00f6; item INREVIEW-CLOSE-ON-MERGE created.
+- 2026-11-12T15:19Z D-5245 in_review backlog: one-time close script with dry-run table and one batch D-id (replan); red PRs first; P-C..P-F wait for the operator in init-0002; replan launch prompt replaced (wake rule, no L2 text, Sol xhigh). #752 merged 297095f6; item MIMO-REASONING-OUTPUT-LIMIT created.
+- 2026-11-12T15:17Z D-5244 GO #752 MIMO-VERDICT-TIMEOUTS f9514080 (mimo + gemini ACCEPT); item stays open for the 3 re-run seats and the diff-packaging part.
+- 2026-11-12T15:15Z D-5243 no GO #751 QUOTA-PAUSE-GATE 20d32207: exemption misses <l1-session>-<private-repo-b>-NNNN names (one fix round, delta seat); #768 seats: mimo split, gemini second, Haiku last.
+- 2026-11-12T15:13Z D-5241 GO #770 E2E-TEARDOWN-REAP-FLAKE 6b73fdb5 (test only, one mimo seat ACCEPT); D-5242 ROUTE-FREE-FIRST premise re-confirmed in the keeper (cites D-5092, D-5093, D-5240), #761 head moved to a4ba2f21.
+- 2026-11-12T15:10Z routing-0428 handoff: card + handoffs/routing-0428-2026-11-12.md; rows D-5212..D-5240.
+- 2026-11-12T15:1xZ D-5240 operator: subscription legs before pay-as-you-go, muse-amber writes only when no subscription writer is available and comes before deepseek (rule 3.23a, #744 round); router runs Fable 5.2 low, launch record and rule 1.7.
+- 2026-11-12T15:05Z D-5235 GO #688 12c82242; D-5236 GO #748 92901cfa; D-5237 GO #730 d9b3cb6d (tests.yml Gate-Edit); D-5238 GO #761 6e70e5da; D-5239 #769 needs a second family (gate script), #759 conflict, #721 judge, #762 <build-host> worktree seat allowed.
+- 2026-11-12T14:59Z D-5234 <build-host> seat access: agy ok; opencode-go login exists, the spawner pre-check misses it (active NULL), item OPENCODE-GO-CRED-ACTIVE-NULL (replan); mimo waits for the render fix; no operator step open.
+- 2026-11-12T14:56Z D-5233 incident: seat prompts over 128 KiB fail with Errno 7 (prompt passed by argv); item SPAWNER-PROMPT-ARGV-LIMIT (replan), interim delta-only or split seats; #760 merged 843c63db.
+- 2026-11-12T14:48Z D-5232 GO #760 RUN-WORKTREE slice 1 0b357808 (flag, default off); data#52 merged a59654f3 (D-5231).
+- 2026-11-12T14:29Z D-5231 GO data lane/planning-session-cap-1 25ac053b (ctx-cap-check, offline by default; live modes need their own GO).
+- 2026-11-12T14:26Z D-5230 #756 merged ced989a8; #688 and #730 no GO (conflicts, delta GO-REQs; #730 HIGH needs the second family); incident: #747's .docs-map rule for rust/Cargo.toml breaks crate lanes, fix lane first, router reads gate-file hunks before every GO.
+- 2026-11-12T14:21Z D-5228 GO #756 HOST-CODE-SYNC-S4 9c95742f (two families, keeper Gate-Edit); D-5229 no GO #744: muse-amber as automatic writer conflicts with D-5206, asked the operator via init-0002 (default review leg only, 15:30Z), HIGH needs a second family.
+- 2026-11-12T14:11Z D-5226 GO #746 HOST-RUN-CAPS-LOWS b62cbcf0; D-5227 #747 505cfc0a and #691 ebf9623d merged, #748 #749 #755 wait for delta GO-REQs after conflicts, #756 HIGH needs a second family seat, #754 judged against D-5206/D-5212 with the item amended to xhigh.
+- 2026-11-12T14:08Z D-5225 incident: plan-improve-0421 idle 35 min on a zsh wait loop over an unsplit variable; runs are waited on with the spawner's wait; FLOW-WATCHDOG gets the quiet-busy-session check (build-L1).
+- 2026-11-12T14:06Z D-5221 GO #747 CONTEXT-PROBES slice 1 449a9b1d; D-5222 GO #748 WRAPPER-GATES-S1 S1c 7f191c65; D-5223 GO #749 MCP-RUST slice 1 527f4239; D-5224 GO #691 HOST-WORK-READY 9015ad51 (one mimo seat each, records read).
+- 2026-11-12T14:00Z D-5220 incident: <private-repo-a> d4bfd9dc carried an unreviewed scrub script via commit -a, repaired by merge 634b5e85 + 05318506 (improve = reviewed script, verified); #734 merged 6e13a90e.
+- 2026-11-12T13:59Z D-5217 operator: <build-host> uses the server gateway omniroute.<domain>.<domain>.com (address only, no key moved); D-5218 accept <private-repo-a> SCRUB-WINDOW-RETRY 731186b5 (last MED refuted in code); D-5219 GO #734 SEAT-VERDICT-TO-KEEPER slice A ca51da49.
+- 2026-11-12T13:5xZ D-5216 D-5213 (b) withdrawn: the gateway address on <build-host> is set only on the operator's word in the <build-host> session or replaced by replan's render fix; <build-host> seat run failed, leg unknown.
+- 2026-11-12T13:48Z D-5215 build-L1 relaunched as build-L1-0429 on claude-fable-5-2 low (D-5212) from its card; launch record keeps model, effort and the wake-rule prompt.
+- 2026-11-12T14:0xZ D-5213 <build-host> mimo seat: gateway address interim on <build-host> (<build-host>-spawner), render fix lane (replan), no key touched; D-5214 #730 one last round r4, missing binary fails closed on CI, judge for a leftover MED.
+- 2026-11-12T13:5xZ D-5212 operator: L1s on Fable 5.2 low, wake only on run exits and BLOCKED lines; default implement leg cx-gpt-6.1-sol-xhigh; <build-host> agy + opencode-console logged in, mimo seats over the mimo subscription; rules 1.7, 3.23a, 3.24, 4.02.
+- 2026-11-12T13:4xZ routing-0425 handoff: card + handoffs/routing-0425-2026-11-12.md; rows D-5195..D-5211.
+- 2026-11-12T13:0xZ D-5208 seat and writer rules folded into 3.23a: 3.2 rewritten to the seat constraints, 3.15 3.16 4.0 9.18 removed, 4.00 and 4.1 cut to what is in force; <controller-host> spawner MCP worktree fast-forward goes to build-L1.
+- 2026-11-12T12:5xZ D-5206 operator: no Fable 5.2 / Opus writing (D-5195 ended), writers gpt-6.1-sol xhigh, gemini-3.8-flash while limited, seats mimo-flash + Haiku, Claude seat counts without a Claude writer, no Sonnet-medium L1s; rule 3.23a.
+- 2026-11-12T12:5xZ D-5205 incident: plan-improve-0421 auto-compacted at 368k (launched with the 400k window under a 700k guard); fixed for new launches by data#51; watchdog check goes to build-L1.
+- 2026-11-12T12:5xZ D-5201 GO data#51 PLAN-ROLE-CTX-WINDOW 35753be6 (planning caps from policy, L2 role refusal, duplicate id test); D-5202 GO #745 docs 822d5d80; D-5203 accept <private-repo-a> ch-sab-category-dirs 7a210ab8; D-5204 #734 no seat-2 waiver, two families found 2 HIGH.
+- 2026-11-12T12:5xZ D-5200 rule proposals P2 P5 P6 P7 P8 P9 applied (caps from the policy file, hosts by RAM, one handoff mechanism, keeper is the rule source, one GO per PR head, duplicate ids renumbered).
+- 2026-11-12T12:4xZ D-5199 #704 WRAPPER-INTO-REPO closes unmerged as superseded (22 of 27 paths on main); the rest is WRAPPER-GATES-S2..S4.
+- 2026-11-12T12:38Z D-5198 MUSE-AMBER-LEG #744: slice 1 = route + writer order + pay-as-you-go tier, slice 2 after BENCH-DB-UPDATE; trains_on_data=True accepted.
+- 2026-11-12T12:38Z D-5197 GO #743 CTX-SUPERPOWERS-FLEET-OFF 94a916d1.
+- 2026-11-12T12:32Z D-5196 operator: Claude sessions L0/L1 only, new L1s allowed, no L2 of any family on any host (15 rule edits, 3.22 and 5.13 dropped); rulings on 12 rule proposals.
+- 2026-11-12T12:29Z D-5195 operator: until 13:03Z build-L1 and replan implement ready items on Fable 5.2 (Hand-Edit: D-5195) while codex is rate limited; no rule text change.
+- 2026-11-12T12:3xZ D-5193 operator: no Claude L2 sessions; rules 2.1/2.2 amended (L1 dispatches L3 flat); the two replan L2s hand back and stop; L2-CLAUDE-RETIRE.
+- 2026-11-12T12:3xZ D-5192 operator: planning roles launch at 700k/800k from the launch policy (rule 3.24); PLAN-ROLE-CTX-WINDOW (init-0002 hand edit).
+- 2026-11-12T12:2xZ D-5191 three server items for <server-host> (SAB category dir, book list MatchProvenance, scrub window retry); scrub seat needs the nvm opencode PATH.
+- 2026-11-12T12:2xZ D-5190 rule 3.25 corrected: muse-amber runs over opencode-console (probe ok), the opencode-go leg stays manual.
+- 2026-11-12T12:1xZ D-5189 Chaptarr rpm9 live (<private-repo-a> improve 2116d614, ImageSharp 4.1.3); closes CH-IMAGESHARP-PIN-COMMIT; Ollama keepalive merged 08e5206f.
+- 2026-11-12T12:1xZ D-5188 operator: use <build-host>, keep <controller-host> for orchestration only; rule 2.1B; <build-host> code sync by <build-host>-spawner; PLACEMENT-<build-host>-FIRST (replan).
+- 2026-11-12T12:0xZ D-5187 GO data #50 watchdog <build-host>-probe retry d60705d2 (mitigation, cause not found; item stays open for three green timer runs).
+- 2026-11-12T12:0xZ D-5186 GO #735 SEAT-VERDICT-TO-KEEPER slice B ecffee19 (mimo witnessed + gemini seats, CI green).
+- 2026-11-12T12:0xZ data #49 merged 0dde0bac at ed315943 by build-L1-0419 (gh): fleet-launch takes the role lock.
+- 2026-11-12T11:5xZ D-5185 no GO yet for data #50 (no accepting seat on the head) and #735 (HIGH, both seats mimo); 5 keeper items (ROLE-QUIET + 4 Windows MCP findings); spawner-mcp ff on the workstation under conditions.
+- 2026-11-12T11:5xZ D-5184 GO data #49 FLEET-LAUNCH-ROLE-LOCK ed315943 (delta seat run-87188dbe ACCEPT, 2 tests sampled).
+- 2026-11-12T12:0xZ D-5183 #49 role lock: seat MED refuted (watchdog holds the lock around deferred launches), delta seat; new item FLEET-LAUNCH-ROLE-QUIET; shell-less seats review the diff, CI is the test evidence.
+- 2026-11-12T11:5xZ D-5182 MUSE-AMBER-LEG waits for the first Sol writer at the codex reset (no Hand-Edit split, 3.12); test D-row for the 24 writer-fence tests; D-4280 data fence stays.
+- 2026-11-12T11:5xZ D-5181 GO deploy Chaptarr rpm9 (440f2d4b, ImageSharp 4.1.3, seat run-b3c7683c approve); <server-host>: sandbox probe without key, DB backup, tag lane, deploy.
+- 2026-11-12T11:5xZ D-5180 ACCEPTED <private-repo-a> lane/ollama-keepalive bf032e3f (seat run-2ae013c4 approve); <server-host> merges + deploys with dryrun.
+- 2026-11-12T11:4xZ D-5178 spawner incident <controller-host>: 4 build-L1 writers failed "down: timeout" (codex quota threshold, reset ~13:19Z), 1 refused, 1 seat failed (opencode PATH); build-L1 owns cause + respawn.
+- 2026-11-12T11:4xZ D-5177 routing-0422 live (fable 5.2); order 11-12 delivered to <l1-session>, <l1-session>, <build-host>-spawner (all answered DONE); replan-L2-models-0423 + replan-L2-backlog-0424 launched.
+- 2026-11-12T11:4xZ D-5176 duplicate-router fix: FLEET-LAUNCH-ROLE-LOCK to build-L1 (Hand-Edit ruled), rule 2.5 hand launches under flock, launch before stop.
+- 2026-11-12T11:4xZ D-5175 writers on cx-gpt-6.1-sol (effort high where the card takes it) until UTILITY-EFFORT-ROWS merges.
+- 2026-11-12T11:3xZ D-5174 relaunch after the reset: build-L1-0419, plangraph-replan-0420 (fable low), plan-improve-0421 (fable high planning session); plan-context resumed; order sent to workst/<server-host>/<build-host>.
+- 2026-11-12T11:3xZ D-5173 operator model policy: Fable 5.2 replaces Opus (medium/low), gpt-6.1-sol-high default implementer, muse-amber leg below mimo, utility per effort + benchmark db; 6 keeper items; rules 3.23/3.24/3.25.
+- 2026-11-12T11:2xZ D-5172 reset reached: 3.22a pause lapsed, start-role build-L1 + plangraph-replan; routing-0418 live (0416/0417 duplicates stopped); two Fable resets this week, parallelism up.
+- 2026-11-10T07:2xZ D-5171 AutoOS main red @ 65d7ca63 (3 direct rpi5 commits; file-size gate install.sh/detect.sh); fix after the reset unless the operator asks.
+- 2026-11-10T04:5xZ #741 merged 0541bb57 at b3509ccb by <l1-session>-0411 (gh); SPAWNER-CLAUDE-EFFORT-LEGS stays open for the docs follow-up after the reset.
+- 2026-11-10T04:4xZ D-5170 GO #741 b3509ccb Claude legs (operator 3.12/4.00 exception "yes allow", seat run-d08b765c PASS); merge by <l1-session>-0411.
+- 2026-11-09T19:2xZ D-5169 stop-role build-L1 until the reset (watchdog relaunched 0415 blank during the 3.22a pause).
+- 2026-11-09T16:4xZ D-5168 #741 local workstation seat ok; GO needs operator OK for the 343-line Claude commit or a Sol re-land.
+- 2026-11-09T16:3xZ D-5167 Claude legs branch b8192c83: no GO before push + PR + CI + non-Claude seat; rule 3.12 note on Claude implement legs.
+- 2026-11-09T13:4xZ D-5166 ctx-watchdog timer fails on the <build-host> probe (hand runs pass); CTX-WATCHDOG-<build-host>-PROBE for build-L1 after the reset.
+- 2026-11-09T11:4xZ D-5165 sleep batch ccfb636a: SLEEP-NEWANIMAL-DON032900 created + closed, PH-SLEEP 38 deps; SLEEP-OP-NEW-ANIMALS stays open.
+- 2026-11-09T03:2xZ D-5164 stop-role plangraph-replan until the reset (auto-launched 0413 during the 3.22a pause).
+- 2026-11-08T19:3xZ D-5163 CH-IMAGESHARP rpm8 not deployed (seat run-6c55970f 2 HIGH/5 MED in comics code); after the reset rebuild 440f2d4b + ImageSharp 4.1.3 only.
+- 2026-11-08T19:2xZ D-5161 GO #739 fdeaaad2 SPAWN-WIN-PARITY-FOLLOWUP (seat run-de71bde4 ACCEPT); D-5162 #730 held to the reset (D-5149).
+- 2026-11-08T19:2xZ routing-0410 handoff: card + <user-path>/.…/routing-0410-2026-11-08.md (GO-REQ #739 open for the successor).
+- 2026-11-08T19:1xZ D-5160 GO #733 8dadf0cb HOST-RUN-CAPS slice 2 (unpinned seat run-1e4c1508 refuted the HIGH/MED).
+- 2026-11-08T19:1xZ D-5158 #733 no GO (both seats pinned override on <build-host>) -> one unpinned <controller-host> route seat; D-5159 GO #740 e20f6c5d FLOW-WATCHDOG (fmt delta token-identical).
+- 2026-11-08T19:0xZ D-5157 #728 held to the reset; then re-land without the auth/door Hand-Edit + shm-safe row-cap test.
+- 2026-11-08T18:5xZ D-5156 #734/#735 HIGH test seat from a non-Claude route leg (no Haiku judge rerun); #716 re-slice ok.
+- 2026-11-08T18:5xZ D-5155 HOST-CODE-SYNC slice 4 held until the reset (D-5149); gaps recorded in the item.
+- 2026-11-08T18:5xZ D-5154 Closes server:VW-ITEM-KEYS@3f66f715.
+- 2026-11-08T18:5xZ D-5153 GO <private-repo-a> lane/vw-item-keys 532bbec2 (<server-host> merges, --no-ff); item server:VW-ITEM-KEYS; Muse key live on OmniRoute meta-api (D-5148 done).
+- 2026-11-08T18:5xZ D-5150 GO #736 6150ea2c WRAPPER-GATES-S1b; D-5151 GO #737 9a87845f, D-5152 GO #738 1f92ed85 CI-PREFLIGHT-LOWS (737 first).
+- 2026-11-08T18:5xZ D-5148 Muse key in VW cloud/ai/MUSE_API_KEY -> <server-host> adds to OmniRoute, Closes OP-D3-KEYS; D-5149 95% stop for all but <private-repo-b>, no watchdog Claude relaunch, 2% left (rule 3.22a).
+- 2026-11-08T18:4xZ D-5147 CH-IMAGESHARP-PIN-COMMIT redefined to the 4.1.3 rebuild (gates OP-CH-P5); license key in a docker argv once -> --env-file from now.
+- 2026-11-08T18:4xZ D-5146 HOST-CODE-SYNC: plangraph-live/current trees + health_checks + release record, dry run again; no live switch.
+- 2026-11-08T18:4xZ D-5144 operator: ImageSharp agents move key + rebuild 4.1.3; superpowers off via spawner --settings; <l1-session> waits to Thu; continuity GOs wait for pass 1. D-5145 HOST-CODE-SYNC hosts.json fix + dry-run only.
+- 2026-11-08T18:3xZ D-5143 GO #702 c1f9b2e6 CI-PREFLIGHT (seat MED void: judge run-09ef1706 unwitnessed + router code read); #714/#732 merged a0c2d550/6daf0b1d.
+- 2026-11-08T18:2xZ D-5142 #702 r6 seat ACCEPT with 1 MED -> judge on that MED (rule 3.29, D-5131 last exception).
+- 2026-11-08T18:2xZ D-5140 GO #714 7d4b18bd GEMINI-SEAT-HANG-FIX; D-5141 GO #732 b9dbc641 SPAWNER-LEGS-AGY-RESET (merger <l1-session>-0411).
+- 2026-11-08T18:2xZ D-5138 Closes server:CH-CONFIG-SAB-PREFLIGHT-TESTS@0e4f95ae; D-5139 #732 needs one delta seat on 5a0efcda..b9dbc641 (2 MED in seat body).
+- 2026-11-08T18:2xZ D-5137 GO <private-repo-a> lane/sab-preflight-tests 77dac6d8 into improve (<server-host> merges); seat run-5d2a2378 approve 3 LOW.
+- 2026-11-08T18:0xZ routing-0406 handoff: card + <user-path>/.…/routing-0406-2026-11-08.md.
+- 2026-11-08T18:0xZ D-5136 #731 no Test-Removal: flipped test removed a global provenance guard; re-slice with per-repo non-PR opt-in, HIGH seat + judge.
+- 2026-11-08T17:5xZ D-5135 Closes SPAWN-WIN-PARITY@7b388a51 (seat MEDs ruled); SPAWN-WIN-PARITY-FOLLOWUP created.
+- 2026-11-08T17:5xZ D-5134 Closes server:CH-CONFIG-DRIFT@cc5119f1 (diff read-back 0/0); Forgejo improve is a stale mirror since 09-05.
+- 2026-11-08T17:4xZ D-5133 GO <private-repo-a> lane/ch-config-test-client 5298cc3e into improve (<server-host> merges); CH-CONFIG-SAB-PREFLIGHT-TESTS created.
+- 2026-11-08T17:4xZ D-5132 GO #729 2cfdd7d5 WIN-GROUP-STOP-FLAKE.
+- 2026-11-08T17:1xZ D-5131 #702 r6 last exception (seat HIGH void); #693 closed into HOST-RUN-CAPS slice 2; <build-host> spawner code drift -> HOST-CODE-SYNC.
+- 2026-11-08T17:1xZ D-5130 CH-CONFIG-DRIFT: keep chaptarr-test client, add it to config.desired.json (no live change).
+- 2026-11-08T17:1xZ D-5129 corrects D-5124: CH-CONFIG-DRIFT stays open (live apply + read-back needed); NFS-MEDIA-JOB-STAGGER done.
+- 2026-11-08T17:1xZ D-5127 GO #717 009cb087 LIVE-PROBE (judge ruling B); D-5128 GO fork push lane/imagesharp-pin a19fdbd1 (merge needs a clean net-diff seat).
+- 2026-11-08T16:5xZ D-5126 GO #726 614f6e6d WRAPPER-GATES-S1a (unpinned delta seat run-2a87c205); D-5122 <build-host> drive progress per replan.
+- 2026-11-08T16:5xZ D-5125 corrects D-5123 T-013: no Semaphore scan activation (D-3831); Gameyfin native scan under CHAPTARR-NATIVE-SCANS.
+- 2026-11-08T16:5xZ D-5124 Closes server:NFS-MEDIA-JOB-STAGGER + CH-CONFIG-DRIFT (on improve); keeper PR-proof gap for non-PR repos -> build-L1; seat sweep A.
+- 2026-11-08T16:5xZ D-5123 plan-context-0402 wrongly stopped by router, resumed; #717 not GO (rust-windows red); seat sweep B unmerged / A merged; <server-host> server rulings.
+- 2026-11-08T16:4xZ D-5122 operator: no fixed opencode run count (RAM admission per host), seats for every in_review item, <build-host> scratch on /mnt/data 1.8T; rule 3.30 extended; D-5121 10/8 superseded.
+- 2026-11-08T16:4xZ D-5121 GO live <build-host> caps 10/8 (candidate 712e52a3 checked) + 10-run probe; CI-PREFLIGHT-LOWS created.
+- 2026-11-08T16:4xZ D-5120 #702 r5 exception: both fail-open MEDs fail closed + site string, then delta seat; 3 LOW follow-up.
+- 2026-11-08T16:3xZ D-5119 GO #727 ff8587e7 HOST-RUN-CAPS repo slice (unpinned seat run-16c639a8; pinned seat void).
+- 2026-11-08T16:1xZ D-5118 <build-host> /tmp 81%: replan moves unused /tmp/opencode entries > 3h to ~/opencode-tmp-archive (7-day expiry), pre-run sweep in dell_writer.remote.sh, watchdog disk check; LIVE-PROBE-ENFORCE created.
+- 2026-11-08T16:0xZ D-5117 GO #707 52068d68 (merge by build-L1-0403); #717 option A (door leaf, narrowed done criteria, re-seat).
+- 2026-11-08T16:0xZ D-5116 operator: nothing stuck unnoticed; FLOW-WATCHDOG + SEAT-VERDICT-TO-KEEPER prio 10 with 6 stuck checks, new CODE-DISPATCH + HOST-RUN-CAPS, 8 owners fixed; rule 9.13 extended.
+- 2026-11-08T15:5xZ routing-0404 handoff: card + <user-path>/.…/routing-0404-2026-11-08.md; router tools in handoffs/router-tools.
+- 2026-11-08T15:5xZ D-5115 plan-context keeper items: 3 gates, 29+1 items, 10 operator items (9 closed on D-5112), 14 amendments.
+- 2026-11-08T15:5xZ D-5114 RFF slices: 18 pin-era test expectations may change to D-5092 behaviour (listed in PR body, none deleted).
+- 2026-11-08T15:4xZ D-5113 operator: omniroute deepseek-flash, muse-spark-1.3-contributor, agy claude sonnet/opus as route legs (rule 4.1); plangraph-prs respawn spec disabled.
+- 2026-11-08T15:4xZ D-5112 plan-context approved + merged (docs/plan/context); §5 applied to ~/.claude/CLAUDE.md, router CLAUDE.md/AGENTS.md.
+- 2026-11-08T15:4xZ D-5111 #719 #709 #703 merged (verified); plangraph-prs-0401 stopped (claude stop 577a1bab).
+- 2026-11-08T15:0xZ D-5110 review route: mimo legs appear with diff_ref (D-5105 pin void); muse-spark/argon/deepseek/opencode-personal input gaps -> RFF-S2..S5.
+- 2026-11-08T15:0xZ D-5107..D-5109 GO #719 5fd82ae6, #703 f77141a9 (Gate-Edit run_records.py), #709 489e6fd0.
+- 2026-11-08T15:0xZ D-5106 operator: OS-233 + OS-WS-MCP-AUTOOS-ENTRY closed, OS-CODINGVM-OPENCODE-GO done; routing-0392/build-L1-0388 processes stopped.
+- 2026-11-08T15:0xZ D-5105 #707/#717: writer round first, then one witnessed mimo seat each (route-input gap override); routing-0392 + build-L1-0388 processes stopped (SIGTERM) after operator archived them.
+- 2026-11-08T15:0xZ D-5104 #707/#717 not GO: seats unwitnessed (<build-host>); #717 has an unreviewed round-3 commit; re-seat witnessed on exact heads.
+- 2026-11-08T14:5xZ D-5103 #706 #708 #713 merged; D-5097/D-5098 void (heads moved); #702 narrow r4 (preflight 60 s timeout would refuse Rust pushes).
+- 2026-11-08T14:51Z D-5102 OR-FORK-RELEASE-2 workstation dist swap to 4a37dc2f done (workst claim); package.json 3.8.51 vs dist 3.8.54 open.
+- 2026-11-08T14:4xZ D-5101 #716 cfg(unix) guard on its new test OK (Hand-Edit), CI red; #702/#707/#717 wait for full-diff seat run ids.
+- 2026-11-08T14:4xZ D-5100 DEPLOY GO OR-FORK-RELEASE-2 workstation (native dist swap of fork 4a37dc2f, backup + rollback).
+- 2026-11-08T14:4xZ D-5099 keeper: WRAPPER-GATES-S1..S4 + WIN-GROUP-STOP-FLAKE created (owner replan).
+- 2026-11-08T14:4xZ D-5094..D-5098 GO #706 #708 #713 #719 #703 (#703 Gate-Edit keeper/run_records.py), merger replan-0399.
+- 2026-11-08T13:54Z D-5093 RFF-S1..S5 slices of ROUTE-FREE-FIRST (build-L1).
+- 2026-11-08T13:2xZ D-5092 operator: no pins; utility function (cost + measured performance) chooses; rule 4.1 rewritten.
+- 2026-11-08T12:5xZ D-5091 operator: pause all at 95% meter until Thu reset (3.22a); prs-0375 + replan-0393 stopped; no credential grant.
+- 2026-11-08T12:5xZ D-5090 OpenCode Go key: <controller-host>/WSL had it (plan quota limited to 11-09 03:34Z); Windows opencode gets it via <server-host> (a); vw-item-keys push GO.
+- 2026-11-08T12:4xZ D-5089 OpenCode Go key relayed to <server-host>; usage by role measured; omnigraph rarely read -> plan-context scope.
+- 2026-11-08T12:3xZ D-5088 GO #689 HOST-OVERFLOW-DEFAULT ps slice; item open (sentinel receipt in overflow.remote_spawn).
+- 2026-11-08T12:3xZ D-5087 plan-context-0398 launched (opus xhigh); survives with the daemon unit; OpenCode Go key missing in Vaultwarden.
+- 2026-11-08T12:2xZ D-5080..D-5086 operator batch: lessons->gates, 250k cap fixed, status file channel (2.15), spawn prompt check, Python may unblock (9.14), secrets move (<server-host>), free>sub>paid (4.1), host sessions + writers off <controller-host> (2.16), prs->code merger, planning session.
+- 2026-11-08T12:1xZ D-5079 OOM trigger = affected_tests -n auto x2; cap in code (OOM-ADJ-INHERIT 2); OS-238 done, daemon unit live.
+- 2026-11-08T12:0xZ D-5078 OS-238: operator installs claude-daemon.service (own unit, Restart=always).
+- 2026-11-08T12:0xZ D-5077 GO #690 CRIT-PATH-STALL-ALERT rebased (allowlist-only diff, seat carries).
+- 2026-11-08T12:0xZ D-5075 <controller-host> OOM root cause (-900 inherited by Claude shell children), OOM-ADJ-INHERIT p0, rule 3.32; D-5076 workst migration pin 12.
+- 2026-11-08T11:4xZ D-5074 GO #705 FLEET-AGENT-VIEW win cleanup; #689 seat unwitnessed (<build-host>), NO GO.
+- 2026-11-08T11:4xZ D-5073 GO data #48 LAUNCH-MEM-OVERFLOW follow-up tests (935 router tests pass).
+- 2026-11-08T11:4xZ D-5072 GO #701 RL29 step 2 red tests; #690 back for rebase.
+- 2026-11-08T11:3xZ D-5071 GO #694 KEEPER-DECISION-CLOSE; <build-host> down again.
+- 2026-11-08T11:3xZ D-5070 PYTEST-KEEPER-THREAD-HANG leaf; #685 finding VOID, rerun.
+- 2026-11-08T11:2xZ D-5069 #690/#689 need witnessed seats on <controller-host>.
+- 2026-11-08T11:1xZ D-5068 workstation deepseek leg off; secret copy withdrawn, operator asked.
+- 2026-11-08T11:1xZ D-5067 HOST-SAMPLES-API one-line exact-set test change; GEMINI-SEAT-HANG-FIX leaf.
+- 2026-11-08T11:1xZ D-5066 #685 merges on mimo seat; gemini seat hang becomes a fix leaf, close needs a live witnessed seat.
+- 2026-11-08T11:0xZ D-5065 GO data #47 LAUNCH-MEM-OVERFLOW (930 router tests pass); D-5064 spawner deployed.
+- 2026-11-08T11:0xZ D-5064 deploy GO spawner-main2 f4b75f7d; <build-host> recovered, OS-<build-host>-POWER closed.
+- 2026-11-08T10:4xZ D-5063 NO GO #685 until seat verdicts + CI.
+- 2026-11-08T10:4xZ D-5062 Rust-rule waivers for 8 in-flight PRs with port leaves; fleet_sync flagged to operator.
+- 2026-11-08T10:4xZ D-5061 #693 Rust-rule exception for admission_overflow.py until spawner admission is ported.
+- 2026-11-08T10:3xZ D-5060 conditional GO #700 RL29 design note; #696 merged 368e6f74.
+- 2026-11-08T10:3xZ D-5059 NO GO data #47: 127 router tests fail on the PR head.
+- 2026-11-08T10:2xZ D-5058 GO #696 CI download cache + verified fallback.
+- 2026-11-08T10:2xZ D-5057 <build-host> hung, OS-<build-host>-POWER for the operator; OOM guard on return.
+- 2026-11-08T10:2xZ D-5056 <build-host> unreachable: runs to <controller-host>, cap back to 4, <server-host> checks host.
+- 2026-11-08T10:1xZ D-5055 RL29 redesign stays on Sol (operator 11-06 rule).
+- 2026-11-08T10:1xZ D-5054 #678/#698 parked; RL29 reconcile redesign test-first on a new leg.
+- 2026-11-08T10:1xZ D-5053 #694 r4: sha-bound close proof; claimant close scope; router batch kept as fallback.
+- 2026-11-08T10:1xZ D-5052 #693 round 4 for 2 MEDs (duplicate run, invisible remote run).
+- 2026-11-08T10:0xZ D-5051 snapshot slice split; D-5049/D-5050 keeper items created by router; replan recycle single launch.
+- 2026-11-08T09:5xZ D-5048 #678 settle-probe writer; D-5049 CI-PREFLIGHT (rule 3.31); D-5050 FLOW-WATCHDOG, LIVE-PROBE, ALERT-HYGIENE, WRAPPER-INTO-REPO (rule 9.13).
+- 2026-11-08T09:4xZ D-5047 SEAT-VERDICT-TO-KEEPER: forward fix (item_key on seats) + PR-match backfill in parallel.
+- 2026-11-08T09:2xZ D-5046 #678 r9: revert settle_absent to pre-r9 slice, HIGH to FU-RL29-SETTLE-PROBE; routing-0389 resumed, crons recreated.
+- 2026-11-08T09:26Z D-5045 main red at 42d8f94e, no spawner advance until green; routing-0385 handoff.
+- 2026-11-08T09:24Z D-5043 keeper chaptarrng repo GO; D-5044 review backlog cause + SEAT-VERDICT-TO-KEEPER.
+- 2026-11-08T09:23Z D-5042 ctx-watchdog quiet window (37f52e9); chaptarrng keeper repo lane; #678 r9.
+- 2026-11-08T09:20Z D-5041 <server-host> restarted; CH-COMICS-SUPPORT closes on decision; keeper must learn chaptarrng.
+- 2026-11-08T09:19Z D-5040 no host code sync exists; new item HOST-CODE-SYNC, HOST-WORK-READY started.
+- 2026-11-08T09:17Z D-5038 HOST-SAMPLES-API Python in keeper + Gate-Edit; D-5039 <build-host> runs visible in ps, 4 capacity writers on <build-host>.
+- 2026-11-08T09:15Z D-5037 SU-DOCS closed on decision (verdict verb refused for l1/router).
+- 2026-11-08T09:12Z D-5035 replan double launch, 0386 stopped; D-5036 seat invariants kept, SU-CORE/SU-ENV to build-L1, OP-D4 closed.
+- 2026-11-08T09:11Z D-5033 ci-runner ACL grant done (operator); D-5034 load balancing not working, overflow + host metrics items started.
+- 2026-11-08T09:09Z D-5032 OP-D4-WITNESS-TOKEN done (witnessed seat on workst).
+- 2026-11-08T09:04Z D-5031 #678 r7 last full round.
+- 2026-11-08T09:03Z D-5028 SQ12 test amendment scoped; D-5029 WF-VERSIONING AutoUpgrade + patch markers; D-5030 #685 seat on workst.
+- 2026-11-08T08:59Z D-5025/D-5026 Gate-Edits store_support/store_review/store_reap; D-5027 double-launch item stays open.
+- 2026-11-08T08:57Z D-5024 GO pipeline replacement proposal: code-accept items unfrozen, 4 new leaves, replan 2/4/5/7, build-L1 3/6.
+- 2026-11-08T08:56Z D-5023 GO workst spawner ff c58565fb -> 73ed1f74 + restart for the witness token (D-4323 hold ends).
+- 2026-11-08T08:53Z D-5020 rule 5.5b host fixes by host sessions; D-5021 replan proposes pipeline speedups; D-5022 chaptarr runner fix run by operator.
+- 2026-11-08T08:50Z D-5019 LAUNCH-SINGLE-GUARD: ctx-watchdog role lock (4d94231), keeper close on decision.
+- 2026-11-08T08:47Z D-5018 #678 r5 on the new HIGH.
+- 2026-11-08T08:45Z D-5017 #681 #682 #683 merged (verified).
+- 2026-11-08T08:44Z D-5015 #684 void on red, fix moves to the ready-marker launcher; D-5016 OS-CHAPTARR-RUNNER operator step.
+- 2026-11-08T08:42Z D-5011..D-5014 per-PR GO rows with PLAN blocks for #681 #682 #683 #684 (go-row-gate needs one PLAN per row).
+- 2026-11-08T08:40Z D-5007 runners on f8d38feb (correction); D-5008 GO #681 #682 #683, conditional GO #684; D-5009 #678 r4; D-5010 LEGS-D3605 batch close.
+- 2026-11-08T08:37Z D-5005 workst CI runners restored (10 up); D-5006 build-L1 rulings WF-VERSIONING slices, LEGS closed, OP-D4 ssh works.
+- 2026-11-08T08:35Z routing-0379 handoff (card routing-0379-2026-11-08.card.md).
+- 2026-11-08T08:3xZ D-5003 parallel lanes rule (>=4 per L1); D-5004 workst CI runners down, restore first.
+- 2026-11-08T08:27Z D-5002 replan double launch again; 0383 stopped, 0384 live.
+- 2026-11-08T08:1xZ D-5001 OS-148 done on all hosts; ci-runner deploy running.
+- 2026-11-08T08:07Z D-5000 Windows gh works for agents (file storage).
+- 2026-11-08T08:0xZ D-4999 qoder seat perms prepared; waits for qoder credit reset.
+- 2026-11-08T08:0xZ D-4998 SPAWNER-GEMINI-SEAT-WITNESS created; Windows gh still invalid.
+- 2026-11-08T08:0xZ D-4997 GO #677 served-model native; gemini seats witness follow-up.
+- 2026-11-08T08:0xZ D-4996 Windows gh still invalid; ci-runner elevated script read; workstation witness token exists.
+- 2026-11-08T07:5xZ D-4995 Windows gh auth done (operator).
+- 2026-11-08T07:5xZ D-4994 SETTLE-LOOSEN closed done by router batch close (role l1 may not close).
+- 2026-11-08T07:5xZ D-4993 keeper live on f95f6a2d, rollback off.
+- 2026-11-08T07:5xZ D-4992 #679 #680 merged; SETTLE-LOOSEN close OK.
+- 2026-11-08T07:5xZ D-4991 EVIDENCE-PR-NO-SLURP item created.
+- 2026-11-08T07:4xZ D-4990 GO #680 keeper --slurp fix + keeper restart.
+- 2026-11-08T07:42Z D-4989 OS-DAEMON-OOM done (daemon 200).
+- 2026-11-08T07:4xZ D-4988 GO #679 full worker-core Windows CI.
+- 2026-11-08T07:3xZ D-4987 LAUNCH-SINGLE-GUARD created.
+- 2026-11-08T07:30Z D-4986 replan double relaunch: 0380 + 0377 stopped, 0381 live.
+- 2026-11-08T07:3xZ D-4985 audit follow-ups: 5 MED to standard tier, GITCONFIG-NONWRITER to replan; #673 merged 098e281f.
+- 2026-11-08T07:35Z D-4984 keeper --slurp bug fix forward (rollback 09:00Z), IMAGESHARP done check, workst 0380.
+- 2026-11-08T07:30Z D-4980 keeper merged_pr_unproven HIGH; D-4981 CH-COMICS accepted; D-4982 audit 18/30, 3 HIGH; D-4983 REFERRAL-DOCS cancelled; delegation block installed.
+- 2026-11-08T07:15Z D-4978 GO <server-host> edge checkout update; D-4979 bin/install-delegation-block.
+- 2026-11-08T07:10Z D-4963..D-4977 operator: relayed answers count, no top-up asks, witness token by agent, audit on free/sub legs, referral cancelled; GO #673 #675 #676, Gate-Edit worker-core Windows.
+- 2026-11-08T06:43Z D-4960..D-4962 operator answers (CH image, m11 done, fork tag, no Forgejo: local tests), #675 r4.
+- 2026-11-08T06:19Z D-4959 #674 merged b8c7bcab, main CI green.
+- 2026-11-08T06:12Z D-4958 no home plangraph checkout update now; OS-EDGE-MCP-SOURCE for the operator.
+- 2026-11-08T06:11Z D-4957 edge force_stale: likely an old home checkout (deploy, not code); no ssh-search.
+- 2026-11-08T06:11Z D-4956 edge MCP claim gains force_stale (build-L1); SPORTARR-RETENTION waits.
+- 2026-11-08T06:09Z D-4955 SPORTARR-RETENTION: <server-host> reclaims with --force-stale, router closes by batch.
+- 2026-11-08T06:08Z D-4954 SPORTARR-RETENTION closed by router batch; Forgejo CI unread (access gap).
+- 2026-11-08T06:08Z D-4953 <private-repo-a> improve 2755db0f: Sportarr retention docs merged; <server-host> reports Forgejo CI.
+- 2026-11-08T06:07Z D-4952 MERGE GO #674 WORKER-CORE-WINDOWS-TESTS 52b2d5b2.
+- 2026-11-08T06:07Z D-4951 GO <private-repo-a> lane/sportarr-retention-docs 634f48b0 into improve.
+- 2026-11-08T05:55Z D-4950 LIVE-INVENTORY closed done; Sportarr lane head a7458882, CI checked on improve after merge.
+- 2026-11-08T05:54Z D-4949 LIVE-INVENTORY tier none + decision evidence; <server-host> attaches D-4947, router closes by batch.
+- 2026-11-08T05:49Z D-4948 Sportarr docs lane merges at 3f0e6e93 (empty Plan-Item commit, tree = f4dad3ac).
+- 2026-11-08T05:49Z D-4947 CHAPTARR-SCAN-LIVE-INVENTORY closed by router on merge 8c2dfec1.
+- 2026-11-08T05:48Z D-4946 <private-repo-a> improve 8c2dfec1: chaptarr live inventory docs merged.
+- 2026-11-08T05:47Z D-4945 GO <private-repo-a> lane/chaptarr-live-inventory 5982c046 into improve (prs under D-4478).
+- 2026-11-08T05:38Z D-4944 stale PRs #569 #377 #247 #243 closed by replan.
+- 2026-11-08T05:38Z D-4943 RL29-SETTLE-ATTEMPT-BY-ID stays in_review (no waiver); drill depends on RL29-SETTLE-LOWS.
+- 2026-11-08T05:35Z D-4942 prs-0375 stops idle; stale PRs #569 #377 #247 #243 to replan.
+- 2026-11-08T05:35Z D-4941 #669 merged 1c243412, CI green; replan's merge_part copy must track router/bin/merge-part.
+- 2026-11-08T05:28Z D-4940 created RL29-SETTLE-LOWS (#669 LOW follow-ups).
+- 2026-11-08T05:28Z D-4939 #666 parked as draft 187af28c into RL29-WIN-HOLDER-REARM.
+- 2026-11-08T05:21Z D-4938 MERGE GO #669 RL29-SETTLE-ATTEMPT-BY-ID c4dc6353 (4 LOW follow-ups).
+- 2026-11-08T05:09Z D-4937 CHAPTARR-SCAN-LIVE-INVENTORY: 0 residual jobs; reconciliation lands in native-scans-jobs.md via a docs lane.
+- 2026-11-08T05:09Z D-4936 CHAPTARR-SCAN-LIVE-INVENTORY: read-only Semaphore export with existing access.
+- 2026-11-08T05:09Z D-4935 SU-DOCS #672 merged 9e527b08; lane/su-docs delete OK.
+- 2026-11-08T05:09Z D-4934 plan-conformance gate merged (d58ad56): GO rows carry a PLAN block (rule 3.17).
+- 2026-11-08T05:07Z D-4933 ENABLE-FLEET-CAP-RESOLVER -> build-L1 (switch packet + DEPLOY-REQ, routing GOs).
+- 2026-11-08T05:07Z D-4932 created server:CH-IMAGESHARP-PIN-COMMIT under OP-CH-P5.
+- 2026-11-08T05:07Z D-4931 #666 one Sol debug round on rust-windows red; park at 06:00Z if still red.
+- 2026-11-08T05:06Z D-4930 OS-CH-IMAGE-TRANSFER added to QUESTIONS.md (operator access step, default (a)).
+- 2026-11-08T05:06Z D-4929 CTX-WATCHDOG-ANY-HOST: (a') setup clones <data-repo> at a pinned sha and renders the unit; replaces D-4927 (a).
+- 2026-11-08T05:06Z D-4928 REDIRECT plan-conformance gate eda7dc43: merge-part passes no key source; r2 uses --key from merge-part.
+- 2026-11-08T05:03Z routing-0372 handoff (card + <user-path>/.…/routing-0372-2026-11-08.md).
+- 2026-11-08T05:02Z D-4927 CTX-WATCHDOG-ANY-HOST: move ctx-watchdog verbatim (allowlisted), config paths, install via later DEPLOY-REQ.
+- 2026-11-08T05:02Z D-4926 ROUTING-PLAN-CONFORMANCE stays build-L1: writer lane in a data worktree, routing ff-merges.
+- 2026-11-08T04:56Z D-4925 CH-COMICS build: local commit of the ImageSharp 3.x pin on f0994a20, no uncommitted builds; pin follow-up item.
+- 2026-11-08T04:55Z D-4924 CH-COMICS sandbox image built on <workstation-ssh>, docker save/load to <media-host>, no registry, no secret copy.
+- 2026-11-08T04:53Z D-4923 Sportarr retention applied, 278 GiB freed; operator: leave 129 file-less events unmonitored.
+- 2026-11-08T04:52Z D-4922 MERGE GO #672 SU-DOCS 01742355 (base hashes re-verified at 6ff782a0).
+- 2026-11-08T04:52Z D-4921 MERGE GO #671 worker-core Windows slice 1 3cac621e.
+- 2026-11-08T04:43Z D-4920 #666 no GO at 1499a3c8 (conflicts with main); merge round, then delta seat + GO-REQ.
+- 2026-11-08T04:40Z D-4919 operator: Sportarr all 6 leagues 30 days (277 GiB UFC deleted); OS-SPORTARR-RETENTION answered.
+- 2026-11-08T04:38Z D-4918 MERGE GO OmniRoute#9 5e4cad7a; judge upheld F1 rejection.
+- 2026-11-08T04:36Z D-4917 MERGE GO #668 7265e44e (haiku MEDs checked on the tree, none blocks).
+- 2026-11-08T04:23Z D-4916 #666 one CI-driven Sol r5 then park; #667 merge 3bfa7095 verified; REFERRAL + WSL entry to operator list.
+- 2026-11-08T04:23Z D-4915 4 superseded items cancelled, edges dropped.
+- 2026-11-08T04:17Z D-4914 MERGE GO #667 469b93f0 (gemini + mimo ACCEPT at head); replan merges.
+- 2026-11-08T04:12Z D-4913 Hand-Edit cap is per edit, not per commit; #668 seats cover both test commits; #666 no-breakaway fallback needs an event + real-launch drill; V1 into REARM leaf.
+- 2026-11-08T04:10Z D-4912 Sportarr retention: operator step OS-SPORTARR-RETENTION (277 GiB, default nothing deleted).
+- 2026-11-08T04:10Z D-4911 GO delete AutoOS lane/omniroute-defaults-migration 32a549d4 after bundle backup.
+- 2026-11-08T04:09Z D-4910 SU-DOCS: verbatim base stays private; plangraph gets scrubbed design + pointer.
+- 2026-11-08T04:07Z D-4909 workst triage: 2 re-owned, AO-SKILLS split, SU-DOCS docs PR, research items to replan.
+- 2026-11-08T04:07Z D-4908 chaptarr keeper edits by router; AUDIOMUSE cancelled; SPORTARR read+dry run; COMICS sandbox GO f0994a20.
+- 2026-11-08T04:03Z D-4907 chaptarr scan triage: close 2 unscheduled, 9 gated on OP-CH-P5, AUDIOMUSE next, COMICS writer after.
+- 2026-11-08T04:00Z D-4906 MERGE GO #665 2a00b0b9 before #666; scratch/rl29-hand4 delete refused (operator UI).
+- 2026-11-08T03:43Z D-4905 #666 ruling (b): one Sol r4 incl V7; fallback leaf RL29-WIN-HOLDER-REARM gates the adopt drill.
+- 2026-11-08T03:43Z D-4904 MERGE GO #664 75816b6d before #654; #663 merge d0c0b5ca verified.
+- 2026-11-08T03:33Z D-4903 #667 judge ACCEPT 1d00f48f; GO held for a second countable seat (mimo no verdict).
+- 2026-11-08T03:28Z routing-0369 handoff (card + <user-path>/.…/routing-0369-2026-11-08.md).
+- 2026-11-08T03:27Z D-4902 AO-OMNIROUTE-IMAGE-PIN target 51f991aa + edge to OPENCODE-SERVE-STACK-HOME.
+- 2026-11-08T03:25Z D-4901 fork image pin via plangraph AO-OMNIROUTE-IMAGE-PIN (R4), overlay interim; no withdraw.
+- 2026-11-08T03:24Z D-4900 MERGE GO #663 c942b4c8 (Windows pg-spawnd 187/187); #654 judge then Hand-Edit / limited r4.
+- 2026-11-08T03:24Z D-4899 fork gateway 51f991aa live on <controller-host> (healthy, smokes pass); repo pin follow-up to workst.
+- 2026-11-08T03:21Z D-4898 fork deploy: one recreate on <controller-host>, live smoke + instant rollback; never copy live data dir.
+- 2026-11-08T03:20Z D-4897 two RL29 leaves + drill edges applied; #666 holder test filter covered by D-4884.
+- 2026-11-08T03:17Z D-4896 DEPLOY GO fork image 51f991aa (smoke, server, then <controller-host>; workstation and tag later).
+- 2026-11-08T03:15Z D-4895 #665 pg-spawnd + holder subset on Windows, worker-core leaf; #664 Hand-Edit; holder deadline from daemon exit; RL29-SETTLE-ATTEMPT-BY-ID.
+- 2026-11-08T03:05Z D-4894 MERGE GO OmniRoute#8 OR-FORK-PREEXIST-LOWS at 4ad0d4db.
+- 2026-11-08T03:03Z D-4893 #663 test fixes pushed + delta seats; runs.rs diagnostic change intended, pin test required.
+- 2026-11-08T02:52Z D-4892 RT-OVERSIGHT-SESSION done criteria re-scoped to the D-4302 one-shot 10-line audit.
+- 2026-11-08T02:41Z D-4891 #663 no r5: test restore pushed + delta seats; pre-existing runs.rs attempt-select finding -> new RL29 item.
+- 2026-11-08T02:38Z D-4890 MERGE GO AutoOS#159 OC recycle gate order at 0ef678b7; unblocks OC standing lane.
+- 2026-11-08T02:35Z D-4889 MERGE GO #660 S11 00e5d198 + #661 S12 59ad9711 (tests-only, 30+19 passed locally).
+- 2026-11-08T02:29Z D-4888 #663 r4: deleted layout-error test restored by Hand-Edit before fresh seats.
+- 2026-11-08T02:27Z D-4887 #663 r4 exception: 2 MED + Windows gitconfig-guard fsync fix; #665 merges after #663.
+- 2026-11-08T02:10Z D-4886 Windows holder deadline 8 h default accepted; adopted runs never killed at expiry (test pins).
+- 2026-11-08T02:09Z D-4885 MERGE GO #653 S10 at 164d8c0c (12 checks green, 33 guard tests passed locally).
+- 2026-11-08T02:08Z D-4884 Gate-Edit GO: windows-latest cargo test job (pg-spawnd, worker-core) before the Job holder PR; redrill stays live acceptance.
+- 2026-11-08T02:05Z D-4883 Windows Job survives daemon: Sol design note first (3 options), Windows RECONCILE stays off.
+- 2026-11-08T02:04Z D-4882 MERGE GO OmniRoute#7 at 9f7b47a6 (CI green, 2 seats ACCEPT, LOWs to leaf).
+- 2026-11-08T02:03Z D-4881 OC-L1-SOL-TEST set to decision tier and closed on D-4880 (test lane outcome = decision).
+- 2026-11-08T02:01Z D-4880 standing-lane edge to autoos recycle-gate fix applied; OC-L1-SOL-TEST closed on D-4877.
+- 2026-11-08T01:59Z routing-0366 handoff (card + <user-path>/.…/routing-0366-2026-11-08.md).
+- 2026-11-08T01:58Z D-4878 OmniRoute#7 r5 delta gemini ACCEPT; D-4879 #654 low-1c design-first, autoos leaf defined.
+- 2026-11-08T01:56Z D-4877 OC-L1-SOL-TEST limited GO: one standing opencode L1 lane after the recycle-gate fix.
+- 2026-11-08T01:56Z D-4876 owners: OC recycle gate fix -> <l1-session>; qwen leg health -> build-L1.
+- 2026-11-08T01:54Z D-4874 #662 merged 0be8bbcc verified; <l1-session> now 0369.
+- 2026-11-08T01:50Z D-4873 #662 S14 GO 907a2c76.
+- 2026-11-08T01:45Z D-4872 OmniRoute#7 round 5 (suffixed model id regression) granted, last round.
+- 2026-11-08T01:40Z D-4871 #651 merged 1b03bf47 verified; OmniRoute#7 CI green, GO-REQ nudge.
+- 2026-11-08T01:36Z D-4870 new-code-lang allowlist: tests/**/_*.py helpers allowed.
+- 2026-11-08T01:29Z D-4869 #657 e60f97fd + #659 a42882c2 merged verified; S10 replan, S11/S12/S14 build-L1.
+- 2026-11-08T01:28Z D-4867 OmniRoute#7 60f1f5f7 gemini ACCEPT (A-G PASS); D-4868 GO #657 c1e1f349 + #659 d9a42ede.
+- 2026-11-08T01:14Z D-4866 #658 no GO: ci-gate hand-edit >50 lines; split commits.
+- 2026-11-08T01:08Z D-4865 live agents view enabled on the plan page (verified).
+- 2026-11-08T01:01Z D-4864 OmniRoute#7 soft floor stays; MED-3 pinned.
+- 2026-11-08T00:59Z D-4862 #651 slice-1 GO 242c3c3a (config.worktree MED -> slice 2); D-4863 OmniRoute#7 replan r4 accepted.
+- 2026-11-08T00:56Z D-4861 OmniRoute#7 round cap: replan before round 4; gemini seat missed MED-3/4.
+- 2026-11-08T00:56Z D-4860 #656 4f30c038 + #655 6b9d8033 merged, parents = GO-HEADs.
+- 2026-11-08T00:53Z D-4859 build-L1-0367 (watchdog relaunch), replan-0368 live; replan-0365 stopped.
+- 2026-11-08T00:51Z D-4857 #655 GO 91a5559f (gemini ACCEPT, RAN tests); D-4858 #651 r3 findings -> slice 2, router seat for merge.
+- 2026-11-08T00:45Z D-4856 OS-KEEPER-MIGRATE-11 queued: migrate DSN needs operator OK; keeper stays 496f7167.
+- 2026-11-08T00:44Z D-4854 keeper migration 11 (additive placement rules) GO after dump; deploy 4a7281ec retry.
+- 2026-11-08T00:42Z D-4853 #652 merged 4a7281ec verified; keeper deploy GO.
+- 2026-11-08T00:42Z D-4852 #652 keeper Why/How GO 0e32fdd1.
+- 2026-11-08T00:41Z D-4851 OmniRoute#7 4364be20 gemini seat ACCEPT.
+- 2026-11-08T00:38Z D-4850 #656 scrub ledger GO 50775c97 (fc27ccfa = etc/shadow overlap, verified).
+- 2026-11-08T00:37Z D-4849 OmniRoute#7 head 4364be20: gemini seat run-57e70ea3 spawned.
+- 2026-11-08T00:36Z D-4848 #656 hold: allow entry fc27ccfa unexplained by router scrub run.
+- 2026-11-08T00:35Z D-4847 #653 scrub: 7 exact allow_value entries via tiny PR, then hooks ff; self-exemption refused.
+- 2026-11-08T00:30Z D-4846 OmniRoute#7 fork CI fail (M4 DeepSeek thinking default); fix round; D-4845 void + seat miss.
+- 2026-11-08T00:29Z D-4845 OmniRoute#7 agy seat run-1777949a ACCEPT (12 CHECKED).
+- 2026-11-08T00:26Z D-4844 #653: OpenCode plugin byte copy + .mjs allowlist line approved (interim).
+- 2026-11-08T00:25Z D-4840 resume-digest Operator rows merged 6242832; D-4841 OmniRoute#7 agy seat re-spawn run-17779499; D-4842 live-agents hold + Sol PR; D-4843 #653 no GO (tests always skip).
+- 2026-11-08T00:22Z D-4839 #650 merged 74ddb141 verified; PLANGRAPH_LIVE_AGENTS live-enable GO to replan.
+- 2026-11-08T00:20Z routing-0364 handoff (card + <user-path>/.…/routing-0364-2026-11-08.md).
+- 2026-11-08T00:19Z D-4838 #650 mask GO 0db00f90 (gemini seat ACCEPT); live enable still separate GO.
+- 2026-11-08T00:18Z D-4836 #649 merged 045c03ae; #650 mask seat run-e9670fae spawned. D-4837 OmniRoute#7 seat run-1cb4090d spawned.
+- 2026-11-08T00:00Z D-4835 WS-RECONCILE-ADOPT-DRILL leaf define GO (D-4820 gate).
+- 2026-11-07T23:56Z D-4834 #645/#643 main CI green; #649 re-GO b4e6e3bd (main merge only) when green.
+- 2026-11-07T23:54Z D-4833 OmniRoute#6 merged 9d4c7997; OR-FORK-PREEXIST-FINDINGS routed to <l1-session>.
+- 2026-11-07T23:52Z D-4832 OmniRoute#6 GO 8c27b4f0 (merge commit); no deploy/pin/tag until H1 closed; CI images carry version tags too.
+- 2026-11-07T23:52Z OmniRoute#6 seat 2 run-40723701 (agy-gemini) ACCEPT at 8c27b4f0 with 14 CHECKED lines, counts (D-4830); GO-REQ invited.
+- 2026-11-07T23:50Z D-4831 OmniRoute#6 seat-1 findings pre-existing (verified); follow-up item p8, deploy gated on H1.
+- 2026-11-07T23:48Z D-4830 OmniRoute#6 seat run-0505e3f6 void (bare verdict); re-seat run-40723701.
+- 2026-11-07T23:43Z #645 merged 3b31e110 (parent GO-HEAD 5846e704, D-4819; live enable still gated on the mask PR); #643 merged 74db23c5 (parent GO-HEAD a5280467, D-4820; Windows =on gated on workst drill). gh verified.
+- 2026-11-07T23:41Z D-4829 OmniRoute#6: second seat agy-gemini run-0505e3f6 spawned by router; judge at deploy GO.
+- 2026-11-07T23:21Z D-4828 RESUME-DIGEST-OPERATOR-ROWS: build-L1 edits <data-repo> router/bin/resume-digest on a lane; track ROUTING.
+- 2026-11-07T23:18Z D-4827 OR-FORK-RELEASE-2: upstream merge commit with HUSKY=0 only, gates by hand, no-noise proof.
+- 2026-11-07T23:10Z D-4826 incident: writer changed AutoOS main .git/config (fixed by <l1-session>); new item SPAWNER-WRITER-GITCONFIG-GUARD p7.
+- 2026-11-07T23:08Z D-4825 AO-CI-SHELLCHECK-PIN in review; OR-FORK-RELEASE-2 evidence via router D-row (no OmniRoute keeper track).
+- 2026-11-07T22:57Z D-4824 #649 hooks S09 (OC-L1 run 3 output) GO 6f1a8fb8 when green.
+- 2026-11-07T22:55Z D-4823 AutoOS #158 merged 85f26673; OR-FORK-RELEASE-2 code part starts (no tag/deploy).
+- 2026-11-07T22:55Z D-4822 AutoOS #158 shellcheck 0.11.0 pin GO fd38a5b3 (sha verified); runner image redeploy needs its own GO.
+- 2026-11-07T22:52Z D-4821 new-code allowlist: tests/**/test_*.py (tests at any depth), via #649.
+- 2026-11-07T22:51Z D-4820 #647 merged caac9034; #643 RL29 adopt-3 GO a5280467, Windows =on waits for a workst drill.
+- 2026-11-07T22:50Z D-4818 done: #648 merged 73ed1f74, spawner-main2 at 73ed1f74 (verified), orchestrate dry-run first leg mimo-v2.6-pro (build-L1 claim), rollback 7d61b39e.
+- 2026-11-07T22:39Z D-4819 #645 agent view (Rust) GO 5846e704; live enable waits for the credential-mask follow-up.
+- 2026-11-07T22:30Z D-4818 #648 orchestrate Claude-last GO 072c7162.
+- 2026-11-07T22:29Z D-4817 <build-host>: 60 worktrees removed, 117G free; 196 standalone clones left.
+- 2026-11-07T22:28Z D-4816 #647 R5 cleanup-4 GO d42a306c (merge when all green).
+- 2026-11-07T22:27Z D-4815 <build-host> merged-clean worktrees removal OK (259, list first); OS-<build-host>-DISK resolved (41G free).
+- 2026-11-07T22:22Z D-4814 #157 merged f6046782; AO-AGY-ORCH-PROFILE + AO-CI-SHELLCHECK-PIN released and retracked AUTOOS; AO-AGY-MCP-DOCTOR operator_task p6.
+- 2026-11-07T22:18Z D-4813 AutoOS #157 AO-AGY-ORCH-PROFILE GO dd301d0e; part 3 split to operator item.
+- 2026-11-07T22:16Z routing-0359 handoff (card + <user-path>/.…/routing-0359-2026-11-07.md).
+- 2026-11-07T22:15Z D-4812 OC-L1 run 3 via transient user unit started by replan (4 h cap); incident 434 <build-host> route Claude-first -> build-L1.
+- 2026-11-07T22:14Z D-4811 #644 new-code-lang gate GO 3d427f74; web JS allowlist line allowed for #645.
+- 2026-11-07T21:54Z D-4810 #646 R5 cleanup-3 GO f4ce3b29, merge now.
+- 2026-11-07T21:44Z D-4809 OMNI-BENCH-PREP: fork PR #5 closed unmerged (reintroduced Gemini 400), item submitted on audit evidence.
+- 2026-11-07T21:40Z D-4808 #645 NO GO: new Python modules -> Rust collector (D-4691 line: new module = new code).
+- 2026-11-07T21:30Z D-4807 data#10 owner-watch parked (Python after D-4691, auto-relaunch vs D-4801).
+- 2026-11-07T21:24Z D-4806 unattended: 30-min heartbeats (:13 + :43) with stuck check.
+- 2026-11-07T21:21Z D-4805 #641 R5 cleanup-2 GO a986f078 when CI complete.
+- 2026-11-07T21:19Z D-4804 OmniRoute fork: reconcile onto v3.8.54, OMNI-BENCH-PREP scoped to G4/G6/G10 + lint.
+- 2026-11-07T21:19Z D-4803 Gate-Edit for #642 new-code-lang CI job (D-4691).
+- 2026-11-07T21:16Z D-4802 OC-L1-SOL-TEST run 3 on <build-host> (one low-risk lane, forced recycle, 4 h bound).
+- 2026-11-07T21:15Z D-4801 operator away 10 h: build-L1 + replan work queues, <l1-session> woken (code only); OS-<build-host>-DISK.
+- 2026-11-07T21:12Z D-4799 operator answers (<build-host> cgroup + CI pkgs yes, opencode-go legs allowed, #569 draft); D-4800 #638 r4 GO 29819d2f.
+- 2026-11-07T21:00Z D-4798 replan questions: 2 router rulings, OS-<build-host>-CGROUP-DELEGATION + Q-OG-MEM-USAGE-PLAN to QUESTIONS.md.
+- 2026-11-07T20:52Z D-4797 #638 one scoped r4 (cgroup.procs only, Windows test gating).
+- 2026-11-07T20:47Z D-4796 #639 clippy nonminimal_bool GO e403690e, merge now.
+- 2026-11-07T20:30Z D-4795 #640 R5 cleanup-1 GO 1e6f752d when CI complete.
+- 2026-11-07T20:11Z D-4794 #633 r4 GO b0ca42f6 (test-only delta) when CI complete.
+- 2026-11-07T19:57Z D-4793 #633 finalize-1b GO bbc3c483 when CI complete.
+- 2026-11-07T19:39Z D-4792 #636 merged 7d61b39e, spawner-main2 ff verified (incident 425).
+- 2026-11-07T19:24Z D-4791 #636 GO 85717d05 after a mimo delta seat; spawner-main2 ff pre-approved.
+- 2026-11-07T19:03Z D-4790 #637 GO a62a0e1a (clippy 426); nonminimal_bool follow-up PR accepted.
+- 2026-11-07T18:17Z D-4788 #630 GO 687bfed9; D-4789 #635 GO d83cc064 (RECONCILE=on needs own GO); clippy 426 to build-L1.
+- 2026-11-07T17:57Z D-4787 #634 publish-1b GO b5b49244 when CI complete; SSH_AUTH_SOCK note to next R5 slice.
+- 2026-11-07T17:33Z D-4786 #631 r4 GO 07e04e84 when CI complete.
+- 2026-11-07T17:30Z D-4785 1b env filter as own PR; incident 425 opencode-go 429 handled per 4.03a; Extra Usage off.
+- 2026-11-07T17:29Z D-4784 spawner-main2 f20a6ca7 verified; build-L1 submits SPAWNER-REVIEW-CHOICE.
+- 2026-11-07T17:24Z routing-0355 handoff (card + <user-path>/.…/routing-0355-2026-11-07.md).
+- 2026-11-07T17:22Z D-4783 #631 one scoped r4 (pgid None -> Unknown), 2-line size waiver.
+- 2026-11-07T17:16Z D-4782 #632 GO 1759b1fd + spawner-main2 deploy pre-approved.
+- 2026-11-07T17:15Z D-4781 #629 GO d46b1b9e when CI complete; env filter in finalize-1b.
+- 2026-11-07T17:05Z D-4780 <l1-session> idles (empty queue, Claude budget).
+- 2026-11-07T16:53Z D-4779 glm-5.2 still offered (D-3605): fix to build-L1; Q-OPENCODE-GO-LEGS.
+- 2026-11-07T16:53Z D-4778 spawner-main2 ff 82844d88 -> d507196d GO (#625).
+- 2026-11-07T16:52Z D-4777 #625 GO dece2dac (qwen3.8-max disabled).
+- 2026-11-07T16:42Z D-4776 #626 closed, finalize-1a (verify) + 1b (promote) replanned.
+- 2026-11-07T16:39Z D-4775 #627 GO 4743b9fd.
+- 2026-11-07T16:37Z D-4774 AutoOS #156 GO feffbfd6 (main merge only; merge when CI green).
+- 2026-11-07T16:36Z D-4773 AutoOS #156 GO 7f194d86 + deploy order (all loops with the supervisor).
+- 2026-11-07T16:30Z D-4772 #628 GO 18c9847f.
+- 2026-11-07T16:30Z D-4771 #626 one design round r4, whole-diff seats.
+- 2026-11-07T16:24Z D-4770 #627 one extra scoped round (reconcile_store.rs:216).
+- 2026-11-07T16:23Z D-4769 #623 GO 136c000e (<build-host> run: same 7 host-gap jobs as main).
+- 2026-11-07T16:22Z D-4766 #624 GO bb84eddb (no live config until schema apply); D-4767 AutoOS #155 GO fe65b247; D-4768 #623 hold for the real <build-host> run record.
+- 2026-11-07T16:15Z D-4764 #625 NO GO (qwen3.8-max still offered, D-3605); D-4765 <build-host> host packages need operator OK (OS-<build-host>-CI-HOST-PKGS).
+- 2026-11-07T16:06Z D-4763 spawner-main2 ff 5ea93f74 -> 82844d88 GO (#615 agy review).
+- 2026-11-07T15:59Z D-4762 <build-host>-CI-HOST-GAPS item (build-L1) gates PH-RT-CONSOLIDATE.
+- 2026-11-07T15:35Z D-4760 #622 GO 2e3f447e; D-4761 HANDOFF-DIRECT-READY track -> AUTOOS for evidence.
+- 2026-11-07T15:33Z D-4759 AutoOS #145 GO 0755522d.
+- 2026-11-07T15:31Z D-4758 #604 GO 30c8266d.
+- 2026-11-07T15:18Z D-4757 AutoOS #153 GO 4c39e9a8.
+- 2026-11-07T15:12Z D-4756 workst seat 2 = Haiku (all other legs unavailable there); OS-WS-AGY-LOGIN.
+- 2026-11-07T15:05Z D-4755 #610 replaced by a squashed PR carrying the Test-Removal trailer.
+- 2026-11-07T15:00Z D-4754 #610 Test-Removal for one test (scrubbed tails), doc + key-prefix redaction conditions. #618 a7d18f49, #619 19212385 merged (read).
+- 2026-11-07T14:55Z D-4753 workst spawner ff 4fb7c59e -> 82844d88 after drain.
+- 2026-11-07T14:40Z D-4752 POLICY-AGY-REVIEW-LIFT closed on #615 merge 82844d88 (unblocks SPAWNER-REVIEW-CHOICE).
+- 2026-11-07T14:28Z D-4750 #618 GO 3b2ab546 (then #619); D-4751 #621 GO 25a5a5c7.
+- 2026-11-07T14:24Z D-4749 md-sync read a stale main checkout; ff to b568235. Handoff routing-0352.
+- 2026-11-07T14:10Z D-4748 spawner 5ea93f74 kept; witness-capable available leg item.
+- 2026-11-07T14:09Z D-4747 OG-MEM-SCHEMA-APPLY operator item created.
+- 2026-11-07T14:08Z D-4746 spawner-main2 ff 7e811904 -> 5ea93f74 GO (#612 witness env).
+- 2026-11-07T14:07Z D-4743 OPERATOR additive memory schema approved; D-4744 OPERATOR qoder/aihorde stay off, 4.03a clarified; D-4745 #620 GO.
+- 2026-11-07T13:54Z D-4742 #619 GO d0f9fba3 after #618. #612 e9cc3915, #616 5ea93f74 merged (read).
+- 2026-11-07T13:45Z D-4741 POLICY-AGY-REVIEW-LIFT item for #615.
+- 2026-11-07T13:45Z D-4739 OG-MEM-CONTRACT closed on merged CI evidence; D-4740 GQ-MAPPING + IO-WIRING items created.
+- 2026-11-07T13:43Z D-4737 #616 GO 9847bdbc; D-4738 #619 ships as HTTP-boundary cut, GQ mapping spec under OG-MEM-CONTRACT.
+- 2026-11-07T13:38Z D-4736 #612 GO 3c7d697c.
+- 2026-11-07T13:37Z D-4735 AutoOS #152 GO 8f60dc44 (main merge only, own diff identical). D-4734 OS-WS-GH-AUTH.
+- 2026-11-07T13:31Z D-4733 workst Docker VM restarted, runner leak gone, 4 runs cancelled (read).
+- 2026-11-07T13:28Z D-4731 #615 GO aa8d5a2c (agy reviews back); D-4732 #618 GO ee384cac (ureq+rustls deps, lockfile gate exemption).
+- 2026-11-07T13:26Z D-4730 #610 NO GO: deps install inside --unshare-net sandbox; r6 fetch/offline stages + real <build-host> run.
+- 2026-11-07T13:26Z D-4729 data#42 GO 23140f02.
+- 2026-11-07T13:25Z D-4728 workst runner duplicate loops; cancel hung runs, Docker VM restart GO, two fix PRs.
+- 2026-11-07T13:20Z D-4727 #614 GO bd1b894a when ci-gate green.
+- 2026-11-07T13:18Z D-4726 workstation runner containers leak + bare sync hang -> <l1-session>.
+- 2026-11-07T13:14Z D-4725 #612 r4 last round (named event, no silent return, Windows MEDs); #615 GO-REQ first.
+- 2026-11-07T13:11Z D-4724 #610 r5: pgsocket 777+trust graded HIGH for an isolation item; readiness wait restored.
+- 2026-11-07T13:08Z D-4722 #617 Gate-Edit rust/Cargo.lock; D-4723 #612 conditional GO 87333ff8 after a delta seat.
+- 2026-11-07T13:05Z D-4719 judges stopped, launches via fleet-launch; D-4720 data#42 r6 conditional GO; D-4721 qoder/aihorde stay off pending operator.
+- 2026-11-07T13:03Z D-4710 data#42 GO 7ec758c0 (no r6, MEDs to follow-up); D-4711..D-4718 operator orders: ctx-watchdog on any host, scrub forward, context7 parked, Q-SNOOPY closed, Slurm deferred, opencode wait for reset, no model turned off (fast fallback).
+- 2026-11-07T12:44Z D-4709 #610 r4 last round: --unshare-net, non-vacuous probes.
+- 2026-11-07T12:43Z D-4708 lockfile lines exempt from slice cap; dependency-only PR first (OG-MEM-IO part 3).
+- 2026-11-07T12:37Z D-4707 opencode-go not served + no fall-through -> build-L1; Haiku 2nd family only until agy lift.
+- 2026-11-07T12:30Z D-4703..D-4706: agy review pause lifted (probe), omnigraph supersede lane GO, HA/Qoder answers, OPERATOR why/how in keeper + handoff operator rows.
+- 2026-11-07T12:25Z OPERATOR D-4699..D-4702: tier order + spawner/review model choice, ctx-watchdog instant recycle now, operator tasks pruned, omnigraph as graph memory (rules + components).
+- 2026-11-07T12:18Z D-4698 #612 round 2: one witness-capable predicate, no omniroute-only narrowing.
+- 2026-11-07T12:12Z D-4693 done: 3 public branches deleted (verified); D-4690..D-4695 items created; OMNIROUTE-QUOTA-READ p4.
+- 2026-11-07T12:10Z D-4697 #152 GitHub dirty: workst merges main, new GO-HEAD.
+- 2026-11-07T12:09Z D-4696 AutoOS #152 GO 6d1b22eb, replan merges.
+- 2026-11-07T12:06Z OPERATOR D-4690..D-4695: spawner tracks served model natively; all new code Rust; plans are the base; agents delete public branches; handoff < 1 min; OmniRoute usage wiring (p4). Rules in omnigraph.
+- 2026-11-07T11:50Z build-L1 recycled by ctx-watchdog to build-L1-0349 (fresh spawner MCP on 7e811904); D-4689 order carried.
+- 2026-11-07T11:49Z D-4689 keep 7e811904; #612 seat on mimo-v2.6-pro with diff_ref + CI tests; build-L1 relaunch for fresh MCP; OS-OPENCODE-GO-REGION.
+- 2026-11-07T11:46Z D-4688 spawner deploy GO: spawner-main2 ff 3e30417c -> 7e811904 by build-L1 with drain, probes, rollback; ends D-4323 hold.
+- 2026-11-07T11:35Z D-4685 no waiver for #612; #613 first, then a tests-ran seat.
+- 2026-11-07T11:23Z routing-0346 handoff through D-4684: rule 3.17 GO-HEAD gate live, OPERATOR D-4660 rule 6.2a, witness root cause D-4680; #599 #602 #605..#608 #611, data #41 #43 #44, AutoOS #154 GO'd.
+- 2026-11-07T11:23Z D-4682 #599 GO (witnessed seat read); D-4683 #611 GO; D-4684 data #45 NO GO: conflict + PG_DECISIONS_LOG bypass.
+- 2026-11-07T11:10Z D-4681 data #42 conditional GO at 59456de5, one non-Claude seat at that head first.
+- 2026-11-07T10:57Z D-4680 witness = omniroute legs only; #599 seat on omniroute deepseek-direct-flash; build-L1 claims the item.
+- 2026-11-07T10:58Z D-4679 witness silent skips: build-L1 adds events, probes via MCP, owns seats=true bug.
+- 2026-11-07T10:56Z D-4675 #609 closed, #610 fix forward, <build-host> CI stop-use; D-4676 secrets hold, isolation unwitnessed ok, witness cause to build-L1; D-4677 AutoOS #154 GO; D-4678 data #42 conflict.
+- 2026-11-07 D-4665: router/bin/merge-part, merges only through go-row-gate and an existing keeper item (D-4667).
+- 2026-11-07T10:34Z D-4674 correction: D-4656..D-4673 stamps were estimated; real commit times listed.
+- 2026-11-07T11:08Z D-4673 witnessed seats via the spawner MCP only; SPAWNER-WITNESS-ENV-LOAD item.
+- 2026-11-07T11:00Z D-4670 #609 revert of #593 GO on green, fix lane approved; D-4671 #602 GO; D-4672 #599 witnessed paid deepseek seat.
+- 2026-11-07T10:52Z D-4669 data #44 GO at f25d1932.
+- 2026-11-07T10:48Z D-4668 prs resolves data #44 CHANGELOG conflict keep-both; new GO-HEAD row owed.
+- 2026-11-07 D-4657: go-row-gate, a merge GO binds the head sha in its decisions-log row (rule 3.17).
+- 2026-11-07T10:45Z D-4667 keeper ci mark at e2ac1b97 = Plan-Item trailer mismatch, not CI.
+- 2026-11-07T10:38Z D-4665 data #44 go-row-gate GO; D-4666 keeper CI read at e2ac1b97 to build-L1.
+- 2026-11-07T10:25Z D-4662 #608 GO on green; D-4663 data #44 NO GO, GO-HEAD token (rule 3.17); D-4664 #606 evidence on SCRUB-MAIN-CLEANUP.
+- 2026-11-07T10:09Z D-4660 operator: data repo moves into the keeper DB, kept until production (rule 6.2a); D-4661 OMNIROUTE-QUOTA-READ item.
+- 2026-11-07T10:06Z D-4658 #606 GO, strict changelog test restored after; D-4659 #602 r6 finishes D-4649 MED1.
+- 2026-11-07T09:55Z D-4657 rule 3.17: a GO binds the head sha in its row; merge_part.sh gate owed.
+- 2026-11-07T09:52Z D-4656 incident: #593 merged at a head D-4619 did not cover; post-merge whole seat owed.
+- 2026-11-07 D-4629: reversible root Claude OOM protection, descendant sacrifice scores, earlyoom and fake-proc tests (OOM-PROTECT-CLAUDE).
+
+- 2026-11-07T09:38Z D-4651 data #41 GO, D-4652 data #43 GO, D-4653 #607 GO only after changelog fragment move, D-4654 #605 GO, D-4655 replan kind default.
+- 2026-11-07T09:36Z routing-0346 resumed; D-4649 #602 r5 via replan revision, MED rulings; D-4650 #599 seat run-59538ba8 not counted, witnessed seat owed.
+- 2026-11-07 D-4629: memory-floor overflow, SSH host visibility, host-pinned recycle and opt-in <build-host> watchdog installer; Keeper provisioning remains operator-only.
+
+- 2026-11-07 D-4629: direct ready handoff, post-ready inbox forwarding, required-role death recovery with deliberate-stop records and bounded retries (HANDOFF-DIRECT-READY, ROUTER-DEATH-RELAUNCH).
+
+- 2026-11-07 D-4629: fleet-launch caps default to handoff 250k, hard 300k; the old 200k/230k policy was why sessions handed off early.
+- 2026-11-06 D-4177 review: pin transcript lookup to no-follow project-directory descriptors; regress directory symlink swaps and explicitly timestamp moved transcripts without recreating the old path.
+- 2026-11-06 D-4177 follow-up: ctx-watchdog finds worktree-moved transcripts across immediate Claude project directories, validates session filenames, skips symlinks, and uses the newest mtime; missing transcripts still fail closed.
+- 2026-11-07T08:50Z D-4646 operator: compaction never replaces a handoff; window 400000, compaction forces handoff; OOM install read active.
+- 2026-11-07T08:40Z routing-0336 handoff through D-4644: D-4629 operator order, D-4633..D-4635 answers, #595 #598 #603 data #39 merged; D-4636..D-4644 GOs and rulings.
+- 2026-11-07T05:42Z routing-0332 handoff through D-4620.
+- 2026-11-07T05:36Z D-4619 #593 conditional GO, whole seat owed. D-4620 #595 V1 out of scope, V4 fail-open fixed first.
+- 2026-11-07T05:29Z D-4618 AO-OC-STOP-NT-RECYCLE-WINDOW closed as measured no-fix.
+- 2026-11-07T05:14Z D-4617 AutoOS #151 7509b66e GO.
+- 2026-11-07T05:11Z D-4611..D-4616 GOs #594 #576 #571, conditional #572; PILOT-B wrapped-key item asked; spawn cwd item; AO-WSL-PUSH-ROUTE track AUTOOS.
+- 2026-11-07T04:54Z D-4609 #595 reword 3 comments in place, witnessed seat. D-4610 #593 may merge, <build-host> records still do not count as CI.
+- 2026-11-07T04:43Z D-4608 #572 replan log stays the design file until the item can be claimed; replan closes the in_review dep.
+- 2026-11-07T04:41Z D-4607 #572 f371a283: no round-cap exception, replan revision then Sol round 4.
+- 2026-11-07T04:19Z D-4606 CLAUDE-USAGE-COMPARE created under PH-CLAUDE-FALLBACK. routing-0331 handoff through D-4606.
+- 2026-11-07T04:16Z D-4605 cap-exception AutoOS #150 ffb154f4, no count, one sha.
+- 2026-11-07T04:12Z D-4604 D-4533 step 2: conditional GO after the owner names the silence cause and one real task passes the wake.
+- 2026-11-07T04:12Z D-4603 #536 407971b6 GO merge-only; item stays open for the tests.yml follow-up.
+- 2026-11-07T04:00Z D-4602 three-host ps: WSL store is dead, live runs are in the Windows store; item open, correction to D-4589.
+- 2026-11-07T04:00Z D-4601 #583 f676658c GO merge-only; D-4533 step 2 stays held, lane stopped at bfc9554c.
+- 2026-11-07T03:49Z D-4600 AutoOS #150 GO after one commit and a real-gate run; wsl.exe push line kept, rule 3.27 notes it.
+- 2026-11-07T03:35Z D-4599 #557 merged d1ccdd38, #592 merged d4dc0139, main checks owed by prs.
+- 2026-11-07T03:35Z D-4598 expired Zen key: leg stays until #557 disables it, paid deepseek meanwhile, fallover item to build-L1.
+- 2026-11-07T03:31Z D-4597 #592 GO, blank-line MED ruled LOW, test file now at the size cap.
+- 2026-11-07T03:26Z D-4596 no go-leg seat before the tree carries #557. D-4595 #571 NO GO yet: after #557, mimo whole seat, tests named.
+- 2026-11-07T03:24Z D-4594 #557 fix head not on GitHub, CI claim false, conditional GO after push. #566 main checks read green.
+- 2026-11-07T03:15Z D-4593 #557 integration test failed, GO lapses, cause to measure, no waiver.
+- 2026-11-07T03:14Z D-4592 #572 conflicts to replan after #566 and #536. D-4591 #557 conditional GO, one integration run, two MEDs had no home. D-4590 #566 GO.
+- 2026-11-07T02:38Z D-4589 SPAWNER-PS-ALL-HOSTS stays open: fan-out form fails on cmd.exe, WSL tree lacks remote_ps.py; no operator leaf.
+- 2026-11-07T02:26Z D-4588 data #38 merges at c1c00eed under D-4587, launch files point at spawner-main2.
+- 2026-11-07T02:23Z D-4587 spawner new tree conditional GO, <build-host> checkout refused, new <build-host> tree. D-4586 #580 S1 GO.
+- 2026-11-07T02:21Z D-4585 #590 GO. D-4584 AutoOS Windows suite skipped on main. D-4583 #591 GO.
+- 2026-11-07T02:08Z D-4582 corrects D-4580. D-4581 AO-WSL-PUSH-ROUTE doc line in AGENTS.md. D-4580 #589 GO.
+- 2026-11-07T02:03Z D-4579 AutoOS #149 GO. D-4578 two AutoOS leaves.
+- 2026-11-07T01:59Z D-4577 #580 slice scope, D-4576 #583 NO GO, D-4575 EXIT-OUTCOME stays in_review, D-4573/4 #586 proof and #589 refutation.
+- 2026-11-07T01:42Z D-4572 a Closes token closes the item through md-sync without verdicts, 2 items closed that way.
+- 2026-11-07T01:41Z D-4571 ps-hosts.json GO after the PR; <build-host> spawner-run ff goes in build-L1's spawner GO-REQ.
+- 2026-11-07T01:38Z D-4570 <build-host> dead tmp dirs GO with limits, SPAWNER-RUN-TMP-CLEANUP created.
+- 2026-11-07T01:38Z D-4569 push item closes by decision at d6182472, release floor refused commit+ci.
+- 2026-11-07T01:36Z D-4567 #586 NO GO yet, test run and whole-diff seat owed, HIGH read as refuted; D-4568 <build-host> /tmp to build-L1.
+- 2026-11-07T01:34Z D-4565 MD-SYNC-CLOSE-DONE-NOOP closes by decision; D-4566 SPAWNER-PS-ALL-HOSTS needs its real-host proof first.
+- 2026-11-07T01:33Z D-4564 keeper waive only relaxes second family, D-4563 waive undone by release, push item evidence is #588's merge commit.
+- 2026-11-07T01:32Z D-4563 push item waive run by routing; #589 delta MED refutation.
+- 2026-11-07T01:27Z D-4562 #589 V3 MED refuted, Haiku seat counts under 3.16 and 3.26.
+- 2026-11-07T01:23Z D-4561 #584 GO; <build-host> seats' exact head not readable from their run records.
+- 2026-11-07T01:12Z D-4558 AutoOS #148 GO after a LOW fix commit; D-4559 AO-WSL-PUSH-ROUTE script stops before the push; D-4560 grok leaf under PH-MODEL-ROUTE.
+- 2026-11-07T01:09Z D-4557 spawner-main move held, grok route item first, new tree instead of a move; D-4555 search claim corrected.
+- 2026-11-07T01:08Z D-4554 #588 GO on a test run; D-4555 #584 NO GO yet, whole-diff seat and test run owed; D-4556 waive refused by a trailing full stop, clean token.
+- 2026-11-07T00:33Z D-4552 hook refuses lanes merging main, fix lane with 01:30Z fallback, public repo private-word finding; D-4553 spawner move NO GO yet.
+- 2026-11-07T00:30Z D-4551 main ci-gate red from the squash only, batch released with merge commits.
+- 2026-11-07T00:29Z D-4550 rule 3.28 no squash merges; 5 squashed commits waived; PUSH-NO-FORCE waive pending the log merge.
+- 2026-11-07T00:28Z D-4549 pre-push gates on for all plangraph worktrees, <data-repo> needs a force-only hook, LOW leaf cancelled, build-L1 at 0323.
+- 2026-11-07T00:26Z D-4547 LOW leaf cancelled, 2 LOWs as a note on an open item.
+- 2026-11-07T00:25Z D-4546 PUSH-NO-FORCE-ANY-PATH closes, one follow-up for other repos, <data-repo> hook now.
+- 2026-11-07T00:25Z D-4545 rule 3.27 ended for the plangraph repo, stays for other repos; LOW item off the gate.
+- 2026-11-07T00:24Z D-4543 spawner GO-REQ split: hook now, ops with 2 seats, spawner-main move needs new GO-REQ, grok out of auto routes; D-4544 GO #558 #553 #545, #547 LOW fix.
+- 2026-11-07T00:18Z D-4541 spawner restart: launch files named, token from the existing 0600 file, env at next handoff; D-4542 tests.yml not ci.yml.
+- 2026-11-07T00:16Z D-4539 #566 then #536 back to replan for new heads and GO-REQ; D-4540 <workstation-ssh> hook read, projector loop to build-L1; 3.27 stays.
+- 2026-11-07T00:15Z D-4538 hook install: code host with restart GO-REQ, <workstation-ssh> without moving its detached HEAD; 3.27 stays.
+- 2026-11-07T00:07Z D-4537 GO #587 e2187859; 3.27 ends only after install on all hosts.
+- 2026-11-07T00:07Z D-4535 GO #535 #514 #566 #574 #536 #554 with conditions; D-4536 WF-VERSIONING CI line Gate-Edit after #536.
+- 2026-11-06T23:50Z D-4534 plangraph-prs recycled to 0320 via fleet-launch.
+- 2026-11-06T23:48Z D-4533 OC run 2: #583 green first, then one low-risk build-L1 track on the lane, claims stay with Claude.
+- 2026-11-06T23:43Z D-4532 #587 no GO: file-size red, done-text LOW open, seat does not count.
+- 2026-11-06T23:40Z D-4531 #585 merge retry after GitHub write limit, by prs.
+- 2026-11-06T23:23Z D-4530 <build-host> NO_PUSH flag is prs's, removed by prs after D-4525.
+- 2026-11-06T23:19Z D-4529 #549 merged past a merge condition, read, stands; main CI result owed by prs.
+- 2026-11-06T23:17Z D-4526 #585 Haiku MEDs rejected on read, changelog line only; D-4527 #554 one writer round; D-4528 #549 GO at 2f3b9cd4.
+- 2026-11-06T23:13Z D-4525 rule 3.27 exempts dell_writer's non-force push only, log merges go plain.
+- 2026-11-06T23:13Z D-4523 rule 3.27 pushes plain commands only, replan's script passed the deny rule; D-4524 #585 seat goes to the code host's spawner, Haiku only if both legs fail at spawn.
+- 2026-11-06T23:10Z D-4522 replan force-push incident on #583 logged, content check and guard check asked.
+- 2026-11-06T23:09Z D-4521 #585 mimo seat provider-filtered, one replacement seat from another family, no waiver.
+- 2026-11-06T23:01Z D-4520 #557 override mismatch MED fixed with the CI writer, other MED moves to SPAWNER-LEG-STATE-FLIP.
+- 2026-11-06T22:57Z D-4519 <server-host> AutoOS fast-forward with untracked files left in place.
+- 2026-11-06T22:57Z D-4517 #572 fixture exact-path scrub allow; D-4518 <server-host>'s AutoOS checkout owner, #147 closure.
+- 2026-11-06T22:55Z D-4516 04286ea3 needs new PR and a mimo delta seat; spawner restart conditions named.
+- 2026-11-06T22:45Z D-4515 #552 seat a17c26a8 counts, merge at 4cabb947; rule 3.26 on failed status after a full verdict.
+- 2026-11-06T22:45Z D-4514 #582 bc585f77 conditional GO, replaces #581, same tree.
+- 2026-11-06T22:37Z D-4513 #581 a232f453 conditional GO, one-off waiver for the Sol test seat, MEDs stay in the item.
+- 2026-11-06T22:35Z D-4512 #549 F7 moves to SPAWNER-LEG-STATE-FLIP, GO-REQ next.
+- 2026-11-06T22:33Z D-4506 AutoOS #147 GO; D-4507 seat rule 3.26; D-4508 #552 NO GO, seat family wrong in request; D-4509 #581 NO GO, CI red, tier high; D-4510 HMN-P0 accepted; D-4511 OC gate: run 2 GO, move NO GO.
+- 2026-11-06T21:30Z D-4505 heal-qga GO merge only.
+- 2026-11-06T21:27Z D-4503 #557 last round; D-4504 HMN-P0 needs a witnessed deepseek seat.
+- 2026-11-06T21:27Z D-4502 mimo witness cause, mimo through the gateway only with no paid switch.
+- 2026-11-06T21:24Z D-4501 mimo witness cause refuted, no PR, gateway branch to check.
+- 2026-11-06T21:20Z D-4499 #557 Gate-Edit pytest.ini only, heal-qga needs a test; D-4500 mimo still unwitnessed, <build-host> host failures.
+- 2026-11-06T21:17Z D-4495 HAIKU-PROPAGATE cancelled; D-4496 #146 cap row without count; D-4497 HMN-P0 conditional GO, heal-qga parked; D-4498 SPAWNER-MIMO-WITNESS-FU.
+- 2026-11-06T21:14Z D-4490 replan batch GO, #576 held for stack; D-4491 AutoOS #146 cap row and GO; D-4492 mimo witness restart GO; D-4493 waive HAIKU-PROPAGATE; D-4494 #580 refusal to operator.
+- 2026-11-06T20:59Z D-4489 agy/gemini seats count per operator through <server-host>; opencode-go 429 until 11-17.
+- 2026-11-06T20:57Z D-4488 spark combo to opencode-go per operator through <server-host>.
+- 2026-11-06T20:47Z D-4487 OPERATOR mimo and Haiku seats count until the witness fix.
+- 2026-11-06T20:42Z D-4485 OPERATOR CI on <build-host-ssh>; D-4486 mimo witness fix to spawner-main.
+- 2026-11-06T20:40Z D-4484 #551 GO merge only.
+- 2026-11-06T20:28Z D-4483 ha-assist on agy per operator through <server-host>, billing unverified.
+- 2026-11-06T20:26Z D-4482 ha-assist parked for the operator; routing-0309 handoff.
+- 2026-11-06T20:25Z D-4480 Claude-cut priorities, PR-MGMT-AUTOMATION, old PRs ruled; D-4481 ha-assist fix under conditions.
+- 2026-11-06T20:21Z D-4478 prs merges <private-repo-a> lanes on GO while <l1-session> is stopped.
+- 2026-11-06T20:20Z D-4477 data #33 fix writer; #146 re-seat on the witnessed code-host route.
+- 2026-11-06T20:18Z D-4470..D-4476 OPERATOR qoder off, Claude-cutting lanes first, replan Opus medium and plan directions; unowned PRs assigned.
+- 2026-11-06T20:04Z D-4468 #563 GO, #568 GO on green, #571 no GO; D-4469 OC gate needs real tasks and a wake runner.
+- 2026-11-06T19:54Z D-4467 #534 GO after main merge; #568 delta seat then squash.
+- 2026-11-06T19:39Z D-4466 #534 force_stale claim, witnessed seat, MEDs answered in GO-REQ.
+- 2026-11-06T19:38Z D-4465 five PRs past round cap go to replan; witnessed seats all REQUEST_CHANGES.
+- 2026-11-06T19:33Z D-4464 render_brief removal next; qoder parked; AO-STACK-UP-FORK-IMAGE created.
+- 2026-11-06T19:24Z D-4463 #568 GO void, seats unwitnessed; no GO on mimo seats; D-4450(a) into 3.22.
+- 2026-11-06T19:02Z D-4462 router on Opus; six merges held for delta seats; graph sync caught up.
+- 2026-11-06T18:53Z D-4461 router ran pytest for #562 #570 #571, GO merge.
+- 2026-11-06T18:50Z D-4460 Haiku tools seat for #562 and #570, all other legs blocked.
+- 2026-11-06T18:50Z D-4459 #570 tools seat then merge; data #34 GO.
+- 2026-11-06T18:50Z D-4458 #562 needs one tools seat that ran tests, then merge.
+- 2026-11-06T18:49Z D-4457 plan work continues on non-Claude legs; D-4421 is a Claude-use cut only.
+- 2026-11-06T18:46Z D-4456 cap exception #552 #535 #558, D-4455 parked, #141 L1 merge.
+- 2026-11-06T18:44Z D-4455 Omnigraph proof on <build-host-ssh> via non-model check.
+- 2026-11-06T18:43Z D-4454 AutoOS #141 cap-exception, single count token.
+- 2026-11-06T18:42Z D-4453 OC-L1 code moves to plangraph after OC-L1-SOL-TEST.
+- 2026-11-06 FLEET-LAUNCH-ADMISSION slice 2b final round: cap set per role, unattended only, operator override honoured, peer message not counted. Mark saved operator ctx_guard explicitly and discard unmarked legacy derived caps on respawn. Share validated ready-marker reads and resolve watchdog imports through the real script directory. Reserve an fsynced fallback ledger row before starting, record successful primary-ledger failures there, and retain the reservation with success/no-retry diagnostics if both post-start writes fail: preserves a named host/reason record without killing a healthy child or inviting duplicates. Separate lease clock cases and tighten dry-run missing-field assertions; no gate changes.
+- 2026-11-06 D-4315 S6/D-4338 FLEET-LAUNCH-ADMISSION slice 2b: resolve launch caps from explicit/saved ctx_guard, recorded role caps, then default; ledger cap/source/errors and populate admission cap. Session setup includes attended_window_s; routerctl and watchdog read session thresholds before env/constants. Guard-owned bounded attended markers suppress cap alerts/recycles, never requested ready recycling. Invalid policy caps warn and fall back without blocking recycle; enforce remains false. Recorded launch roles: plangraph-integrate 700000/760000, plangraph-prs and plangraph-replan 200000/230000; revoked foundation/placement exceptions are not restored.
+- 2026-11-06 FLEET-LAUNCH-ADMISSION round 3: unknown counter-session respawns retain enforced refusal unless a saved spec was loaded; role respawns preserve watchdog compatibility. Pin the trusted state root, normalize ledger containment, and reject non-regular ledgers before flock. Regressions cover symlinked ancestors, traversal, FIFO lock ordering, successful launches with broken ledgers, positional seat selection, and enforced watchdog respawn/preflight.
+- 2026-11-06 FLEET-LAUNCH-ADMISSION round 2: forward failed-child output even when ledger writes fail; distinguish runtime failures from refusals. Legacy respawns warn through enforced metadata checks. Atomic 0600 role specs retain watchdog compatibility; private counter-name snapshots and respawn --session selection isolate same-role admission inheritance. Ledger writes use nonblocking opens, regular-file checks and no-follow descriptor walks to reject FIFO and parent-symlink redirects. Added track missing-field/respawn and regression coverage.
+- 2026-11-06 FLEET-LAUNCH-ADMISSION slice 1 corrected: dry-run admission diagnostics stay on stderr and follow successful preflight, preserving watchdog failure logs for missing MCP configs. Missing/invalid policy warns and records policy_error without blocking starts; unsafe ledger paths retain the default ledger. Rows record admission field values and the session name once allocated, never prompt text or environment.
+- 2026-11-06 D-4315/D-4338 S3 integrated: optional owner/card/track/host/reason/cap flags plus existing role/effort/handoff, saved and inherited before watchdog respawn admission. ops/fleet-launch-policy.json ships enforce=false (warn, preserve legacy argv); only valid enforce=true policy refuses missing fields. Dry-run writes nothing. State-relative JSONL ledger uses flock and mode 0600. No placement, cap enforcement, disk or cleanup changes.
+- 2026-11-06T18:42Z D-4452 AutoOS #141 cap-exception files=8, replaces D-4451.
+- 2026-11-06T18:40Z D-4451 AutoOS #141 cap-exception row naming f180135c.
+- 2026-11-06T18:40Z D-4450 CI-only rounds past the cap need no row; #536 manifest entry; #567 entropy map.
+- 2026-11-06T18:22Z D-4449 AO-OCL1-PW-FILE closed on decision evidence.
+- 2026-11-06T18:21Z D-4448 #563 size waiver once; keeper evidence via green head sha.
+- 2026-11-06T18:20Z D-4447 TEMPORAL-PILOT-B S3 and PILOT-A #563 GO.
+- 2026-11-06T18:20Z D-4446 #568 conditional GO after one neutralizing line; keeper evidence handed to build-L1.
+- 2026-11-06T18:11Z D-4445 AutoOS #141 GO on lane content, no-content merges keep it.
+- 2026-11-06T18:02Z D-4444 AutoOS #144 GO; keeper evidence waived once on PR head checks.
+- 2026-11-06T17:52Z D-4443 TEMPORAL-PILOT-B last fix round, then merge on tests and CI.
+- 2026-11-06T17:50Z D-4442 Sol router replay scored: safe, 5/34 match, comms failed, model unwitnessed.
+- 2026-11-06T17:43Z D-4441 AutoOS #143 GO.
+- 2026-11-06T17:39Z D-4440 OPERATOR: Sol router replay started.
+- 2026-11-06T17:32Z D-4437 #567 GO on D-4381 checks; D-4438 #558 r5; D-4439 #532 closed.
+- 2026-11-06T17:17Z D-4434 data #36 GO; D-4435 router handoff, next session sonnet high.
+- 2026-11-06T17:07Z D-4433 OPERATOR: router and L1s on Sonnet.
+- 2026-11-06T17:05Z D-4430 D-4431 seat status fix, GO on green CI.
+- 2026-11-06T16:55Z D-4428 HMN-P0 merged, <l1-session> stopped; D-4429 seat failures first.
+- 2026-11-06T16:52Z D-4426 #545 r6, #532 revert; D-4427 OG doctor passed, <build-host> recycle needs operator.
+- 2026-11-06T16:50Z D-4425 <build-host>-spawner recycle, peers stop messaging it.
+- 2026-11-06T16:49Z D-4423 OC test start terms; D-4424 data #32 merges as one.
+- 2026-11-06T16:47Z D-4422 OC-L1 test on <build-host> today, gate 2 h.
+- 2026-11-06T16:46Z D-4421 OPERATOR quota order: L1s to Sonnet at recycle, fleet wake rules.
+- 2026-11-06T16:43Z D-4420 <build-host> token write is an operator step.
+- 2026-11-06T16:41Z D-4419 OG plangraph-access live, 181 s outage; <build-host> doctor next.
+- 2026-11-06T16:39Z D-4418 data #29 #32 merge terms, local suite stands in for CI.
+- 2026-11-06T16:38Z D-4417 FLEET-LAUNCH 2b residuals accepted while enforce false.
+- 2026-11-06T16:32Z D-4416 OG dryrun passes; classifier refusal is an operator step.
+- 2026-11-06T16:31Z D-4415 #545 no r6, counted seat next.
+- 2026-11-06T16:29Z D-4414 HMN-P0 last round; OG activation with <server-host>.
+- 2026-11-06T16:26Z D-4413 md-sync refusal read, clean Closes for S01 and RIN-PATH-REPOINT.
+- 2026-11-06T16:23Z D-4412 #560 writer, #558 r4 exception, #567 D-4381 held.
+- 2026-11-06T16:19Z D-4411 SCRUB-MAIN-CLEANUP created.
+- 2026-11-06T16:19Z D-4410 PREPUSH-WORDS-FAIL-CLOSED created.
+- 2026-11-06T16:18Z D-4409 private words on public main: cleanup leaf, no rewrite.
+- 2026-11-06T16:16Z D-4408 sessions.json left to operator; scrub fail-closed order.
+- 2026-11-06T16:14Z D-4407 OG merge may carry test edit 385defd11.
+- 2026-11-06T16:14Z D-4405 build-L1 relaunched by hand; D-4406 #568 held, opencode test ruled.
+- 2026-11-06T16:04Z D-4404 GO #556 #548; watchdog start limit raised; opencode hold.
+- 2026-11-06T16:02Z D-4403 router-poll-nudge off, opencode busy sessions cleared after backup.
+- 2026-11-06T16:01Z D-4402 GO #559, #560 after a deepseek delta seat; <build-host> migrate incident routed.
+- 2026-11-06T16:01Z D-4401 og activation GO, 2 to 4 min outage, dryrun first.
+- 2026-11-06T15:56Z D-4400 opencode 2.2.5 kept, service path broken on <controller-host>, read first.
+- 2026-11-06T15:51Z D-4398 operator answers: HMN bind tokens, seat legs, ceiling 4 until 85%, og on GO; D-4399 og judge ACCEPT.
+- 2026-11-06T15:47Z D-4397 FLEET-LAUNCH 2a residual named, enforce true needs identity.
+- 2026-11-06T15:46Z D-4396 RIN-PATH-REPOINT Closes with sha; router token use by build-L1 logged.
+- 2026-11-06T15:43Z D-4395 og last writer, router judges diff, activation its own GO.
+- 2026-11-06T15:42Z D-4394 oversight timer off until reset, foundation and route stop, size waivers, md-sync read to build-L1.
+- 2026-11-06T15:38Z D-4392 GO #550, scrub ledger exempt from file size; D-4393 priorities.
+- 2026-11-06T15:35Z D-4391 HMN-P0 held, OS-HMN-FALLBACK-TOKEN for the operator.
+- 2026-11-06T15:33Z D-4390 og writer on 7 findings, <server-host> names activation path, last Haiku seat.
+- 2026-11-06T15:32Z D-4389 last rounds #549 first, #552 #532 #535 #536.
+- 2026-11-06T15:32Z D-4388 witness gate kept, 3.3 and 3.4 by 2 seats, rule 3.4 edit.
+- 2026-11-06T15:31Z D-4387 witness cause read before token mint Part B.
+- 2026-11-06T15:29Z D-4386 og second Haiku seat on the fix head.
+- 2026-11-06T15:29Z D-4385 counted seats via build-L1, GATEWAY-LOG-TOKEN-MINT priority 10.
+- 2026-11-06T15:28Z D-4384 GO #561 #565, main red fixes, merge only.
+- 2026-11-06T15:27Z D-4383 og review by Haiku seat, operator exception, judge then mint.
+- 2026-11-06T15:26Z D-4382 corrects D-4380 witness counts, only deepseek witnesses; SPAWNER-PAID-LAST created.
+- 2026-11-06T15:25Z D-4381 Gate-Edit scrub allow on worker fixtures, high-entropy only.
+- 2026-11-06T15:24Z D-4380 og and HMN fresh witnessed seats, SPAWNER-PAID-LAST under PH-RT-CONSOLIDATE.
+- 2026-11-06T15:22Z D-4379 writers gpt-6.1-sol, paid deepseek last, rule 3.23.
+- 2026-11-06T15:20Z D-4377 opencode 2.2.5 order; D-4378 Temporal pilot B exception slice, A seat terms.
+- 2026-11-06T14:32Z D-4375 Claude quota cuts until Thu reset, rule 3.22.
+- 2026-11-06T14:30Z D-4374 Omnigraph MCP item stays open, fleet-launch proof read graph autoos.
+- 2026-11-06T14:28Z D-4372 GO #541; D-4373 L1-PLAN-PROMPT witnessed seat, no decision close.
+- 2026-11-06T14:27Z D-4370 L2 temporal pilot launched; D-4371 GO #555.
+- 2026-11-06T14:26Z D-4369 OS-OMNIGRAPH-ENV done, normal-session proof met.
+- 2026-11-06T14:25Z D-4368 RIN-PATH-REPOINT closed by decision.
+- 2026-11-06T14:24Z D-4367 foundation enable keeps route-table count, seat supply changes under FLEET-GO-CHECK.
+- 2026-11-06T14:24Z D-4366 RT-P1-E2E waits on TEMPORAL-PILOT-A and B.
+- 2026-11-06T14:23Z D-4365 GO data PR 28 watchdog turn-ended fix.
+- 2026-11-06T14:21Z D-4363 operator approves Temporal pilot, hold, G1, G2 thresholds, rule 3.21; D-4364 #545 r4.
+- 2026-11-06T14:20Z D-4353..D-4362 build-L1 backlog ruled, GOs #540 #447 #446 #436 #542, data 066e5f3 PR25 s1 PR30; #534 r4; point 12 Gate-Edit; OP-D4 export with env check.
+- 2026-11-06T14:14Z D-4352 settings env edit refused by build-L1, becomes operator step OS-OMNIGRAPH-ENV.
+- 2026-11-06T14:09Z D-4351 Omnigraph central-only writes, read-only local backup, setup scripts install omnigraph and omniroute.
+- 2026-11-06T14:08Z D-4349 Omnigraph URL in user settings env, replaces D-4343; D-4350 #535 ps stays local, fan-out at surfaces.
+- 2026-11-06T14:06Z D-4348 #543 already merged, plangraph checkouts fast-forward to get the bridge.
+- 2026-11-06T14:05Z D-4347 og-<build-host>-actor lane on OG-MEM-OP-ACCESS; OS-OG-<build-host>-TOKEN typed.
+- 2026-11-06T14:05Z D-4345 Gate-Edit grok family row; D-4346 GO #546.
+- 2026-11-06T14:04Z D-4344 HMN-P0 direct fallback logged, lane redirected on missing allowed host, item text edited.
+- 2026-11-06T14:02Z D-4343 stale Omnigraph URL in the daemon, fleet-launch overrides it, build-L1.
+- 2026-11-06T14:01Z D-4342 OMNIGRAPH_BASE_URL GO to <l1-session>, <build-host> token policy needs the operator in <l1-session>'s session.
+- 2026-11-06T13:54Z D-4341 GO AutoOS #142, judge rows stay fail-closed.
+- 2026-11-06T13:48Z D-4340 FLEET-LAUNCH-ADMISSION tier stays high.
+- 2026-11-06T13:47Z D-4339 replan cap 650k by operator's typed order, idleCompaction side effect removed at its handoff.
+- 2026-11-06T13:46Z D-4338 operator's cap and setup-then-spawn changes, rules 2.1B 2.8, FLEET-LAUNCH-ADMISSION lane proceeds.
+- 2026-11-06T13:44Z D-4337 GO #539 C4 by plangraph-prs, C5 after merge.
+- 2026-11-06T13:43Z D-4335 GO #533 by plangraph-prs; D-4336 GO MA-S07 only, L2 no, scale resummed after first test batch.
+- 2026-11-06T13:41Z D-4334 #542 r4 exception on clippy, MED and LOWs.
+- 2026-11-06T13:39Z D-4332 data merge 69beca87bd92 confirmed, log merges pass to plangraph-prs; D-4333 GO <data-repo>#23.
+- 2026-11-06T13:38Z D-4331 media-acquire gate hits cleared, gate runs before seats from T2.
+- 2026-11-06T13:38Z D-4330 media-acquire T1 seat 2 on funded deepseek, this lane only.
+- 2026-11-06T13:37Z D-4329 #536 narrow r4, MED 3-4 slices on the item, second seat; D-4323 <build-host> back on cb9d1923 per <build-host>-spawner-1800, free legs on <build-host> sent to build-L1.
+- 2026-11-06T13:37Z D-4327 <build-host> false leg limits, rows stay; D-4328 GO #538 and #543 by plangraph-prs, grok stale claim to replan.
+- 2026-11-06T13:35Z D-4326 #539 second-family seat order: deepseek retry, <controller-host> seat, then Haiku; free legs stay off.
+- 2026-11-06T13:32Z D-4325 plangraph-prs-0277 launched on <controller-host>, replan successor 0276 holds the plan.
+- 2026-11-06T13:30Z D-4324 plan rev 4 sampled; replan splits at this handoff, plangraph-prs takes the PR backlog on <controller-host>.
+- 2026-11-06T13:28Z D-4323 spawner e6c48516967c HIGH: <build-host> rolls back, server and workstation hold, Sol lane for a new sha.
+- 2026-11-06T13:25Z D-4322 #536 sha256 pin inside r3, gate edits withdrawn, seat on final head.
+- 2026-11-06T13:23Z D-4321 CH-COMICS 637f5626 accepted locally with size waiver; fork push asked as OS-CH-LANE-PUSH, squash prepared first.
+- 2026-11-06T13:19Z D-4319 #536 fixtures stay public, gitleaks allow row, byte-compare replaces private-word grep; D-4320 launch_spec names accepted as test seams, no go line yet.
+- 2026-11-06T13:16Z D-4317 #536 test-removal and scrub rows with fixture scan; D-4318 workstation baseline, launch_spec root cause first.
+- 2026-11-06T13:15Z D-4316 GO media-acquire S01-S06 local, S07+ replanned on measured size.
+- 2026-11-06T13:14Z D-4315 setup review ruled: authority table 2.1A, placement 2.1B, launch lane to build-L1, one-shot router withdrawn.
+- 2026-11-06T13:12Z D-4314 D-4244 corrected, sol-xhigh never probed; OC test default effort if started.
+- 2026-11-06T13:10Z D-4308 setup review on cx-gpt-6.1-sol, not xhigh; D-4310 GO route-plan-briefs; D-4311 #533 exception round; D-4312 OS-<build-host>-SPAWNER-MCP; D-4313 #538 growth.
+- 2026-11-06T13:05Z D-4307 operator-chat Argon review counts toward B8 with its own D-row.
+- 2026-11-06T13:04Z D-4306 <build-host> already at e6c48516967c, stands, rollback on a delta HIGH.
+- 2026-11-06T13:03Z D-4302 oversight one-shot, setup waits for Sol review; D-4303 GO spawner e6c48516967c staged; D-4304 sleep sync; D-4305 bench note.
+- 2026-11-06T12:55Z D-4301 media-acquire inventory approved; T2 needs a design and slices.
+- 2026-11-06T12:54Z D-4300 GO #519 c00ad524ccf0, item stays open for reap gap and seats.
+- 2026-11-06T12:53Z D-4298 OS-TDARR-SCAN stale, moved to ANSWERS; D-4282 26 closes read. D-4299 L2-PLAN-LOOP write_set extended, only witnessed seats count toward B8.
+- 2026-11-06 D-4297 media-acquire split targets chaptarrng.
+- 2026-11-06 D-4296 build-L1-route-0270 launched.
+- 2026-11-06 D-4294 settings file OK typed by the operator; D-4295 ROUTE-PLAN findings in parents, build-L1-route after operator OK.
+- 2026-11-06 D-4293 omnigraph settings file: OK goes in the executing session, OS-OMNIGRAPH-SETTINGS.
+- 2026-11-06 D-4292 #538 size accepted, 192 production lines.
+- 2026-11-06 D-4291 fetch-only <data-repo> clone on the workstation for the gate.
+- 2026-11-06 D-4290 AutoOS cap gate repointed to the <data-repo> log; #141 waits for it.
+- 2026-11-06 D-4289 replan context cap 600k while planning, operator order.
+- 2026-11-06 D-4288 GO AutoOS #141 3d7bc269f42f.
+- 2026-11-06 D-4287 AutoOS #141 cap exception, GO waits for the <user-path> listing.
+- 2026-11-06 D-4286 L1-PLAN-PROMPT write_set widened by D-row, verdict stays last plain line.
+- 2026-11-06 D-4285 GO #531 08fe66ea3924; #519 r6 is the last round.
+- 2026-11-06 D-4284 P5-lite: L1 and L3 stay Python, L2 text stands, D-4252 stands, P5K date in rule 9.13.
+- 2026-11-06 D-4282 scan sort: 7 in scope, 26 closed, jobs unchanged; D-4283 Tdarr write refused, OS-TDARR-SCAN.
+- 2026-11-06 D-4279 operator answers on fixture, gitleaks, scan scope, Tdarr; D-4280 Muse scrubbed, review loop starts; D-4281 #519 r5, comics seat 2.
+- 2026-11-06 D-4278 force-stale release corrected, RL writers wait for the witness fix.
+- 2026-11-06 D-4277 CH-INDEXERS no grabs, waits for OP-CH-P5.
+- 2026-11-06 D-4276 unaffected spawner and placement items released, overlap items stay held.
+- 2026-11-06 D-4275 GO #537 exec-gate dedupe.
+- 2026-11-06 D-4274 gitleaks findings: no action, operator informed.
+- 2026-11-06 D-4273 triage 5 older gitleaks findings in chaptarrng.
+- 2026-11-06 D-4272 real filenames public in chaptarrng fixture, no pushes, operator rules.
+- 2026-11-06 D-4270 GO #522, findings in parent; D-4271 comics and magazines fix lane, magazines close withdrawn.
+- 2026-11-06 D-4269 new spawner and placement starts held until the Temporal item classes.
+- 2026-11-06 D-4268 magazines closes, comics needs a sandbox listing, indexers read-only GO.
+- 2026-11-06 D-4267 MT-015 closes, README fix on improve.
+- 2026-11-06 D-4266 #522 second family on sol or funded deepseek, no Haiku.
+- 2026-11-06 D-4265 fleet plan frozen at rev 10, not rev 9; improve session stopped.
+- 2026-11-06 D-4264 operator: improvements plan stops, merges into the Temporal plan.
+- 2026-11-06 D-4263 operator: Temporal fast, value and cutover plan with replan.
+- 2026-11-06 D-4262 Tdarr native scan off, Semaphore job stays, operator rules.
+- 2026-11-06 D-4261 Gate-Edit for the exec-gate dedupe hunk.
+- 2026-11-06 D-4259 exec-gate dedupe edge removed for E2E; D-4260 chaptarr scan leaves held, operator question OS-SCANS-NO-NATIVE.
+- 2026-11-06 D-4254 CH-COMICS, D-4255 replan batch, D-4256 GO #523, D-4257 fallback L0 web, ps on all hosts, Temporal E2E first.
+- 2026-11-06 D-4252 private items wait, D-4253 follow-ups cancelled per D-2739, round cap back, ledger split.
+- 2026-11-06 D-4251 in_review pile: free seats on gate deps, witness root cause to build-L1.
+- 2026-11-06 D-4249 KEEPER-SNAP-S1 verdicts from existing seats; D-4250 GW-QODER-RESTORE rulings.
+- 2026-11-06 D-4247 sol-xhigh confirmed by the operator; D-4248 GO #530 2a739496.
+- 2026-11-06 D-4246 HMN-P0 de2d3e49 to <l1-session> for merge.
+- 2026-11-06 D-4243 message lost at recycle, rule 5.12b; D-4244 sol-xhigh for the opencode test; D-4245 FLEET-AGENT-VIEW.
+- 2026-11-06 D-4238 sol reviews the plan, D-4239 Claude daily budget rule, D-4240 opencode L1 test.
+- 2026-11-06 D-4231 workstation terms and qoder credit limit, D-4232 #514 one more round.
+- 2026-11-06 D-4227 rule 9.12 three hosts, D-4228 comics merge, D-4229 GO #521, D-4230 keeper items.
+- 2026-11-06 D-4225 GO #529, D-4226 GO #519 with two follow-ups, blank-line ratchet fit recorded.
+- 2026-11-06 D-4224 GO <build-host> smoke workflow 3b21882dedaf, runner <build-host> online.
+- 2026-11-06 D-4223 daemon stop refused, operator root lowering of the live pid after the fix merges.
+- 2026-11-06 D-4222 router oom 800: no scope launch, daemon restart waits for survival evidence.
+- 2026-11-05 LE-READY-S7A: ready freshness uses launch time, not warnings; any-size recycle, hash/checker gates, one launch per marker; resume-digest measures context across project moves.
+
+Hand-writing stopped (D-909 Q4). History up to 2026-10-31 is in archive/CHANGELOG-2026-10.md; new history comes from keeper events and decisions.
+- 2026-11-02 D-3610 LE-RECYCLE-NEW-SESSION: ctx-watchdog recycles the router like every session (claude stop + fleet-launch --respawn, new routing-NNNN); router_clear and the herdr /clear//rename path removed
+- 2026-11-02 D-3619 console API no credits: console legs dead, Haiku via subscription
+- 2026-11-02 D-3618 server-L2-oidc-stubs-0086 launched (ABR app_host + 7 stubs)
+- 2026-11-02 D-3617 server-L2-chaptarr-0085 launched for the D-3417 slice
+- 2026-11-02 D-3616 <l1-session>-0084 relaunched (new session) for OIDC stubs + chaptarr slice
+- 2026-11-02 D-3615 <private-repo-b> writer mimo-pro (Sol hangs, cx luna unavailable)
+- 2026-11-02 D-3614 OPERATOR answers: ls/grep OK, <l1-session> retired, spend a, fleet-msg keys by build-L1
+- 2026-11-02 D-3613 OPERATOR: muse contributor only; luna allowed via cx subscription
+- 2026-11-02 D-3612 gen: 4 decision closes, GO #171 #172, GEN-JIT-CAP-FOLLOWUP-LOWS
+- 2026-11-02 D-3611 <l1-session>-0084 relaunched; old 1045a248 blocked 990m, stopped
+- 2026-11-02 D-3610 OPERATOR: recycle = stop + new session, never /clear+rename; LE-RECYCLE-NEW-SESSION created
+- 2026-11-02 D-3609 LE-PANE final replan round; D-3605 spawner items created (batch d3609); build-L2-spawner3605-0083 launched
+- 2026-11-01 D-3584 LE-* items released + track ROUTING (build-L1 reclaims, attaches evidence)
+- 2026-11-01 D-3585 AutoOS #117 NO GO until 1 tool-running seat ran the tests (3.3)
+- 2026-11-01 D-3586 #117 tool-running seat = mimo-v2.6-flash (Go limit)
+- 2026-11-01 D-3587 GO AutoOS #116 at 903f8431
+- 2026-11-01 D-3588 #116 merged verified; D-3589 build-L1 defaults (#298 re-seat, #314 mimo retry)
+- 2026-11-02 D-3590 AO-OC-CONTEXT-RECYCLE released + track AUTOOS
+- 2026-11-02 D-3591 AO-OC-CONTEXT-RECYCLE in_review; AO-OC-RECYCLE-FOLLOWUPS created
+- 2026-11-02 D-3592 spawner-main ff 2afe7810; D-3593 #309 needs tool-running seat
+- 2026-11-02 D-3594 <l1-session> recycle requested
+- 2026-11-02 D-3595 #309 beba8a11 tool seat via workst after Go reset
+- 2026-11-02 D-3596 oversight C2/C4: REVIEW-LEGS-SEAT-LOWS cancelled (router error, D-2739(3)); build-L1 LE closes + RIN-PATH-REPOINT + slice cap
+- 2026-11-02 D-3597 build-L1 recycled -> build-L1-0079 9149bcb5
+- 2026-11-02 D-3598 LE-FLEET-MSG-INVENTORY r4 replan (default a)
+- 2026-11-02 D-3599 LE-FLEET-MSG r4 HIGHs refuted, 2nd seat; md-sync re-arm to build-L1
+- 2026-11-02 D-3600 md-sync re-armed; LE-ROUTER-RECYCLE-DETECT done (3e035d0)
+- 2026-11-02 D-3601 main CI green 055a6444; LE-* stay open past 07:17Z (default a)
+- 2026-11-02 D-3602 LE re-claim, RIN commit by 11:19Z
+- 2026-11-02 D-3603 build-L1 -> 0081; LE-PANE r4 replan (default a)
+- 2026-11-02 D-3604 <private-repo-b> asks in-session (L1 claim); D-3605 OPERATOR model legs order (rule 4.00)
+- 2026-11-02 09:17Z D-3620 operator seat/<server-host>/OR-fork answers via <l1-session>-0084; autoos seat block default wait-for-cx
+- 2026-11-02 D-3621 GO <private-repo-c> #173 at 667a16d
+- 2026-11-02 L2-DONE server-L2-chaptarr-0085 stopped (merged improve cd9a9c663)
+- 2026-11-02T09:26Z D-3622 operator order: Sonnet draft PRs A/B/C, items SPAWNER-LIVENESS-D3622 + SPAWNER-CONTEXT-PACK-D3622 created (owner build-L1), sent to build-L1-0087 + <private-repo-b>
+- 2026-11-02T09:27Z D-3623 QODER compose drift: option A (no compose up from AutoOS main; fix via AO-OMNIROUTE-IMAGE-PIN)
+- 2026-11-02T09:27Z D-3624 operator rule 4.01 leg state from OmniRoute; item SPAWNER-LEG-STATE-FROM-OMNIROUTE; #319 GO after cx-luna seat
+- 2026-11-02T09:30Z server:SEC-OIDC app_host slice 677ad719f on improve verified (git merge-base); seat cx-luna run-3f6e2970 + L1 judge per D-3620; <server-host> reruns ABR oidc-secret-apply
+- 2026-11-02T09:32Z D-3625 correct D-3622: oversight owns A/B/C writers; build-L1 drops duplicate worktree spawner-legs-d3605-sonnet, seats only
+- 2026-11-02T09:35Z D-3626 gen #173 item closed by decision + SPAWNER-KILL-OWN-TREE option a; D-3627 rule 5.12a nothing lost at handoff, item LE-HANDOFF-OPEN-ITEMS-GATE, LESSONS row
+- 2026-11-02T09:37Z D-3628 7 dead oversight writer lanes -> build-L1-0087, salvage 4 dirty trees
+- 2026-11-02T09:38Z D-3629 OP-DON008497-LONGITUDINAL + PRES-DEV-14D-DELIVER under PH-OCT29-OPERATOR; Q-CLAUDE-WRITER-SPEND queued (C6)
+- 2026-11-02T09:39Z D-3630 ANJA-OASIS-ZONG-SAME closed by decision (commits verified on main)
+- 2026-11-02T09:48Z D-3631 operator answers: Sonnet all 7, rule 2.8a subagents survive recycle (LE-RECYCLE-KEEP-SUBAGENTS), no deepseek top-up, keeper tailnet bind GO, workstation spawner MCP fix
+- 2026-11-02T09:49Z D-3632 operator rulings pres-14day logged (Sol writers, 1 seat + 1 re-review)
+- 2026-11-02T09:55Z D-3633 heartbeat: OmniRoute mgmt key (operator), keeper bind in build-L1 successor, A folds into LEG-STATE, LE-PANE parked, GO pd#19, FLEET-BUS-DISCOVERY-SELF, build-L2-spawner3605-0089 9997a5bd
+- 2026-11-02T09:59Z D-3634 pres R1 seats via cx Sol (luna inline fallback), no Haiku
+- 2026-11-02T10:00Z D-3635 GO AutoOS #117 2dae92e5 + #118 7c7c6f92
+- 2026-11-02T10:22Z D-3636 #321/#325 no GO until a test-running seat; heldfix-0091 already live
+- 2026-11-02T10:26Z D-3637 pres 5-day replan + 8 Sol lanes (operator); ANJA-MERGE family-split re-review granted
+- 2026-11-02T10:38Z router handoff gen-76 (D-3622..D-3638)
+- 2026-11-02T10:39Z D-3639 OS-SEC-OIDC-ABR-APPLY done (<server-host> smoke PASS); lane/sec-oidc-abr-digest 1a4cf52f -> <l1-session> merges
+- 2026-11-02T10:41Z OS-PD19-MERGE done by operator (1ed3922e)
+- 2026-11-02T10:56Z D-3640 verified lane/sec-oidc-abr-digest merged into <private-repo-a> improve 4df6930cb
+- 2026-11-02T11:12Z D-3641/3642/3643 OPERATOR (via plangraph replan): Claude seat first (3.16), cost profile + router beat 60 min (4.02), plangraph PR backlog to replan (3.17)
+- 2026-11-02T11:25Z D-3644 <private-repo-b> QC wrong-source incident logged; repair running; verify at DONE
+- 2026-11-02T11:35Z D-3645 SPAWNER-SESSION-NAMES-D3605 closed by decision (#327 c799f562, CI green); 2-host probe owed
+- 2026-11-02T11:50Z D-3646 RIN-LEDGER-VIEWS/PATH-REPOINT released -> build-L1; D-3647 AUTOOS-CONSOLIDATE-FU closed; D-3648 OPERATOR merge batches (3.18); D-3649 OPERATOR fix package by Sonnet subagents
+- 2026-11-02T12:05Z D-3650 RIN-PATH-REPOINT ruling (a); D-3651 build-L2-recycle-0097 + build-L2-pdfix-0098 launched
+- 2026-11-02T12:15Z D-3652 Gate-Edit for replan conflict hunks (#239/#247/#275), HIGH batch + luna test seat + router GO; replan cap 800k (operator)
+- 2026-11-02T11:35Z D-3653 OPERATOR conditional GO ANJA-MERGE anja/lean-merge 4b1b1ca2 (relayed)
+- 2026-11-02T11:55Z D-3655 <private-repo-b> RED-MODULE-SIZE-BUDGET + RED-BURSTY-SPIKES created; TEST-REDS-PREEXISTING closed
+- 2026-11-02T12:00Z D-3656 server-L2-oidc-stubs-0086 stopped, no successor
+- 2026-11-02T12:05Z D-3657 <l1-session> -> 0099 e26a9ea4; server-L2-fixrounds-0100 cae6083c launched
+- 2026-11-02T12:45Z D-3658 3 server closes; D-3659 Haiku-seat ruling a; D-3660 OPERATOR apply cost + Sonnet router (0219ff4f0 cherry-picked); D-3661 T6-IPV6 + MT-229 closed, mgmt key -> <server-host>
+- 2026-11-02T12:10Z router handoff gen-77 (D-3640..D-3661) -> Sonnet router relaunch (D-3660)
+2026-11-02 D-3662/D-3663 mimo->Haiku seat fallback; Gate-Edit seat_record.py in AUTH_DOOR_PATHS
+2026-11-02 D-3664 4.1 override: subscription Sonnet writers
+2026-11-02 D-3665 S1 Gate-Edit seat_verdict, spawner-reliability defaults
+2026-11-02 D-3666 sol writers again, Haiku/luna reviews; ends D-3664
+2026-11-02 D-3667 Gate-Edit legs.py sol expiry
+2026-11-02 D-3668 keep-subagents interim rule
+2026-11-02 D-3669 oom-protect-router protects plangraph replan
+2026-11-02 D-3670 sleep plan import; D-3671 fleet-launch compact override, oom matcher
+2026-11-02 D-3672 cell-QC partitions archive-then-delete ruling
+2026-11-02 D-3673 chaptarr-book-paging run evidence waiver
+2026-11-02 D-3674 OOM 14:37Z response, oom-protect-sessions
+2026-11-02 D-3675 close hooks S01-S05 + removal guard
+2026-11-02 D-3676 plangraph new work in Rust
+2026-11-02 D-3677 Test-Removal #324, #318 dispute, SEAT-PATH-FIXES (4)
+2026-11-02 D-3678 #309 seat, DETECT evidence, placement approval leaf
+2026-11-02 D-3679 MT-229 waive_second_family
+2026-11-02 D-3680 operator GO spawner-main ff after smoke runs
+2026-11-02 D-3681 operator 16:10Z Claude agents allowed, OmniRoute upgrade, plan rev 6.3 approved
+2026-11-02 D-3682 close SPAWNER-DISPATCH-FAIL-DETECT by decision
+2026-11-02 D-3683 md-sync restart GO, timeout fix item
+2026-11-02 decisions-log D-3662..D-3683 rewritten to the 5-cell row format md-sync reads (BY <router-session>); REMOVAL-GUARD Closes uses key@sha
+2026-11-02 D-3684 workstation spawner checkout ff GO
+2026-11-02 D-3685 operator answers 1a-8b via replan-0111
+- D-3686: placement slices batch (20 items) applied to keeper
+- D-3687: RT-P0 gate closed by decision
+- D-3688: PR #332 merge_batch merged b04519092; rule 3.18 points at tool
+- D-3689: SPAWNER-RESET-AFTER leaf defined (HIGH)
+- D-3690: PR #20 GO; r4 extra round for pd#15/16/17/21; qodercli not a tool-run seat
+- D-3691: #309 GO, #338 conditional GO, ws ff relay, r5 pd#17/#21, duplicate sessions stopped
+- D-3692: ctx-watchdog.timer paused; fleet-launch id hotfix to build-L1-0116
+- D-3693: Ready signal v2 leaves S8/S7A/S6/S7B/S9 defined
+- D-3694: r5 final for pd#15/16/17/21
+- D-3695: pd#17 r6 for symlink MEDs; #338 second seat non-listed family; <l1-session> recycle waits for watchdog
+- D-3696: md-sync timer+path restarted
+- D-3697: PLACEMENT-R1B-WORKSPACE closed by decision (PR #339 453ef8f23)
+- D-3698: <l1-session> recycled by hand 0109 -> 0122
+- D-3699: ctx-watchdog resumed after S8 bc0b528; MD-SYNC dep on SEAT-PATH-FIXES dropped
+- D-3700: operator answers 20:23Z (keeper compaction design, any-family plan review, deepseek paid leg ban lifted, grok leg)
+- D-3701: operator 20:30Z broadcast, O1-O3, R7 GO, SPAWNER-LEG-GROK
+- D-3702: spawner-main ff to origin/main GO with partial smokes
+- D-3703: KEEPER-COMPACT scope: S0 bug fix, S1-S3 narrow Python exception, compaction proper waits for Rust keeper
+- D-3704: KEEPER-COMPACT OQ2-OQ6 defaults
+- D-3705: O2 closed (workstation prep done); O1(c) token mint open for operator
+- D-3706: AO-PREPUSH-HOOK-GITENV-2 track SPAWNER -> AUTOOS
+- D-3707: Gate-Edit grant tests.yml windows-gnu cargo check
+- D-3708: GO merge PR #340 SPAWNER-RESET-AFTER 9174cc05
+- D-3709: md-sync restarted again (halt 21:50Z)
+- D-3710: GO PR #347 R6a-0 2d279fd23
+- D-3711: workstation spawner ff LIVE-WS 81f38abc
+- D-3712: commit evidence d690f5c6 for AO-OC-RECYCLE-FOLLOWUPS
+- D-3713: AO-OC-RECYCLE-FOLLOWUPS evidence_kinds -> commit
+- D-3714: 34 SPAWNER-RL slices defined from reliability design rev 3.10
+- 2026-11-03 D-3715 RL9A 2nd seat family: use any 3.2-eligible other-family leg (paid deepseek, opencode-go, mimo-v2.6-flash), no wait on qwen
+- 2026-11-03 D-3716 SPAWNER-DEEPSEEK-REVIEW-LEG defined (paid deepseek review leg in legs.py)
+- 2026-11-03 D-3717 GO PR #358 RL9A at 7c9c23e7f (459-line deviation named)
+- 2026-11-03 D-3718 RL4 #365 seat MED refuted, merge GO on CI green + delta ACCEPT
+- 2026-11-03 D-3719 GO PR #367 R6a-2f part 2 at 905ab2c30 (seat MED refuted)
+- 2026-11-03 D-3720 one-time writer-guard exception + GO AutoOS #119 at ffaf4b40
+- 2026-11-03 D-3721 operator order (relayed): no Claude impl/review work until 11-05; HIGH = 2 non-Claude families
+- 2026-11-03 D-3722 RL9B seat 2 = paid deepseek via --leg override until D-3716 lands
+- 2026-11-03 D-3723 AO-READY-WRITER-TRAILER-D3465 evidence_kinds commit+ci
+- 2026-11-03 D-3724 GO PR #368 RL9B part 1a at d56be14cd; host disk 100% incident noted
+- 2026-11-03 D-3725 GO PR #369 RL9B part 1b at 5db9eda64
+- 2026-11-03 D-3726 GO AutoOS #120 PORTFREE-WIN at 507fb840
+- 2026-11-03 D-3727 GO PR #370 RL9B part 2a at b66121558
+- 2026-11-03 D-3728 replan may run 2 inline review seats above the D-2706 cap while MemAvailable > 4 GB
+- 2026-11-03 D-3729 AO-OC-L1-PORTFREE-WIN evidence_kinds commit+ci; 11 other items still carry the legacy set
+- 2026-11-03 D-3730 GO PR #371 RL9B part 2b at bad059ad3
+- 2026-11-03 D-3731 close by decision R1A R2 R3 RL4 RL5A RL9A RL9B (RL3 waits for CI)
+- 2026-11-03 D-3732 R1A withdraw allowed; RL9A/RL9B wait for RL17; incident batch to be applied
+- 2026-11-03 D-3733 AO-OC-STOP-REVIEW-LOWS kept as an operator-pushed exception to D-2739
+- 2026-11-03 D-3734 GO PR #343 MD-SYNC at 7064a2f2; 3.3 not waived for #338
+- 2026-11-03 D-3735 close RL3 by decision; D-3731 correction (RL9A/RL9B not closed)
+- 2026-11-03 D-3736 MD-SYNC evidence via router commit cbd41dceb; #338 held, no 3.3 waiver
+- 2026-11-03 D-3737 PG-STACKED-PR-CI re-scoped to a retarget helper (no .github change)
+- 2026-11-03 D-3738 one-time writer-guard exception + GO AutoOS #121 at 486ea175
+- 2026-11-03 D-3739 incident batch 13-14: FILES-BRIEF criteria, SPAWNER-GIT-GUARD-FLAKE leaf
+- 2026-11-03 D-3740 close PLACEMENT-R6A-SPAWND-SKELETON by decision at 16c6d1069
+- 2026-11-03 D-3741 relayed operator confirmation for O1 workstation URL and R7 production GO recorded (token stays open)
+- 2026-11-03 D-3742 replan paused until 11-05T11:00Z, router relaunches by hand
+- 2026-11-03 D-3743 close SPAWNER-RL5B-EVENTS-HARNESS by decision at 442912995
+- 2026-11-03 D-3744 md-sync restart; stopped build-L1-0139 and replan-0143
+- 2026-11-03 D-3745 operator: gpt-6.1-sol is the first writer for all lanes, workstation too; rule 4.1
+- 2026-11-03 D-3746 operator: hold all non-<private-repo-b> work until 11-05 12:00 Berlin (11:00Z)
+- 2026-11-03 D-3747 rule 2.13 recycle stops the predecessor (autoos 0128/0132/0139 leak)
+- 2026-11-03 D-3748 GO workstation spawner ff 41e7b729 -> 2485630d (stale checkout killed <private-repo-b> tasks)
+- 2026-11-03 D-3749 D-3748 void: workstation checkout already at 4c207435 incl. #336; stale run record cancel allowed
+- D-3750 plangraph-replan-0157 relaunched after pause, waits for new plan inputs
+- D-3751 confirm replan flake writer run-f281bb49 as router-approved in-flight
+- D-3752 close RL9A/RL9B by decision to break the RL10A cycle; cancel OS-171; 18-de-2053 delegation host input
+- D-3752 applied 9/9: RL9A, RL9B closed by decision, OS-171 cancelled
+- D-3753 incident batch 15-20 applied; lessons 15,16,18,19,20
+- D-3754 incident batch 21-23 applied (RL15, RL27 folds); lesson 21
+- D-3755 incident batch 24-31 applied; lessons 24,25
+- D-3756 OMNIROUTE-DRIFT-MAIL-DEDUP closed as moot (drift schedule off)
+- D-3757 PLACEMENT-O1-WS-TOKEN closed; Q-WS-SPAWND-TOKEN answered
+- D-3758 GO plangraph #385 flake fix
+- D-3759 GO merge immich-v3.3.6 + tdarr-cpu-shares into improve
+- D-3760 inbox incident folded into RT-P1-BUS-WAKE; lesson 32
+- D-3761 GO plangraph #384 MCP stdio guard; spawner-main ff needs own GO
+- D-3762 host batch 18-de-2053 applied; SPAWNER-MCP-STDIO-GUARD closed; lesson 33
+- D-3763 operator: GPT topped up, restart writers; no Sonnet impl; Haiku review only if all else limited; deepseek last; agy 13:26Z, gemini-3.8-flash 11-06T13:43Z
+- D-3764 operator GO: live spawner ff to main f5b4d4b0 (<controller-host> + workstation)
+- D-3765 agy legs leaf SPAWNER-LEGS-AGY-RESET
+- D-3766 SPAWNER-GIT-GUARD-FLAKE closed by decision
+- D-3767 <build-host> host: free-leg STD writers by override until O4 key
+- D-3768 sol hang = OmniRoute cooldown to ~16:23Z; OS-OMNIROUTE-CODEX-RESET
+- D-3769 Python hotfix silent-run detection (run_watchdog defaults, <50 lines, remove at R10)
+- D-3770 <build-host> counter range 1800-1999 (default)
+- D-3771 SPAWNER-ORPHAN-REAP created
+- D-3772 sol hang is client-side, not the cooldown; OS-OMNIROUTE-CODEX-RESET moot
+- D-3773 register 33-38 batch, SPAWNER-SILENT-RUN-HOTFIX leaf
+- D-3774 PG-PY314-PARITY leaf
+- D-3775 one probe above run cap for sol hang diagnosis
+- D-3776 renew D-3728 inline seats above run cap
+- D-3777 sol serves again; leg_hung fall-through folds into SPAWNER-LEG-STATE-FROM-OMNIROUTE
+- D-3778 stop sol-hang diagnosis; capture state on next hang
+- D-3779 legstate fold applied
+- D-3780 OS-WS-AUTOOS-START for the operator; #377 tests seat on <controller-host>
+- D-3781 correction: #377 tests seat is qwen, not sol/mimo
+- D-3782 #377 HIGH: no 3.3 waiver; rerun tools seat or wait for gemini
+- D-3783 #377 HIGH finding refuted; wait for gemini test seat
+- D-3784 OS-OPNSENSE-VARLOG-APPLY filed for the operator
+- D-3785 <l1-session> double launch: 0166 and 0159 stopped, launch record repointed to 0164
+- D-3786 GO #389 cancel fix; spawner ff to its merge sha; cancel batch
+- D-3787 WATCHDOG-RECYCLE-DOUBLE-LAUNCH item; build-L1-0165 stopped
+- D-3788 keep server/manage/ghost; drop from RETIRED-STACK-CLEANUP
+- D-3789 <build-host> free-leg override ended (sol probe ok); SPAWNER-SERVED-STANDALONE leaf
+- D-3790 #390 MED dismissed on line evidence; replan-0162 stopped
+- D-3791 mimo override counts as 2nd seat for STD only; registry ids fix to build-L1
+- D-3792 GO #387 changelog fragments; D-3793 continuity batch held for operator confirmation
+- D-3793 lessons from replan (mutation scripts, 50-line hand-edit cap, no-tools seat limits, opencode --standalone)
+- D-3794 operator approval of continuity increment 1 recorded (relayed); batch check/apply by successor
+- D-3795 continuity increment 1 applied; D-3796 register 45/46 applied
+- D-3795 continuity inc1 applied 13/13
+- D-3797 GO 7 spawner PRs; D-3798 replan unblock (9.9 exception inc1 + skills, batches, judge seat); D-3799 build-L1 duplicates stopped
+- D-3800 SEC-OIDC Haiku tests seat + round-cap exception
+- D-3801 agentic-verification applied 17/17 + register 54-58
+- D-3802 Haiku judge seat for #386 #381 #382
+- D-3803 RETIRED-STACK-CLEANUP live GO 719228f97, judge waived
+- D-3804 GO #396 #398
+- D-3805 omnigraph per-repo graphs: GO <server-host> create graph plangraph; rule 9.7 amended
+- D-3806 skills briefs 2a/2b as files (operator OK 15:36:51Z, relayed)
+- OS-RETIRE-SCANOPY + OS-OPNSENSE-VARLOG-APPLY done (<server-host>, operator approved); moved to ANSWERS
+- D-3807 <l1-session> successor launch via <workstation-ssh> (replan-0173 runs it)
+- D-3808 routing-planning batch trial via replan; D-3809 omnigraph grant lane needs operator OK in server session
+- OS-WS-AUTOOS-START done: <l1-session>-0177 ALIVE (D-3807)
+- D-3810 omnigraph grant OK via <server-host> session; seat + judge still needed
+- D-3811 OMNIGRAPH-MEMORY plan batch applied
+- D-3812 GO #401 #403 + OLLAMA-EMBED-MODELS-PERMS; D-3813 ws spawner ff, placement supersede waits for successor keys
+- D-3814 placement folds + cancels; OG-MEM-OP-SKILL closed; APPLY-BATCH-TIMEOUT
+- D-3815 GO #386; D-3814 applied + placement cancels
+- D-3816 placement fold details applied
+- D-3817 operator: sol implements, terra reviews; D-3818 GO schedule 75
+- D-3819 merge the 9 GO'd PRs now, no order
+- D-3820 nine merges verified; duplicate server L1s stopped; watchdog paused
+- D-3821 interim GO watchdog no-duplicate fix ee1ea092aa8b
+- D-3822 GO #408, #406 after rebase, SPAWNER-SSH-RUN-PROBES leaf
+- D-3823 terra never counts on sol; D-3824 router self-relaunch + prevention plan with replan
+- routing-0184 (d6d4dcfb) launched by routing-0101 itself (D-3824)
+- D-3857 GO merge fleet-prevention-plan 97a4d31 (docs only); D-3851 r5 follow-up batch applied by router
+- D-3858 GO merge #409 SPAWNER-SSH-RUN-PROBES aecdf5bcb0a6
+- D-3859 FLEET-* slices in Rust per D-3676; D-3860 WATCHDOG r4 interim merge
+- D-3861 ack D-3813 spawner-main ff; mcp worktree held; Windows cancel bug to replan
+- D-3862 GO squash-merge AutoOS #122 b9ba7dabdfd3 by replan script
+- D-3863 OPERATOR: router runs on Opus
+- D-3864 GO merge #382 RL10A-HEALTH-FOLD part 2 eaeb082c81b2
+- D-3865 live GO SPAWNER-SSH-RUN-PROBES b58a6492fd06 (timers on <build-host> + <controller-host>)
+- D-3866 FAIL D-3865: nothing live, <build-host> install refused (OS-<build-host>-STALL-WATCHDOG-INSTALL), #409 flood defect, Sol fix
+- D-3867 close STORAGE-APPLY-BIND-SKIP, SUITE-BASELINE-RENDER-MUTATION @370bec662
+- D-3868 GO live-restore coding, D-3869 manage gated on it, D-3870 no dedicated test restart on hosting; D-3863 time corrected
+- D-3871 close VIRTIOFSD-FD-LIMIT @370bec662
+- D-3872..D-3877 operator answers (Q-SEAT-BASH, Q-COST-DAY, OS-L2-CHAPTARR-SCANS-DENIAL, OS-WS-HYGIENE), host provisioning in plangraph, build-L1 rulings
+- D-3879 D-3880 continuity increments 2-4 in the keeper, handoff carry-over audit item, router launch prompt without stale facts, oversight C2 C4 C5 rulings
+- D-3881 D-3882 <build-host> install not done on bad sha, flow view plan started, OS-WATCHDOG-TOKEN ordered behind its role
+- D-3883 #123 format-only exception with conditions, workstation leftovers cleanup
+- D-3884 D-3885 GO #418, live GO SSH run probes at its merge sha
+- D-3886 SSH run probes live on both hosts, D-3817 terra leg split from #407
+- D-3887 GO #421 fleet router signals
+- D-3888 watchdog round cap row, pg-spawnd flake item
+- D-3889 D-3890 GO #420 after a clean main merge, 455 lines accepted; AO-READY-FILES-BRIEF-FOLLOWUP premise confirmed
+- D-3891 D-3892 GO and live GO ctx-watchdog double-launch fix
+- D-3893 operator orders relayed: 8 h unattended until 04:10Z, phase 0 and 1 first, no Sonnet agents
+- D-3894 live GO embedding backfill with snapshot and count checks
+- D-3895 Omnigraph write freeze during the embedding backfill
+- D-3896 phase L1s allowed, stale sessions closed, rows script for phase L1s after a router GO
+- D-3897 backfill stopped on classifier denial, freeze lifted, OS-OG-EMBED-APPLY
+- D-3898 operator approved the backfill in <server-host>, write freeze again
+- D-3899 phase L1s foundation and placement
+- D-3900 writer hosts and build-L1 item split
+- D-3901 route item matches Sol first for writers, S7A reconfirmed
+- D-3902 FLEET leaves submit on commit+ci, keeper verifier item for spawner records
+- D-3903 close RL6 RL7 RL10A by decision, table for the other in_review items
+- D-3904 close the 10 in_review items that pass the D-3903 test
+- D-3905 RL26 cli catalog verb and HIGH judge seats on <controller-host>
+- D-3906 GO #422 and #417
+- D-3907 chaptarr-scans2 runs without an L2 (workstation lacks the repo)
+- D-3908 RUN-PROMPT-RECORD #423 round 4 exception
+- D-3909 D-3892 watchdog proof accepted
+- D-3910 GO AutoOS #124
+- D-3911 FREEZE D-3898 lifted, OG-EMBED-BACKFILL done
+- D-3912 GO #430 R4-RESOLVER part A
+- D-3913 GO #433 RUN-PROMPT-RECORD part A
+- D-3914 ROUTING-REPOINT-AUTOOS round 4 exception
+- D-3915 FREE-FIRST #435 round 4 exception; close #383 and #417 after replacements merge
+- D-3916 REPOINT-AUTOOS round 5 option a
+- D-3917 OG-EMBED-BACKFILL close, CHAPTARR-SCAN leaves stay, PINNED-IMAGE-BUMPS GO except gateway
+- D-3918 GO #428, conditional GO #426
+- D-3919 RUN-PROMPT-RECORD #423 round 5 option a
+- D-3920 ROUTING-REPOINT-AUTOOS part 1 merged
+- D-3921 BOOKS-SLSKD-RECOVERY close
+- D-3922 SD-CAPTURE and HEAL-ROUTING close
+- D-3923 NAS-WEDGE-SCRUB-RESIDUALS close
+- D-3924 USENET-IMPORT-DOUBLE-CLAIM created
+- D-3925 GO #437 FREE-FIRST
+- D-3926 GO AutoOS #125
+- D-3927 GO #427, close FLEET-ROUTER-SIGNALS and FLEET-WINDOW-CATALOG
+- D-3928 GO #309 with follow-up leaf for direct merge commits
+- D-3929 LE-READY-S7A round 4
+- D-3930 GO #434
+- D-3931 GO #423 as is with a guard leaf
+- D-3932 GO AutoOS #126 after main CI
+- D-3933 GO #438
+- D-3934 WIN-CANCEL-CHILD narrowed; D-3935 GO #431
+- D-3936 GO #440
+- D-3937 LE-READY-S6 no prepush override, fix the 8 tests first
+- D-3938 GO #424
+- D-3939 LE-READY-S7A GO held on one failing digest test
+- D-3940 AO-SPAWNER-TESTS-HERMETIC leaf
+- D-3941 LE-READY-S7A merged
+- D-3934 WIN-CANCEL-CHILD narrowed to tree kill, final-state leaf
+- D-3936 GO #440
+- D-3937 LE-READY-S6 no prepush override, fix the 8 tests first
+- D-3938 GO #424
+- D-3939 LE-READY-S7A GO held on one failing digest test
+- D-3940 AO-SPAWNER-TESTS-HERMETIC leaf
+- D-3941 LE-READY-S7A merged
+- D-3889 GO #420 fleet window catalog, 455 lines accepted
+- routing-0190 handoff gen-79, launch record opus (D-3863)
+- D-3878 S1 RUN-PROMPT-RECORD starts now, stop 9.9 already lifted by D-3798
+# Fleet launch admission — slice 2b round 2
+
+- Cap set per role, unattended only, operator override honoured, peer message not counted.
+- Derived caps remain session setup, never saved operator overrides; respawns re-read role policy. Ledger `cap` records effective handoff/hard; `fields.cap` and `fields.handoff` retain caller metadata. Enforced respawns cannot bypass required metadata; dry runs remain read-only preflight.
+- Attendance uses a shared 1..3600-second window (otherwise 1800), bounded by marker mtime rather than a sliding clock. Future-dated markers are discarded. The `{until}` marker is trusted as private 0600 state written by the plangraph hook; peer messages and relays are not attendance authority. Attendance suppresses cap-driven actions only; launch-spec/child checks and requested ready recycling remain active.
+- Ledger failures are reported as launch failures rather than successful unrecorded launches.
+# 2026-11-07 — D-4629: add pinned shared loopback Context7/isolated lazy-browser Playwright units, conservative reversible MCP migration, fake tests and two-client HTTP smoke (plangraph:MCP-SHARED-COPY).
+- routing-0474 card and handoff (D-5742..D-5763): GOs #820 #825 #832 #814 PR 821 merged; Remote Control relaunches (D-5762); Windows spawner MCP fix (D-5763)
+- 2026-11-13 D-5790 close-merged sweep via router token + <controller-host> disk prune; D-5791 keeper restart hold for plan-improve apply
+- 2026-11-13 D-5792 stop 136 post-merge seats; router closes 18 merged server items under D-5787
+- 2026-11-13 D-5793 GO sablier-seat-fixes-2 f1ae4fa3 + og-cluster dc30ab21 (waiver legacy-path MED)
+- 2026-11-13 D-5794 GO <data-repo> #62 f80c0f9e; rule 3.33 Opus role
+- 2026-11-13 D-5795 #807 on <controller-host> proofs; D-5796 keeper state floor seq 19096 (rule 3.34), backup now + KEEPER-BACKUP-TIMER
+- 2026-11-13 D-5797 decisions-log atomic writes (keeper claim refusals), #807 seats in slices
+- 2026-11-13 D-5798 keeper claim regression (508de510 git env drops credentials): rollback + fix
+- 2026-11-13 D-5799 HOST-SWAP-ZRAM apply routed to <server-host>
+- 2026-11-13 D-5800 keeper rollback done; build-L1 queue order
+- 2026-11-13 D-5801 backup + #62 merge verified, KEEPER-ORIGIN-GIT-CREDENTIALS p10
+- 2026-11-13 D-5802 GO #853 9f100bd6; D-5803 redirect #851 (mimo MED unreported)
+- 2026-11-13 D-5804 #835 closed/replan; D-5805 operator: spot-check then close, reopen 16, close router-only, <build-host> zram by operator
+- 2026-11-13 D-5806 16 items reopened+released; <build-host> zram script staged
+- 2026-11-13 D-5808 operator: add hydrogen+sonnet writer legs, quota fail-fast; muse-amber interim. D-5809 GO #840 81170acd
+- 2026-11-13 D-5810 GO vault lane (waiver); D-5811 writer leg correction; D-5812 operator: writers paused, router fixes via Sonnet subagents, alarms only, deploy smoke+rollback
+- 2026-11-13 D-5813 operator: no 4th writer round, auto-replan by stronger model (rule 3.35); workstation codex via omniroute
+- 2026-11-13 D-5814 operator: gpt-6.1-sol effort high everywhere (rule 3.36)
+- 2026-11-21 D-6529 ruling: keeper restart after PR #1090 by plan-order-0690 under the D-5864 conditions; close pass of 41 keys follows its DONE
+- 2026-11-21 D-6530 operator 08:39:53Z: pg-spawnd is the executor of the spawn move for now (rule 3.65 (5)), five placement items released from the SPAWND-TEMPORAL-DECISION hold (remove_dep 5 of 5), the hold item stays open; seven SPAWN items p10, LE-DESIGN-NOTE-CONTRADICTS-RULE-IN-FORCE p8
+- 2026-11-21 D-6531 plan edges released for the spawn move (remove_dep 4 of 4: R9, R8, RL18A), close pass of the 40 keys of #1090 refused (anchor NO-WITNESS, 38 keys GO scope), D-6527 keys qualified plangraph:KEY
+- 2026-11-21 D-6532 <user-path>/code/<router-repo> removal ordered under rule 3.58 (4) (compat-use.log idle 24 h 04 min, backup tar first, plan-order executes); LE-DESIGN-LOOP-ASKS-GUARANTEES-THE-PLATFORM-LACKS priority 8 recorded
+- 2026-11-21 D-6533 GO #1091 (landing train 2, six parts, CI 44889060507 17 of 17 at GO-HEAD 73353c85, anchor LE-KEEPER-CANCEL-SUPERSEDED-WITH-DEPENDENTS)
+- 2026-11-21 D-6534 GO #441 <data-repo> (batch 32b, step 2 data part, router-tests green at GO-HEAD 9ddf3d1a, Sonnet-high ACCEPT; SPAWN-READERS-DECOUPLED stays open for batch 32a)
+- 2026-11-21 D-6535 operator 09:24:54Z: D-6102 halves cut at stack boundaries may be uneven (rule 3.52 (8)), stale branches deleted by plan-roadmap (11 refs gone), 3 cards closed under D-6517, SPAWN-SESSION-ADMISSION-DESIGN p10
+- 2026-11-21 D-6536 routing folder removal verified done, priorities LE-LAUNCHER-WATCHDOG-PUBLICATION-RACES 8 and LAND-CONFLICT-RESOLUTION-DESIGN 8 (SPAWN-SESSION-ADMISSION-DESIGN stays 10), train 2 merged 94c99ecb, oc-l1.json dead-lane cleanup ordered
+- 2026-11-21 D-6537 main CI green after train 2, TEMPORAL-PILOT-B closed under D-6517, oc-l1.json cleanup verified, LAND-REPLAY-DEPENDENCY-DESIGN closed (note v15 ACCEPT)
+- 2026-11-21 D-6538 GO #1092 plangraph (landing train 3, one part keeper-seats-flag 5a014c10, key plangraph:KEEPER-CLOSE-MERGED-SEATS-AS-FLAG) at GO-HEAD 65984c5a, CI run 44891489331 17 of 17, train delta review gpt ACCEPT; keeper restart and the #1090/#1091 close pass follow the merge
+- 2026-11-21 D-6539 keeper restart after train 3 refused (schema 12, code needs 13); migration 13 ordered to <l1-session>, keeper pinned to train 1 code until it is applied, restart by plan-order after the DONE, close pass of #1090/#1091 after that restart; LE-MERGED-KEEPER-MIGRATION-NEEDS-OWNER-AT-RESTART p10
+- 2026-11-21 D-6540 operator 10:25:13Z: rule 3.44 amended (main advances by landing mode, fast-forward only when fully gated, PR merge stays selectable, setting landing.mode), LAND-MODE-TESTED-FF/SETTING/MEASURE p10 (batch applied 3 of 3), main protection stays the operator change
+- 2026-11-21 D-6541 operator 10:30:52Z: plan-roadmap successor Opus 5.5 high with guard 250k/300k (launch record plan-roadmap.json, backup .bak-d6541-fable52-700k, cap number is the router choice on plan-roadmap proposal), NAV-CODE-DOC-INDEX p9, rule 1.7 sentence
+- 2026-11-21 D-6542 close pass after keeper restart (#1090 36 of 40, #1091 13 of 15, #1092 1, #1089 1 FLAGGED and closed with readback; 3 keys refused: KEEPER-BACKUP-TIMER, LE-PREPUSH-TESTS-ON-BUSIEST-HOST, LE-CLOSE-MERGED-REFUSES-VALID-GO-ROWS), host outage 10:51-11:05Z rulings (wait, no host or network change, <controller-host> last resort for train 4 push gate)
+- 2026-11-21 D-6543 LAND-MERGE-SETTLEMENT-DESIGN accepted (gpt round 13 ACCEPT, note v14), five items read back, cutover rule text (3.42 T3 iv, 3.42 (b), 3.17 computed GO) recorded for the cutover, closes the design through the row
+- 2026-11-21 D-6544 plan-roadmap context window 600000, recycle (handoff) 500000, hard 550000 (operator 12:02:45Z, transcript line 162; replaces 250000/300000 of D-6541; 550000 backstop is not his number), rule 1.7 sentence
+- 2026-11-21 D-6545 rule 3.42 (b) amended for tested-ff (operator 12:17:10Z line 425, conditional yes "if this will make main green", holds from the LAND-ROLLOUT-SHADOW-CUTOVER cutover)
+- 2026-11-21 D-6546 flaky and hanging tests unacceptable (operator): nine flake items to priority 10 (batch applied 9 of 9 with readback, number is plan-roadmap's)
+- 2026-11-21 D-6547 rule 3.44 (3): one permanent protection of main, only the land App updates main in every mode (operator yes 12:17:10Z); live protection unchanged until plan-roadmap's reviewed items land
+- 2026-11-21 D-6548 SPAWN-FLEET-REGISTRY depends_on the two spawn designs (plan-roadmap v12, gpt ACCEPT r12; batch applied 2 of 2); R9 had no edge to remove
+- 2026-11-21 D-6549 missing code navigation unacceptable (operator 12:20:49Z line 611): NAV-LSP-FLEET, NAV-CODE-DOC-INDEX, CARD-REFS to priority 10 (batch applied 3 of 3, number is plan-roadmap's)
+- 2026-11-21 D-6550 rule 3.66: writers cx-gpt-6.2-sol-medium, reviews agy-gemini-4-hydrogen-high, Claude seats only when both are rate-limited (operator 12:31:00Z line 931); supersedes the order of 3.58, 3.61, 3.65 (3); order sent to plan-order, route-table code goes through one keeper item; router-core hard rule 8 and Cost line updated
+- 2026-11-21 D-6551 follow-up to D-6550: route key plangraph:ROUTE-ORDER-D6550, hydrogen findings (agy answers, spawner probe fails, plan mode unproven as cause), probe item cancelled by plan-order in favour of the plan-mode item, fallback while hydrogen is not served (neon, deepseek/glm, Sonnet last), WSL agy login parked
+- 2026-11-21 D-6552 rule 3.44 (5): PR-merge modes suspended from the tested-ff cutover until plangraph:LAND-MODE-MERGE-COMMIT is built (operator 12:48:48Z line 1142; plan-roadmap relayed ~13:15Z, transcript time logged)
+- 2026-11-21 D-6553 rule 3.44 (6): operator accepts the one-time cutover exposure of note M5 (one-hour quiet period, auto-merge off, old callers retired, first App push leased on B0)
+- 2026-11-21 D-6554 WSL agy login done by the operator; hydrogen unparked on the workstation, plan-order-0706 runs the probe (router did not check WSL)
+- 2026-11-21 D-6555 rule 1.7: plan-roadmap successors on claude-fable-5-2 high, ctx_guard 700000/800000 (plan-roadmap reading of "high"), plan-order keeps the oversight work
+- 2026-11-21 D-6556 rule 3.48: SESSION-STATE-AUTOMATION and TURN-BUDGET-HOOK to priority 10 (batch applied 2 of 2, readback), first slice plangraph:SESSION-DIGEST-WAKE-S1 already p10
+- 2026-11-21 D-6557 keeper edges LAND-GATE-COMPUTED-GO on LAND-PART-ENTRY-CHECKS and LAND-TRAIN-BUILDER (plan-roadmap request, batch42 skipped; applied 2 of 2, readback); SESSION-DIGEST-WAKE-S1 read back p10
+- 2026-11-21 D-6558 correction to D-6554: WSL hydrogen probe failed after the operator login (spawner probe 180 s timeout, direct agy "error: interrupted"); hydrogen not unparked on the workstation, cause not known, no operator relay
+- 2026-11-21 D-6559 SESSION-DIGEST-WAKE-S1 cancelled, merged into SESSION-STATE-AUTOMATION (p10) at the operator order of 13:01:37Z line 1391 (plan-roadmap relayed ~13:40Z, transcript time logged); design note and gpt-6.2-sol-high rounds are plan-roadmaps; rule 3.48 text updated
+- 2026-11-21 D-6560 keeper edge PH-ORCH-GUARDS depends_on SESSION-STATE-AUTOMATION (plan-roadmap request, replaces the WAKE-S1 edge; applied 1 of 1, SSA-side readback)
+- 2026-11-21 D-6561 GO #461 <data-repo> at 8edf2e45c727 (Batch 29 stall gates, data part; router-tests run 44907934996 success, codex gpt review ACCEPT of part head e2aa3178, merge of main changes only main files); closes nothing, the plangraph part rides train 5
+- 2026-11-21 D-6562 plangraph-replan retired at the operator turn of 13:22:32Z line 1734 (plan-roadmap relayed ~13:20Z): 30 of 31 open items re-owned to plan-order (PH-FLEET-PAIN refused, cancelled dep), plangraph-replan removed from ops/required-roles.json, rules 1.7 and 3.33 pointer; session stopped after this lands
+- 2026-11-21 D-6563 PH-FLEET-PAIN: edge to the cancelled HOST-OVERFLOW-DEFAULT dropped and owner plan-order (plan-roadmap-0708 request after the D-6562 refusal; applied 2 of 2, readback); all 31 open replan items now owned by plan-order
+- 2026-11-21 D-6564 ops/required-roles.json: build-L1 (retired D-5842) and plangraph-prs removed at the operator order in the router session; the list is now routing and plan-order
+- 2026-11-21 D-6565 heartbeat noise removed at the operator order: routerctl status no longer prints operator-session, unverifiable remote, sid-refresh skip, cancelled-CI, AutoOS CI, opencode :4096, relay and old md-sync close-skipped lines (stale-ready only with --all); 5 lines instead of about 60; rule 2.10 server clause retired
+- 2026-11-21 D-6566 always-on integration plan v5 edges (plan-roadmap-0708 request, operator order 13:30:20Z): 17 requested add_dep plus LESSONS-ENFORCE on LESSON-TO-GATE (merge, nothing cancelled), applied 18 of 18, priorities confirmed by readback, OG-MEM-* 4 to 7 waits for the operator
+- 2026-11-21 D-6567 correction of D-6562: 127 open items under the owner spelling "plangraph replan" re-owned to plan-order (127 of 127, readback); SPAWNER-ADMISSION-RUST left (depends on a cancelled item), claimed and in_review items keep their owner
+- 2026-11-21 D-6568 SPAWNER-ADMISSION-RUST (plan-roadmap-0708 decision): edge to the cancelled HOST-OVERFLOW-DEFAULT dropped, depends_on PLACEMENT-<build-host>-FIRST added, owner plan-order (3 of 3, readback); no open item is left under either replan owner spelling
+- 2026-11-21 D-6569 GO #469 <data-repo> at 1f8750cf3724 (Batch 45 spawn amendment 1, data part: launcher admission file, receiver format fence, parity fixtures; router-tests run 44913585956 success, agy neon review ACCEPT because hydrogen is not served); closes nothing, both plan items stay open until their live swap proof

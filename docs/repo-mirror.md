@@ -101,4 +101,5 @@ the resulting model and session UUID against the commit gate. It also verifies t
 the renderer refuses the legacy Claude trailer and a missing or shortened session ID.
 
 For the crate's commit-stamped symbol and documentation index, see
-[pg-ctx navigation](../rust/pg-ctx/README.md).
+[pg-ctx navigation](../rust/pg-ctx/README.md). Its rules sections come from the in-repo
+ledger `decisions/DECISIONS.md` (`pg_worker_core::decisions_paths::RULES`).
