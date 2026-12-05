@@ -6,6 +6,7 @@ pub mod batch_merge;
 pub mod batch_size;
 pub mod ci_watch;
 pub mod codex_readiness;
+pub mod decisions;
 pub mod deploy_manifest;
 pub mod env;
 pub mod evidence;

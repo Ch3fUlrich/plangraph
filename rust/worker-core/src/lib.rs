@@ -18,6 +18,7 @@ pub mod confine;
 pub mod cpu;
 #[cfg(target_os = "linux")]
 pub mod cpu_linux;
+pub mod decisions_paths;
 pub mod diffscan;
 pub mod disk_hygiene;
 pub mod disk_runtime;

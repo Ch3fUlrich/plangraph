@@ -1,7 +1,9 @@
 //! Router batch mode: one command for a batch PR's GO row, one row file for several grants and
 //! one grouped ask, so the router works a batch in one step instead of one script per item.
 //!
-//! `plangraph router go-row|grant-rows|ask-group INPUT.json [OUT]` print (or write) the text.
+//! `plangraph router go-row|grant-rows|ask-group INPUT.json [OUT]` print (or write) the text;
+//! `go-row` and `grant-rows` with `--log` instead of OUT insert the rows into the in-repo
+//! decisions log (`decisions/decisions-log.md`, see `crate::decisions`).
 //! The keeper plan batch is `tools/apply_batch.py` (dry run, atomic apply, every refused entry
 //! listed); the procedure that ties these together is the batch section of
 //! `skills/router-core/SKILL.md`.
@@ -304,12 +306,17 @@ fn keeper_family_table(
     })
 }
 
-/// `plangraph router (go-row|grant-rows|ask-group) INPUT.json [OUT]`.
+/// `plangraph router (go-row|grant-rows|ask-group) INPUT.json [OUT|--log]`.
 pub fn run(args: &[String]) -> i32 {
     let (Some(verb), Some(input)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: plangraph router go-row|grant-rows|ask-group INPUT.json [OUT]");
+        eprintln!("usage: plangraph router go-row|grant-rows|ask-group INPUT.json [OUT|--log]");
         return 2;
     };
+    let to_log = args.get(2).is_some_and(|a| a == "--log");
+    if to_log && verb == "ask-group" {
+        eprintln!("router ask-group: --log takes decision rows only (go-row, grant-rows)");
+        return 2;
+    }
     let text = match verb.as_str() {
         "go-row" => read(input)
             .and_then(|i: GoInput| {
@@ -324,6 +331,13 @@ pub fn run(args: &[String]) -> i32 {
         _ => Err(format!("unknown router command {verb}")),
     };
     match text {
+        Ok(text) if to_log => match crate::decisions::insert_into(&crate::decisions::log_path(), &text) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("router {verb}: {e}");
+                1
+            }
+        },
         Ok(text) => match args.get(2) {
             Some(out) => match std::fs::write(Path::new(out), &text) {
                 Ok(()) => 0,
