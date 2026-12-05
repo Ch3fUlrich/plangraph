@@ -565,7 +565,7 @@ def reviewed_head(record):
     return None
 
 
-def completion_event(record, cwd, *, spawner_checkout=False):
+def completion_event(record, cwd, spawner_checkout=False):
     """The completion of a terminal record; ``spawner_checkout``: ``cwd`` is the spawner's default, not the run's own."""
     from .runner import redact
     from .prompt_input import checkout_env
