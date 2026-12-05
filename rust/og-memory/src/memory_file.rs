@@ -74,13 +74,29 @@ fn unquote(value: &str) -> String {
     if quoted { &v[1..v.len() - 1] } else { v }.to_owned()
 }
 
+/// A scalar the hand parser accepts: quoted text closes with its own quote,
+/// flow collections close, and an unquoted value does not contain a nested
+/// `key: value` pair. Anything else is YAML the parser would silently misread.
+fn valid_value(value: &str) -> bool {
+    let value = value.trim();
+    match value.chars().next() {
+        None => true,
+        Some(quote @ ('"' | '\'')) => value.len() >= 2 && value.ends_with(quote),
+        Some('[') => value.ends_with(']'),
+        Some('{') => value.ends_with('}'),
+        Some(_) => !value.contains(": "),
+    }
+}
+
 /// Top-level and `metadata:`-nested `key: value` pairs of the frontmatter.
+/// A duplicate key or a value the grammar cannot read is malformed, never the
+/// first value silently winning.
 fn frontmatter(text: &str) -> Result<Vec<(String, String)>, FileBlock> {
     let mut lines = text.lines();
     if lines.next().map(str::trim_end) != Some("---") {
         return Err(FileBlock::MissingFrontmatter);
     }
-    let mut pairs = Vec::new();
+    let mut pairs: Vec<(String, String)> = Vec::new();
     let mut parent = String::new();
     for line in lines {
         if line.trim_end() == "---" {
@@ -89,16 +105,31 @@ fn frontmatter(text: &str) -> Result<Vec<(String, String)>, FileBlock> {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
-        let indented = line.starts_with([' ', '\t']);
+        if line.starts_with('\t') {
+            return Err(FileBlock::MalformedFrontmatter);
+        }
+        let indented = line.starts_with(' ');
+        if indented && parent.is_empty() {
+            return Err(FileBlock::MalformedFrontmatter);
+        }
         match line.trim().split_once(':') {
             Some((key, value)) if !key.contains(' ') || indented => {
-                let key = key.trim().to_owned();
-                if !indented {
-                    parent = key.clone();
-                    pairs.push((key, unquote(value)));
-                } else if parent == "metadata" {
-                    pairs.push((format!("metadata.{key}"), unquote(value)));
+                let key = key.trim();
+                if key.is_empty() || !valid_value(value) {
+                    return Err(FileBlock::MalformedFrontmatter);
                 }
+                let full = if !indented {
+                    parent = key.to_owned();
+                    key.to_owned()
+                } else if parent == "metadata" {
+                    format!("metadata.{key}")
+                } else {
+                    continue;
+                };
+                if pairs.iter().any(|(existing, _)| existing == &full) {
+                    return Err(FileBlock::MalformedFrontmatter);
+                }
+                pairs.push((full, unquote(value)));
             }
             // Continuations of folded values and list items stay with their key.
             _ if indented || line.starts_with("- ") => {}
@@ -121,6 +152,14 @@ pub fn parse(name: &str, bytes: &[u8]) -> Result<MemoryFile, FileBlock> {
             .find(|(k, v)| k == key && !v.is_empty())
             .map(|(_, v)| v.clone())
     };
+    // One declaration, whether top-level or under `metadata:`; two is malformed.
+    let types = pairs
+        .iter()
+        .filter(|(k, v)| (k == "type" || k == "metadata.type") && !v.is_empty())
+        .count();
+    if types > 1 {
+        return Err(FileBlock::MalformedFrontmatter);
+    }
     let claude_type = get("type")
         .or_else(|| get("metadata.type"))
         .ok_or(FileBlock::MissingType)?;

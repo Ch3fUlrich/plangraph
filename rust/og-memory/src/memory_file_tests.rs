@@ -44,6 +44,25 @@ fn malformed_and_missing_frontmatter_are_blocked() {
     }
 }
 #[test]
+fn duplicate_keys_and_unreadable_yaml_are_malformed() {
+    for text in [
+        "---\ntype: user\ntype: project\n---\nbody\n",
+        "---\nmetadata:\n  type: user\n  type: project\n---\nbody\n",
+        "---\ntype: user\nmetadata:\n  type: project\n---\nbody\n",
+        "---\ndescription: \"unterminated\ntype: user\n---\nbody\n",
+        "---\ntags: [one\ntype: user\n---\nbody\n",
+        "---\ndescription: a: b\ntype: user\n---\nbody\n",
+        "---\n: user\n---\nbody\n",
+        "---\n\ttype: user\n---\nbody\n",
+    ] {
+        assert_eq!(
+            parse("x.md", text.as_bytes()),
+            Err(FileBlock::MalformedFrontmatter),
+            "{text}"
+        );
+    }
+}
+#[test]
 fn folded_values_and_list_items_are_not_malformed() {
     let text = "---\ndescription: >\n  folded line\ntags:\n- one\ntype: project\n---\nbody\n";
     assert_eq!(parse("x.md", text.as_bytes()).unwrap().kind, "Decision");
