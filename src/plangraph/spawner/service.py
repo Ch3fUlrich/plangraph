@@ -7,7 +7,7 @@ from .exit_outcome import (REVIEW_CHECKOUT_DIRTY, failure_reason, fallthrough_re
 from .git_guard import annotate_tree, prepare_worktree, selected_checkout, writer_launch, run_tree
 from .stderr_capture import clean_attempts, write_stderr_log
 from plangraph.routing_errors import ParameterRefused
-from plangraph.planner.seats import seat_family, with_head_writers
+from plangraph.planner.seats import plan_refusal_reason, seat_family, with_head_writers
 from plangraph.planner.routing import CODEX_LIMITED
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -199,7 +199,10 @@ class SpawnService(SeatSpawnMixin):
         if record.get('status') == 'failed':
             if not record.get('exit_code'):
                 record['exit_code'] = 1
-            record['error'] = record.get('error') or '; '.join(
+            # A run that launched no spawner leg (native-codex, an external harness, a pre-launch
+            # stop) carries its cause in `reason`; the unlaunched legs' skip labels say nothing.
+            launched = any(a.get('status') != 'skipped' for a in record.get('attempts', []))
+            record['error'] = record.get('error') or (None if launched else record.get('reason')) or '; '.join(
                 a.get('skip_reason') or 'harness failed' for a in record.get('attempts', [])) or 'harness failed'
         if record.get('error'):
             record['error'] = '; '.join(p[:300] for p in clean(record['error']).split('; '))[:2000]
@@ -275,13 +278,14 @@ class SpawnService(SeatSpawnMixin):
                                benchmark=benchmark, require_bench=require_bench)
             from plangraph.planner.routing import SpawnRefused, explicit_only_skips
             if plan.error and not (repository_preview and not plan.legs):
-                refused = SpawnRefused("\n".join([plan.error, *(f"skip {row['leg']}: {row['reason']}" for row in plan.skipped)]))
+                reason = plan_refusal_reason(plan)
+                refused = SpawnRefused("\n".join([reason, *(f"skip {row['leg']}: {row['reason']}" for row in plan.skipped)]))
                 # The record's error is the reason alone; the skip list is its own field.
-                refused.reason, refused.skipped = plan.error, [dict(row) for row in plan.skipped]
+                refused.reason, refused.skipped = reason, [dict(row) for row in plan.skipped]
                 raise refused
             return replace(plan, skipped=type(plan.skipped)((*plan.skipped, *explicit_only_skips(role))), reasons=self._seat_reasons([s.family for s in plan.review_seats], plan.reasons))
         except Exception as exc:
-            self.save_refusal(exc, role)
+            self.save_refusal(exc, role, card=card)
             raise
     def _route(self, card, role='implement', writer_families=(), review_of=None, *, benchmark=None, require_bench=False):
         from plangraph.routing_support.leg_state_flag import service_plan, SpawnRefused
@@ -382,6 +386,15 @@ class SpawnService(SeatSpawnMixin):
                       legs=list(exc.legs) if isinstance(exc, BenchRequired) else [],
                       evidence=list(exc.gaps) if isinstance(exc, BenchRequired) else [], **extra)
         if placement is not None: record.update(placement=placement, host=placement['host'])
+        if isinstance(card, dict):
+            # The refused card's identity: without it a refusal counts against the spawner tree's HEAD.
+            try:
+                record['card_hash'] = hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest()
+            except (TypeError, ValueError):
+                pass
+            diff = card.get('diff_ref')
+            if isinstance(diff, dict) and isinstance(diff.get('head'), str) and diff['head']:
+                record['diff_head'] = diff['head']
         from .notify import annotate_native
         try:
             annotate_item(record, card)
@@ -520,7 +533,7 @@ class SpawnService(SeatSpawnMixin):
                 from .resolver import plan_for_launch_async
                 plan = await plan_for_launch_async(replace(plan, placement=_placement or plan.placement), dry_run=dry_run)
         if plan.error or not plan.first_leg:
-            refused = SpawnRefused(plan.error or 'no eligible leg')
+            refused = SpawnRefused(plan_refusal_reason(plan) if plan.error else 'no eligible leg')
             refused.reason, refused.skipped = refused.args[0], [dict(row) for row in plan.skipped]
             raise refused
         plan = replace(plan, legs=witness_gate_legs(card, role, plan.legs), placement=_placement or plan.placement)  # before run artifacts

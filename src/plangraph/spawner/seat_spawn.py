@@ -766,8 +766,9 @@ class SeatSpawnMixin:
         plan = self._route(card, role, writer_families, review_of,
                            benchmark=options.pop('benchmark'), require_bench=options.pop('require_bench'))
         if plan.error:
-            refused = SpawnRefused(plan.error)
-            refused.reason, refused.skipped = plan.error, [dict(row) for row in plan.skipped]
+            from plangraph.planner.seats import plan_refusal_reason
+            refused = SpawnRefused(plan_refusal_reason(plan))
+            refused.reason, refused.skipped = refused.args[0], [dict(row) for row in plan.skipped]
             raise refused
         from plangraph.planner.seats import with_head_writers
         writers = with_head_writers(card, role, writer_families)
