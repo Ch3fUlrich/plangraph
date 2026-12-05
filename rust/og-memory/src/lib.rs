@@ -26,6 +26,7 @@ pub mod import;
 pub mod io;
 pub mod manifest;
 pub mod memory_file;
+pub mod sync;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

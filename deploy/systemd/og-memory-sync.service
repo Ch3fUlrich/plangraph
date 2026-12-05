@@ -1,0 +1,8 @@
+[Unit]
+Description=Scan Claude memory files into the shared memory graph (does nothing until og-memory sync-enable)
+
+[Service]
+Type=oneshot
+# OG_MEMORY_BASE_URL (graph route) and OG_MEMORY_TOKEN_FILE (path of a 0600 token file).
+EnvironmentFile=-%h/.config/plangraph/og-memory.env
+ExecStart=%h/.local/bin/og-memory sync --actor claude-auto-memory@%H
