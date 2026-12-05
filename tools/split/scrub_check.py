@@ -54,8 +54,9 @@ _HEX = re.compile(r"[0-9a-fA-F]+")
 #: counts; author, AUTH-DOOR and token-shape do not). Rust twin: decisions::detect::names_secret.
 _SECRET_WORD = re.compile(r"(?<![^\W_])(?<!-)(?:secrets?|tokens?|api[_-]?keys?|passw(?:or)?ds?|private"
                           r"|credentials?|auth)(?![^\W_])(?!-)", re.IGNORECASE)
-#: a decisions-log GO row: its 40-hex GO-HEAD and part heads are commit ids by construction.
-_GO_ROW = re.compile(r"^\| D-\d+ \|.*\bGO-HEAD [0-9a-f]{40}\b")
+#: the commit ids a decisions-log GO row binds: its GO-HEAD and the `merged as` sha.
+_GO_ROW = re.compile(r"^\| D-\d+ \|")
+_GO_COMMIT = re.compile(r"\b(?:GO-HEAD|merged as) ([0-9a-f]{40})\b")
 _TOKENS = [re.compile(p) for p in (
     r"gh[pousr]_[A-Za-z0-9]{30,}", r"github_pat_[A-Za-z0-9_]{30,}",
     r"glpat-[A-Za-z0-9_-]{16,}", r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}",
@@ -206,15 +207,15 @@ def _email_ok(m, cfg):
 def _entropy_hits(line, cfg):
     """High-entropy tokens on the line: mixed case+digit (>= entropy_min); letters+digits
     of one case (length >= 32, >= entropy_min + 0.2); plain hex only on a line naming a secret
-    word, except a GO row's 40-hex commit ids."""
+    word, except the GO-HEAD and `merged as` commit ids of a GO row."""
     secretish = _SECRET_WORD.search(line)
-    go_row = _GO_ROW.search(line)
+    go_ids = {m.group(1) for m in _GO_COMMIT.finditer(line)} if _GO_ROW.match(line) else set()
     out = []
     for m in _ENTROPY_CAND.finditer(line):
         t = m.group()
         lo, up, dg = (re.search(p, t) for p in ("[a-z]", "[A-Z]", r"\d"))
         if _HEX.fullmatch(t):
-            if len(t) >= 32 and secretish and entropy(t) >= 3.0 and not (go_row and len(t) == 40):
+            if len(t) >= 32 and secretish and entropy(t) >= 3.0 and t not in go_ids:
                 out.append(t)
         elif lo and up and dg:
             if entropy(t) >= cfg["entropy_min"]:

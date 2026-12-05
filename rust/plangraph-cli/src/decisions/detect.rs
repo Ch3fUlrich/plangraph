@@ -177,10 +177,17 @@ pub(super) fn names_secret(line: &str) -> bool {
     })
 }
 
-/// A decisions-log GO row: its `GO-HEAD` and part heads are commit ids by construction.
-pub(super) fn go_row(line: &str) -> bool {
+/// The commit ids a decisions-log GO row binds (its `GO-HEAD` and `merged as` sha); empty for
+/// any other line.
+pub(super) fn go_commit_ids(line: &str) -> Vec<&str> {
     static R: OnceLock<Regex> = OnceLock::new();
-    line.starts_with("| D-") && re(&R, r"\bGO-HEAD [0-9a-f]{40}\b").is_match(line)
+    if !line.starts_with("| D-") {
+        return Vec::new();
+    }
+    re(&R, r"\b(?:GO-HEAD|merged as) ([0-9a-f]{40})\b")
+        .captures_iter(line)
+        .filter_map(|c| c.get(1).map(|m| m.as_str()))
+        .collect()
 }
 
 pub(super) fn entropy_candidate() -> &'static Regex {

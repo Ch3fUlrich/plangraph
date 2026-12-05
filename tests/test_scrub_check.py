@@ -295,6 +295,11 @@ def test_long_hex_is_not_reported_next_to_a_longer_word(word):
     assert not _entropy_flagged(word + " " + HEX40)
 
 
-def test_go_row_commit_ids_are_not_reported_but_other_rows_are():
-    assert not _entropy_flagged("| D-9 | demo | GO #1 GO-HEAD " + HEX40 + " | router | token " + HEX40 + " |")
+HEX40_B = "fedcba9876543210" * 2 + "fedcba98"
+
+
+def test_go_row_head_and_merge_ids_are_not_reported_but_other_hex_is():
+    row = "| D-9 | demo | GO #1 GO-HEAD " + HEX40 + " merged as " + HEX40 + " | router | token review |"
+    assert not _entropy_flagged(row)
+    assert _entropy_flagged("| D-9 | demo | GO #1 GO-HEAD " + HEX40 + " | router | token " + HEX40_B + " |")
     assert _entropy_flagged("| D-9 | demo | token " + HEX40 + " | router | |")

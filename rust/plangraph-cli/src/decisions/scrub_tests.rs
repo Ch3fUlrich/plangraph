@@ -253,10 +253,17 @@ fn only_a_whole_secret_word_shortens_a_known_commit() {
 }
 
 #[test]
-fn go_rows_keep_their_full_shas_next_to_a_secret_word() {
-    let row = format!("| D-9 | p | GO #1 GO-HEAD {KNOWN} | router | token review of {KNOWN} |");
+fn go_rows_keep_their_head_and_merge_shas_next_to_a_secret_word() {
+    let row =
+        format!("| D-9 | p | GO #1 GO-HEAD {KNOWN} merged as {KNOWN} | router | token review |");
     assert_eq!(scrub(&row, &private()), row);
     assert_eq!(scrub(&row, &Rules::check()), row);
+    // Any other 40-hex on a GO row naming a secret word is shortened like on any line.
+    let other = format!("| D-9 | p | GO #1 GO-HEAD {KNOWN} | router | token {OTHER} |");
+    assert_eq!(
+        scrub(&other, &Rules::check()),
+        format!("| D-9 | p | GO #1 GO-HEAD {KNOWN} | router | token fedcba987654 |")
+    );
 }
 
 #[test]

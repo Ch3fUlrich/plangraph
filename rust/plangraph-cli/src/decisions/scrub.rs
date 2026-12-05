@@ -288,11 +288,11 @@ fn scrub_line(line: &str, rules: &Rules) -> String {
 }
 
 /// Long hex: a known commit, a `run-` id or a `sha256` digest stays (12-hex abbreviation on a
-/// line naming a secret word, where the scan reports long hex, except a GO row's full commit
-/// ids); any other value is redacted.
+/// line naming a secret word, where the scan reports long hex, except a GO row's GO-HEAD and
+/// `merged as` ids); any other value is redacted.
 fn scrub_hex(line: &str, rules: &Rules) -> String {
     let secretish = detect::names_secret(line);
-    let go_row = detect::go_row(line);
+    let go_ids = detect::go_commit_ids(line);
     replace(line, detect::long_hex(), |t, c| {
         let m = c.get(0).expect("group 0");
         let hex = m.as_str();
@@ -304,7 +304,7 @@ fn scrub_hex(line: &str, rules: &Rules) -> String {
                 && ["sha256", "sha256 ", "sha256:", "sha256="]
                     .iter()
                     .any(|p| digest.ends_with(p)));
-        let shorten = secretish && !(go_row && hex.len() == 40);
+        let shorten = secretish && !go_ids.contains(&hex);
         Some(match (kept, shorten) {
             (false, _) => REDACTED.to_owned(),
             (true, true) => hex[..12].to_owned(),
