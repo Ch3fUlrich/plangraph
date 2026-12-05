@@ -1,2 +1,3 @@
 - Native review records preserve every valid item key from a multi-item review card alongside the pinned head.
 - The review receipt reader accepts each validated roster item at the receipt's exact head.
+- `plangraph review` takes `--item` once per key of a landed part and puts every key and the resolved head on each route and split-seat card; records of every role keep a valid batch roster.
