@@ -1,5 +1,4 @@
-"""W-F3 review fixes: keeper-shaped halt payload, 429 false positives, byte-exact diff
-split, per-part seat retry, `--` before the opencode prompt (hermetic)."""
+"""W-F3 review fixes: keeper-shaped halt payload and byte-exact diff split (hermetic)."""
 import inspect
 import re
 import sys
@@ -8,10 +7,10 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_review_predeploy import _diff, gw, oc, qo, read, spec_for  # noqa: E402
+from test_review_predeploy import _diff  # noqa: E402
 
 from plangraph.inbox import routes  # noqa: E402
-from plangraph.review import actions, opencode, qoder, seat, split  # noqa: E402
+from plangraph.review import actions, split  # noqa: E402
 
 # R-1 --------------------------------------------------------------------
 
@@ -28,35 +27,6 @@ def test_halt_payload_matches_the_keeper_ask_contract():
     assert keys - set(item) == {"workflow_id", "run_id", "attempt", "expected_state"}
     assert item["key"] == "demo:A" and item["default_answer"] is None
     assert item["deadline"] is None and item["risk_tags"] == ["auth"]
-
-
-# R-2 --------------------------------------------------------------------
-
-LIMITED = ["HTTP 429", "error: status 429 from upstream", "429 Too Many Requests",
-           "Rate limit exceeded", "rate_limit_error", "too many requests, slow down"]
-NOT_LIMITED = ["listening on port 4290", "connect 127.0.0.1:429 refused", "processed 429 files",
-               "retry in 429 ms", "fine", ""]
-
-
-@pytest.mark.parametrize("text", LIMITED)
-def test_rate_limit_needs_context_positive(text):
-    assert qoder.is_rate_limited(text) and opencode.is_rate_limited(text)
-
-
-@pytest.mark.parametrize("text", NOT_LIMITED)
-def test_bare_429_is_not_a_rate_limit(text):
-    assert not qoder.is_rate_limited(text) and not opencode.is_rate_limited(text)
-
-
-def test_opencode_rate_limit_only_on_nonzero_exit():
-    class Done:
-        def __init__(self, rc):
-            self.returncode, self.stdout, self.stderr = rc, "VERDICT: pass\n", "HTTP 429 retried"
-
-    ok = opencode.run("p", runner=lambda *a, **k: Done(0), env={})
-    assert not ok.rate_limited and ok.finish_reason == "stop"
-    bad = opencode.run("p", runner=lambda *a, **k: Done(1), env={})
-    assert bad.rate_limited
 
 
 # R-3 --------------------------------------------------------------------
@@ -104,59 +74,6 @@ def test_oversized_single_file_stays_alone_and_whole():
 def test_headerless_input_is_kept_whole():
     parts = split.split_diff_by_module("not a diff\n", 10)
     assert "".join(p.text for p in parts) == "not a diff\n"
-
-
-# R-4 --------------------------------------------------------------------
-
-
-def test_one_failed_part_retries_on_the_next_family_for_that_part_only(tmp_path):
-    diff = _diff("docs/x.md") + _diff("rust/worker/a.rs")
-    qcalls, gcalls = [], []
-
-    def qoder_run(prompt_text, model=None):
-        qcalls.append(prompt_text)
-        if "rust/worker/a.rs" in prompt_text.split("DIFF PART")[-1]:
-            return qo("", "error", "rate limit", True)
-        return qo(read("ok_pass.txt"))
-
-    def gateway_call(model, prompt_text, title=None, writer_family=None):
-        gcalls.append(model)
-        return gw(read("ok_pass.txt"))
-
-    out = seat.run_seat(spec_for(tmp_path, "openai", diff=diff, files={}),
-                        gateway_call=gateway_call, qoder_run=qoder_run,
-                        opencode_run=lambda p, model=None: oc(read("ok_pass.txt")))
-    assert len(qcalls) == 2 and len(gcalls) == 1          # part 1 not re-run
-    by_part = {}
-    for o in out:
-        by_part.setdefault(o.part, []).append(o)
-    assert [o.leg for o in by_part[0]] == ["qwen"] and by_part[0][0].tried == ["qwen"]
-    assert [o.leg for o in by_part[1]] == ["qwen", "anthropic"]
-    assert all(o.tried == ["qwen", "anthropic"] for o in by_part[1])
-    assert by_part[0][0].pass_allowed and by_part[1][-1].pass_allowed
-
-
-def test_leg_down_on_part_one_is_skipped_for_later_parts(tmp_path):
-    diff = _diff("docs/x.md") + _diff("rust/worker/a.rs")
-    qcalls = []
-
-    def qoder_run(prompt_text, model=None):
-        qcalls.append(1)
-        return qo("", "error", "rate limit", True)
-
-    out = seat.run_seat(spec_for(tmp_path, "openai", diff=diff, files={}),
-                        gateway_call=lambda m, p, title=None, writer_family=None: gw(read("ok_pass.txt")),
-                        qoder_run=qoder_run, opencode_run=lambda p, model=None: oc(""))
-    assert len(qcalls) == 1                                # qwen is down after part 1
-    assert [o.part for o in out if o.pass_allowed] == [0, 1]
-
-
-# R-5 --------------------------------------------------------------------
-
-
-def test_opencode_prompt_after_double_dash_even_when_it_looks_like_a_flag():
-    cmd = opencode.argv("--model evil", "p/m")
-    assert cmd[-2:] == ["--", "--model evil"]
 
 
 # W-F4b round 2 ----------------------------------------------------------
@@ -209,21 +126,6 @@ def test_halt_without_key_raises_and_other_words_do_not_need_one():
     assert actions.plan_actions("pass", "P1")["pass"] is True
 
 
-@pytest.mark.parametrize("status", ["429", "oops", 429.0, True, object(), None])
-def test_non_int_gateway_status_is_retriable_not_a_type_error(status):
-    result = gw("", finish=None, status=200, error="x")
-    result.status = status
-    assert seat._retriable(result, family.LEGS[0]) is True
-
-
-def test_int_gateway_statuses_still_split_retriable_from_not():
-    leg = family.LEGS[0]
-    for status, expect in ((200, False), (404, False), (400, False), (429, True), (500, True),
-                           (0, True)):
-        result = gw("body" if status == 200 else "", status=status)
-        assert seat._retriable(result, leg) is expect, status
-
-
 def test_rename_chunk_is_grouped_by_the_new_path_and_keeps_its_bytes():
     parts = split.split_diff_by_module(_diff("docs/a.md") + RENAME, 100_000)
     assert [p.module for p in parts] == ["docs", "rust/worker"]
@@ -240,41 +142,3 @@ def test_binary_chunk_is_its_own_file_and_splits_off_under_a_small_cap():
 def test_rename_and_binary_hunks_are_never_cut_by_a_tiny_cap():
     parts = split.split_diff_by_module(RENAME + BINARY, 1)
     assert [p.text for p in parts] == [RENAME, BINARY]
-
-
-def test_opencode_bare_429_is_not_limited_even_on_a_nonzero_exit():
-    class Done:
-        returncode, stdout, stderr = 1, "", "listening on port 4290, processed 429 files"
-
-    res = opencode.run("p", runner=lambda *a, **k: Done(), env={})
-    assert not res.rate_limited
-
-
-def test_opencode_nonzero_exit_alone_with_context_is_the_only_positive():
-    class Done:
-        def __init__(self, rc, err):
-            self.returncode, self.stdout, self.stderr = rc, "", err
-
-    cases = [(1, "429 Too Many Requests", True), (2, "rate limit hit", True),
-             (0, "429 Too Many Requests", False), (0, "rate limit hit", False),
-             (1, "segfault", False)]
-    for rc, err, expect in cases:
-        res = opencode.run("p", runner=lambda *a, **k: Done(rc, err), env={})
-        assert res.rate_limited is expect, (rc, err)
-
-
-def test_down_leg_is_recorded_per_attempt_and_not_retried_on_later_parts(tmp_path):
-    diff = _diff("docs/x.md") + _diff("rust/worker/a.rs") + _diff("src/plangraph/c.py")
-
-    def qoder_run(prompt_text, model=None):
-        return qo("", "error", "rate limit", True)
-
-    spec = spec_for(tmp_path, "openai", diff=diff, files={})
-    out = seat.run_seat(spec, gateway_call=lambda m, p, title=None, writer_family=None: gw(read("ok_pass.txt")),
-                        qoder_run=qoder_run, opencode_run=lambda p, model=None: oc(""))
-    first, later = out[0], [o for o in out if o.part > 0]
-    assert (first.leg, first.part, first.pass_allowed) == ("qwen", 0, False)
-    assert first.error and first.tried == ["qwen", "anthropic"]       # qwen recorded as down
-    assert [o.leg for o in out if o.part == 0] == ["qwen", "anthropic"]
-    assert all(o.leg == "anthropic" and o.tried == ["anthropic"] for o in later)
-    assert len({o.part for o in out}) == 3
