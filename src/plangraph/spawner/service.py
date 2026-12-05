@@ -2,7 +2,7 @@
 from __future__ import annotations
 from .env_redact import allow_shas_for_run, first_reason, harness_limit_line, redact, unavailable_reason
 from .gateway_witness import witness_order, witness_gate_legs
-from .exit_outcome import (REVIEW_CHECKOUT_DIRTY, failure_reason, fallthrough_reason,
+from .exit_outcome import (REVIEW_CHECKOUT_DIRTY, dead_leg, failure_reason, fallthrough_reason,
                            refusal_record, release_attempts, terminal_reason)
 from .git_guard import annotate_tree, prepare_worktree, selected_checkout, writer_launch, run_tree
 from .stderr_capture import clean_attempts, write_stderr_log
@@ -688,6 +688,8 @@ class SpawnService(SeatSpawnMixin):
                                 continue
                         break
                     unavailable = fallthrough_reason(self, chosen, job, record, card=card)
+                    # A pin falls through only when its leg is dead; an ordinary failure ends the run on it.
+                    pin_ends = chosen.id == pinned_id and not dead_leg(job, stop)
                     if unavailable: job.status, job.exit_code = 'failed', job.exit_code or 1
                     reason = unavailable or (failure_reason(job, stop, harness=chosen.harness)
                         if job.status in ('failed', 'skipped') else None)
@@ -712,10 +714,10 @@ class SpawnService(SeatSpawnMixin):
                         writer_family=chosen.family if job.served_family in (None, '', 'unwitnessed') else job.served_family,
                         stdout_tail=record.get('stdout_tail', '') + job.stdout,
                         stderr_tail=record.get('stderr_tail', '') + job.stderr, events=record.get('events', []) + getattr(job, 'events', []))
-                    if role == 'review' and (unavailable or (stop and chosen != plan.legs[-1])) and not (no_fallthrough or dry_run): record.update(status='running', exit_code=None)
+                    if role == 'review' and (unavailable or (stop and chosen != plan.legs[-1])) and not (no_fallthrough or dry_run or pin_ends): record.update(status='running', exit_code=None)
                     if lease is None or record['status'] == 'running':
                         self._save(record)
-                    if record.get('reason') == 'model_refusal' or (not stop and not unavailable) or no_fallthrough or dry_run:
+                    if record.get('reason') == 'model_refusal' or (not stop and not unavailable) or no_fallthrough or dry_run or pin_ends:
                         if not dry_run and record.get('reason') != 'model_refusal':
                             await self._continue_writer(record, job.stdout)
                         break

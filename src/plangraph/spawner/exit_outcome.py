@@ -291,6 +291,13 @@ def review_no_verdict(text, finish=None, *, toolless=False, require_files=True):
     return None
 
 
+def dead_leg(job, stop=None):
+    """The leg itself cannot serve this run: a harness limit or an unavailable model that
+    fallthrough_reason classified, or a provider stop. Only this lets a pinned leg fall through;
+    a crash, a missing verdict or another ordinary failure ends the run on the pin."""
+    return bool(stop) or bool(getattr(job, '_dead_leg', None))
+
+
 def fallthrough_reason(service, chosen, job, record, *, card=None):
     if isinstance(getattr(job, '_local_launch_fault', None), LocalLaunchFault) or any(
             e.get('event') == 'disk_run_stopped' for e in getattr(job, 'events', ())):
@@ -348,6 +355,7 @@ def fallthrough_reason(service, chosen, job, record, *, card=None):
                 reason = token + ': ' + line
                 break
         notify_leg_refused(service, record, chosen, reason)
+        job._dead_leg = reason
         return reason
     streams = (job.stdout, job.stderr)
     reason = unavailable_reason(job.exit_code, *(map(without_progress, streams) if is_opencode(job) else streams))
@@ -357,6 +365,7 @@ def fallthrough_reason(service, chosen, job, record, *, card=None):
         if 'not_served_on_host' not in reason.lower():
             _book_failure(service, chosen, 'model_unavailable: ' + reason, card)
         notify_leg_refused(service, record, chosen, reason)
+        job._dead_leg = reason
     stop = getattr(getattr(service, 'runner', None), 'provider_responses', {}).get(getattr(job, 'job_id', None))
     if (not reason and record.get('role') == 'review' and stop
             and not getattr(job, 'survivors', ())

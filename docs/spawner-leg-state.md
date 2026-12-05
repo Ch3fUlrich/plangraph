@@ -166,7 +166,7 @@ pass from a probe caller (`leg-probe`, `review-probe`) never clears a 429 or
 harness-limit window that is still running (`leg_status`, for every leg, not
 only AgY); a real successful call (`runner:gateway-response`) or the reset does.
 A probe 429 rebooks the window. The run watchdog books a confirmed harness-limit
-refusal on the run's leg at once, before the run is reaped, so concurrent spawns
+refusal on the run's leg at once, before the run is reaped (also when the exit or a cancel or stall verdict comes before the confirmation), so concurrent spawns
 see it at admission; the leg loop then does not book that run again. Route quota states include the latest probe attempt as `last_probe_at`
 and show the same entry for Argon and Hydrogen.
 

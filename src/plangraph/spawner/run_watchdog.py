@@ -456,6 +456,7 @@ async def collect(runner, job_id, proc):
                 job.events.append(event)
                 job.events.extend([{'event': 'run_timeout'}] if job.status == 'timeout' else [])
                 logging.getLogger(__name__).info('%s %s rule=%s', job_id, job.status, event.get('rule') or event['reason'])
+                gate.book_now(runner)   # a limit line the verdict beat is leg state before the reap
                 await runner._reap_process(job_id, proc)
                 if job.survivors:   # kill_incomplete: never wait on a process we may not signal
                     return await cancel_and_close(task, proc, getattr(job, '_live_log', None)) or (b'', b'')   # V4: no transport leak on this early return
@@ -465,7 +466,6 @@ async def collect(runner, job_id, proc):
                 break
         return await gate.finish(runner, job_id, proc, await task)
     finally:
-        book_live_limit(runner, job)   # a refusal confirmed only at exit (gate.finish) or under a stall verdict
         refusal_wait.cancel(); ticker.cancel(); loop_wait.cancel()
         if not task.done():
             task.cancel()
