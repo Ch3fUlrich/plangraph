@@ -3,8 +3,11 @@
 //! plangraph wait ci (--pr N | --branch B) [--sha S] [--repo R] [--workflow W] [--deadline SECS]
 //! plangraph wait files [--status FILE]... [--result FILE]... [--deadline SECS]
 //!
-//! `ci` ends on the status of the newest run of the workflow for that head (`completed`), never on
-//! the check rollup of the pull request: skipped and status-less entries of a rollup never complete.
+//! `ci` ends on the status of the newest run of the workflow for that head (`completed`). While
+//! `gh run list` fails, the REST runs of the head decide the same way (draft lane and metadata runs
+//! dropped on their job witness) and the run's check suite names the failed checks; a failed read
+//! is retried with backoff, and five in a row where neither source answers end the wait with a
+//! named error (exit 2), not at the deadline.
 //! plangraph wait lane-alert --status FILE [--remote R] [--branch B] [--grace SECS]   (see lane_alert.rs)
 //! plangraph wait gate-alert --pr N [--repo R] [--workflow W] [--grace SECS]   (see gate_alert.rs)
 //! Every wait writes `<name>.json` under the job directory (`--result-dir`, `$CLAUDE_JOB_DIR/waits`,
@@ -24,9 +27,19 @@ pub(crate) const DEFAULT_POLL: Duration = Duration::from_secs(20);
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    Green { detail: String },
-    Red { detail: String },
-    Timeout { detail: String },
+    Green {
+        detail: String,
+    },
+    Red {
+        detail: String,
+    },
+    Timeout {
+        detail: String,
+    },
+    /// CI could not be read at all (a run of failed `gh` reads); the detail names the last failure.
+    Error {
+        detail: String,
+    },
 }
 
 impl Outcome {
@@ -35,6 +48,7 @@ impl Outcome {
             Outcome::Green { .. } => 0,
             Outcome::Red { .. } => 1,
             Outcome::Timeout { .. } => 3,
+            Outcome::Error { .. } => 2,
         }
     }
     pub(crate) fn word(&self) -> &'static str {
@@ -42,13 +56,15 @@ impl Outcome {
             Outcome::Green { .. } => "green",
             Outcome::Red { .. } => "red",
             Outcome::Timeout { .. } => "timeout",
+            Outcome::Error { .. } => "error",
         }
     }
     pub(crate) fn detail(&self) -> &str {
         match self {
-            Outcome::Green { detail } | Outcome::Red { detail } | Outcome::Timeout { detail } => {
-                detail
-            }
+            Outcome::Green { detail }
+            | Outcome::Red { detail }
+            | Outcome::Timeout { detail }
+            | Outcome::Error { detail } => detail,
         }
     }
 }
