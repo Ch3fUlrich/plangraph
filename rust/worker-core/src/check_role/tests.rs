@@ -185,13 +185,9 @@ fn last_json(out: &[u8]) -> serde_json::Value {
 
 #[cfg(unix)]
 fn executable(dir: &Path, name: &str, body: &str) -> String {
-    crate::executable_test_support::write_ready_script(
-        dir,
-        name,
-        &format!("#!/bin/sh\n{body}\n"),
-    )
-    .display()
-    .to_string()
+    crate::executable_test_support::write_ready_script(dir, name, &format!("#!/bin/sh\n{body}\n"))
+        .display()
+        .to_string()
 }
 
 #[cfg(unix)]
