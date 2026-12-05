@@ -412,7 +412,7 @@ class SpawnService(SeatSpawnMixin):
                       card_hash=hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest(),
                       started=time.time(), ended=None,
                       cwd=cwd or getattr(self.runner, 'default_cwd', os.getcwd()),
-                      attempts=[], stdout_tail='', plan=dict(p_source='check'))
+                      attempts=[], stdout_tail='', plan=dict(p_source='check'), base_admitted=True)
         if _placement:
             record.update(placement=_placement, host=_placement.get('host'))
         annotate_item(record, card)

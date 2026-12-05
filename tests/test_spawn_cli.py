@@ -431,6 +431,7 @@ def test_check_role_needs_no_model_leg_and_saves_the_result(tmp_path, monkeypatc
     assert record['status'] == 'completed' and record['exit_code'] == 0
     assert record['head_sha'] == head and record['check_preflight'] == 'ok'
     assert record['checks'] == [{'label': 'command-1', 'rc': 0, 'seconds': 0.1}]
+    assert record['base_admitted'] is True   # the detached admission handshake returns at once
     assert record.get('chosen_leg') is None
     assert json.loads(capture.read_text()) == {'sha': head, 'commands': [['true']]}
     assert service.result(record['run_id'])['status'] == 'completed'   # wait/result read it
