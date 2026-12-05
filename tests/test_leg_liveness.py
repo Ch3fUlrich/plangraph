@@ -39,12 +39,18 @@ def test_probe_module_key_semantics():
 
 
 @pytest.mark.parametrize('success', [True, False])
-def test_commit_probe_and_timeout(monkeypatch, success):
+def test_commit_probe_and_timeout(monkeypatch, tmp_path, success):
     from plangraph.spawner.leg_probe import probe, key
     from plangraph.spawner.runner import SpawnerRunner
     from plangraph.planner.legs import DEFAULT_LEGS
     from plangraph.routing_support import leg_state
     from dataclasses import replace
+    # A workstation PATH can hold dozens of slow network mounts; each lookup then
+    # costs enough to spend the 0.3 s budget before dispatch. Keep only local dirs
+    # so the timeout still fires after the real probe launch.
+    stub = tmp_path / 'bin'
+    stub.mkdir()
+    monkeypatch.setenv('PATH', os.pathsep.join([str(stub), '/usr/bin', '/bin']))
     leg = replace(next(l for l in DEFAULT_LEGS if l.harness == 'agy'), roles=('implement',))
     roots = []
     async def factory(*args, **kwargs):
