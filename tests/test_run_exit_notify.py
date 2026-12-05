@@ -312,6 +312,19 @@ def test_wait_cmd_names_a_command_that_runs(tmp_path, monkeypatch):
     assert shlex.split(record['completion']['discard_cmd'].partition(' #')[0])[:-2] == argv[:-2]
 
 
+@pytest.mark.parametrize('status,attempts', [('refused', []), ('completed', [{'status': 'completed', 'leg': 'l'}])])
+def test_review_completion_names_the_reviewed_head_not_the_spawner_checkout(tmp_path, monkeypatch, status, attempts):
+    from plangraph.spawner import notify
+    monkeypatch.setattr(notify.subprocess, 'check_output', lambda *a, **k: 'f' * 40)   # the spawner checkout's HEAD
+    reviewed = 'a' * 40
+    record = dict(run_id='run-review', role='review', status=status, exit_code=0 if attempts else 2,
+                  attempts=attempts, request={'review_head': reviewed, 'item_key': 'p:i'})
+    assert notify.completion_event(record, str(tmp_path))['head_sha'] == reviewed
+    record['request'] = {'review_head': 'feature-branch'}   # a symbolic head names no commit by itself
+    expected = None if status == 'refused' else 'f' * 40
+    assert notify.completion_event(record, str(tmp_path))['head_sha'] == expected
+
+
 def test_cli_parent_session_reaches_the_supervisor(tmp_path, monkeypatch):
     import subprocess
     from plangraph.spawner import cli

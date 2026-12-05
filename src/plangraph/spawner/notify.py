@@ -548,13 +548,27 @@ class SessionInbox:
             os.close(fd)
 
 
+def reviewed_head(record):
+    """The commit a review judges: its recorded head, else the card's diff_ref head (40 hex), else None."""
+    request = record.get('request') if isinstance(record.get('request'), dict) else {}
+    for value in (record.get('head_sha'), request.get('review_head')):
+        if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{40}', value):
+            return value
+    return None
+
+
 def completion_event(record, cwd):
     from .runner import redact
     from .prompt_input import checkout_env
     native = record.get('run_kind') == 'native-codex'
     head = record.get('final_head') if native else (
         record.get('head_sha') if record.get('review_checkout') else None)
-    if not native and head is None:
+    review = not native and record.get('role') == 'review'
+    if review and head is None:
+        head = reviewed_head(record)
+    launched = any(isinstance(a, dict) and a.get('status') != 'skipped' for a in record.get('attempts') or ())
+    # A review that never launched has no checkout of its own: cwd is the spawner's checkout.
+    if not native and head is None and not (review and not launched):
         try:
             head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=cwd,
                                            text=True, encoding="utf-8", errors="replace", stderr=subprocess.DEVNULL,
