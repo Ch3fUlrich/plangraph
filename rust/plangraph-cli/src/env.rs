@@ -70,3 +70,47 @@ pub(crate) fn default_path() -> Result<std::path::PathBuf, String> {
         .ok_or("home unavailable")?;
     Ok(std::path::PathBuf::from(home).join(".config/plangraph/plangraph.env"))
 }
+
+/// `plangraph env check [--repo PATH] [--python PATH] [--require NAME[,NAME]]`
+///
+/// Checks the toolchain pin, the registry interpreter and each required CLI before a
+/// check role runs any command. A failure prints `env check failed: <named check>` and
+/// exits [`pg_worker_core::env_check::PREFLIGHT_EXIT`]; `--repo` defaults to `.`.
+pub fn check_cli(args: &[String]) -> i32 {
+    use pg_worker_core::env_check;
+    let mut repo = std::path::PathBuf::from(".");
+    let mut python = None;
+    let mut required: Vec<String> = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--repo" => match words.next() {
+                Some(path) => repo = std::path::PathBuf::from(path),
+                None => return usage(),
+            },
+            "--python" => match words.next() {
+                Some(path) => python = Some(std::path::PathBuf::from(path)),
+                None => return usage(),
+            },
+            "--require" => match words.next() {
+                Some(names) => required.extend(env_check::parse_required([names.as_str()])),
+                None => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    let failures = env_check::run(&repo, python.as_deref(), &required);
+    if failures.is_empty() {
+        println!("env check ok");
+        return 0;
+    }
+    for failure in failures {
+        eprintln!("env check failed: {}", failure.0);
+    }
+    env_check::PREFLIGHT_EXIT
+}
+
+fn usage() -> i32 {
+    eprintln!("usage: plangraph env check [--repo PATH] [--python PATH] [--require NAME[,NAME]]");
+    2
+}
