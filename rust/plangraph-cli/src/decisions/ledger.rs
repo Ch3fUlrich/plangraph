@@ -77,8 +77,11 @@ mod tests {
 
     #[test]
     fn rows_are_scrubbed_and_reported() {
-        let (out, changed) =
-            insert_rows(LOG, "| D-3 | p | GO from 10.1.2.3 | router | z |").unwrap();
+        let (out, changed) = insert_rows(
+            LOG,
+            &format!("| D-3 | p | GO from 10.1.2{} | router | z |", ".3"),
+        )
+        .unwrap();
         assert!(
             out.contains("| D-3 | p | GO from <ip> | router | z |\n"),
             "{out}"

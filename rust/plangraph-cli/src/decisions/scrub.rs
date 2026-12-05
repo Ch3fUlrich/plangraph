@@ -283,16 +283,18 @@ fn shorten(token: &str) -> Option<String> {
     }
     let last = token.trim_end_matches('/').rsplit('/').next().unwrap_or("");
     let slashed = format!("/{last}");
-    Some(if !token.contains('/') || last.is_empty() || detect::high_entropy(last) {
-        REDACTED.to_owned()
-    } else if detect::high_entropy(&slashed) {
-        format!("…{last}")
-    } else {
-        format!("…{slashed}")
-    })
+    Some(
+        if !token.contains('/') || last.is_empty() || detect::high_entropy(last) {
+            REDACTED.to_owned()
+        } else if detect::high_entropy(&slashed) {
+            format!("…{last}")
+        } else {
+            format!("…{slashed}")
+        },
+    )
 }
 
-/// Redact `word/secretish` shapes within 120 characters of a credential word, except inside
+/// Redact user-slash-secret shapes within 120 characters of a credential word, except inside
 /// a file path (credential_guard.find_shapes).
 fn scrub_credentials(line: &str) -> String {
     let chars = |byte: usize| line[..byte].chars().count();

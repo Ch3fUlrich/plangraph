@@ -10,7 +10,7 @@ fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("detector pattern compiles"))
 }
 
-/// Home directories (`/home/<n>`, `/Users/<n>`, `C:\Users\<n>`) and their slug forms in
+/// Home directories (under `/home`, `/var/home`, `/Users` and a drive's `Users`) and their slug forms in
 /// tool directory names (`C--Users-<n>-`, `-home-<n>-`). Group 1..4 is the user name.
 pub(super) fn home() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();

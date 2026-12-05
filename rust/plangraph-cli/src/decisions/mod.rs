@@ -96,7 +96,7 @@ fn run_inner(args: &[String]) -> Result<i32, String> {
             let words = flag(&mut rest, "--words")?.map(Path::new);
             let map = flag(&mut rest, "--map")?.map(Path::new);
             let commits = flag(&mut rest, "--commits")?.map(Path::new);
-            if rest.is_empty() || rest.len() % 2 != 0 {
+            if rest.is_empty() || !rest.len().is_multiple_of(2) {
                 return Err("scrub needs SRC DEST pairs".into());
             }
             let rules = scrub::Rules::load(rules, words, map, commits)?;

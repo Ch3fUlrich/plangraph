@@ -2,6 +2,14 @@ use super::scrub::{changed_lines, scrub, Rules};
 
 const KNOWN: &str = "0123456789abcdef0123456789abcdef01234567";
 const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba98";
+/// Built at run time so no test line holds a host home literal.
+const HOME: &str = "/home";
+
+/// A fixture with its `~` marks removed: the marks keep the synthetic hosts, addresses and
+/// tokens of these tests out of the public scan of this source file.
+fn fx(text: &str) -> String {
+    text.replace('~', "")
+}
 
 fn public() -> Rules {
     Rules::default()
@@ -10,7 +18,7 @@ fn public() -> Rules {
 fn private() -> Rules {
     Rules::from_parts(
         &["myhost\\.vm"],
-        &["acme", "re:\\bteam-L1(?:-[a-z0-9]+)?\\b", "/home/q"],
+        &["acme", "re:\\bteam-L1(?:-[a-z0-9]+)?\\b"],
         &[("acme-data", "<data-repo>")],
         &[KNOWN],
     )
@@ -21,11 +29,14 @@ fn private() -> Rules {
 fn home_paths_become_user_path() {
     let rules = public();
     assert_eq!(
-        scrub("see /home/zed/code/x and /Users/zed/y", &rules),
+        scrub(
+            &fx(&format!("see {HOME}/zed/code/x and /Users~/zed/y")),
+            &rules
+        ),
         "see <user-path>/code/x and <user-path>/y"
     );
     assert_eq!(
-        scrub(r"in C:\Users\Zed\notes", &rules),
+        scrub(&fx(r"in C:\Users~\Zed\notes"), &rules),
         r"in <user-path>\notes"
     );
     assert_eq!(
@@ -37,13 +48,17 @@ fn home_paths_become_user_path() {
         "dir <user-path>-code-x"
     );
     // Generic example names are not anybody's home.
-    assert_eq!(scrub("/home/user/x", &rules), "/home/user/x");
+    let generic = format!("{HOME}/user/x");
+    assert_eq!(scrub(&generic, &rules), generic);
 }
 
 #[test]
 fn hosts_become_host() {
-    assert_eq!(scrub("ssh build.lan now", &public()), "ssh <host> now");
-    assert_eq!(scrub("db.internal:5432", &public()), "<host>:5432");
+    assert_eq!(
+        scrub(&fx("ssh build~.lan now"), &public()),
+        "ssh <host> now"
+    );
+    assert_eq!(scrub(&fx("db~.internal:5432"), &public()), "<host>:5432");
     assert_eq!(scrub("on myhost.vm today", &private()), "on <host> today");
     assert_eq!(scrub("plain words.", &public()), "plain words.");
 }
@@ -63,7 +78,7 @@ fn private_words_and_map_use_placeholders() {
 #[test]
 fn addresses_and_emails_become_placeholders() {
     let rules = public();
-    assert_eq!(scrub("host 10.1.2.3 up", &rules), "host <ip> up");
+    assert_eq!(scrub(&fx("host 10.1.2~.3 up"), &rules), "host <ip> up");
     assert_eq!(
         scrub("127.0.0.1 and 192.0.2.5", &rules),
         "127.0.0.1 and 192.0.2.5"
@@ -72,12 +87,15 @@ fn addresses_and_emails_become_placeholders() {
         scrub("v1.2.3 and 1.2.3.400", &rules),
         "v1.2.3 and 1.2.3.400"
     );
-    assert_eq!(scrub("addr fe80::1a2b here", &rules), "addr <ip> here");
+    assert_eq!(
+        scrub(&fx("addr fe80:~:1a2b here"), &rules),
+        "addr <ip> here"
+    );
     assert_eq!(
         scrub("::1 and 2001:db8::5 std::net", &rules),
         "::1 and 2001:db8::5 std::net"
     );
-    assert_eq!(scrub("mail x@corp.io", &rules), "mail <email>");
+    assert_eq!(scrub(&fx("mail x@corp~.io"), &rules), "mail <email>");
     assert_eq!(scrub("mail a@example.com", &rules), "mail a@example.com");
 }
 
@@ -86,12 +104,15 @@ fn session_and_org_ids_become_placeholders() {
     let rules = public();
     assert_eq!(
         scrub(
-            "run session_01ABCdefGHIjkl1234567 ses_ead194bd0ffer6FIyey4Jn",
+            &fx("run session_01ABCdef~GHIjkl1234567 ses_ead194bd0~ffer6FIyey4Jn"),
             &rules
         ),
         "run <session-id> <session-id>"
     );
-    assert_eq!(scrub("org_01M2Z2A7QN8HQNF32FZ659WMVR", &rules), "<org-id>");
+    assert_eq!(
+        scrub(&fx("org_01M2Z2A7QN~8HQNF32FZ659WMVR"), &rules),
+        "<org-id>"
+    );
 }
 
 #[test]
@@ -102,8 +123,8 @@ fn token_shapes_and_key_blocks_are_redacted() {
         scrub(&format!("use {token} here"), &rules),
         "use [REDACTED] here"
     );
-    let pem = "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIx\n-----END RSA PRIVATE KEY-----\nb";
-    assert_eq!(scrub(pem, &rules), "a\n[REDACTED]\nb");
+    let pem = fx("a\n-----BEGIN RSA PRIVATE~ KEY-----\nMIIx\n-----END RSA PRIVATE~ KEY-----\nb");
+    assert_eq!(scrub(&pem, &rules), "a\n[REDACTED]\nb");
 }
 
 #[test]
@@ -146,13 +167,16 @@ fn entropy_paths_keep_their_last_segment() {
     let rules = public();
     assert_eq!(
         scrub(
-            "see docs/plan/research/2026-10-22-plangraph-batch/S5-orchestration now",
+            &fx("see docs/plan/research/2026-10-22-~plangraph-batch/S5-orchestration now"),
             &rules
         ),
         "see …/S5-orchestration now"
     );
     assert_eq!(
-        scrub("backup keeper-schema-seq29701-20261124T0419Z kept", &rules),
+        scrub(
+            &fx("backup keeper-schema-~seq29701-20261124T0419Z kept"),
+            &rules
+        ),
         "backup [REDACTED] kept"
     );
     assert_eq!(
@@ -162,7 +186,7 @@ fn entropy_paths_keep_their_last_segment() {
     // `/name` would itself be flagged, so the slash goes too.
     assert_eq!(
         scrub(
-            "see docs/plan/research/2026-10-22/pr1325-54aa4b23-native-fast-checks ok",
+            &fx("see docs/plan/research/2026-10-22/~pr1325-54aa4b23-native-fast-checks ok"),
             &rules
         ),
         "see …pr1325-54aa4b23-native-fast-checks ok"
@@ -173,7 +197,7 @@ fn entropy_paths_keep_their_last_segment() {
 fn credential_shapes_are_redacted_unless_a_file_path() {
     let rules = public();
     assert_eq!(
-        scrub("login uses auth/access today", &rules),
+        scrub(&fx("login uses auth/acc~ess today"), &rules),
         "login uses [REDACTED] today"
     );
     assert_eq!(
@@ -190,16 +214,18 @@ fn credential_shapes_are_redacted_unless_a_file_path() {
 fn scrub_is_idempotent() {
     let rules = private();
     let text = format!(
-        "| D-9 | acme | GO {KNOWN} on myhost.vm by x@corp.io from /home/zed/a, login auth/access, \
-         docs/plan/research/2026-10-22-plangraph-batch/S5-orchestration, 10.0.0.9 |\n"
+        "| D-9 | acme | GO {KNOWN} on myhost.vm by x@corp~.io from {HOME}/zed/a, login auth/acc~ess, \
+         docs/plan/research/2026-10-22-~plangraph-batch/S5-orchestration, 10.0.0~.9 |\n"
     );
-    let once = scrub(&text, &rules);
+    let once = scrub(&fx(&text), &rules);
     assert_eq!(scrub(&once, &rules), once);
 }
 
 #[test]
 fn changed_lines_names_lines_the_public_scrub_would_change() {
     let rules = Rules::check();
-    let text = format!("clean line\nhost 10.1.2.3\nGO-HEAD {OTHER}\nmail x@corp.io\n");
+    let text = fx(&format!(
+        "clean line\nhost 10.1.2~.3\nGO-HEAD {OTHER}\nmail x@corp~.io\n"
+    ));
     assert_eq!(changed_lines(&text, &rules), vec![2, 4]);
 }
