@@ -58,7 +58,7 @@ fn adoption_leaves_undetected_and_unread_urgent_events_pending() {
 #[test]
 fn exhausted_slots_raise_an_alarm_and_keep_the_direct_message() {
     let mut m = activate(0);
-    steps(&mut m, &[Crash, BeginRecycle, AbortRecycle, Message]);
+    steps(&mut m, &[Crash, BeginRecycle, AbortRecycle, SendMsg]);
     assert_eq!(m.slots_used(), 2);
     steps(&mut m, &[Tick]);
     assert!(!m.violations().contains(&Invariant::Unattended));
@@ -142,7 +142,7 @@ fn stopped_successor_requires_abort_before_adoption() {
 #[test]
 fn direct_message_requires_current_read_and_records_one_effect() {
     let mut m = activate(0);
-    steps(&mut m, &[Message]);
+    steps(&mut m, &[SendMsg]);
     steps(&mut m, &ADOPT);
     assert_eq!(
         m.message(0),
@@ -188,15 +188,15 @@ fn quiet_window_refuses_early_fire_and_requires_a_fresh_interval() {
     refused(&mut m, end(next), Denied::Guard);
 
     // Crash, adoption and rollback each cancel the live countdown.
-    let crashed = |m: &mut Model| steps(m, &[Crash, BeginRecycle, ConfirmRecycle, AdoptRecycle]);
-    let adopted = |m: &mut Model| steps(m, &ADOPT);
-    let rolled_back = |m: &mut Model| steps(m, &[Rollback, Activate]);
-    let fixtures: [(&dyn Fn(&mut Model), u8); 3] =
-        [(&crashed, 1), (&adopted, 1), (&rolled_back, 0)];
+    let fixtures: [(&[Event], u8); 3] = [
+        (&[Crash, BeginRecycle, ConfirmRecycle, AdoptRecycle], 1),
+        (&ADOPT, 1),
+        (&[Rollback, Activate], 0),
+    ];
     for (cancel, slot) in fixtures {
         let mut m = armed(0);
         let stale = m.live_arm().unwrap();
-        cancel(&mut m);
+        steps(&mut m, cancel);
         assert_eq!(m.live_arm(), None);
         steps(&mut m, &[Nudge, BeginTurn, Arm, EndTurn]);
         let fresh = m.live_arm().unwrap();
@@ -215,7 +215,7 @@ fn adoption_revokes_the_wait_and_carries_a_late_unhandled_message() {
     refused(&mut m, BeginRecycle, Denied::Guard);
     steps(&mut m, &[EndTurn, CardReady, BeginRecycle, ConfirmRecycle]);
     // The message arrives after the forwarding snapshot.
-    steps(&mut m, &[Message, AdoptRecycle]);
+    steps(&mut m, &[SendMsg, AdoptRecycle]);
     assert_eq!(m.live_arm(), None);
     assert_eq!(
         m.message(0),

@@ -166,7 +166,7 @@ pub enum Event {
     /// The supervisor raised the exhausted-slot alarm.
     SlotExhaustedAlarm,
     /// A direct message arrived in the role inbox.
-    Message,
+    SendMsg,
     ReadMsg {
         msg: u8,
         session: u8,

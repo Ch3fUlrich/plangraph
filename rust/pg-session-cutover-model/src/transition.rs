@@ -131,7 +131,7 @@ impl Model {
             Event::StopOk => self.stop(true)?,
             Event::StopFail => self.stop(false)?,
             Event::SlotExhaustedAlarm => self.raise_slot_alarm()?,
-            Event::Message => self.add_message()?,
+            Event::SendMsg => self.add_message()?,
             Event::ReadMsg { msg, session } => self.read_message(msg, session)?,
             Event::HandleMsg { msg, session } => self.handle_message(msg, session)?,
             Event::WindowEnd { slot, arm } => self.window_end(slot, arm)?,
