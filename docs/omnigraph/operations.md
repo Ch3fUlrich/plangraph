@@ -1,7 +1,7 @@
 # Omnigraph operations & gotchas
 
 Hard-won operational rules for the self-hosted **Omnigraph** memory graphs — **one graph
-per project** (`agent-skills`, `sibling-analysis-repo`, …) plus the shared **`memory`** graph,
+per project** (`example-repo`, `sibling-analysis-repo`, …) plus the shared **`memory`** graph,
 which holds only global-scope `Preference`s. Following these avoids the failure modes we
 already debugged (duplicate edges, corrupted merges, un-rankable search, silently-rejected
 edges, a broken `main`). Read this before querying, mutating, loading, or syncing.
@@ -224,7 +224,7 @@ Server: `omnigraph-server` v0.13.0 (migrated from v0.8.1, D-1038) · MCP bridge
 
     | graph | Decisions embedded | missing |
     |---|---|---|
-    | `agent-skills` | 3 | **3** |
+    | `example-repo` | 3 | **3** |
     | `sibling-analysis-repo` | 15 | **2** |
     | `finance-repo` | 14 | 0 |
 
