@@ -263,7 +263,7 @@ pub fn seen(catalogue: &Path, key: &str, note: &str) -> Result<Lesson, String> {
         });
         out.push('\n');
     }
-    atomic::write(catalogue, out.as_bytes())
+    atomic::write_keeping_permissions(catalogue, out.as_bytes())
         .map_err(|error| format!("{}: {error}", catalogue.display()))?;
     Ok(lesson)
 }
