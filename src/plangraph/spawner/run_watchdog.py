@@ -465,6 +465,9 @@ async def collect(runner, job_id, proc):
                     return await proc.communicate()
                 break
         return await gate.finish(runner, job_id, proc, await task)
+    except asyncio.CancelledError:
+        gate.book_now(runner)   # cancel_job stops this monitor before its reap: a seen limit is leg state first
+        raise
     finally:
         refusal_wait.cancel(); ticker.cancel(); loop_wait.cancel()
         if not task.done():
