@@ -543,7 +543,7 @@ def test_separate_review_repository_fetches_before_admission(repository, role, l
     else:
         assert record['base_behind'] == 2 and record['base_sha'] == git(origin, 'rev-parse', 'main')
     assert git(reviewed, 'rev-parse', 'origin/main') == (old if offline else git(origin, 'rev-parse', 'main'))
-    assert saved == [record]
+    assert saved == ([record] if offline or launch else [])   # an admission check saves only at launch
 
 
 @pytest.mark.parametrize('alias', [False, True])
