@@ -1,9 +1,12 @@
 """Part entry: the entry set, the readiness verdict and the per-part cost record (LAND-PART-ENTRY-CHECKS)."""
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -267,9 +270,65 @@ def test_native_windows_replay_records_five_observations(tmp_path, monkeypatch):
     assert all((path_to_receipt.parent / attempt["stderr"]).is_file() for attempt in receipt["attempts"])
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Cargo")
+def test_native_windows_entry_runs_replay_and_native_commands(tmp_path, monkeypatch, capsys):
+    path = "rust/pg-spawnd/tests/replay_windows.rs"
+    manifest = '[package]\nname = "pg-spawnd"\nversion = "0.1.0"\nedition = "2021"\n'
+    workflow = ("jobs:\n  rust-windows:\n    steps:\n"
+                "      - run: cargo test -p pg-spawnd --lib native_entry -- --exact\n")
+    root, base, head = tree(tmp_path, {
+        "tests/test_never_run.py": 'def test_wrong_platform(): assert False\n',
+        path: """#![cfg(windows)]
+#[test]
+fn native_only() {
+    let path = std::env::var("ENTRY_COUNTER").unwrap();
+    let count = std::fs::read_to_string(&path).ok().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+    std::fs::write(path, (count + 1).to_string()).unwrap();
+    assert_ne!(count, 2);
+}
+""",
+    }, {
+        "rust/Cargo.toml": '[workspace]\nmembers = ["pg-spawnd"]\nresolver = "2"\n',
+        "rust/pg-spawnd/Cargo.toml": manifest, ".github/workflows/tests.yml": workflow,
+        "rust/pg-spawnd/src/lib.rs": """#[test]
+fn native_entry() {
+    let count = std::fs::read_to_string(std::env::var("ENTRY_COUNTER").unwrap()).unwrap();
+    assert!(count.parse::<u32>().unwrap() >= 5);
+    std::fs::write(std::env::var("ENTRY_MARKER").unwrap(), "ran after replay").unwrap();
+}
+""",
+    })
+    monkeypatch.setenv("CARGO_NET_OFFLINE", "true")
+    monkeypatch.setenv("ENTRY_COUNTER", str(tmp_path / "counter"))
+    marker = tmp_path / "marker"
+    monkeypatch.setenv("ENTRY_MARKER", str(marker))
+    telemetry = tmp_path / "telemetry"
+    monkeypatch.setenv("PLANGRAPH_TELEMETRY_DIR", str(telemetry))
+    args = ["entry-set", "--root", str(root), "--base", base, "--head", head, "--replay"]
+    args += ["--environment", "windows", "--run"]
+    assert ci_select.main(args) == 1
+    node = f"{path}::native_only"
+    assert f"FLAKY (windows): {node}" in capsys.readouterr().err
+    assert marker.read_text() == "ran after replay"
+    marker.unlink()
+    path_to_receipt = telemetry / "entry-replay" / head / "windows.json"
+    receipt = json.loads(path_to_receipt.read_bytes())
+    assert receipt["observations"] == {node: ["pass", "pass", "fail", "pass", "pass"]}
+    logs = {path_to_receipt.parent / row[stream] for row in receipt["attempts"]
+            for stream in ("stdout", "stderr")}
+    assert len(logs) == 10 and all(log.is_file() for log in logs)
+    assert ci_select.main(args) == 0
+    assert marker.read_text() == "ran after replay"
+    assert json.loads(path_to_receipt.read_bytes())["observations"] == {node: ["pass"] * 5}
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="default replay runs on Linux")
 def test_inconsistent_replay_preserves_each_log(tmp_path, monkeypatch):
-    test_path = "tests/test_flake.py"
+    assert_inconsistent_python_replay(tmp_path, monkeypatch, "default")
+
+
+def assert_inconsistent_python_replay(tmp_path, monkeypatch, environment, *, real_postgres=False):
+    test_path = ("tests/contract/test_flake.py" if environment == "postgres" else "tests/test_flake.py")
     content = """import os
 from pathlib import Path
 
@@ -277,6 +336,20 @@ from pathlib import Path
 def test_flake():
     print("stdout evidence")
     print("stderr evidence", file=__import__("sys").stderr)
+    if os.environ["REPLAY_FIXTURE_ENV"] == "postgres":
+        if os.environ.get("PG_KEEPER_BACKEND") != "postgres":
+            assert "PG_DSN" not in os.environ
+            return
+        from urllib.parse import parse_qs, urlsplit
+
+        socket = parse_qs(urlsplit(os.environ["PG_DSN"]).query)["host"][0]
+        assert Path(socket).is_dir()
+        Path(os.environ["REPLAY_FIXTURE_SOCKET"]).write_text(socket)
+        if os.environ["REPLAY_FIXTURE_REAL"] == "1":
+            import psycopg
+
+            with psycopg.connect(os.environ["PG_DSN"], connect_timeout=2) as conn:
+                assert conn.execute("select 1").fetchone() == (1,)
     counter = Path(os.environ["REPLAY_FIXTURE_COUNT"])
     seen = int(counter.read_text()) if counter.exists() else 0
     counter.write_text(str(seen + 1))
@@ -295,20 +368,37 @@ def test_browser():
     telemetry = tmp_path / "telemetry"
     monkeypatch.setenv("PLANGRAPH_TELEMETRY_DIR", str(telemetry))
     monkeypatch.setenv("REPLAY_FIXTURE_COUNT", str(tmp_path / "counter"))
+    socket_file = tmp_path / "socket-path"
+    monkeypatch.setenv("REPLAY_FIXTURE_ENV", environment)
+    monkeypatch.setenv("REPLAY_FIXTURE_SOCKET", str(socket_file))
+    monkeypatch.setenv("REPLAY_FIXTURE_REAL", str(int(real_postgres)))
     args = ["entry-set", "--root", str(root), "--base", base, "--head", head, "--replay"]
-    receipt = telemetry / "entry-replay" / head / "default.json"
+    replay = args + ["--environment", environment]
+    receipt = telemetry / "entry-replay" / head / f"{environment}.json"
 
-    assert ci_select.main(args) == 1
+    assert ci_select.main(replay) == 1
     first = json.loads(receipt.read_text())
     assert first["flaky"] == [f"{test_path}::test_flake"]
     assert first["runs"] == 5 and not first["ok"]
+    assert first["observations"] == {f"{test_path}::test_flake": ["pass", "pass", "fail", "pass", "pass"]}
+    plan = ci_select._load_tool("merge_batch_plan")
+
+    def problems():
+        return ci_select.ready_problems({
+            "fast_checks": True, "entry_set": True, "attempts": [{"attempt": 1, "conclusion": "success"}],
+            **plan.replay_facts(root, base, head),
+        })
+
+    assert any(f"FLAKY ({environment}): {test_path}::test_flake" in reason for reason in problems())
+    if environment == "postgres":
+        assert not Path(socket_file.read_text()).exists()
     logs = [receipt.parent / attempt[stream] for attempt in first["attempts"] for stream in ("stdout", "stderr")]
     assert len(logs) == len(set(logs)) == 10
     assert all("stdout evidence" in item.read_text() for item in logs[::2])
     assert all("stderr evidence" in item.read_text() for item in logs[slice(1, None, 2)])
     before = {item: item.read_bytes() for item in logs}
 
-    assert ci_select.main(args) == 0
+    assert ci_select.main(replay) == 0
     second = json.loads(receipt.read_text())
     assert not second["flaky"] and second["ok"] and second["runs"] == 5
     assert {item: item.read_bytes() for item in logs} == before
@@ -319,6 +409,97 @@ def test_browser():
     assert all(receipt.parent / row["stdout"] not in logs for row in browser_run["attempts"])
     assert json.loads(receipt.read_text()) == second
     assert json.loads((receipt.parent / first["record"]).read_text()) == first
+    if environment == "postgres":
+        assert not Path(socket_file.read_text()).exists()
+        assert ci_select.main(args + ["--environment", "default"]) == 0
+    assert problems() == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux Postgres entry")
+def test_postgres_entry_replay_owns_cluster_without_dsn(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    from pgtest import postgres_bin
+
+    if postgres_bin(os.environ) is None:
+        pytest.skip("Postgres binaries are required on the provisioned host")
+    monkeypatch.delenv("PG_DSN", raising=False)
+    assert_inconsistent_python_replay(tmp_path, monkeypatch, "postgres", real_postgres=True)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux Postgres entry")
+def test_postgres_replay_uses_one_private_fixture_per_run(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    import pgtest
+
+    monkeypatch.delenv("PG_DSN", raising=False)
+    monkeypatch.setenv("PGHOSTADDR", "must-be-scrubbed")
+    sockets = []
+
+    @contextmanager
+    def disposable(directory, env):
+        assert directory == tmp_path
+        assert "PGHOSTADDR" not in env
+        socket = tmp_path / str(len(sockets))
+        sockets.append(socket)
+        socket.mkdir()
+        try:
+            yield f"postgresql://postgres@/keeper?host={socket}"
+        finally:
+            socket.rmdir()
+
+    monkeypatch.setattr(pgtest, "postgres_bin", lambda env: tmp_path)
+    monkeypatch.setattr(pgtest, "disposable_postgres", disposable)
+    assert_inconsistent_python_replay(tmp_path, monkeypatch, "postgres")
+    assert len(sockets) == 2 and all(not socket.exists() for socket in sockets)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux Postgres entry")
+def test_postgres_empty_inventory_needs_no_cluster(tmp_path, monkeypatch):
+    root, base, head = tree(tmp_path, {"docs/x.md": "x\n"}, {"README.md": "fixture\n"})
+    monkeypatch.delenv("PG_DSN", raising=False)
+    monkeypatch.setenv("PLANGRAPH_TELEMETRY_DIR", str(tmp_path / "telemetry"))
+    args = ["entry-set", "--root", str(root), "--base", base, "--head", head]
+    assert ci_select.main(args + ["--replay", "--environment", "postgres"]) == 0
+    assert not (tmp_path / "telemetry").exists()
+
+
+def test_native_windows_empty_replay_runs_required_entry(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    import merge_batch_plan as plan
+
+    monkeypatch.setattr(plan, "sys", SimpleNamespace(platform="win32", executable=sys.executable))
+    build = """[workspace]
+members = ["pg-spawnd", "pg-worker-core"]
+resolver = "2"
+"""
+    workflow = """jobs:
+  rust-windows:
+    steps:
+      - run: cargo test -p pg-spawnd --lib --no-fail-fast
+      - run: cargo test -p pg-worker-core
+"""
+    manifest = '[package]\nname = "{}"\nversion = "0.1.0"\n'
+    path = "rust/pg-spawnd/src/lib.rs"
+    root, base, head = tree(tmp_path, {path: "pub fn selected() {}\n"}, {
+        **BASE, ".github/workflows/tests.yml": workflow, "rust/Cargo.toml": build,
+        "rust/pg-spawnd/Cargo.toml": manifest.format("pg-spawnd"),
+        "rust/pg-worker-core/Cargo.toml": manifest.format("pg-worker-core"),
+        "rust/pg-worker-core/src/lib.rs": "",
+    })
+
+    def native(argv, **kwargs):
+        assert argv == ["cargo", "test", "-p", "pg-spawnd", "--lib", "--no-fail-fast"]
+        assert (kwargs["cwd"] / "pg-spawnd/src/lib.rs").read_text() == "pub fn selected() {}\n"
+        assert kwargs["cwd"] != root / "rust"
+        print("executed required native command")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("preflight.run_test_process", native)
+    monkeypatch.setenv("PLANGRAPH_TELEMETRY_DIR", str(tmp_path / "telemetry"))
+    args = ["entry-set", "--root", str(root), "--base", base, "--head", head]
+    assert ci_select.main(args + ["--run", "--replay", "--environment", "windows"]) == 0
+    assert "executed required native command" in capsys.readouterr().out
+    assert not (tmp_path / "telemetry").exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="default replay runs on Linux")

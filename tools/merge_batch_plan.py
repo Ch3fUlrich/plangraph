@@ -11,13 +11,13 @@ import sys
 import tempfile
 import time
 import tomllib
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from ci_select import REPLAY_ENVIRONMENTS, REPLAY_RUNS, stable_observations
 from merge_batch_util import (BATCH_READY, NEEDS_UPDATE, MergeBatchError, first_line, gh_json, git,
                               pr_labels, run, save_state, worktrees)
-from preflight import run_test_process
+from pgtest import run_observation
 
 try:
     from ci_commit_gate import AUTH_DOOR_PATHS, GATE_PATHS
@@ -684,26 +684,12 @@ _PYTEST_STATUS = {"passed": "pass", "failed": "fail", "skipped": "skip"}
 _RUST_STATUS = {"ok": "pass", "FAILED": "fail", "ignored": "skip"}
 
 
-def _run_observation(command, cwd, env, evidence, label):
-    """Write both streams even if a subprocess cannot start or hits its deadline."""
-    logs = {stream: f"{evidence.name}/{label}.{stream}.log" for stream in ("stdout", "stderr")}
-    out, err = (evidence.parent / path for path in logs.values())
-    with out.open("wb") as stdout, err.open("wb") as stderr:
-        try:
-            result = run_test_process(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, timeout=1800)
-            rc = result.returncode
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            stderr.write(f"\n{exc}\n".encode("utf-8", errors="replace"))
-            rc = None
-    return out.read_text(encoding="utf-8", errors="replace"), dict(command=command, label=label, returncode=rc, **logs)
-
-
 def _observe_python(checkout, env, evidence, files, browser, observations, attempts, errors):
     from affected_tests import OUTCOME_PLUGIN, read_record_file
     options = ["-p", "no:cacheprovider", "--color=no"]
     if browser:
         options += ["-m", "browser"]
-    output, collection = _run_observation([sys.executable, "-m", "pytest", *options, "--collect-only", "-q", *files],
+    output, collection = run_observation([sys.executable, "-m", "pytest", *options, "--collect-only", "-q", *files],
                                           checkout, env, evidence, "python-collect")
     prefixes = tuple(f"{path}::" for path in files)
     names = {line.strip() for line in output.splitlines() if line.startswith(prefixes)}
@@ -715,7 +701,7 @@ def _observe_python(checkout, env, evidence, files, browser, observations, attem
     for n in range(1, REPLAY_RUNS + 1):
         record_path = evidence / f"python-{n}.outcomes.json"
         argv = [sys.executable, "-c", replay, *options, "-v", "-rA", "--capture=tee-sys", *files]
-        output, row = _run_observation(argv, checkout, dict(env, AFFECTED_OUTCOMES=str(record_path)), evidence, f"python-{n}")
+        output, row = run_observation(argv, checkout, dict(env, AFFECTED_OUTCOMES=str(record_path)), evidence, f"python-{n}")
         attempts.append(row | {"outcomes": record_path.relative_to(evidence.parent).as_posix()})
         recorded, _ = read_record_file(record_path)
         states = {name: _PYTEST_STATUS.get(recorded.get(name), "missing") for name in names}
@@ -738,7 +724,7 @@ def _observe_rust(checkout, env, evidence, tests, observations, attempts, errors
         target = ["--test", relative.stem] if relative.parent == Path("tests") else []
         for n in range(1, REPLAY_RUNS + 1):
             command = ["cargo", "test", "--color", "never", "--manifest-path", manifest, *target, name, "--", "--test-threads=1"]
-            output, row = _run_observation(command, checkout, env, evidence, f"rust-{test_index}-{n}")
+            output, row = run_observation(command, checkout, env, evidence, f"rust-{test_index}-{n}")
             attempts.append(row)
             matches = re.findall(rf"^test (?:\S+::)?{re.escape(name)} \.\.\. (ok|FAILED|ignored)(?:,.*)?$", output, re.M)
             states.append(_RUST_STATUS[matches[0]] if len(matches) == 1 else "missing")
@@ -746,22 +732,21 @@ def _observe_rust(checkout, env, evidence, tests, observations, attempts, errors
                 errors.append(f"Rust replay {name} #{n} exited {row['returncode']} (logs {row['stdout']} and {row['stderr']})")
 
 
-def entry_replay(root, base, head, environment):
+def entry_replay(root, base, head, environment, *, fixture=nullcontext, after_replay=None):
     """Replay the selected environment from the verified head and publish an atomic receipt."""
     if environment == "windows" and sys.platform != "win32":
         raise MergeBatchError("the windows replay needs a native Windows host")
     if environment != "windows" and not sys.platform.startswith("linux"):
         raise MergeBatchError(f"the {environment} replay needs a Linux host")
-    if environment == "postgres" and not os.environ.get("PG_DSN"):
-        raise MergeBatchError("the postgres replay needs PG_DSN for its isolated test database server")
     head = git("rev-parse", "--verify", f"{head}^{{commit}}", cwd=root).stdout.strip()
     base = git("merge-base", base, head, cwd=root).stdout.strip()  # the fork point, as replay_facts reads it
     selected = replay_inventory(root, base, head).get(environment)
-    if not selected:
+    if not selected and after_replay is None:
         return None
     destination = _replay_dir(head).resolve()
-    destination.mkdir(parents=True, exist_ok=True)
-    evidence = Path(tempfile.mkdtemp(prefix=f"{environment}-", dir=destination))
+    if selected:
+        destination.mkdir(parents=True, exist_ok=True)
+        evidence = Path(tempfile.mkdtemp(prefix=f"{environment}-", dir=destination))
     start, started = time.monotonic(), time.time()
     attempts, observations, errors, collection = [], {}, [], None
     with tempfile.TemporaryDirectory(prefix="pg-entry-replay-") as scratch:
@@ -774,16 +759,28 @@ def entry_replay(root, base, head, environment):
                    if k not in ("PYTEST_ADDOPTS", "PYTEST_SHARD", "PG_KEEPER_BACKEND", "PG_DSN")
                    and not k.startswith("PYTEST_QUARANTINE_")}
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(checkout / "src"), env.get("PYTHONPATH"))))
-            if environment == "postgres":
-                env.update(PG_KEEPER_BACKEND="postgres", PG_DSN=os.environ["PG_DSN"])
-            if selected["python"]:
-                collection = _observe_python(checkout, env, evidence, selected["python"], environment == "browser",
-                                             observations, attempts, errors)
-            _observe_rust(checkout, env, evidence, selected["rust"], observations, attempts, errors)
-            if git("status", "--porcelain", "--untracked-files=no", cwd=checkout).stdout:
-                errors.append("tracked files changed during replay")
+            if selected:
+                try:
+                    with fixture(env) as replay_env:
+                        if selected["python"]:
+                            collection = _observe_python(checkout, replay_env, evidence, selected["python"],
+                                                         environment == "browser", observations, attempts, errors)
+                        _observe_rust(checkout, replay_env, evidence, selected["rust"], observations, attempts, errors)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    if environment != "postgres":
+                        raise
+                    errors.append(f"postgres replay fixture: {exc} (streams in {evidence.name}/postgres-fixture.*.log)")
+                    for stream in ("stdout", "stderr"):
+                        output = getattr(exc, stream, None) or b""
+                        (evidence / f"postgres-fixture.{stream}.log").write_bytes(output)
+                if git("status", "--porcelain", "--untracked-files=no", cwd=checkout).stdout:
+                    errors.append("tracked files changed during replay")
+            if after_replay is not None:
+                after_replay(checkout, env, base, head)
         finally:
             git("worktree", "remove", "--force", str(checkout), cwd=root)
+    if not selected:
+        return None
     flaky = sorted(name for name, states in observations.items() if len(set(states) - {"missing"}) > 1)
     unsuccessful = sorted(name for name, states in observations.items() if not stable_observations(states))
     if unsuccessful:
