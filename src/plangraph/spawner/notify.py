@@ -12,6 +12,7 @@ import re
 import shlex
 import socket
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
@@ -404,19 +405,147 @@ def _deliver_verdict(directory, record, keeper):
             outcome('retry' if not verifier_started or (directory / 'verdict.payload.json').is_file() else 'skipped', type(exc).__name__)
 
 
+SESSION_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
+
+
 def annotate_native(record, card):
     """Carry the native card's recipient into persistent run records."""
     if (card or {}).get('run_kind') == 'native-codex':
         record['run_kind'] = 'native-codex'
         parent = card.get('parent_session') or os.environ.get('PLANGRAPH_SPAWN_PARENT_SESSION')
-        if isinstance(parent, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', parent):
+        if isinstance(parent, str) and SESSION_NAME.fullmatch(parent):
             record['parent_session'] = parent
+
+
+def session_role(name):
+    """The fleet role of a session name: ``<role>-NNNN`` loses its counter, any other name is its own role."""
+    match = re.fullmatch(r'(.+)-\d{4}', name)
+    return match.group(1) if match else name
+
+
+def annotate_parent(record):
+    """Fix the spawning session of a NEW record, once.
+
+    The caller names it: the CLI ``--parent-session`` / MCP ``parent_session`` argument (passed on as
+    PLANGRAPH_SPAWN_PARENT_SESSION, also the native card's field), else the caller's FLEET_SESSION_NAME.
+    Only the creating process runs this, so a later reader of the record never becomes its parent.
+    Without a parent the record says so and the completion goes to the shared parent inbox only.
+    """
+    if 'parent_role' in record:
+        return
+    parent = (record.get('parent_session') or os.environ.get('PLANGRAPH_SPAWN_PARENT_SESSION')
+              or os.environ.get('FLEET_SESSION_NAME'))
+    if isinstance(parent, str) and SESSION_NAME.fullmatch(parent):
+        record.update(parent_session=parent, parent_role=session_role(parent))
+        return
+    record.update(parent_session=None, parent_role=None, parent_warning=(
+        'no parent session (no --parent-session, PLANGRAPH_SPAWN_PARENT_SESSION or FLEET_SESSION_NAME): '
+        'the completion goes to the shared parent inbox only'))
+
+
+def spawn_command(*args):
+    """A shell command line for the spawn CLI that works on this host.
+
+    ``plangraph-spawn`` when it is on PATH (``pip install`` provides it), else this checkout's executable
+    ``tools/plangraph-spawn`` (it puts ``src`` on sys.path itself), else the module form.
+    """
+    import shutil
+    if shutil.which('plangraph-spawn'):
+        head = 'plangraph-spawn'
+    else:
+        tool = Path(__file__).resolve().parents[3] / 'tools' / 'plangraph-spawn'
+        head = shlex.quote(str(tool)) if os.access(tool, os.X_OK) else 'python3 -m plangraph.spawner.cli'
+    return ' '.join([head, *map(shlex.quote, args)])
 
 
 def completion_recipient(recipient, record):
     if recipient == 'parent' and record.get('run_kind') == 'native-codex':
         return record.get('parent_session') or recipient
     return recipient
+
+
+def not_applicable(recipient, sink, event):
+    """Why a completion sink has nothing to deliver for this event, else None."""
+    if recipient == 'keeper' and isinstance(sink, KeeperSink) and not event.get('item'):
+        return 'no item'
+    if recipient == 'session' and not event.get('parent_role'):
+        return 'no parent session'
+    return None
+
+
+def fleet_state_dir():
+    """The fleet state directory sessions read: ``$FLEET_STATE_DIR``, else ``~/.local/state/fleet``."""
+    return Path(os.environ.get('FLEET_STATE_DIR') or Path.home() / '.local' / 'state' / 'fleet')
+
+
+#: fleet_inject shows only its own status keywords; the event name leads the line.
+_FLEET_STATUS = {'DONE': 'DONE', 'FAILED': 'FAILED', 'REFUSED': 'FAILED', 'NEEDS_INPUT': 'BLOCKED'}
+_LIMIT_MARKS = ('limit', '429', 'quota', 'exhausted', 'rate')
+
+
+def next_action(event):
+    """The one step the spawning session takes on this completion."""
+    kind, run = event.get('event'), event['run_id']
+    if kind == 'DONE':
+        return 'review the head, then ' + (event.get('take_cmd') or 'take it')
+    if kind == 'NEEDS_INPUT':
+        return 'answer it: ' + spawn_command('resume', run, '--prompt-file', 'ANSWER_FILE')
+    why = ' '.join(str(event.get(k) or '') for k in ('reason', 'detail')).lower()
+    if event.get('rc') == 4 or any(mark in why for mark in _LIMIT_MARKS):
+        return 'spawn again: the route skips the limited leg (or wait for its reset)'
+    if 'writer_no_changes' in why:
+        return 'the writer left no commit: sharpen the brief and spawn again'
+    if 'cancelled' in why:
+        return 'none: the run was cancelled'
+    return 'read ' + spawn_command('result', run) + ', then fix the brief or spawn again'
+
+
+def fleet_line(event):
+    """``<EVENT> <run> leg=<leg> reason=<reason (detail)>; next: <step>``, at most 300 characters."""
+    kind = event.get('event')
+    words = [kind, event['run_id']] + (['leg=' + event['leg']] if event.get('leg') else [])
+    if kind == 'NEEDS_INPUT':
+        question = event.get('question')
+        text = question.get('text') if isinstance(question, dict) else question
+        words.append('question=' + ' '.join(str(text or '').split())[:120])
+    elif kind != 'DONE':
+        reason = event.get('reason') or 'exit %s' % event.get('rc')
+        detail = ' '.join(str(event.get('detail') or '').split())
+        detail = detail[len(reason) + 1:].strip() if detail.startswith(reason + ':') else detail
+        words.append('reason=' + reason + (' (%s)' % detail[:110] if detail else ''))
+    elif event.get('head_sha'):
+        words.append('head=' + event['head_sha'][:12])
+    return (' '.join(words) + '; next: ' + next_action(event))[:300]
+
+
+class SessionInbox:
+    """The spawning session's fleet inbox, ``<fleet state>/inbox/<parent role>.jsonl``.
+
+    fleet_inject and resume-digest read it. One row per completion is appended with a single
+    O_APPEND write, as fleet_report does, so concurrent writers never interleave; the run's
+    ``session.delivered`` marker keeps a re-driven completion from appending twice.
+    """
+    def __init__(self, state=None):
+        self.state = state
+
+    def deliver(self, recipient, event):
+        role = event.get('parent_role')
+        if not isinstance(role, str) or not SESSION_NAME.fullmatch(role):
+            raise ValueError('session delivery needs a valid parent role')
+        inbox = Path(self.state or fleet_state_dir()) / 'inbox'
+        inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
+        row = {'ts': int(time.time()), 'from': 'spawner', 'to': event.get('parent_session'),
+               'run_id': event['run_id'], 'turn': event.get('idempotency_key') or event['event_id'],
+               'event': event.get('event'), 'status': _FLEET_STATUS.get(event.get('event'), '?'),
+               'line': fleet_line(event)}
+        data = (json.dumps(row) + '\n').encode('utf-8')
+        fd = os.open(str(inbox / (role + '.jsonl')),
+                     os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        try:
+            if os.write(fd, data) != len(data):
+                raise OSError('short write')
+        finally:
+            os.close(fd)
 
 
 def completion_event(record, cwd):
@@ -436,16 +565,28 @@ def completion_event(record, cwd):
     rc = record.get('exit_code')
     if refused:
         rc = rc or 2
-    return redact(dict(event_id=record['run_id'] + ':completion', run_id=record['run_id'],
+    reason = record.get('reason') or (record.get('error') if native else None)
+    tried = [a for a in record.get('attempts') or () if isinstance(a, dict) and a.get('status') != 'skipped']
+    leg = record.get('chosen_leg') or (tried[-1].get('leg') if tried else None)
+    detail = record.get('error') or (tried[-1].get('skip_reason') if tried else None)
+    needs_input = record.get('status') == 'needs_input'
+    event = redact(dict(event_id=record['run_id'] + ':completion', run_id=record['run_id'],
         idempotency_key=record['run_id'] + ':' + record['status'],
-        event='REFUSED' if refused else 'DONE' if rc == 0 else 'FAILED', rc=rc, head_sha=head,
-        reason=record.get('reason') or (record.get('error') if native else None),
+        event='NEEDS_INPUT' if needs_input else 'REFUSED' if refused else 'DONE' if rc == 0 else 'FAILED',
+        rc=rc, head_sha=head, reason=reason,
+        **({'question': record.get('question')} if needs_input else {}),
+        leg=leg.get('id') if isinstance(leg, dict) else leg,
+        detail=detail if detail != reason else None,
         **({'run_kind': 'native-codex', 'status': record['status']} if native else {}),
         **({'watchdog': record['watchdog']} if 'watchdog' in record else {}),
-        parent_session=record.get('parent_session') if native else os.environ.get('PLANGRAPH_SPAWN_PARENT_SESSION'),
+        parent_session=record.get('parent_session') if native or 'parent_role' in record
+        else os.environ.get('PLANGRAPH_SPAWN_PARENT_SESSION'),
+        parent_role=record.get('parent_role'),
         item=record.get('item') or (record.get('item_key') if native else None) or os.environ.get('PLANGRAPH_SPAWN_ITEM'),
         take_cmd=f'git cherry-pick {head}' if head else 'git log --oneline',
-        discard_cmd=f'plangraph-spawn result {record["run_id"]} # discard: do not cherry-pick'))
+        discard_cmd=spawn_command('result', record['run_id']) + ' # discard: do not cherry-pick'))
+    event['next'] = next_action(event)
+    return event
 
 
 def leg_refused_event(record, leg, reason):

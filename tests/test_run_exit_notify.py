@@ -217,3 +217,113 @@ def test_keeper_sink_maps_4xx_to_a_refusal(monkeypatch, tmp_path):
     with pytest.raises(KeeperRefused) as exc:
         sink.deliver('keeper', {'item': 'p:i', 'run_id': 'r', 'rc': 0})
     assert exc.value.status == 409
+
+
+def _fleet(tmp_path, monkeypatch, **env):
+    """Isolated fleet state; env names the spawning session as a caller would."""
+    monkeypatch.setenv('FLEET_STATE_DIR', str(tmp_path / 'fleet'))
+    for name in ('FLEET_SESSION_NAME', 'PLANGRAPH_SPAWN_PARENT_SESSION', 'PLANGRAPH_SPAWN_NOTIFY_CMD'):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    return tmp_path / 'fleet' / 'inbox'
+
+
+def _rows(path):
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_failed_run_reaches_the_spawning_session_inbox(tmp_path, monkeypatch):
+    inbox = _fleet(tmp_path, monkeypatch, FLEET_SESSION_NAME='routing-0412')
+    service = spawn_service(state=tmp_path / 'state')
+    record = dict(run_id='run-limit', status='running', started=1, ended=None,
+                  chosen_leg={'id': 'cx-gpt-6.1-sol', 'harness': 'codex'})
+    service._save(record)
+    record.update(status='failed', exit_code=7, ended=2, reason='harness_limit',
+                  error='harness_limit: HTTP 429 Too Many Requests, resets in 2h')
+    service._save(record)
+    service._save(record)
+    service.retry_completions()
+    saved = service.result('run-limit')
+    assert (saved['parent_session'], saved['parent_role']) == ('routing-0412', 'routing')
+    [row] = _rows(inbox / 'routing.jsonl')
+    assert (row['from'], row['status'], row['to'], row['run_id']) == ('spawner', 'FAILED', 'routing-0412', 'run-limit')
+    line = row['line']
+    assert line.startswith('FAILED run-limit leg=cx-gpt-6.1-sol reason=harness_limit')
+    assert '429' in line and 'next: ' in line and len(line) <= 300
+    assert len(_rows(tmp_path / 'state' / 'inbox' / 'parent.jsonl')) == 1  # the shared sink keeps its line
+
+
+@pytest.mark.parametrize('status,rc,question,event,fleet_status', [
+    ('completed', 0, None, 'DONE', 'DONE'),
+    ('needs_input', 0, {'text': 'Which database?'}, 'NEEDS_INPUT', 'BLOCKED'),
+    ('refused', 2, None, 'FAILED', 'FAILED')])
+def test_every_terminal_event_names_run_and_next_action(tmp_path, monkeypatch, status, rc, question, event, fleet_status):
+    inbox = _fleet(tmp_path, monkeypatch, FLEET_SESSION_NAME='build-L1-0007')
+    service = spawn_service(state=tmp_path / 'state')
+    record = dict(run_id='run-end', status=status, exit_code=rc, started=1, ended=2,
+                  **({'question': question} if question else {}))
+    service._save(record)
+    [row] = _rows(inbox / 'build-L1.jsonl')
+    assert row['status'] == fleet_status and row['event'] == event
+    assert row['line'].startswith(event + ' run-end') and 'next: ' in row['line']
+    if question:
+        assert 'Which database?' in row['line'] and 'resume run-end' in row['line']
+
+
+def test_explicit_parent_wins_over_the_session_env(tmp_path, monkeypatch):
+    inbox = _fleet(tmp_path, monkeypatch, FLEET_SESSION_NAME='replan-0001',
+                   PLANGRAPH_SPAWN_PARENT_SESSION='plan-order-0042')
+    service = spawn_service(state=tmp_path / 'state')
+    service._save(dict(run_id='run-x', status='failed', exit_code=1, started=1, ended=2))
+    assert [r['to'] for r in _rows(inbox / 'plan-order.jsonl')] == ['plan-order-0042']
+    assert not (inbox / 'replan.jsonl').exists()
+
+
+def test_unknown_parent_warns_in_the_record_and_keeps_the_shared_inbox(tmp_path, monkeypatch):
+    inbox = _fleet(tmp_path, monkeypatch)
+    service = spawn_service(state=tmp_path / 'state')
+    service._save(dict(run_id='run-orphan', status='running', started=1, ended=None))
+    monkeypatch.setenv('FLEET_SESSION_NAME', 'reader-0001')   # a later reader is not the parent
+    record = service.result('run-orphan')
+    record.update(status='failed', exit_code=1, ended=2)
+    service._save(record)
+    saved = service.result('run-orphan')
+    assert saved['parent_session'] is None and 'no parent session' in saved['parent_warning']
+    assert not inbox.exists()
+    folder = service._path('run-orphan').parent
+    assert (folder / 'session.delivered').read_text() == 'not-applicable: no parent session\n'
+    assert len(_rows(tmp_path / 'state' / 'inbox' / 'parent.jsonl')) == 1
+
+
+def test_wait_cmd_names_a_command_that_runs(tmp_path, monkeypatch):
+    import shlex
+    import subprocess
+    _fleet(tmp_path, monkeypatch)
+    service = spawn_service(state=tmp_path / 'state')
+    service._save(dict(run_id='run-waitcmd', status='completed', exit_code=0, started=1, ended=2))
+    record = service.result('run-waitcmd')
+    argv = shlex.split(record['wait_cmd'])
+    assert argv[-2:] == ['wait', 'run-waitcmd']
+    done = subprocess.run([*argv[:-2], '--state', str(tmp_path / 'state'), 'wait', 'run-waitcmd', '--timeout', '1'],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert json.loads(done.stdout)['run_id'] == 'run-waitcmd'
+    assert shlex.split(record['completion']['discard_cmd'].partition(' #')[0])[:-2] == argv[:-2]
+
+
+def test_cli_parent_session_reaches_the_supervisor(tmp_path, monkeypatch):
+    import subprocess
+    from plangraph.spawner import cli
+    _fleet(tmp_path, monkeypatch, FLEET_SESSION_NAME='caller-0001', PLANGRAPH_SPAWN_PARENT_SESSION='stale-0002')
+    seen = []
+
+    def start(command, **kw):
+        seen.append(kw['env'].get('PLANGRAPH_SPAWN_PARENT_SESSION'))
+        return subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.readline()'], **kw)
+    monkeypatch.setattr(cli, '_start_supervisor', start)
+    cli.main(['--state', str(tmp_path / 'state'), 'spawn', 'x', '--card', '{"estimate_tokens":100}', '--leg', 'missing',
+              '--override-reason', 'test parent', '--parent-session', 'build-L1-0412'])
+    assert seen == ['build-L1-0412']
+    with pytest.raises(SystemExit):
+        cli.main(['spawn', 'x', '--card', '{"estimate_tokens":100}', '--parent-session', 'bad name'])
