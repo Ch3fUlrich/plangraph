@@ -535,8 +535,13 @@ def test_separate_review_repository_fetches_before_admission(repository, role, l
     service = SimpleNamespace(runner=SimpleNamespace(default_cwd=str(worker)), _save=saved.append)
     record = dict(role=role, cwd=str(worker))
     card = dict(diff_ref=dict(repo=str(reviewed), head=old))
-    assert not asyncio.run(admit_base(service, record, card, launch=launch))
-    assert record['reason'] == ('base_stale: fetch_failed' if offline else 'base_stale: behind=2')
+    # The lag of the reviewed head is measured against the freshly fetched origin: a clean lag
+    # is admitted with its size recorded, a failed fetch refuses.
+    assert asyncio.run(admit_base(service, record, card, launch=launch)) == (not offline)
+    if offline:
+        assert record['reason'] == 'base_stale: fetch_failed'
+    else:
+        assert record['base_behind'] == 2 and record['base_sha'] == git(origin, 'rev-parse', 'main')
     assert git(reviewed, 'rev-parse', 'origin/main') == (old if offline else git(origin, 'rev-parse', 'main'))
     assert saved == [record]
 

@@ -251,17 +251,23 @@ def test_two_family_refusal_names_seated_and_missing_families(service, monkeypat
     # sees which family to wait for instead of respawning the same review.
     monkeypatch.setitem(routing.plan_spawn.__kwdefaults__, 'legs', (LUNA, SONNET, OPUS))
     svc = service()
-    with pytest.raises(routing.SpawnRefused) as refused:
+    answer = None
+    try:
         if entry == 'route':
             svc.route(CARD, 'review', ['gpt'], benchmark={})
         else:
-            asyncio.run(svc.spawn(card=CARD, role='review', writer_families=['gpt'],
-                                  seats=entry == 'seats', wait_seconds=None, benchmark={}))
-    reason = refused.value.reason
+            answer = asyncio.run(svc.spawn(card=CARD, role='review', writer_families=['gpt'],
+                                           seats=entry == 'seats', wait_seconds=None, benchmark={}))
+    except routing.SpawnRefused as refused:
+        reason, run_id = refused.reason, refused.run_id
+    else:
+        # Admission may hand back the persisted refusal record instead of raising.
+        assert answer is not None and answer.get('status') == 'refused', answer
+        reason, run_id = answer['error'], answer['run_id']
     assert reason.startswith('two distinct review families unavailable: ')
     assert f'seated {seat_family(SONNET.family)}' in reason
     assert f'{seat_family(LUNA.family)} ({LUNA.id}: excluded_family' in reason
-    saved = svc.result(refused.value.run_id)
+    saved = svc.result(run_id)
     assert saved['status'] == 'refused' and saved['error'] == reason
     # The refusal names the reviewed head, so per-head counts never fall back to the spawner tree.
     assert saved['diff_head'] == CARD['diff_ref']['head'] and len(saved['card_hash']) == 64
