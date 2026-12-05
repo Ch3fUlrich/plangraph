@@ -8,8 +8,13 @@ use std::path::Path;
 
 /// How far the GO row of the train got.
 pub(super) enum Stage {
-    /// No row yet: this run writes it.
-    New { table_row: String, line: String },
+    /// No row yet, or the pushed row's D-id was taken on main (`stale`: that D-id and branch):
+    /// this run writes the row with a fresh D-id.
+    New {
+        table_row: String,
+        line: String,
+        stale: Option<(u64, String)>,
+    },
     /// An earlier run pushed the row on `branch` (at `head`); its PR is still to merge.
     Pushed { branch: String, head: String },
     /// The row is on the data repository's main.
@@ -19,7 +24,11 @@ pub(super) enum Stage {
 impl Stage {
     pub(super) fn word(&self) -> String {
         match self {
-            Stage::New { .. } => "new row".into(),
+            Stage::New { stale: None, .. } => "new row".into(),
+            Stage::New {
+                stale: Some((id, branch)),
+                ..
+            } => format!("new row: D-{id} of {branch} is taken on {BASE}"),
             Stage::Pushed { branch, .. } => format!("row pushed on {branch}, PR not merged"),
             Stage::Merged => format!("row already on {BASE}"),
         }
@@ -69,6 +78,14 @@ pub(super) fn pushed_row(
         format!("{branch} carries no GO row for #{pr} at {head}: remove it or finish by hand")
     })?;
     Ok(Some((decision, cell, Stage::Pushed { branch, head: sha })))
+}
+
+/// Whether the decisions log or changelog on main already holds decision `id` (the pushed row
+/// itself is not on main, so any holder is another row).
+pub(super) fn taken(log: &str, changelog: &str, id: u64) -> bool {
+    let row = format!("| D-{id} |");
+    let line = format!("- D-{id}:");
+    log.lines().any(|l| l.starts_with(&row)) || changelog.lines().any(|l| l.starts_with(&line))
 }
 
 /// Whether the keeper already shows `key` done or cancelled (a rerun skips it).

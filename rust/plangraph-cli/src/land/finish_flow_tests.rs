@@ -90,8 +90,8 @@ struct Fake {
     run: Run,
     check: Result<String, String>,
     data_checks: Outcome,
-    /// The open data PRs `gh api .../pulls?state=open` lists.
-    open_prs: &'static str,
+    /// The branch whose open data PR (with its number) `gh api .../pulls?state=open` lists.
+    open_pr: Option<(&'static str, u64)>,
     /// Keys the keeper shows done.
     done: Vec<&'static str>,
     /// A key whose close-merged fails.
@@ -114,7 +114,7 @@ impl Fake {
             data_checks: Outcome::Green {
                 detail: "run=5 conclusion=success".into(),
             },
-            open_prs: "[]",
+            open_pr: None,
             done: Vec::new(),
             close_fails: None,
         }
@@ -135,13 +135,21 @@ impl Host for Fake {
         match call[0].as_str() {
             "git" => RealHost.run(command),
             "gh" if call.iter().any(|a| a.contains("pulls?state=open&head=")) => {
-                Ok(self.open_prs.into())
+                Ok(match self.open_pr {
+                    Some((branch, pr))
+                        if call.iter().any(|a| a.ends_with(&format!(":{branch}"))) =>
+                    {
+                        format!(r#"[{{"number":{pr}}}]"#)
+                    }
+                    _ => "[]".into(),
+                })
             }
             "gh" if has("view") => Ok(format!(
                 r#"{{"state":"{}","baseRefName":"main","headRefName":"batch/t","headRefOid":"{HEAD}","mergeCommit":{{"oid":"{MERGE}"}}}}"#,
                 self.pr_state
             )),
             "gh" if has("POST") => Ok(r#"{"number":894}"#.into()),
+            "gh" if has("PATCH") => Ok("{}".into()),
             "gh" if has("PUT") => Ok(r#"{"merged":true,"sha":"x"}"#.into()),
             "keeper-router" if has("go-row") => self.check.clone(),
             "keeper-router" if has("show") => {

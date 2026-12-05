@@ -40,7 +40,7 @@ fn a_rerun_after_a_red_data_pr_merges_that_pr_and_keeps_its_decision() {
         )
     });
     let mut second = Fake::new();
-    second.open_prs = r#"[{"number":894}]"#;
+    second.open_pr = Some((BRANCH, 894));
     let text = finish(&args(&fx, true), &mut second).unwrap().join("\n");
     assert!(
         text.starts_with(
@@ -127,4 +127,51 @@ fn a_dry_run_names_the_stage_it_would_resume_from() {
         text.contains("cell: (11:52Z, date -u) GO #1347 GO-HEAD "),
         "{text}"
     );
+}
+
+#[test]
+fn a_pushed_row_whose_decision_another_row_took_is_written_again_with_a_fresh_one() {
+    let fx = fixture();
+    let mut first = Fake::new();
+    first.data_checks = Outcome::Red {
+        detail: "run=5 conclusion=failure".into(),
+    };
+    assert!(finish(&args(&fx, true), &mut first).is_err());
+    // Another landing took D-7171 on main while the row's PR was red.
+    land_on_main(&fx, row::DECISIONS_LOG, |log| {
+        log.replace(
+            "|---|---|---|\n",
+            "|---|---|---|\n| D-7171 | plangraph | other |\n",
+        )
+    });
+    let mut second = Fake::new();
+    second.open_pr = Some((BRANCH, 893));
+    let text = finish(&args(&fx, true), &mut second).unwrap().join("\n");
+    assert!(
+        text.starts_with(
+            "APPLY D-7172 GO #1347 keys=2 (new row: D-7171 of land/d7171-go-1347 is taken on main)"
+        ),
+        "{text}"
+    );
+    let renumbered = "land/d7172-go-1347";
+    let log = sh_git(
+        &fx.origin,
+        &["show", &format!("{renumbered}:{}", row::DECISIONS_LOG)],
+    );
+    let rows: Vec<&str> = log.lines().filter(|l| l.starts_with("| D-")).collect();
+    assert!(
+        rows[0].starts_with("| D-7172 | plangraph | (11:52Z, date -u) GO #1347 "),
+        "{log}"
+    );
+    assert_eq!(rows[1], "| D-7171 | plangraph | other |");
+    assert!(second.called(&["POST", &format!("head={renumbered}")]));
+    assert!(second.called(&["PATCH", "repos/o/router-data/pulls/893", "state=closed"]));
+    assert!(
+        text.contains("closed stale data PR #893 (land/d7171-go-1347)"),
+        "{text}"
+    );
+    for key in [KEY_A, KEY_B] {
+        assert!(second.called(&["close-merged", key, "D-7172"]), "{key}");
+        assert!(!second.called(&["close-merged", key, "D-7171"]), "{key}");
+    }
 }

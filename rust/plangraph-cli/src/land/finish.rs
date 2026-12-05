@@ -218,33 +218,45 @@ pub fn finish(f: &Finish, host: &mut dyn Host) -> Result<Vec<String>, String> {
         ))
     };
     let log = show(host, DECISIONS_LOG)?;
-    // A rerun continues where an earlier run stopped: never a second row for the same train.
-    let (decision, cell, stage) = match resume::find_row(&log, f.pr, &landed.head) {
-        Some((decision, cell)) => (decision, cell, Stage::Merged),
+    let changelog = show(host, CHANGELOG)?;
+    // A rerun continues where an earlier run stopped: never a second row for the same train. A
+    // pushed row whose D-id another row took on main meanwhile is written again with a fresh one.
+    let mut stale = None;
+    let found = match resume::find_row(&log, f.pr, &landed.head) {
+        Some((decision, cell)) => Some((decision, cell, Stage::Merged)),
         None => match resume::pushed_row(host, &f.data_repo, f.pr, &landed.head)? {
-            Some(found) => found,
-            None => {
-                let changelog = show(host, CHANGELOG)?;
-                let decision = row::next_decision(&[&log, &changelog]);
-                let time = host.time();
-                let go = Go {
-                    pr: f.pr,
-                    head: &landed.head,
-                    merge: &landed.merge,
-                    ci_run: landed.run,
-                    keys: &landed.keys,
-                    note: f.note.as_deref(),
-                    by: &f.by,
-                    time: &time,
-                };
-                let cell = row::go_cell(&go);
-                let stage = Stage::New {
-                    table_row: row::table_row(decision, &project, &cell),
-                    line: row::changelog_line(decision, &project, &go),
-                };
-                (decision, cell, stage)
+            Some((decision, _, Stage::Pushed { branch, .. }))
+                if resume::taken(&log, &changelog, decision) =>
+            {
+                stale = Some((decision, branch));
+                None
             }
+            other => other,
         },
+    };
+    let (decision, cell, stage) = match found {
+        Some(found) => found,
+        None => {
+            let decision = row::next_decision(&[&log, &changelog]);
+            let time = host.time();
+            let go = Go {
+                pr: f.pr,
+                head: &landed.head,
+                merge: &landed.merge,
+                ci_run: landed.run,
+                keys: &landed.keys,
+                note: f.note.as_deref(),
+                by: &f.by,
+                time: &time,
+            };
+            let cell = row::go_cell(&go);
+            let stage = Stage::New {
+                table_row: row::table_row(decision, &project, &cell),
+                line: row::changelog_line(decision, &project, &go),
+                stale,
+            };
+            (decision, cell, stage)
+        }
     };
     let repo = f.repo.to_string_lossy();
     let check = host.run(keeper(
@@ -278,7 +290,9 @@ pub fn finish(f: &Finish, host: &mut dyn Host) -> Result<Vec<String>, String> {
         stage.word()
     )];
     match &stage {
-        Stage::New { table_row, line } => {
+        Stage::New {
+            table_row, line, ..
+        } => {
             lines.push(format!("row: {table_row}"));
             lines.push(format!("changelog: {line}"));
         }
@@ -300,7 +314,11 @@ pub fn finish(f: &Finish, host: &mut dyn Host) -> Result<Vec<String>, String> {
         return Ok(lines);
     }
     let merged = match &stage {
-        Stage::New { table_row, line } => {
+        Stage::New {
+            table_row,
+            line,
+            stale,
+        } => {
             let branch = format!("land/d{decision}-go-{}", f.pr);
             let row = data::DataRow {
                 slug: &landed.data_slug,
@@ -309,7 +327,13 @@ pub fn finish(f: &Finish, host: &mut dyn Host) -> Result<Vec<String>, String> {
                 table_row,
                 line,
             };
-            Some((data::land_row(f, host, &row)?, branch))
+            let pr = data::land_row(f, host, &row)?;
+            if let Some((_, old)) = stale {
+                if let Some(closed) = data::close_open_pr(host, &landed.data_slug, old)? {
+                    lines.push(format!("closed stale data PR #{closed} ({old})"));
+                }
+            }
+            Some((pr, branch))
         }
         Stage::Pushed { branch, head } => {
             let pr = data::merge_pr(f, host, &landed.data_slug, branch, decision, head)?;

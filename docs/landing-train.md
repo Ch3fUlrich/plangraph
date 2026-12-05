@@ -155,8 +155,10 @@ a stuck-work alert for a failed child or empty review.
 
 Run it again after any failure: it resumes and never writes a second row or decision id. A GO row
 for the same PR and head already on the data main is reused (its cell is checked again); a pushed
-`land/d<n>-go-<pr>` branch is merged through its open PR (or a new one) with its own D-id; keys the
-keeper shows `done` or `cancelled` are skipped.
+`land/d<n>-go-<pr>` branch is merged through its open PR (or a new one) with its own D-id, unless
+another row took that D-id on the data main meanwhile: then the row is written again with a fresh
+D-id on a new branch and the stale PR is closed. Keys the keeper shows `done` or `cancelled` are
+skipped.
 
 Without `--apply` it does every read and the `go-row check` and prints the row and what it would
 write. The keeper commands come from `--keeper-router` / `--keeper-l1` or `PG_LAND_KEEPER_ROUTER` /

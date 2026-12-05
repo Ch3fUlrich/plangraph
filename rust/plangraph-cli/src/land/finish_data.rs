@@ -99,6 +99,26 @@ fn open_pr(host: &mut dyn Host, slug: &str, branch: &str) -> Result<Option<u64>,
         .and_then(|pr| pr["number"].as_u64()))
 }
 
+/// Close the open PR of `branch`, if any (a row branch whose D-id another row took).
+pub(super) fn close_open_pr(
+    host: &mut dyn Host,
+    slug: &str,
+    branch: &str,
+) -> Result<Option<u64>, String> {
+    let Some(pr) = open_pr(host, slug, branch)? else {
+        return Ok(None);
+    };
+    host.run(gh(&[
+        "api",
+        "-X",
+        "PATCH",
+        &format!("repos/{slug}/pulls/{pr}"),
+        "-f",
+        "state=closed",
+    ]))?;
+    Ok(Some(pr))
+}
+
 /// Open the PR of `branch` (or take its open one), wait for its checks and merge it at `head`.
 pub(super) fn merge_pr(
     f: &Finish,
