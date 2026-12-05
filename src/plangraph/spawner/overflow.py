@@ -125,10 +125,11 @@ DEVELOPMENT_ROLES = frozenset({'implement', 'review', 'research', 'judge', 'chec
 
 
 def local_development_refused(registry, role='implement'):
-    """Whether this host is registered without the role or with no run capacity.
+    """Whether this host orchestrates: it lists no development role or has no run capacity.
 
     The controller registry can carry ``roles: []`` and zero caps so it
-    orchestrates rather than developing. It is still a valid last resort.
+    orchestrates rather than developing. It is still a valid last resort. A
+    worker that lists any development role keeps its local-first admission.
     """
     if role not in DEVELOPMENT_ROLES:
         return False
@@ -137,7 +138,7 @@ def local_development_refused(registry, role='implement'):
     if not host:
         return False
     roles = host.get('roles')
-    if isinstance(roles, list) and role not in roles:
+    if isinstance(roles, list) and not DEVELOPMENT_ROLES.intersection(roles):
         return True
     caps = host.get('caps')
     return isinstance(caps, dict) and caps.get('max_runs') == 0
@@ -459,17 +460,18 @@ def card_commit(repo, card):
 
 
 def _origin_serves(repo, ref, sha, excludes):
-    """Whether a worker can take ``ref`` from origin: origin carries the ref and contains ``sha``.
+    """Whether a worker can take branch ``ref`` from origin: origin's same branch contains ``sha``.
 
     The native writer pins a pushed ref over the local one, so such a base stays
     as the card names it; a stale local ``main`` thus never replaces origin's.
+    A tag is never proven to be on origin, so it is placed by commit.
     """
-    if not isinstance(ref, str) or not ref.startswith(('refs/heads/', 'refs/tags/')):
+    if not isinstance(ref, str) or not ref.startswith('refs/heads/'):
         return False
     tracking = 'refs/remotes/origin/' + ref.removeprefix('refs/heads/')
-    if ref.startswith('refs/heads/') and tracking not in excludes:
+    if tracking not in excludes:
         return False
-    return _git_output(repo, 'rev-list', '--count', sha, '--not', *excludes) == '0'
+    return _git_output(repo, 'merge-base', '--is-ancestor', sha, tracking) is not None
 
 
 def stage_checkout_commits(repo, sha, directory, excludes):

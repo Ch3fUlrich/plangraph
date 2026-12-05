@@ -5,6 +5,6 @@ does not serve gets that exact commit on a `refs/heads/plangraph-placement/`
 branch of the worker (commits no `origin` ref contains travel as a bundle) as
 its `base_ref`; a run from the worker checkout needs the worker HEAD at the
 named checkout's commit. Both refuse unless the worker resolves to the card's
-commit. A controller registered with `roles: []` and zero run capacity takes
+commit. A controller listing no development role or with zero run capacity takes
 implementation work only after every connected worker refuses, and its decision
 names each refusal.

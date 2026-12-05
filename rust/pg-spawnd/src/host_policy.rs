@@ -32,16 +32,16 @@ fn executable_ops() -> Option<PathBuf> {
     Some(env::current_exe().ok()?.parent()?.parent()?.join("ops")).filter(|ops| ops.is_dir())
 }
 
-/// The copy `host-sync` installs on every host, when it exists.
+/// The copy `host-sync` installs on every host, when it exists. The config root
+/// is the one `host-sync` writes under: `XDG_CONFIG_HOME`, else `HOME` or
+/// `USERPROFILE` with `.config`.
 fn installed_policy() -> Option<PathBuf> {
-    let root = env::var_os("XDG_CONFIG_HOME")
-        .filter(|root| !root.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("HOME")
-                .filter(|home| !home.is_empty())
-                .map(|home| PathBuf::from(home).join(".config"))
-        })?;
+    let set = |key: &str| env::var_os(key).filter(|value| !value.is_empty());
+    let root = set("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| {
+        set("HOME")
+            .or_else(|| set("USERPROFILE"))
+            .map(|home| PathBuf::from(home).join(".config"))
+    })?;
     let path = pg_worker_core::host_policy_copy::under(&root);
     path.is_file().then_some(path)
 }

@@ -10,7 +10,7 @@ the orchestration thresholds below; legacy local limit overrides are ignored. A 
 queues without copying. Repository identity is the Git common directory, so a
 linked worktree at any depth of a public checkout is public. Exhausted targets
 produce per-host safe refusal reasons.
-A controller registered with `roles: []` and zero run capacity does not take a
+A controller listing no development role or with zero run capacity does not take a
 development role while any connected worker admits one; when every worker
 refuses, its local fallback decision names each `host: reason`.
 A native writer whose base origin does not serve gets that commit on a

@@ -36,7 +36,7 @@ Missing, repeated or reversed sentinel pairs report `receipt_unbracketed` withou
 retrying an already acknowledged spawn. Remote stderr stays private, and the
 existing credential-shape masking helper masks receipts before stdout exposure.
 Before a remote placement starts a native writer, the spawner resolves the
-card's `base_ref` in the named checkout. A base that origin carries and contains
+card's `base_ref` in the named checkout. A branch base that origin's same branch contains
 stays as named (the worker pins origin's ref, so a stale local `main` never
 replaces it). Any other base commit goes to the target: the commits no `origin`
 ref contains travel as a bundle, the origin commits it builds on are fetched

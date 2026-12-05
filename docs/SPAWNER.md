@@ -114,7 +114,7 @@ freshness and launches from a disposable checkout at the reviewed head with no G
 Native reviews that need a private freshness proof stay on the owning writer's host.
 Each candidate must meet its memory floor and role reservation. The most free RAM above
 the floor wins, with `placement_fallback` hosts considered after the ready workers.
-A host registered with `roles: []` (or no development role) and zero `max_runs`
+A host whose `roles` list no development role, or whose `max_runs` is zero,
 orchestrates: it takes an implement, review, research, judge or check role only
 after every connected worker refuses. That local fallback is recorded with
 `local_fallback_no_remote; refused: <host>: <reason>; ...` so the decision row
