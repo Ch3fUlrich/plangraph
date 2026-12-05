@@ -159,6 +159,47 @@ def test_credit_and_auth_refusal_books_leg_unavailable_until(tmp_path, name):
     assert state['evidence']['reset_at'] > time.time() + 1000      # unavailable_until, not a 10-minute hint
 
 
+@pytest.mark.parametrize('verdict', [None, 'cancelled'])
+def test_harness_limit_is_booked_before_the_run_is_reaped(tmp_path, monkeypatch, verdict):
+    """ROUTE-HOST-DEAD-LEG-SKIP-BEFORE-SPAWN: the first refusal line writes leg state at once, so a
+    concurrent spawn sees it before this run is reaped; the leg loop never books it a second time.
+    A cancel/stall verdict keeps its status and still books the limit."""
+    monkeypatch.setenv('PLANGRAPH_SPAWN_WATCHDOG_INTERVAL', '0.05')
+    store = LegStateStore(tmp_path / 'legs.sqlite')
+    line = FAKE_HARNESSES['agy 429'][1]
+    script = (HANG % ('stderr', line, 'stderr')).replace('time.sleep(40)', 'time.sleep(4.5)' if verdict else 'time.sleep(40)')
+    limits = {'stall_min': 10, 'first_edit_min': 20, 'max_min': 0.03} if verdict else LIMITS
+    seen = []
+
+    async def run():
+        runner, job = _job(tmp_path, limits)
+        runner.leg_reader = store
+        job._leg = SimpleNamespace(id='leg-test', model='vendor/m', harness='opencode')
+        if verdict:
+            job.status = verdict
+        reap = runner._reap_process
+        async def observed(job_id, proc):
+            seen.append(store.leg_status('vendor/m')['state'])
+            return await reap(job_id, proc)
+        runner._reap_process = observed
+        proc = await asyncio.create_subprocess_exec(sys.executable, '-c', script, cwd=tmp_path,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
+        _own(runner, proc)
+        await asyncio.wait_for(collect(runner, 'j', proc), timeout=20)
+        return job
+    job = asyncio.run(run())
+    assert store.leg_status('vendor/m')['state'] == 'limited'
+    if verdict:
+        assert job.status == 'cancelled'
+    else:
+        assert seen and seen[0] == 'limited'
+        assert job.exit_code == 7
+    fallthrough_reason(SimpleNamespace(leg_reader=store), job._leg, job, {})
+    import sqlite3
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT count(*) FROM leg_events WHERE source='harness-stderr'").fetchone()[0] == 1
+
+
 def test_refusal_notifies_parent_once_with_run_leg_reason(tmp_path):
     from plangraph.spawner.runner import spawn_service, JobInfo
     from plangraph.planner.routing import SpawnPlan

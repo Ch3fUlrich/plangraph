@@ -268,3 +268,110 @@ fn uses_keeper_read_endpoints_and_matches_verified_run_evidence() {
         5.0
     );
 }
+
+/// Pinned share and failure rate per group (pinned or route-chosen, and per leg), and the dated
+/// file the daily timer keeps under its state directory.
+#[test]
+fn reports_pinned_share_and_group_failure_rates_into_a_dated_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let catalog = tmp.path().join("catalog.db");
+    Connection::open(&catalog)
+        .unwrap()
+        .execute_batch(
+            "CREATE VIEW catalog_benchmark_rows AS SELECT 'a' model_id, '' effort,
+         'codex' harness, 50.0 score, 1.0 cost_per_task_usd, 0 legacy;",
+        )
+        .unwrap();
+    let today = chrono::Utc::now().date_naive();
+    let make = |id: u32, leg: &str, pin: bool, exit: &str| {
+        json!({
+            "attempt_id": format!("run-{id}"), "card_key": "demo:P", "role": "review",
+            "task_class": "small_change", "leg": leg, "requested_model": leg, "harness": "agy",
+            "exit_class": exit, "cost": Value::Null,
+            "started_at": format!("{today}T00:00:{id:02}Z"),
+            "route": {"eligible_n": 1, "pin": pin, "top5": [{"leg": leg}],
+                "baselines": {"static_v0": leg}}
+        })
+    };
+    let mut unrouted = make(7, "a", false, "ok");
+    unrouted["route"] = Value::Null;
+    let attempts = tmp.path().join("attempts.json");
+    std::fs::write(
+        &attempts,
+        json!([
+            make(1, "hydrogen", true, "harness_limit"),
+            make(2, "hydrogen", true, "ok"),
+            make(3, "hydrogen", true, "harness_limit"),
+            make(4, "sol", true, "ok"),
+            make(5, "a", false, "ok"),
+            make(6, "a", false, "check_fail"),
+            unrouted
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let out = tmp.path().join("state").join("route-shadow");
+    let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["route-shadow", "--days", "1", "--attempts"])
+        .arg(&attempts)
+        .arg("--catalog")
+        .arg(&catalog)
+        .arg("--out-dir")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let file = out.join(format!("route-shadow-{today}.json"));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        file.display().to_string()
+    );
+    let report: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        report["since"],
+        json!((today - chrono::Days::new(1)).to_string())
+    );
+    assert_eq!(report["excluded_pinned"], 4);
+    assert_eq!(report["pinned_share"], json!(4.0 / 6.0));
+    let groups = report["groups"].as_array().unwrap();
+    assert_eq!(groups[0]["group"], "pinned");
+    assert_eq!(groups[0]["n"], 4);
+    assert_eq!(groups[0]["failed_n"], 2);
+    assert_eq!(groups[0]["failure_rate"], 0.5);
+    assert_eq!(groups[0]["legs"][0]["leg"], "hydrogen");
+    assert_eq!(groups[0]["legs"][0]["failure_rate"], json!(2.0 / 3.0));
+    assert_eq!(groups[0]["legs"][1]["leg"], "sol");
+    assert_eq!(groups[0]["legs"][1]["failed_n"], 0);
+    assert_eq!(groups[1]["group"], "routed");
+    assert_eq!(groups[1]["n"], 2);
+    assert_eq!(groups[1]["failure_rate"], 0.5);
+
+    let text = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["route-shadow", "--days", "1", "--attempts"])
+        .arg(&attempts)
+        .arg("--catalog")
+        .arg(&catalog)
+        .output()
+        .unwrap();
+    assert!(text.status.success(), "{:?}", text);
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.contains("Pinned share 66.7% (4 of 6 routed attempts) | pinned failed 50.0% (2 of 4) | route-chosen failed 50.0% (1 of 2)"),
+        "{text}"
+    );
+    for args in [
+        &["--days", "1", "--since", "2026-11-22"][..],
+        &["--days", "0"][..],
+    ] {
+        let refused = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .arg("route-shadow")
+            .args(args)
+            .arg("--attempts")
+            .arg(&attempts)
+            .arg("--catalog")
+            .arg(&catalog)
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(2), "{args:?}");
+    }
+}

@@ -421,11 +421,29 @@ def test_probe_failure_does_not_hide_active_limit(store):
     assert store.leg_status("agy/zz-lim", now=reset + 1)["state"] == "reprobe"
     store.record_probe_pass("agy/zz-lim", "leg-probe", now=reset + 2)
     assert store.leg_status("agy/zz-lim", now=reset + 3)["state"] == "ok"
-    # A newer success still lifts a limit early.
+    # A newer real success still lifts a limit early; a provider-probe pass does not.
     store.record_harness_limit("agy/zz-lift", "error: quota reached. Resets in 10h",
                                "spawner:harness", now=1000)
     store.record_probe_pass("agy/zz-lift", "leg-probe", now=1100)
-    assert store.leg_status("agy/zz-lift", now=1101)["state"] == "ok"
+    assert store.leg_status("agy/zz-lift", now=1101)["state"] == "limited"
+    store.record_probe_pass("agy/zz-lift", "runner:gateway-response", now=1200)
+    assert store.leg_status("agy/zz-lift", now=1201)["state"] == "ok"
+
+
+@pytest.mark.parametrize("leg", ["agy/gemini-4-hydrogen-high", "agy/zz-solo", "cx/zz-sol"])
+@pytest.mark.parametrize("probe", ["leg-probe", "review-probe"])
+def test_real_429_outranks_a_later_provider_probe_pass(store, leg, probe):
+    """ROUTE-HOST-DEAD-LEG-SKIP-BEFORE-SPAWN: the provider probe does not exercise real quota, so its
+    200 never clears a real 429 inside the reset window; a real run success or the reset does."""
+    quota = "error: Individual quota reached. Resets in 2h"
+    store.record_harness_limit(leg, quota, "spawner:harness", now=1000)
+    store.record_probe_pass(leg, probe, now=1100)
+    state = store.leg_status(leg, now=1101)
+    assert state["state"] == "limited"
+    assert state["evidence"]["reset_at"] == 1000 + 7200
+    assert store.leg_status(leg, now=1000 + 7201)["state"] == "ok"
+    store.record_probe_pass(leg, "runner:gateway-response", now=1200)
+    assert store.leg_status(leg, now=1201)["state"] == "ok"
 
 
 def test_runner_response_not_agent_claim(store):
@@ -585,5 +603,7 @@ def test_gemini_probe_failure_stays_local_but_recovery_clears_the_pool(store):
     store.record_provider_response(hydrogen, 429, 'quota', {'Retry-After': '60'}, 'fixture', now=101)
     assert store.leg_status(argon, now=102)['state'] == 'limited'
     store.record_probe_pass(argon, 'review-probe', now=103)
-    assert store.leg_status(argon, now=104)['state'] == 'ok'
-    assert store.leg_status(hydrogen, now=104)['state'] == 'ok'
+    assert store.leg_status(argon, now=104)['state'] == 'limited'   # a probe pass is not recovery
+    store.record_probe_pass(argon, 'runner:gateway-response', now=105)
+    assert store.leg_status(argon, now=106)['state'] == 'ok'
+    assert store.leg_status(hydrogen, now=106)['state'] == 'ok'
