@@ -26,6 +26,8 @@ pub(crate) struct Session {
     pub life: Life,
     pub notify: bool,
     pub armed: bool,
+    /// An idle session that wrote its ready card is quiescent and may be replaced.
+    pub ready: bool,
 }
 
 impl Session {
@@ -34,8 +36,53 @@ impl Session {
             life,
             notify: false,
             armed: false,
+            ready: false,
         }
     }
+}
+
+/// The phase of a replacement of the current session.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Phase {
+    /// The successor slot is reserved and fenced; it is not yet confirmed live.
+    Launching,
+    /// The same successor is confirmed live; the predecessor is still current.
+    Confirmed,
+    /// The successor is current; the fenced predecessor still has to stop.
+    StopPending,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Recycle {
+    pub predecessor: u8,
+    pub successor: u8,
+    pub phase: Phase,
+    /// Ticks since the launch; the launch deadline applies before adoption.
+    pub age: u8,
+}
+
+/// Where a direct message is: the role inbox or a session slot.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Location {
+    Inbox,
+    Slot(u8),
+}
+
+/// A direct message and its handling record.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Message {
+    pub location: Location,
+    pub read: bool,
+    /// The modeled effect and its handling record, committed once.
+    pub handled: bool,
+}
+
+/// The live quiet-window countdown of one arm.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Arm {
+    pub slot: u8,
+    pub id: u16,
+    pub elapsed: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -100,6 +147,39 @@ pub enum Event {
     Activate,
     Rollback,
     RevokeGo,
+    /// The idle current session wrote its ready card.
+    CardReady,
+    /// Reserve the lowest unused slot for a successor of the quiescent current session.
+    BeginRecycle,
+    /// The reserved successor is confirmed live.
+    ConfirmRecycle,
+    /// Make the confirmed successor current and fence the predecessor.
+    AdoptRecycle,
+    /// Stop the unadopted successor; its slot stays consumed.
+    AbortRecycle,
+    /// The reserved successor in this slot stopped before adoption.
+    CrashSlot(u8),
+    /// The fenced predecessor stopped.
+    StopOk,
+    /// Stopping the fenced predecessor failed; cleanup stays pending.
+    StopFail,
+    /// The supervisor raised the exhausted-slot alarm.
+    SlotExhaustedAlarm,
+    /// A direct message arrived in the role inbox.
+    Message,
+    ReadMsg {
+        msg: u8,
+        session: u8,
+    },
+    HandleMsg {
+        msg: u8,
+        session: u8,
+    },
+    /// The quiet window of this slot's arm ended.
+    WindowEnd {
+        slot: u8,
+        arm: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

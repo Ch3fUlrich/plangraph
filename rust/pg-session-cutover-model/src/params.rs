@@ -5,6 +5,12 @@ pub const URGENT_BOUND_SECS: u16 = 90;
 pub const SUPERVISOR_TAKEOVER_BOUND_SECS: u16 = 70;
 pub const SUPERVISOR_SECS: u16 = 20;
 pub const MAX_TICKS: u16 = 200;
+/// Production session slots of one role (the historical recovery limit).
+pub const SESSION_SLOTS: u8 = 2;
+/// A launched successor must be confirmed and adopted within this time.
+pub const LAUNCH_SECS: u16 = 30;
+/// The ordinary quiet window: the ten-minute digest cadence (rule 3.48).
+pub const WINDOW_SECS: u16 = 600;
 
 /// The urgent classes of A3 requirement 1, each with its own time budget.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -40,6 +46,10 @@ pub struct Params {
     pub budgets: [Budget; 6],
     pub supervisor_secs: u16,
     pub events: Vec<UrgentClass>,
+    /// Session slots one model execution may allocate, one through three.
+    pub slots: u8,
+    pub launch_secs: u16,
+    pub window_secs: u16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,6 +70,9 @@ impl Params {
             budgets: [Budget::DEFAULT; 6],
             supervisor_secs: SUPERVISOR_SECS,
             events,
+            slots: SESSION_SLOTS,
+            launch_secs: LAUNCH_SECS,
+            window_secs: WINDOW_SECS,
         }
     }
 
@@ -72,14 +85,14 @@ impl Params {
             return Err(ParamError::EventCount);
         }
         let (b, sup) = (&self.budgets, self.supervisor_secs);
-        let mut secs = std::iter::once(sup).chain(
+        let mut secs = [sup, self.launch_secs, self.window_secs].into_iter().chain(
             b.iter()
                 .flat_map(|b| [b.takeover_secs, b.alarm_secs, b.bound_secs]),
         );
         if secs.clone().any(|s| s == 0 || s % TICK_SECS != 0) {
             return Err(ParamError::Tick);
         }
-        if secs.any(|s| s / TICK_SECS > MAX_TICKS) {
+        if secs.any(|s| s / TICK_SECS > MAX_TICKS) || !(1..=3).contains(&self.slots) {
             return Err(ParamError::Range);
         }
         if b.iter().any(|b| b.bound_secs > URGENT_BOUND_SECS) {
