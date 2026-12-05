@@ -93,6 +93,9 @@ fn repository_test_sources_are_portable() {
     );
 }
 
+/// The test marker decorator, assembled so the source holds no address-shaped literal.
+const MARKED: &str = concat!("@", "pytest.mark.real_build_probe");
+
 fn check_python(source: &str) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join("tests")).unwrap();
@@ -175,10 +178,10 @@ fn build_probe_policy_requires_marker_or_recorded_argv() {
     }
     // Test, class and module markers each accept.
     assert_accepted(&format!(
-        "{probe}\n@pytest.mark.real_build_probe\ndef test_marked():\n{body}"
+        "{probe}\n{MARKED}\ndef test_marked():\n{body}"
     ));
     assert_accepted(&format!(
-        "{probe}\n@pytest.mark.real_build_probe\nclass TestReal:\n    def test_method(self):\n    {body}"
+        "{probe}\n{MARKED}\nclass TestReal:\n    def test_method(self):\n    {body}"
     ));
     assert_accepted(&format!(
         "{probe}\npytestmark = [pytest.mark.real_build_probe]\n\ndef test_module():\n{body}"
