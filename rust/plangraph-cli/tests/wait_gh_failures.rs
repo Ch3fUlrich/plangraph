@@ -5,8 +5,10 @@ use std::fs;
 use std::time::{Duration, Instant};
 use wait_support::{fake_gh, wait, wait_command};
 
-const IN_PROGRESS: &str = r#"[{"databaseId":7,"status":"in_progress","conclusion":"","headSha":"abc"}]"#;
-const GREEN: &str = r#"[{"databaseId":7,"status":"completed","conclusion":"success","headSha":"abc"}]"#;
+const IN_PROGRESS: &str =
+    r#"[{"databaseId":7,"status":"in_progress","conclusion":"","headSha":"abc"}]"#;
+const GREEN: &str =
+    r#"[{"databaseId":7,"status":"completed","conclusion":"success","headSha":"abc"}]"#;
 
 #[test]
 fn a_gh_that_fails_every_other_request_ends_within_one_poll_of_the_last_check() {
@@ -33,7 +35,10 @@ fn a_gh_that_fails_every_other_request_ends_within_one_poll_of_the_last_check() 
     );
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("WAIT ci green run=7 conclusion=success"), "{text}");
+    assert!(
+        text.contains("WAIT ci green run=7 conclusion=success"),
+        "{text}"
+    );
     let calls = fs::read_to_string(dir.path().join("run-list-count")).unwrap();
     assert!(calls.trim().parse::<u32>().unwrap() >= 3, "{calls}");
 }
@@ -49,7 +54,11 @@ fn persistent_gh_failure_exits_with_a_named_error_before_the_deadline() {
         &bin,
         &["ci", "--pr", "9", "--deadline", "600", "--poll", "1"],
     );
-    assert!(started.elapsed() < Duration::from_secs(60), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(

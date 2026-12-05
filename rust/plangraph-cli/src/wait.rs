@@ -26,11 +26,19 @@ pub(crate) const DEFAULT_POLL: Duration = Duration::from_secs(20);
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    Green { detail: String },
-    Red { detail: String },
-    Timeout { detail: String },
+    Green {
+        detail: String,
+    },
+    Red {
+        detail: String,
+    },
+    Timeout {
+        detail: String,
+    },
     /// CI could not be read at all (a run of failed `gh` reads); the detail names the last failure.
-    Error { detail: String },
+    Error {
+        detail: String,
+    },
 }
 
 impl Outcome {

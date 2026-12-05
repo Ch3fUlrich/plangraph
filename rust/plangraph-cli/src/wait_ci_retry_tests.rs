@@ -94,7 +94,9 @@ fn persistent_gh_failure_is_a_named_error_long_before_the_deadline() {
 
 #[test]
 fn when_runs_cannot_be_read_the_rollup_of_the_head_decides_once_no_check_is_pending() {
-    let reads = (0..10).map(|_| Err("gh request failed".to_string())).collect();
+    let reads = (0..10)
+        .map(|_| Err("gh request failed".to_string()))
+        .collect();
     let (out, _, end) = drive(
         reads,
         vec![
@@ -119,9 +121,15 @@ fn when_runs_cannot_be_read_the_rollup_of_the_head_decides_once_no_check_is_pend
 #[test]
 fn a_readable_rollup_that_is_still_pending_is_not_a_failure() {
     // Runs never readable, the rollup readable and pending: the wait runs to its deadline.
-    let reads = (0..1000).map(|_| Err("gh request failed".to_string())).collect();
+    let reads = (0..1000)
+        .map(|_| Err("gh request failed".to_string()))
+        .collect();
     let rollups = (0..1000)
-        .map(|_| Ok(Rollup::Pending("2 of 9 checks pending: rust, ci-gate".into())))
+        .map(|_| {
+            Ok(Rollup::Pending(
+                "2 of 9 checks pending: rust, ci-gate".into(),
+            ))
+        })
         .collect();
     let (out, _, end) = drive(reads, rollups, 300, 20);
     let Outcome::Timeout { detail } = &out else {

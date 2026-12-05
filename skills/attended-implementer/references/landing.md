@@ -19,7 +19,7 @@ Read before a landing, a close, or a keeper verb.
 - Push the batch as `batch/<name>` without a PR: only `lane/*` pushes need a fast-checks receipt,
   and no PR means no CI run.
 - When the owner says merge: `python3 tools/merge_batch.py push --name <name>` opens the batch
-  PR to main; `python3 tools/merge_batch.py land --name <name> --batch-pr <n> --approval <file>`
+  PR to main and labels it `ci-full` (REST); `python3 tools/merge_batch.py land --name <name> --batch-pr <n> --approval <file>`
   labels it `ci-full` when its head has no green full run (CI then runs the full suite once) and
   refuses until it is green; run land again when it is. A green full `workflow_dispatch` run on the
   exact head is accepted in place of the pull request run's jobs, so land does not label or wait for
@@ -44,18 +44,17 @@ Read before a landing, a close, or a keeper verb.
   claims) and l1 role (`claim`, `define`, `incident`, `evidence`, `release`, `heartbeat`; a claim
   holds a 2 h lease). `define --file` takes `{"items": [{"project", "id", ...}]}`; a new item
   needs a goal reaching it through `depends_on`; add the gate edge yourself.
-- Closing after a rollout is one step, run once per train, never a reason to wait:
-  1. GO row: one decision row in the router data repository's decisions log (and its changelog
-     line) of the form `GO #<pr> GO-HEAD <40-hex head> merged as <merge sha> (CI <run> green;
-     rollout done, schema <n>) GO-KEYS [<Plan-Item keys of the train commits>]`. Check the cell
-     with `go-row check --repo <repo> --head <head> --exclude <previous main>` (must print
-     `accept`), open the data pull request and merge it when its checks pass.
-  2. Deploy rows (l1 role): `evidence <key> --kind deploy --ref '{"host":..,"unit":..,
-     "is_active":"active"|"installed"}'` for the unit or binary the item changed, dated after the
-     landing; one verified row per item is enough.
-  3. `close-merged <key> <D-id>` previews; `--apply` closes. A `Live:` clause in the done
-     criteria is checked on the live host first. `FLAGGED seats_missing` means the reviewer
-     families were not witnessed: close, and record the backfill as a lesson.
+- Closing after a rollout is one command, run once per train, never a reason to wait:
+  `plangraph land-train finish --pr <n> --previous-main <sha> --data-repo <data checkout>
+  --deploy host=<h>,unit=<u> --note 'rollout done, schema <n>'` with `PG_LAND_KEEPER_ROUTER` and
+  `PG_LAND_KEEPER_L1` set to the two keeper CLI wrappers. The dry run prints the GO row (next
+  D-id, GO-KEYS from the train commits) and the `go-row check` answer; add `--apply` to open and
+  merge the data PR, write the deploy rows and run `close-merged` per key (docs/landing-train.md,
+  "Close a landed train"). A `Live:` clause in the done criteria is checked on the live host
+  first. `FLAGGED seats_missing` means the reviewer families were not witnessed: close, and
+  record the backfill as a lesson.
+- Wait for CI with `plangraph wait ci --pr <n>`: it ends with the run, also while `gh` fails
+  (the head's check rollup decides), and a run of failed reads is a named error, not a timeout.
 - Report merged-but-not-live items as deploy debt instead of spending turns on them.
 - A claim refused as `stale: premise outdated` needs the item edited to cite the newer decisions;
   skip it unless you work on the item.

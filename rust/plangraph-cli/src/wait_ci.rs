@@ -1,19 +1,23 @@
 //! `plangraph wait ci`: wait on the newest run of a head, within one deadline that also bounds every `gh` call.
 use crate::wait::{Options, Outcome, DEFAULT_DEADLINE, DEFAULT_POLL};
 use serde_json::Value;
-use std::io::Read;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const GH_TIMEOUT: Duration = Duration::from_secs(60);
 #[path = "wait_ci_non_test.rs"]
 mod non_test;
 pub(crate) use non_test::verified_non_test_run;
+#[path = "wait_ci_gh.rs"]
+mod gh_process;
+pub(crate) use gh_process::{gh, GH_TIMED_OUT};
+#[cfg(test)]
+use {
+    gh_process::{gh_failure, nap, run_limited},
+    std::process::Command,
+};
 #[path = "wait_ci_rollup.rs"]
 pub(crate) mod rollup;
 pub use rollup::Rollup;
 
-pub(crate) const GH_TIMED_OUT: &str = "gh timed out";
 /// Reads in a row where neither the runs nor the rollup answered: the wait ends with a named error.
 pub(crate) const MAX_FAILED_READS: u32 = 5;
 /// The first pause after a failed read; it doubles per failure, never beyond the poll.
@@ -138,94 +142,6 @@ fn timeout(deadline: Duration, last: &str) -> Outcome {
     Outcome::Timeout {
         detail: format!("deadline {}s: still pending: {last}", deadline.as_secs()),
     }
-}
-
-/// `gh`, killed after `budget` (at most `GH_TIMEOUT`): a hung `gh` must not outlive the deadline.
-pub(crate) fn gh(args: &[String], budget: Duration) -> Result<String, String> {
-    let mut command = Command::new("gh");
-    command.args(args);
-    let (status, text, stderr) = run_limited(&mut command, budget.min(GH_TIMEOUT))?;
-    if status.success() {
-        Ok(text)
-    } else {
-        Err(gh_failure(&stderr))
-    }
-}
-
-/// A failed `gh` named by the first line of its error output (gh lists more detail after it).
-fn gh_failure(stderr: &str) -> String {
-    match stderr.lines().map(str::trim).find(|line| !line.is_empty()) {
-        Some(line) => format!(
-            "gh request failed: {}",
-            line.chars().take(200).collect::<String>()
-        ),
-        None => "gh request failed".into(),
-    }
-}
-
-/// How long the process poll may sleep: 50 ms, never more than the time left.
-fn nap(limit: Duration, elapsed: Duration) -> Duration {
-    Duration::from_millis(50).min(limit.saturating_sub(elapsed))
-}
-
-/// Read `pipe` to its end on a thread; the receiver gets the text (never awaited past a limit).
-fn drain(
-    mut pipe: impl Read + Send + 'static,
-) -> std::sync::mpsc::Receiver<std::io::Result<String>> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = sender.send(pipe.read_to_string(&mut text).map(|_| text));
-    });
-    receiver
-}
-
-/// Run `command` within `limit`, counted from before it is spawned (its startup is part of the
-/// budget). The child is killed at the limit; its output is read on a thread and awaited with the
-/// same limit, so a descendant that keeps the pipe open cannot hold the caller, and output that
-/// arrives after the limit does not count. The error output is returned only for a failed command
-/// and only as far as it arrived within the limit.
-fn run_limited(
-    command: &mut Command,
-    limit: Duration,
-) -> Result<(std::process::ExitStatus, String, String), String> {
-    let started = Instant::now();
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "cannot execute gh".to_string())?;
-    let receiver = drain(child.stdout.take().ok_or("no gh stdout")?);
-    let errors = drain(child.stderr.take().ok_or("no gh stderr")?);
-    let status = loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) => break status,
-            None if started.elapsed() >= limit => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(GH_TIMED_OUT.into());
-            }
-            None => std::thread::sleep(nap(limit, started.elapsed())),
-        }
-    };
-    let text = receiver
-        .recv_timeout(limit.saturating_sub(started.elapsed()))
-        .map_err(|_| GH_TIMED_OUT.to_string())?
-        .map_err(|e| e.to_string())?;
-    if started.elapsed() > limit {
-        return Err(GH_TIMED_OUT.into());
-    }
-    let stderr = if status.success() {
-        String::new()
-    } else {
-        errors
-            .recv_timeout(limit.saturating_sub(started.elapsed()))
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default()
-    };
-    Ok((status, text, stderr))
 }
 
 fn newest_workflow_run(
@@ -411,8 +327,8 @@ pub(crate) fn run_ci(options: &Options) -> Result<(Outcome, String, Duration), S
 }
 
 #[cfg(test)]
-#[path = "wait_ci_tests.rs"]
-mod tests;
-#[cfg(test)]
 #[path = "wait_ci_retry_tests.rs"]
 mod retry_tests;
+#[cfg(test)]
+#[path = "wait_ci_tests.rs"]
+mod tests;
