@@ -245,6 +245,29 @@ def test_route_cannot_fill_two_families_names_reason(service, monkeypatch):
     assert not svc.runner.calls
 
 
+@pytest.mark.parametrize('entry', ['route', 'spawn', 'seats'])
+def test_two_family_refusal_names_seated_and_missing_families(service, monkeypatch, entry):
+    # The refusal is decided before any run is queued and names what is missing, so a caller
+    # sees which family to wait for instead of respawning the same review.
+    monkeypatch.setitem(routing.plan_spawn.__kwdefaults__, 'legs', (LUNA, SONNET, OPUS))
+    svc = service()
+    with pytest.raises(routing.SpawnRefused) as refused:
+        if entry == 'route':
+            svc.route(CARD, 'review', ['gpt'], benchmark={})
+        else:
+            asyncio.run(svc.spawn(card=CARD, role='review', writer_families=['gpt'],
+                                  seats=entry == 'seats', wait_seconds=None, benchmark={}))
+    reason = refused.value.reason
+    assert reason.startswith('two distinct review families unavailable: ')
+    assert f'seated {seat_family(SONNET.family)}' in reason
+    assert f'{seat_family(LUNA.family)} ({LUNA.id}: excluded_family' in reason
+    saved = svc.result(refused.value.run_id)
+    assert saved['status'] == 'refused' and saved['error'] == reason
+    # The refusal names the reviewed head, so per-head counts never fall back to the spawner tree.
+    assert saved['diff_head'] == CARD['diff_ref']['head'] and len(saved['card_hash']) == 64
+    assert not svc.runner.calls
+
+
 def test_alias_duplicate_seat_families_refused(service, monkeypatch):
     svc = service()
     plan = svc._route(CARD, 'review', ['mimo'], benchmark={})

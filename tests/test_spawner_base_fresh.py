@@ -80,8 +80,9 @@ def test_every_worker_role(repository, dispatch, hardened, role, decision):
     old = advance(origin, repo)
     card = dict(estimate_tokens=100, base_decision=decision)
     if role in ('review', 'judge'):
-        (repo / 'review.txt').write_text('reviewed change')
-        git(repo, 'add', 'review.txt')
+        # A reviewed head is refused on a lagging base only when it conflicts with main.
+        (repo / 'change.txt').write_text('reviewed change')
+        git(repo, 'add', 'change.txt')
         git(repo, 'commit', '-m', 'reviewed lane')
         card['diff_ref'] = dict(repo=str(repo), base=old, head=git(repo, 'rev-parse', 'HEAD'))
     service, calls = dispatch[0](hardened), dispatch[1]
@@ -89,6 +90,29 @@ def test_every_worker_role(repository, dispatch, hardened, role, decision):
         writer_families=['deepseek'], dry_run=True, wait_seconds=None))
     assert record['status'] == 'failed'
     assert record['reason'] == 'base_stale: behind=2' and record['exit_code'] == 1
+    assert not calls
+@pytest.mark.parametrize('hardened', [False, True])
+@pytest.mark.parametrize('role', ['review', 'judge'])
+@pytest.mark.parametrize('merged', [False, True])
+def test_review_of_a_fixed_head_on_a_lagging_base(repository, dispatch, hardened, role, merged):
+    # EVIDENCE-SURVIVES-CLEAN-REBASE (4): never rebase for freshness. A review of a fixed head
+    # (still open, or already contained in main) that merges into main without a conflict is
+    # admitted on a lagging checkout; the lag is recorded on the run.
+    origin, repo = repository
+    base = git(repo, 'rev-parse', 'HEAD')
+    (repo / 'review.txt').write_text('reviewed change')
+    git(repo, 'add', 'review.txt')
+    git(repo, 'commit', '-m', 'reviewed lane')
+    if merged:
+        git(repo, 'push', 'origin', 'HEAD:main')
+    advance(origin, repo)
+    card = dict(estimate_tokens=100, diff_ref=dict(repo=str(repo), base=base, head=git(repo, 'rev-parse', 'HEAD')))
+    service, calls = dispatch[0](hardened), dispatch[1]
+    record = asyncio.run(service.spawn(card, 'Review the diff', role=role,
+        writer_families=['deepseek'], dry_run=True, wait_seconds=None))
+    assert record['status'] == 'dry_run', record.get('reason')
+    assert record['base_behind'] == 2
+    assert record['base_sha'] == git(origin, 'rev-parse', 'main')
     assert not calls
 @pytest.mark.parametrize('hardened', [False, True])
 @pytest.mark.parametrize('mode', ['pinned', 'worktree', 'seats', 'seats_plain'])
@@ -106,10 +130,15 @@ def test_launch_variants_cannot_bypass(repository, dispatch, hardened, mode):
         git(repo, 'branch', 'lane/resume', old)
         card.update(lane_branch='lane/resume', continuation=True)
         options['run_worktree'] = True
+    if mode == 'seats_plain':
+        # seats_plain reviews the stale checkout's own head; a lagging review is refused only
+        # when that head conflicts with main (test_review_of_a_fixed_head_on_a_lagging_base).
+        (repo / 'change.txt').write_text('conflicting lane change')
+        git(repo, 'add', 'change.txt')
+        git(repo, 'commit', '-m', 'conflicting lane')
     if mode in ('seats', 'seats_plain'):
-        # seats_plain reviews the stale head itself; its diff is the last commit, never empty.
-        card['diff_ref'] = dict(repo=str(repo), base=old + '~1' if mode == 'seats_plain' else old,
-                                head=old if mode == 'seats_plain' else git(repo, 'rev-parse', 'HEAD'))
+        card['diff_ref'] = dict(repo=str(repo), base=old,
+                                head=git(repo, 'rev-parse', 'HEAD'))
         options.update(seats=True, role='review', writer_families=['deepseek'])
         route = service._route
         service._route = lambda *a, **k: replace(route(*a, **k), review_seats=route(*a, **k).legs)
