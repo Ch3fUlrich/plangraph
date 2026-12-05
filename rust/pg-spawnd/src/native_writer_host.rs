@@ -508,6 +508,13 @@ impl Driver for Host {
     fn prepare_review(&mut self, head: &str) -> Result<Option<native_writer::ReviewBase>, String> {
         self.prepare_review_base(head).map(Some)
     }
+    fn prepare_context(&mut self, commit: &str) -> Result<Option<Value>, String> {
+        let mut command = self.command("pg-ctx");
+        command
+            .current_dir(&self.cwd)
+            .args(["nav-build", "--commit", commit]);
+        native_writer::nav::build_index(command, commit)
+    }
     fn execute(&mut self, session_id: Option<&str>, prompt: &str) -> Result<String, String> {
         #[cfg(test)]
         {
