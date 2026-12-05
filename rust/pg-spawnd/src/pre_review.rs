@@ -190,32 +190,12 @@ pub(crate) fn prepare(args: &Args, launch: &mut LaunchSpec) -> Result<(), ToolEr
         prefix.push_str(status);
         prefix.push('\n');
     }
-    let old = launch
-        .prompt
-        .as_deref()
-        .ok_or_else(|| parameter("missing self-check prompt"))?;
-    if !old.is_empty()
-        && launch
-            .argv
-            .iter()
-            .chain(launch.env.values())
-            .any(|s| s == old || (old.len() >= 16 && s.contains(old)))
-    {
-        return Err(parameter("self-check prompt must not be in argv or env"));
-    }
-    let text = format!("{prefix}\n{old}");
-    if launch.stdin.as_deref() == Some(old) {
-        launch.stdin = Some(text.clone());
-    } else {
-        let mut event: serde_json::Value =
-            serde_json::from_str(launch.stdin.as_deref().unwrap_or(""))
-                .map_err(|_| parameter("invalid self-check prompt transport"))?;
-        if event["event"] != "user" || event["message"]["content"] != old {
-            return Err(parameter("invalid self-check prompt transport"));
-        }
-        event["message"]["content"] = serde_json::json!(text);
-        launch.stdin = Some(event.to_string() + "\n");
-    }
-    launch.prompt = Some(text);
-    Ok(())
+    use crate::prompt_prefix::{prepend, PrependError};
+    prepend(launch, &format!("{prefix}\n")).map_err(|error| {
+        parameter(match error {
+            PrependError::Missing => "missing self-check prompt",
+            PrependError::Exposed => "self-check prompt must not be in argv or env",
+            PrependError::Transport => "invalid self-check prompt transport",
+        })
+    })
 }
