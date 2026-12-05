@@ -153,6 +153,11 @@ a stuck-work alert for a failed child or empty review.
 4. Per key it writes one deploy evidence row per `--deploy` (l1 role) and runs
    `close-merged <key> D-<n> --apply` (router role). A failed key is reported and the others go on.
 
+Run it again after any failure: it resumes and never writes a second row or decision id. A GO row
+for the same PR and head already on the data main is reused (its cell is checked again); a pushed
+`land/d<n>-go-<pr>` branch is merged through its open PR (or a new one) with its own D-id; keys the
+keeper shows `done` or `cancelled` are skipped.
+
 Without `--apply` it does every read and the `go-row check` and prints the row and what it would
 write. The keeper commands come from `--keeper-router` / `--keeper-l1` or `PG_LAND_KEEPER_ROUTER` /
 `PG_LAND_KEEPER_L1` (a command line split on spaces); the repositories come from their `origin`.

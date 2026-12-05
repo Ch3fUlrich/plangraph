@@ -70,10 +70,16 @@ fn persistent_gh_failure_exits_with_a_named_error_before_the_deadline() {
 }
 
 #[test]
-fn the_check_rollup_of_the_head_decides_while_its_runs_cannot_be_read() {
+fn the_rest_runs_of_the_head_decide_while_the_run_list_cannot_be_read() {
     let dir = tempfile::tempdir().unwrap();
     let bin = fake_gh(dir.path(), IN_PROGRESS);
     fs::write(dir.path().join("run-list-mode"), "always").unwrap();
+    fs::write(
+        dir.path().join("rest-runs.json"),
+        r#"{"workflow_runs":[{"id":7,"status":"completed","conclusion":"failure","head_sha":"abc",
+            "event":"pull_request","name":"tests","display_title":"batch t","run_attempt":2,"check_suite_id":70}]}"#,
+    )
+    .unwrap();
     fs::write(
         dir.path().join("checks.json"),
         r#"{"total_count":3,"check_runs":[
@@ -90,9 +96,47 @@ fn the_check_rollup_of_the_head_decides_while_its_runs_cannot_be_read() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(
-        text.contains("WAIT ci red rollup: checks failed: rust-test, ci-gate"),
+        text.contains("WAIT ci red run=7 conclusion=failure; checks failed: rust-test, ci-gate"),
         "{text}"
     );
     let log = fs::read_to_string(dir.path().join("gh.log")).unwrap();
-    assert!(log.contains("commits/abc/check-runs"), "{log}");
+    assert!(
+        log.contains("actions/workflows/tests.yml/runs?head_sha=abc")
+            && log.contains("check-suites/70/check-runs"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_green_draft_lane_gate_never_ends_the_wait_while_the_test_run_is_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_gh(dir.path(), IN_PROGRESS);
+    fs::write(dir.path().join("run-list-mode"), "always").unwrap();
+    fs::write(
+        dir.path().join("rest-runs.json"),
+        r#"{"workflow_runs":[
+            {"id":8,"status":"completed","conclusion":"success","head_sha":"abc","event":"pull_request",
+             "name":"tests","display_title":"Draft lane check 8","run_attempt":1,"check_suite_id":80},
+            {"id":7,"status":"in_progress","conclusion":null,"head_sha":"abc","event":"pull_request",
+             "name":"tests","display_title":"batch t","run_attempt":1,"check_suite_id":70}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("jobs.json"),
+        r#"{"total_count":2,"jobs":[
+            {"name":"ci-gate","status":"completed","conclusion":"success","steps":[
+                {"name":"Set up job","status":"completed","conclusion":"success"},
+                {"name":"Draft lane without test proof","status":"completed","conclusion":"success"},
+                {"name":"Complete job","status":"completed","conclusion":"success"}]},
+            {"name":"Select suites for this change","status":"completed","conclusion":"skipped"}]}"#,
+    )
+    .unwrap();
+    let out = wait(
+        dir.path(),
+        &bin,
+        &["ci", "--pr", "9", "--deadline", "4", "--poll", "1"],
+    );
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("rollup: run=7 status=in_progress"), "{text}");
 }

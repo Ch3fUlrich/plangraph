@@ -6,6 +6,8 @@
 //! repository, next free `D-<n>`), checks the cell with the keeper's `go-row check`, opens the data
 //! PR from a temporary worktree, waits for its checks and merges it, then writes one deploy
 //! evidence row per `--deploy` and runs `close-merged <key> D-<n> --apply` for every key.
+//! A rerun resumes: a row already on the data main is reused, a pushed row branch is merged, and a
+//! key the keeper shows done is skipped, so a train never gets a second row or decision id.
 //! A dry run (the default) does every read and the `go-row check`, and prints what `--apply` writes.
 use super::finish_row::{self as row, Go, CHANGELOG, DECISIONS_LOG};
 use crate::wait::{Options, Outcome};
@@ -215,22 +217,35 @@ pub fn finish(f: &Finish, host: &mut dyn Host) -> Result<Vec<String>, String> {
             &["show", &format!("origin/{BASE}:{path}")],
         ))
     };
-    let (log, changelog) = (show(host, DECISIONS_LOG)?, show(host, CHANGELOG)?);
-    let decision = row::next_decision(&[&log, &changelog]);
-    let time = host.time();
-    let go = Go {
-        pr: f.pr,
-        head: &landed.head,
-        merge: &landed.merge,
-        ci_run: landed.run,
-        keys: &landed.keys,
-        note: f.note.as_deref(),
-        by: &f.by,
-        time: &time,
+    let log = show(host, DECISIONS_LOG)?;
+    // A rerun continues where an earlier run stopped: never a second row for the same train.
+    let (decision, cell, stage) = match resume::find_row(&log, f.pr, &landed.head) {
+        Some((decision, cell)) => (decision, cell, Stage::Merged),
+        None => match resume::pushed_row(host, &f.data_repo, f.pr, &landed.head)? {
+            Some(found) => found,
+            None => {
+                let changelog = show(host, CHANGELOG)?;
+                let decision = row::next_decision(&[&log, &changelog]);
+                let time = host.time();
+                let go = Go {
+                    pr: f.pr,
+                    head: &landed.head,
+                    merge: &landed.merge,
+                    ci_run: landed.run,
+                    keys: &landed.keys,
+                    note: f.note.as_deref(),
+                    by: &f.by,
+                    time: &time,
+                };
+                let cell = row::go_cell(&go);
+                let stage = Stage::New {
+                    table_row: row::table_row(decision, &project, &cell),
+                    line: row::changelog_line(decision, &project, &go),
+                };
+                (decision, cell, stage)
+            }
+        },
     };
-    let cell = row::go_cell(&go);
-    let table_row = row::table_row(decision, &project, &cell);
-    let line = row::changelog_line(decision, &project, &go);
     let repo = f.repo.to_string_lossy();
     let check = host.run(keeper(
         &f.keeper_router,
@@ -255,49 +270,66 @@ pub fn finish(f: &Finish, host: &mut dyn Host) -> Result<Vec<String>, String> {
             answer.trim()
         ));
     }
-    let mut lines = vec![
-        format!(
-            "{} D-{decision} GO #{} keys={}",
-            if f.apply { "APPLY" } else { "DRY-RUN" },
-            f.pr,
-            landed.keys.len()
-        ),
-        format!("row: {table_row}"),
-        format!("changelog: {line}"),
-        "go-row check: accept".into(),
-    ];
+    let mut lines = vec![format!(
+        "{} D-{decision} GO #{} keys={} ({})",
+        if f.apply { "APPLY" } else { "DRY-RUN" },
+        f.pr,
+        landed.keys.len(),
+        stage.word()
+    )];
+    match &stage {
+        Stage::New { table_row, line } => {
+            lines.push(format!("row: {table_row}"));
+            lines.push(format!("changelog: {line}"));
+        }
+        _ => lines.push(format!("cell: {cell}")),
+    }
+    lines.push("go-row check: accept".into());
     if !f.apply {
-        lines.push(format!(
-            "would open a {} PR with the row, wait for {} and merge it",
-            landed.data_slug, f.data_workflow
-        ));
+        if !matches!(stage, Stage::Merged) {
+            lines.push(format!(
+                "would merge the row through a {} PR once {} is green",
+                landed.data_slug, f.data_workflow
+            ));
+        }
         for key in &landed.keys {
-            for deploy in &f.deploys {
-                lines.push(format!("would write deploy evidence {key} {deploy}"));
-            }
-            lines.push(format!("would run close-merged {key} D-{decision} --apply"));
+            lines.push(format!(
+                "would close {key} with D-{decision} unless it is done"
+            ));
         }
         return Ok(lines);
     }
-    let branch = format!("land/d{decision}-go-{}", f.pr);
-    let data_pr = data::land_row(
-        f,
-        host,
-        &data::DataRow {
-            slug: &landed.data_slug,
-            branch: &branch,
-            decision,
-            table_row: &table_row,
-            line: &line,
-        },
-    )?;
-    lines.push(format!(
-        "merged {} PR #{data_pr} ({branch})",
-        landed.data_slug
-    ));
+    let merged = match &stage {
+        Stage::New { table_row, line } => {
+            let branch = format!("land/d{decision}-go-{}", f.pr);
+            let row = data::DataRow {
+                slug: &landed.data_slug,
+                branch: &branch,
+                decision,
+                table_row,
+                line,
+            };
+            Some((data::land_row(f, host, &row)?, branch))
+        }
+        Stage::Pushed { branch, head } => {
+            let pr = data::merge_pr(f, host, &landed.data_slug, branch, decision, head)?;
+            Some((pr, branch.clone()))
+        }
+        Stage::Merged => None,
+    };
+    if let Some((data_pr, branch)) = merged {
+        lines.push(format!(
+            "merged {} PR #{data_pr} ({branch})",
+            landed.data_slug
+        ));
+    }
     let mut failed = false;
     for key in &landed.keys {
-        let done = close_key(f, host, key, decision);
+        let done = match resume::key_done(f, host, key) {
+            Ok(true) => Ok(format!("already done {key}")),
+            Ok(false) => close_key(f, host, key, decision),
+            Err(error) => Err(error),
+        };
         failed |= done.is_err();
         lines.push(done.unwrap_or_else(|e| format!("FAIL {key}: {e}")));
     }
@@ -332,6 +364,9 @@ fn close_key(f: &Finish, host: &mut dyn Host, key: &str, decision: u64) -> Resul
 
 #[path = "finish_data.rs"]
 mod data;
+#[path = "finish_resume.rs"]
+mod resume;
+use resume::Stage;
 #[cfg(test)]
 #[path = "finish_flow_tests.rs"]
 mod flow_tests;

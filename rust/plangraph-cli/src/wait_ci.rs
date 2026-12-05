@@ -64,8 +64,8 @@ pub fn wait_ci(
 /// Wait until the newest run of `sha` is `completed`. `fetch` gets the time left before the
 /// deadline and must stay inside it; `now` is the time since the start; `sleep` pauses and is never
 /// asked for more than that remainder, so neither a slow `gh` nor a long poll moves the deadline.
-/// A failed read asks `rollup` (the check rollup of the head), which ends the wait once no check is
-/// pending, and is retried after a pause that doubles from `FIRST_RETRY` up to `poll`.
+/// A failed read asks `rollup` (the REST runs of the head, see `wait_ci_rollup.rs`), which ends the
+/// wait once the newest test run completed, and is retried after a pause that doubles from `FIRST_RETRY` up to `poll`.
 /// `MAX_FAILED_READS` reads in a row where neither source answers end the wait with a named error.
 pub fn wait_ci_with_rollup(
     fetch: &mut dyn FnMut(Duration) -> Result<Vec<Run>, String>,
@@ -147,9 +147,19 @@ fn timeout(deadline: Duration, last: &str) -> Outcome {
 fn newest_workflow_run(
     text: &str,
     sha: &str,
+    fetch_jobs: impl FnMut(&str) -> Result<Value, String>,
+) -> Result<Option<Run>, String> {
+    let rows: Vec<Value> = serde_json::from_str(text).map_err(|_| "invalid gh JSON")?;
+    newest_workflow_row(rows, sha, fetch_jobs)
+}
+
+/// The newest run of `sha` among `rows` (`gh run list --json` shape) that is not a verified
+/// draft lane or metadata run.
+fn newest_workflow_row(
+    mut rows: Vec<Value>,
+    sha: &str,
     mut fetch_jobs: impl FnMut(&str) -> Result<Value, String>,
 ) -> Result<Option<Run>, String> {
-    let mut rows: Vec<Value> = serde_json::from_str(text).map_err(|_| "invalid gh JSON")?;
     rows.retain(|row| row["headSha"] == sha);
     rows.sort_by_key(|row| std::cmp::Reverse(row["databaseId"].as_u64()));
     for row in rows {
@@ -201,16 +211,15 @@ fn run_list_args(options: &Options, branch: &str) -> Vec<String> {
     list
 }
 
-/// The check rollup of `sha` (the latest check run per name), read through the REST API.
+/// The second source: the newest test run of `sha` and its check runs, read through the REST API.
 fn head_rollup(options: &Options, sha: &str, budget: Duration) -> Result<Rollup, String> {
+    let start = Instant::now();
     let repo = options.repo.as_deref().unwrap_or("{owner}/{repo}");
-    let args = [
-        "api".to_string(),
-        format!("repos/{repo}/commits/{sha}/check-runs?per_page=100"),
-    ];
-    let value: Value = serde_json::from_str(&gh(&args, budget)?)
-        .map_err(|_| "invalid gh check rollup JSON".to_string())?;
-    rollup::rollup_verdict(&value)
+    rollup::rest_verdict(&options.workflow, sha, |endpoint| {
+        let args = ["api".to_string(), format!("repos/{repo}/{endpoint}")];
+        let raw = gh(&args, budget.saturating_sub(start.elapsed()))?;
+        serde_json::from_str(&raw).map_err(|_| "invalid gh REST JSON".to_string())
+    })
 }
 
 pub(crate) fn latest_run(

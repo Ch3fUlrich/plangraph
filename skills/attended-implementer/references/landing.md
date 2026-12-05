@@ -54,7 +54,7 @@ Read before a landing, a close, or a keeper verb.
   first. `FLAGGED seats_missing` means the reviewer families were not witnessed: close, and
   record the backfill as a lesson.
 - Wait for CI with `plangraph wait ci --pr <n>`: it ends with the run, also while `gh` fails
-  (the head's check rollup decides), and a run of failed reads is a named error, not a timeout.
+  (the REST runs of the head decide), and a run of failed reads is a named error, not a timeout.
 - Report merged-but-not-live items as deploy debt instead of spending turns on them.
 - A claim refused as `stale: premise outdated` needs the item edited to cite the newer decisions;
   skip it unless you work on the item.

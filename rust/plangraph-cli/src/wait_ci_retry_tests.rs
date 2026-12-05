@@ -1,5 +1,5 @@
 //! `wait ci` when `gh` fails: retry with backoff, the check rollup of the head, a named error.
-use super::rollup::{rollup_verdict, Rollup};
+use super::rollup::{self, Rollup};
 use super::*;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -93,7 +93,7 @@ fn persistent_gh_failure_is_a_named_error_long_before_the_deadline() {
 }
 
 #[test]
-fn when_runs_cannot_be_read_the_rollup_of_the_head_decides_once_no_check_is_pending() {
+fn when_runs_cannot_be_listed_the_rest_source_decides_once_the_run_completes() {
     let reads = (0..10)
         .map(|_| Err("gh request failed".to_string()))
         .collect();
@@ -119,7 +119,7 @@ fn when_runs_cannot_be_read_the_rollup_of_the_head_decides_once_no_check_is_pend
 }
 
 #[test]
-fn a_readable_rollup_that_is_still_pending_is_not_a_failure() {
+fn a_readable_rest_source_that_is_still_pending_is_not_a_failure() {
     // Runs never readable, the rollup readable and pending: the wait runs to its deadline.
     let reads = (0..1000)
         .map(|_| Err("gh request failed".to_string()))
@@ -139,71 +139,120 @@ fn a_readable_rollup_that_is_still_pending_is_not_a_failure() {
     assert_eq!(end, 300);
 }
 
-fn checks(rows: serde_json::Value) -> serde_json::Value {
-    let count = rows.as_array().unwrap().len();
-    json!({"total_count": count, "check_runs": rows})
+/// A REST run of `abc` in the tests workflow.
+fn rest_run(
+    id: u64,
+    status: &str,
+    conclusion: Option<&str>,
+    title: &str,
+    attempt: u64,
+) -> serde_json::Value {
+    json!({"id": id, "status": status, "conclusion": conclusion, "head_sha": "abc", "event": "pull_request",
+           "name": "tests", "display_title": title, "run_attempt": attempt, "check_suite_id": id * 10,
+           "updated_at": "2026-12-05T10:00:00Z"})
 }
 
-#[test]
-fn the_rollup_ends_only_when_every_check_is_complete_and_names_the_failed_ones() {
-    let pending = checks(json!([
-        {"name": "rust", "status": "completed", "conclusion": "failure"},
-        {"name": "ci-gate", "status": "queued", "conclusion": null}
-    ]));
-    assert_eq!(
-        rollup_verdict(&pending).unwrap(),
-        Rollup::Pending("1 of 2 checks pending: ci-gate".into())
-    );
-    let red = checks(json!([
-        {"name": "rust", "status": "completed", "conclusion": "failure"},
-        {"name": "browser", "status": "completed", "conclusion": "skipped"},
-        {"name": "rust-test", "status": "completed", "conclusion": "timed_out"},
-        {"name": "ci-gate", "status": "completed", "conclusion": "failure"}
-    ]));
-    assert_eq!(
-        rollup_verdict(&red).unwrap(),
-        Rollup::Done(Outcome::Red {
-            detail: "rollup: checks failed: rust, rust-test, ci-gate".into()
-        })
-    );
-    let green = checks(json!([
-        {"name": "browser", "status": "completed", "conclusion": "skipped"},
-        {"name": "ci-gate", "status": "completed", "conclusion": "success"}
-    ]));
-    assert_eq!(
-        rollup_verdict(&green).unwrap(),
-        Rollup::Done(Outcome::Green {
-            detail: "rollup: 2 checks completed, ci-gate success".into()
-        })
-    );
+/// The jobs of a draft lane run: a literal green ci-gate whose only step is the no-test witness.
+fn draft_jobs() -> serde_json::Value {
+    json!({"total_count": 2, "jobs": [
+        {"name": "ci-gate", "status": "completed", "conclusion": "success", "steps": [
+            {"name": "Set up job", "status": "completed", "conclusion": "success"},
+            {"name": "Draft lane without test proof", "status": "completed", "conclusion": "success"},
+            {"name": "Complete job", "status": "completed", "conclusion": "success"}
+        ]},
+        {"name": "Select suites for this change", "status": "completed", "conclusion": "skipped"}
+    ]})
 }
 
+/// `rest_verdict` against canned endpoints; returns the verdict and the endpoints it asked for.
+fn rest(answers: Vec<(&str, serde_json::Value)>) -> (Result<Rollup, String>, Vec<String>) {
+    let asked = RefCell::new(Vec::new());
+    let verdict = rollup::rest_verdict("tests.yml", "abc", |endpoint| {
+        asked.borrow_mut().push(endpoint.to_owned());
+        answers
+            .iter()
+            .find(|(e, _)| *e == endpoint)
+            .map(|(_, v)| v.clone())
+            .ok_or_else(|| format!("not served: {endpoint}"))
+    });
+    (verdict, asked.into_inner())
+}
+
+const RUNS: &str = "actions/workflows/tests.yml/runs?head_sha=abc&per_page=30";
+
 #[test]
-fn a_rollup_without_a_deciding_gate_never_decides() {
-    // Before the gate job exists (only early checks), and after a description edit whose gate is
-    // skipped, a complete rollup still cannot tell green from red.
-    let early = checks(json!([{"name": "select", "status": "completed", "conclusion": "success"}]));
-    assert_eq!(
-        rollup_verdict(&early).unwrap(),
-        Rollup::Pending("no ci-gate check yet".into())
-    );
-    let skipped = checks(json!([
-        {"name": "rust", "status": "completed", "conclusion": "skipped"},
-        {"name": "ci-gate", "status": "completed", "conclusion": "skipped"}
-    ]));
-    assert_eq!(
-        rollup_verdict(&skipped).unwrap(),
-        Rollup::Pending("ci-gate skipped: the rollup cannot decide".into())
-    );
-    assert_eq!(
-        rollup_verdict(&checks(json!([]))).unwrap(),
-        Rollup::Pending("no ci-gate check yet".into())
-    );
-    let truncated = json!({"total_count": 150, "check_runs": [
-        {"name": "ci-gate", "status": "completed", "conclusion": "success"}
+fn the_fallback_never_takes_a_green_draft_lane_gate_for_the_test_run() {
+    let runs = json!({"workflow_runs": [
+        rest_run(103, "completed", Some("success"), "Draft lane check 103", 2),
+        rest_run(102, "in_progress", None, "batch t", 1)
     ]});
-    assert!(rollup_verdict(&truncated).is_err());
-    assert!(rollup_verdict(&json!({"message": "Not Found"})).is_err());
+    let (verdict, asked) = rest(vec![
+        (RUNS, runs),
+        (
+            "actions/runs/103/attempts/2/jobs?per_page=100",
+            draft_jobs(),
+        ),
+    ]);
+    assert_eq!(
+        verdict.unwrap(),
+        Rollup::Pending("run=102 status=in_progress".into())
+    );
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    // An unconfirmed draft marker is an error, never a green.
+    let runs = json!({"workflow_runs": [rest_run(103, "completed", Some("success"), "Draft lane check 103", 2)]});
+    let mut counterfeit = draft_jobs();
+    counterfeit["jobs"][0]["steps"][1]["name"] = json!("Gate");
+    let (verdict, _) = rest(vec![
+        (RUNS, runs),
+        ("actions/runs/103/attempts/2/jobs?per_page=100", counterfeit),
+    ]);
+    assert!(verdict.is_err(), "{verdict:?}");
+}
+
+#[test]
+fn the_newest_test_run_decides_and_its_own_check_suite_names_the_failed_checks() {
+    let red = json!({"workflow_runs": [
+        rest_run(101, "completed", Some("success"), "batch t", 1),
+        rest_run(102, "completed", Some("failure"), "batch t", 3)
+    ]});
+    let suite = json!({"total_count": 3, "check_runs": [
+        {"name": "rust-test", "status": "completed", "conclusion": "failure"},
+        {"name": "browser", "status": "completed", "conclusion": "skipped"},
+        {"name": "ci-gate", "status": "completed", "conclusion": "failure"}
+    ]});
+    let (verdict, asked) = rest(vec![
+        (RUNS, red.clone()),
+        ("check-suites/1020/check-runs?per_page=100", suite),
+    ]);
+    assert_eq!(
+        verdict.unwrap(),
+        Rollup::Done(Outcome::Red {
+            detail: "run=102 conclusion=failure; checks failed: rust-test, ci-gate".into()
+        })
+    );
+    assert_eq!(asked[1], "check-suites/1020/check-runs?per_page=100");
+    let truncated = json!({"total_count": 150, "check_runs": []});
+    let (verdict, _) = rest(vec![
+        (RUNS, red),
+        ("check-suites/1020/check-runs?per_page=100", truncated),
+    ]);
+    assert!(verdict.is_err(), "a partial check list never decides");
+    let green =
+        json!({"workflow_runs": [rest_run(102, "completed", Some("success"), "batch t", 1)]});
+    assert_eq!(
+        rest(vec![(RUNS, green)]).0.unwrap(),
+        Rollup::Done(Outcome::Green {
+            detail: "run=102 conclusion=success".into()
+        })
+    );
+    let none = json!({"workflow_runs": []});
+    assert_eq!(
+        rest(vec![(RUNS, none)]).0.unwrap(),
+        Rollup::Pending("no run seen for this head".into())
+    );
+    assert!(rest(vec![(RUNS, json!({"message": "Not Found"}))])
+        .0
+        .is_err());
 }
 
 #[test]

@@ -1,9 +1,13 @@
-//! The check rollup of one head: the second source of `wait ci` while its runs cannot be read.
+//! The second source of `wait ci` while `gh run list` fails: the workflow runs of the head through
+//! the REST API, and the check runs of the newest one.
+//!
+//! The runs pass the same filter as the run list (draft lane and metadata runs are dropped only on
+//! their verified job witness), so the run that decides is the newest test run of the head, never a
+//! green `ci-gate` of a draft lane or of an older attempt. Its own conclusion decides; the latest
+//! check runs of its check suite only name the checks that failed.
 use crate::wait::Outcome;
-use serde_json::Value;
+use serde_json::{json, Value};
 
-/// The job that needs every other job of the tests workflow; its result is the verdict of the run.
-pub(crate) const GATE_CHECK: &str = "ci-gate";
 const FAILED: [&str; 6] = [
     "failure",
     "cancelled",
@@ -19,59 +23,87 @@ pub enum Rollup {
     Pending(String),
 }
 
-fn name(check: &Value) -> &str {
-    check["name"].as_str().unwrap_or("?")
+/// REST `workflow_runs` rows in the shape `gh run list --json` prints, plus `checkSuiteId`.
+fn list_rows(value: &Value) -> Result<Vec<Value>, String> {
+    let runs = value["workflow_runs"]
+        .as_array()
+        .ok_or("REST run list has no workflow_runs")?;
+    Ok(runs
+        .iter()
+        .map(|run| {
+            json!({
+                "databaseId": run["id"],
+                "status": run["status"],
+                "conclusion": run["conclusion"],
+                "headSha": run["head_sha"],
+                "updatedAt": run["updated_at"],
+                "event": run["event"],
+                "workflowName": run["name"],
+                "displayTitle": run["display_title"],
+                "attempt": run["run_attempt"],
+                "checkSuiteId": run["check_suite_id"],
+            })
+        })
+        .collect())
 }
 
-/// The verdict of `commits/<sha>/check-runs` (the latest check run per name). It decides only when
-/// no check is pending and the gate check exists: before the gate job is created, or when a
-/// description edit skipped it, the completed checks do not tell green from red.
-pub fn rollup_verdict(value: &Value) -> Result<Rollup, String> {
+/// The names of the failed checks of one check suite (the latest check run per name).
+fn failed_checks(value: &Value) -> Result<Vec<String>, String> {
     let checks = value["check_runs"]
         .as_array()
-        .ok_or("check rollup has no check_runs")?;
+        .ok_or("check suite has no check_runs")?;
     if value["total_count"].as_u64() != Some(checks.len() as u64) {
-        return Err("incomplete check rollup".into());
+        return Err("incomplete check run list".into());
     }
-    let pending: Vec<&str> = checks
-        .iter()
-        .filter(|check| check["status"] != "completed")
-        .map(name)
-        .collect();
-    if !pending.is_empty() {
-        return Ok(Rollup::Pending(format!(
-            "{} of {} checks pending: {}",
-            pending.len(),
-            checks.len(),
-            pending.join(", ")
-        )));
-    }
-    let Some(gate) = checks.iter().find(|check| check["name"] == GATE_CHECK) else {
-        return Ok(Rollup::Pending(format!("no {GATE_CHECK} check yet")));
-    };
-    let failed: Vec<&str> = checks
+    Ok(checks
         .iter()
         .filter(|check| {
             check["conclusion"]
                 .as_str()
                 .is_some_and(|c| FAILED.contains(&c))
         })
-        .map(name)
-        .collect();
-    if !failed.is_empty() {
-        return Ok(Rollup::Done(Outcome::Red {
-            detail: format!("rollup: checks failed: {}", failed.join(", ")),
-        }));
+        .map(|check| check["name"].as_str().unwrap_or("?").to_owned())
+        .collect())
+}
+
+/// The verdict of the newest test run of `sha` in `workflow`, read through `api` (an endpoint
+/// below `repos/<owner>/<repo>/`, answered as JSON).
+pub fn rest_verdict(
+    workflow: &str,
+    sha: &str,
+    mut api: impl FnMut(&str) -> Result<Value, String>,
+) -> Result<Rollup, String> {
+    let runs = api(&format!(
+        "actions/workflows/{workflow}/runs?head_sha={sha}&per_page=30"
+    ))?;
+    let rows = list_rows(&runs)?;
+    let Some(run) = super::newest_workflow_row(rows.clone(), sha, &mut api)? else {
+        return Ok(Rollup::Pending("no run seen for this head".into()));
+    };
+    if run.status != "completed" {
+        return Ok(Rollup::Pending(format!(
+            "run={} status={}",
+            run.id, run.status
+        )));
     }
-    match gate["conclusion"].as_str().unwrap_or("") {
-        "success" => Ok(Rollup::Done(Outcome::Green {
-            detail: format!(
-                "rollup: {} checks completed, {GATE_CHECK} success",
-                checks.len()
-            ),
-        })),
-        other => Ok(Rollup::Pending(format!(
-            "{GATE_CHECK} {other}: the rollup cannot decide"
-        ))),
-    }
+    let outcome = super::run_verdict(&run);
+    let Outcome::Red { detail } = outcome else {
+        return Ok(Rollup::Done(outcome));
+    };
+    let suite = rows
+        .iter()
+        .find(|row| row["databaseId"].as_u64() == Some(run.id))
+        .and_then(|row| row["checkSuiteId"].as_u64());
+    let failed = match suite {
+        Some(suite) => failed_checks(&api(&format!(
+            "check-suites/{suite}/check-runs?per_page=100"
+        ))?)?,
+        None => Vec::new(),
+    };
+    let detail = if failed.is_empty() {
+        detail
+    } else {
+        format!("{detail}; checks failed: {}", failed.join(", "))
+    };
+    Ok(Rollup::Done(Outcome::Red { detail }))
 }

@@ -90,6 +90,12 @@ struct Fake {
     run: Run,
     check: Result<String, String>,
     data_checks: Outcome,
+    /// The open data PRs `gh api .../pulls?state=open` lists.
+    open_prs: &'static str,
+    /// Keys the keeper shows done.
+    done: Vec<&'static str>,
+    /// A key whose close-merged fails.
+    close_fails: Option<&'static str>,
 }
 
 impl Fake {
@@ -108,6 +114,9 @@ impl Fake {
             data_checks: Outcome::Green {
                 detail: "run=5 conclusion=success".into(),
             },
+            open_prs: "[]",
+            done: Vec::new(),
+            close_fails: None,
         }
     }
     fn called(&self, words: &[&str]) -> bool {
@@ -125,6 +134,9 @@ impl Host for Fake {
         let has = |w: &str| call.iter().any(|a| a == w);
         match call[0].as_str() {
             "git" => RealHost.run(command),
+            "gh" if call.iter().any(|a| a.contains("pulls?state=open&head=")) => {
+                Ok(self.open_prs.into())
+            }
             "gh" if has("view") => Ok(format!(
                 r#"{{"state":"{}","baseRefName":"main","headRefName":"batch/t","headRefOid":"{HEAD}","mergeCommit":{{"oid":"{MERGE}"}}}}"#,
                 self.pr_state
@@ -132,6 +144,17 @@ impl Host for Fake {
             "gh" if has("POST") => Ok(r#"{"number":894}"#.into()),
             "gh" if has("PUT") => Ok(r#"{"merged":true,"sha":"x"}"#.into()),
             "keeper-router" if has("go-row") => self.check.clone(),
+            "keeper-router" if has("show") => {
+                let state = if self.done.iter().any(|k| has(k)) {
+                    "done"
+                } else {
+                    "open"
+                };
+                Ok(format!("{} | title\nstate {state} | kind lane\n", call[2]))
+            }
+            "keeper-router" if has("close-merged") && self.close_fails.is_some_and(&has) => {
+                Err("refused: keeper unavailable".into())
+            }
             "keeper-router" if has("close-merged") => Ok("closed: merged on main\n".into()),
             "keeper-l1" if has("evidence") => Ok("evidence recorded\n".into()),
             _ if has("-c") => {
@@ -201,7 +224,7 @@ fn a_dry_run_reads_and_checks_the_row_but_writes_nothing() {
          [plangraph:CI-WAIT-RETURNS-WHEN-CI-ENDS,plangraph:B] written by plangraph land-train finish. |"
     )), "{text}");
     assert!(
-        text.contains("would run close-merged plangraph:B D-7171 --apply"),
+        text.contains("would close plangraph:B with D-7171 unless it is done"),
         "{text}"
     );
     assert!(host.called(&["go-row", "check", "--head", HEAD, "--exclude", PREVIOUS]));
@@ -336,7 +359,9 @@ fn red_data_checks_leave_the_data_pr_open_and_close_nothing() {
     };
     let error = finish(&args(&fx, true), &mut host).unwrap_err();
     assert!(
-        error.contains("data PR #894 checks red: run=5 conclusion=failure; left open, not merged"),
+        error.contains(
+            "data PR #894 checks red: run=5 conclusion=failure; left open, the next run merges it"
+        ),
         "{error}"
     );
     assert!(
@@ -351,3 +376,7 @@ fn red_data_checks_leave_the_data_pr_open_and_close_nothing() {
         ""
     );
 }
+
+#[cfg(test)]
+#[path = "finish_resume_tests.rs"]
+mod resume_tests;
