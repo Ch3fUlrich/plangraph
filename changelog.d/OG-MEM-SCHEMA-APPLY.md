@@ -1,0 +1,1 @@
+- `og-memory schema` prints the graph's active schema source over HTTP (read-only `GET <graph>/schema`) with the host's og-memory credentials, so the MemoryRecord and MemorySavedState apply can be read back on every host without the MCP.

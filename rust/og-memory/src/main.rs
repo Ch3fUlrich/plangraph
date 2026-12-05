@@ -58,6 +58,16 @@ fn main() {
         }
         return;
     }
+    if args == ["schema"] {
+        match transport.schema_source() {
+            Ok(source) => print!("{source}"),
+            Err(reason) => {
+                eprintln!("{reason:?}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let mut m = Memory::new(transport);
     let c = og_memory::http::capabilities();
     if args == ["mcp"] {

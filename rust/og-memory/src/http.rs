@@ -140,6 +140,23 @@ impl Http {
         Err(AccessError::MissingHub)
     }
 
+    /// The graph's active `.pg` schema source (read-only `GET <base>/schema`), so a
+    /// host can read back an applied schema without the MCP.
+    pub fn schema_source(&self) -> Result<String, Error> {
+        let mut response = self
+            .agent
+            .get(format!("{}/schema", self.base))
+            .header("omnigraph-http-api", "0.13")
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()
+            .map_err(|_| Error::Outage)?;
+        let value = Self::response_json(&mut response).map_err(|_| Error::Outage)?;
+        value["schema_source"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(Error::Unverified)
+    }
+
     /// A lost or malformed write response is ambiguous, never a retry instruction.
     pub fn mutate<P: Serialize>(
         &self,
@@ -231,3 +248,7 @@ mod tests;
 #[cfg(all(test, unix))]
 #[path = "http_recall_tests.rs"]
 mod recall_tests;
+
+#[cfg(all(test, unix))]
+#[path = "http_schema_tests.rs"]
+mod schema_tests;
