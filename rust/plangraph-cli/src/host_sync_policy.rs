@@ -3,14 +3,12 @@
 //! `pg-spawnd` reads this per-host copy when the router data checkout (and its
 //! `router/ops` directory) is not on the host.
 use super::Env;
+use pg_worker_core::host_policy_copy::{self, FILENAME};
 use std::{
     ffi::OsString,
-    fs,
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
-
-pub(super) const FILENAME: &str = "fleet-launch-policy.json";
 
 pub(super) fn source(data_dir: &Path) -> PathBuf {
     data_dir.join("router").join("ops").join(FILENAME)
@@ -21,7 +19,7 @@ pub(super) fn destination(env: &Env) -> Option<PathBuf> {
         .xdg_config_home
         .clone()
         .or_else(|| env.home.as_ref().map(|home| home.join(".config")))?;
-    Some(root.join("plangraph").join(FILENAME))
+    Some(host_policy_copy::under(&root))
 }
 
 pub(super) fn install(source: &Path, env: &Env) -> io::Result<String> {

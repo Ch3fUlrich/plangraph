@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-pub(crate) const FILENAME: &str = "fleet-launch-policy.json";
+pub(crate) use pg_worker_core::host_policy_copy::FILENAME;
 
 fn configured_path(key: &str) -> Result<Option<PathBuf>, String> {
     match env::var_os(key) {
@@ -39,7 +39,7 @@ fn executable_ops() -> Option<PathBuf> {
     .filter(|ops| ops.is_dir())
 }
 
-/// The copy every host installs with `host-sync --install-host-policy`.
+/// The copy `host-sync` installs on every host, when it exists.
 fn installed_policy() -> Option<PathBuf> {
     let root = env::var_os("XDG_CONFIG_HOME")
         .filter(|root| !root.is_empty())
@@ -49,9 +49,12 @@ fn installed_policy() -> Option<PathBuf> {
                 .filter(|home| !home.is_empty())
                 .map(|home| PathBuf::from(home).join(".config"))
         })?;
-    let path = root.join("plangraph").join(FILENAME);
+    let path = pg_worker_core::host_policy_copy::under(&root);
     path.is_file().then_some(path)
 }
+
+const NO_POLICY: &str = "host policy unavailable: cannot locate fleet ops; run host-sync \
+    --install-host-policy or set FLEET_HOST_POLICY or PLANGRAPH_FLEET_OPS";
 
 fn fleet_ops() -> Result<Option<PathBuf>, String> {
     if let Some(ops) = configured_ops()? {
@@ -74,8 +77,9 @@ pub(crate) fn load(default: Option<&Path>) -> Result<Option<Value>, String> {
             Some(ops) => ops.join(FILENAME),
             // The per-host copy is what an installed spawner reads when the
             // router's data checkout is not on that host.
-            None => installed_policy().or_else(|| executable_ops().map(|ops| ops.join(FILENAME)))
-                .ok_or("host policy unavailable: cannot locate fleet ops; run host-sync --install-host-policy or set FLEET_HOST_POLICY or PLANGRAPH_FLEET_OPS")?,
+            None => installed_policy()
+                .or_else(|| executable_ops().map(|ops| ops.join(FILENAME)))
+                .ok_or(NO_POLICY)?,
         },
     };
     let bytes = match fs::read(&path) {
