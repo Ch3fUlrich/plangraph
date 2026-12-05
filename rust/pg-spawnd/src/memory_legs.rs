@@ -20,6 +20,9 @@ use std::{
 pub(crate) const ENV: &str = "PLANGRAPH_OG_MEMORY_LEGS";
 pub(crate) const SUBMIT_FILE: &str = ".og-memory/remember.jsonl";
 pub(crate) const RECORD_PROJECT: &str = "og_memory_project";
+/// Every family spelling a Claude leg carries: the planner's write legs use
+/// `claude` (src/plangraph/planner/legs.py) while review records use `anthropic`.
+pub(crate) const CLAUDE_FAMILIES: [&str; 2] = ["claude", "anthropic"];
 const MAX_BYTES: &str = "6000";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -68,13 +71,21 @@ pub(crate) fn project(args: &Args) -> String {
         .unwrap_or_else(|| "global".into())
 }
 
+/// Whether the leg is Claude: Claude already has the MCP read path and must not
+/// also get the non-MCP brief and submit.
+fn is_claude(leg: &Value) -> bool {
+    leg["family"]
+        .as_str()
+        .is_some_and(|family| CLAUDE_FAMILIES.contains(&family))
+}
+
 /// The project whose memory this run uses, when the integration applies to it.
 pub(crate) fn applies(args: &Args, leg: &Value, on: bool) -> Option<String> {
     let role = args
         .get("role")
         .and_then(Value::as_str)
         .unwrap_or("implement");
-    (on && role != "review" && leg["family"] != "anthropic").then(|| project(args))
+    (on && role != "review" && !is_claude(leg)).then(|| project(args))
 }
 pub(crate) fn applies_configured(args: &Args, leg: &Value) -> Option<String> {
     applies(args, leg, configured())

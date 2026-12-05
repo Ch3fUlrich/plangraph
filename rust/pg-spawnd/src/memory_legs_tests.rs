@@ -78,9 +78,17 @@ fn applies_only_to_non_review_runs_on_non_claude_legs_when_on() {
         Some("plangraph".into())
     );
     assert_eq!(applies(&args("review"), &gemini(), true), None);
+    // Production writer legs carry `claude`; review records also use `anthropic`.
+    for family in CLAUDE_FAMILIES {
+        assert_eq!(
+            applies(&args("implement"), &json!({"family":family}), true),
+            None,
+            "{family}"
+        );
+    }
     assert_eq!(
-        applies(&args("implement"), &json!({"family":"anthropic"}), true),
-        None
+        applies(&args("implement"), &json!({"family":"openai"}), true),
+        Some("plangraph".into())
     );
     assert_eq!(applies(&args("implement"), &gemini(), false), None);
 }
