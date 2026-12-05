@@ -1,0 +1,1 @@
+- Attended skill: the route picks legs (pins only for owner-named models after a quota read), every spawned run gets one exiting background wait, and failed runs are read from the session's own inbox and the digest, never from the shared spawner parent inbox.

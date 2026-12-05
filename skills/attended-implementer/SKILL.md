@@ -63,8 +63,17 @@ cost, quality). It outranks a handoff that disagrees.
   touches several files or more than that goes to an executor with a brief.
 - The spawner route picks every writer and seat (`plangraph_agent_route`, then
   `plangraph_agent_spawn` with a card placed on a connected host). An in-process subagent writes
-  only when the route returns no available leg; say so in the brief. The speed of starting a
-  subagent is no reason.
+  only when the route returns no available leg, or the owner orders in-process agents; say so in
+  the brief. The speed of starting a subagent is no reason.
+- Let the route pick the leg. Pin `--leg` only for a model the owner names, and before a pin read
+  that leg's quota state: a provider-probe 200 does not prove quota, and a pinned plan without
+  the route's fallthrough dies on the first 429.
+- Every run you spawn gets one background wait that exits when the run ends
+  (`python3 -m plangraph.spawner.cli wait <run>`). If the wait returns within a minute, read why
+  before you go on: a missing wait command left two failed writers unseen for 6 hours.
+- A run's end reaches you only through your own inbox and the digest: `resume-digest` lists your
+  failed or refused runs of the last 24 hours. The shared spawner `inbox/parent.jsonl` has no
+  reader. Respawn a failed run through the route in the same pass.
 - Start or replace a coordinator session only when the owner has allowed it, with exactly the
   model, effort and settings he gave the original; read them from its launch spec before the
   start. Details and the start check: `references/coordination.md`.
