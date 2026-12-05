@@ -386,8 +386,8 @@ class SpawnService(SeatSpawnMixin):
                       legs=list(exc.legs) if isinstance(exc, BenchRequired) else [],
                       evidence=list(exc.gaps) if isinstance(exc, BenchRequired) else [], **extra)
         if placement is not None: record.update(placement=placement, host=placement['host'])
-        from .item_key import annotate_refused_card
-        annotate_refused_card(record, card)
+        from .item_key import annotate_card_identity
+        annotate_card_identity(record, card)
         from .notify import annotate_native
         try:
             annotate_item(record, card)

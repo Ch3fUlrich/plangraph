@@ -183,9 +183,10 @@ def _open_queue(service, role, decision, window, host=None, card=None, options=N
               'owner_pid_start': (_stat(os.getpid()) or (None,) * 5)[4]}
     if host:
         record['host'] = host
-    from .item_key import annotate_item
+    from .item_key import annotate_card_identity, annotate_item
     from .notify import annotate_native
     annotate_item(record, card)
+    annotate_card_identity(record, card)
     annotate_native(record, card)
     service._save(record)
     return record
@@ -450,9 +451,10 @@ def admit(service, options, *, card=None, preview=False):
     record.setdefault('started', time.time())
     if placement.get('host'):
         record.setdefault('host', placement['host'])
-    from .item_key import annotate_item
+    from .item_key import annotate_card_identity, annotate_item
     from .notify import annotate_native
     annotate_item(record, card)
+    annotate_card_identity(record, card)
     annotate_native(record, card)
     if native and record['status'] == 'refused' and not record.get('origin_receipt'):
         record.setdefault('ended', time.time())

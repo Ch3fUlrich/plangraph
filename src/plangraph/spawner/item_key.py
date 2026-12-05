@@ -62,17 +62,17 @@ def annotate_item(record, card, *, inherit=False):
             record['events'].append(event)
 
 
-def annotate_refused_card(record, card):
-    """Name the refused card on a refusal record (`card_hash`, `diff_head` of a `diff_ref`), so a
+def annotate_card_identity(record, card):
+    """Name the card on a queued or refused record (`card_hash`, `diff_head` of a `diff_ref`), so a
     count per reviewed head never falls back to the spawner tree's HEAD."""
     if not isinstance(card, dict):
         return
     import hashlib
     import json
-    try:
-        record['card_hash'] = hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest()
+    try:   # a target's own receipt keeps the identity it already names
+        record.setdefault('card_hash', hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest())
     except (TypeError, ValueError):
         pass
     diff = card.get('diff_ref')
     if isinstance(diff, dict) and isinstance(diff.get('head'), str) and diff['head']:
-        record['diff_head'] = diff['head']
+        record.setdefault('diff_head', diff['head'])

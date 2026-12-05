@@ -150,8 +150,8 @@ def book_plan_refusal(record, plan, card):
     when providers are exhausted, else refused with the plan's refusal reason."""
     from plangraph.planner.seats import plan_refusal_reason
     from plangraph.routing_support.liveness import provider_exhausted
-    from .item_key import annotate_refused_card
-    annotate_refused_card(record, card)
+    from .item_key import annotate_card_identity
+    annotate_card_identity(record, card)
     host_skips = [s for s in plan.skipped if any(marker in str(s) for marker in ('not_served_on_host', 'harness_missing'))]
     exhausted = not plan.legs and (not plan.error or provider_exhausted(plan.skipped))
     skipped = plan.to_dict()['skipped']
