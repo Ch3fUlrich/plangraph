@@ -15,7 +15,7 @@ const ENV: &str = "cargo_child_env";
 const PLACEMENT_KEYS: [&str; 4] = [
     "CARGO_TARGET_DIR",
     "CARGO_BUILD_BUILD_DIR",
-    "PLANGRAPH_BUILD_PIN",
+    "PLANGRAPH_ADMITTED_CARGO_TARGET",
     "BUILD_PIN",
 ];
 /// Conversions that keep the probe's value: `str(target)`, `Path(env[...])` and the like.
@@ -389,7 +389,10 @@ fn decorated<'a>(node: Node<'a>, src: &str) -> (Node<'a>, bool) {
 
 /// Diagnostics for one Python test module, sorted by line.
 pub(crate) fn check(name: &str, src: &str) -> Result<Vec<String>, String> {
-    if !src.contains("build_target") && !src.contains("cargo_child_env") {
+    if ![PROBES[0], PROBES[1], ENV]
+        .iter()
+        .any(|name| src.contains(name))
+    {
         return Ok(Vec::new());
     }
     let mut parser = Parser::new();
