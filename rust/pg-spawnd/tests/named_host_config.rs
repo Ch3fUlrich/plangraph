@@ -95,6 +95,34 @@ fn named_host_policy_configured_errors_fail_closed() {
 }
 
 #[test]
+fn installed_host_policy_copy_is_read_without_fleet_ops() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path();
+    let config = root.join(".config/plangraph");
+    fs::create_dir_all(&config).unwrap();
+    let policy = config.join("fleet-launch-policy.json");
+    let check = || {
+        let mut cli = command(Path::new(binary::spawnd()), root);
+        cli.args(["host", "check-spawn-host", "fixture-host"]);
+        cli
+    };
+    fs::write(&policy, r#"{"hosts":[]}"#).unwrap();
+    assert_eq!(refusal(check().output().unwrap()), "");
+    fs::write(
+        &policy,
+        r#"{"hosts":[{"name":"fixture-host","memory_floor_gib":0}]}"#,
+    )
+    .unwrap();
+    assert!(refusal(check().output().unwrap()).contains("placement is on"));
+    fs::remove_file(&policy).unwrap();
+    let missing = refusal(check().output().unwrap());
+    assert!(
+        missing.contains("host-sync --install-host-policy"),
+        "the setup repair is named: {missing}"
+    );
+}
+
+#[test]
 fn named_host_policy_install_location_and_session() {
     let work = tempfile::tempdir().unwrap();
     let root = work.path();

@@ -18,17 +18,46 @@ fn configured_path(key: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn fleet_ops() -> Result<Option<PathBuf>, String> {
+fn configured_ops() -> Result<Option<PathBuf>, String> {
     if let Some(ops) = configured_path("PLANGRAPH_FLEET_OPS")? {
         return Ok(Some(ops));
     }
     if let Some(router) = configured_path("ROUTER_HOME")? {
         return Ok(Some(router.join("ops")));
     }
-    Ok(env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.join("ops")))
-        .filter(|ops| ops.is_dir()))
+    Ok(None)
+}
+
+fn executable_ops() -> Option<PathBuf> {
+    Some(
+        env::current_exe()
+            .ok()?
+            .parent()?
+            .parent()?
+            .join("ops"),
+    )
+    .filter(|ops| ops.is_dir())
+}
+
+/// The copy every host installs with `host-sync --install-host-policy`.
+fn installed_policy() -> Option<PathBuf> {
+    let root = env::var_os("XDG_CONFIG_HOME")
+        .filter(|root| !root.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("HOME")
+                .filter(|home| !home.is_empty())
+                .map(|home| PathBuf::from(home).join(".config"))
+        })?;
+    let path = root.join("plangraph").join(FILENAME);
+    path.is_file().then_some(path)
+}
+
+fn fleet_ops() -> Result<Option<PathBuf>, String> {
+    if let Some(ops) = configured_ops()? {
+        return Ok(Some(ops));
+    }
+    Ok(executable_ops())
 }
 
 /// Session launch also supports invocation from the router's working directory.
@@ -41,9 +70,13 @@ pub(crate) fn load(default: Option<&Path>) -> Result<Option<Value>, String> {
     let path = match (&explicit, default) {
         (Some(path), _) => path.clone(),
         (None, Some(path)) => path.to_owned(),
-        (None, None) => fleet_ops()?
-            .ok_or("host policy unavailable: cannot locate fleet ops; set FLEET_HOST_POLICY or PLANGRAPH_FLEET_OPS")?
-            .join(FILENAME),
+        (None, None) => match configured_ops()? {
+            Some(ops) => ops.join(FILENAME),
+            // The per-host copy is what an installed spawner reads when the
+            // router's data checkout is not on that host.
+            None => installed_policy().or_else(|| executable_ops().map(|ops| ops.join(FILENAME)))
+                .ok_or("host policy unavailable: cannot locate fleet ops; run host-sync --install-host-policy or set FLEET_HOST_POLICY or PLANGRAPH_FLEET_OPS")?,
+        },
     };
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
