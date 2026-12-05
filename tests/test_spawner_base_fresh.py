@@ -329,7 +329,10 @@ def test_review_checks_worker_checkout_even_with_fresh_diff(tmp_path, monkeypatc
     record = dict(role=role, cwd=worker)
     assert not asyncio.run(base_fresh.admit_base(service, record, card, launch=launch))
     assert record['reason'] == 'base_stale: behind=1'
-    assert calls == [(worker, 'HEAD', True)] and saved == [record]
+    # A lagging worker fetches the reviewed repository for the merge proof (D-7171); the fake
+    # reviewed head never merges, so the worker's lag still refuses.
+    assert calls == [(worker, 'HEAD', True), *([(reviewed, 'fresh-diff', True)] if diff else [])]
+    assert saved == [record]
 
 
 @pytest.mark.parametrize('supervisor', [False, True])
