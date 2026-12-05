@@ -92,6 +92,33 @@ fn memory_dirs_and_files_exclude_the_index_and_non_markdown() {
     assert_eq!(names, ["a.md", "z.md"]);
     assert_eq!(excluded, ["MEMORY.md", "notes.txt"]);
 }
+#[cfg(unix)]
+#[test]
+fn symlinked_memory_dirs_and_files_are_excluded_not_read() {
+    use std::os::unix::fs::symlink;
+    let root = TempDir::new("symlink");
+    let outside = root.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(
+        outside.join("secret.md"),
+        "---\ntype: user\n---\nsecret\n",
+    )
+    .unwrap();
+
+    let linked = root.0.join(encode("/srv/code/linked"));
+    fs::create_dir_all(&linked).unwrap();
+    symlink(&outside, linked.join("memory")).unwrap();
+
+    let real = project(&root.0, "/srv/code/real", &[]);
+    symlink(outside.join("secret.md"), real.join("memory").join("link.md")).unwrap();
+
+    let dirs = memory_dirs(&root.0, "/srv").unwrap();
+    let names: Vec<_> = dirs.iter().map(|d| d.dir_name.as_str()).collect();
+    assert_eq!(names, ["-srv-code-real"], "a symlinked memory dir is skipped");
+    let (files, excluded) = memory_files(&dirs[0].path).unwrap();
+    assert!(files.is_empty(), "a symlinked file was read: {files:?}");
+    assert_eq!(excluded, ["link.md"]);
+}
 #[test]
 fn oversized_files_are_read_only_past_the_limit() {
     let root = TempDir::new("big");

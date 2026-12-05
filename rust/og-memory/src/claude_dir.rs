@@ -92,12 +92,24 @@ pub struct MemoryDir {
 }
 
 /// Every `<root>/<project dir>/memory` directory, sorted by project directory name.
+/// A symlinked project directory or `memory` directory is never traversed.
 pub fn memory_dirs(root: &Path, home: &str) -> io::Result<Vec<MemoryDir>> {
     let mut dirs = Vec::new();
     for entry in fs::read_dir(root)? {
         let project_dir = entry?.path();
+        let project_meta = match fs::symlink_metadata(&project_dir) {
+            Ok(meta) => meta,
+            Err(_) => continue,
+        };
+        if !project_meta.is_dir() || project_meta.file_type().is_symlink() {
+            continue;
+        }
         let memory = project_dir.join("memory");
-        if !memory.is_dir() {
+        let memory_meta = match fs::symlink_metadata(&memory) {
+            Ok(meta) => meta,
+            Err(_) => continue,
+        };
+        if !memory_meta.is_dir() || memory_meta.file_type().is_symlink() {
             continue;
         }
         let Some(dir_name) = project_dir.file_name().and_then(|n| n.to_str()) else {
@@ -117,6 +129,7 @@ pub type Files = (Vec<(String, Vec<u8>)>, Vec<String>);
 
 /// Memory files of one directory: `(name, bytes)` for every regular `*.md` file
 /// except the index, sorted by name, and the names of everything else (excluded).
+/// A symlink is excluded by name and never opened, so its target is not read.
 /// Bytes are read up to one byte past the import limit, so a huge file still
 /// reports TooLarge without being read whole.
 pub fn memory_files(dir: &Path) -> io::Result<Files> {
@@ -128,7 +141,18 @@ pub fn memory_files(dir: &Path) -> io::Result<Files> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if name == INDEX_FILE || !name.ends_with(".md") || !path.is_file() {
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                excluded.push(name);
+                continue;
+            }
+        };
+        if name == INDEX_FILE
+            || !name.ends_with(".md")
+            || !metadata.is_file()
+            || metadata.file_type().is_symlink()
+        {
             excluded.push(name);
             continue;
         }
