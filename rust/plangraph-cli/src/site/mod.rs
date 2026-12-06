@@ -1,0 +1,244 @@
+//! Product commands that replace per-host site scripts, all reading the one site config
+//! (`config`): `host-run`, `keeper --as`, `resume-digest --role` and `doctor site`.
+//! Every run appends one JSON line to `<state>/site-commands.jsonl` (command, outcome,
+//! counts; never config values or arguments).
+pub mod check;
+pub mod config;
+pub mod host_run;
+pub mod keeper_as;
+pub mod resume;
+pub mod resume_git;
+
+use config::{expand, SiteConfig};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const LOG: &str = "site-commands.jsonl";
+
+pub fn record(home: &Path, mut row: Value) {
+    let state = crate::paths::state(home);
+    row["ts"] = json!(chrono::Utc::now().to_rfc3339());
+    let _ = std::fs::create_dir_all(&state);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state.join(LOG))
+    {
+        let _ = writeln!(f, "{row}");
+    }
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Some(exit code) when `args` is one of this module's commands.
+pub fn cli(args: &[String]) -> Option<i32> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let command = match words.as_slice() {
+        ["host-run", ..] => "host-run",
+        ["doctor", "site", ..] => "doctor-site",
+        ["keeper", "--as", ..] => "keeper-as",
+        ["resume-digest", flag, ..] if flag.starts_with("--") => "resume-digest",
+        _ => return None,
+    };
+    let Some(home) = home() else {
+        eprintln!("{command}: home unavailable");
+        return Some(2);
+    };
+    let cfg = match SiteConfig::load(&home) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("{command}: {e}");
+            return Some(2);
+        }
+    };
+    let result = match command {
+        "host-run" => host_run_cli(&home, &cfg, &args[1..]),
+        "doctor-site" => doctor_cli(&home, &cfg, &args[2..]),
+        "keeper-as" => keeper_cli(&home, &cfg, &args[2..]),
+        _ => resume_cli(&home, &cfg, &args[1..]),
+    };
+    Some(result.unwrap_or_else(|e| {
+        eprintln!("{command}: {e}");
+        record(&home, json!({"command": command, "exit": 2, "error": e}));
+        2
+    }))
+}
+
+fn host_run_cli(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, String> {
+    let req = host_run::parse(args)?;
+    let out = host_run::run(home, cfg, &req)?;
+    record(
+        home,
+        json!({"command": "host-run", "host": out.host, "head": out.head,
+               "bundled": out.bundled, "commands": req.commands.len(), "exit": out.exit}),
+    );
+    Ok(out.exit)
+}
+
+fn doctor_cli(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, String> {
+    let limit = match args {
+        [] => 50,
+        [flag, n] if flag == "--limit" => n.parse().map_err(|_| "--limit needs a number")?,
+        _ => return Err("usage: plangraph doctor site [--limit N]".into()),
+    };
+    let report = check::scan(home, cfg, &crate::host_sync::release::state_path(home));
+    for f in report.findings.iter().take(limit) {
+        println!("UNMANAGED {} {}", f.kind.label(), f.shown);
+    }
+    if report.findings.len() > limit {
+        println!("... +{} more", report.findings.len() - limit);
+    }
+    let line = check::summary(&report);
+    println!("{line}");
+    let exit = i32::from(!report.findings.is_empty());
+    record(
+        home,
+        json!({"command": "doctor-site", "summary": line, "exit": exit}),
+    );
+    Ok(exit)
+}
+
+fn keeper_cli(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, String> {
+    let (role, rest) = args
+        .split_first()
+        .ok_or("usage: plangraph keeper --as ROLE ARGS...")?;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let inv = keeper_as::plan(home, cfg, role, rest, &cwd)?;
+    let started = std::time::Instant::now();
+    let exit = keeper_as::execute(&inv)?;
+    record(
+        home,
+        json!({"command": "keeper-as", "role": role, "verb": rest.first(),
+               "exit": exit, "ms": started.elapsed().as_millis() as u64}),
+    );
+    Ok(exit)
+}
+
+struct ResumeArgs {
+    role: String,
+    project: Option<String>,
+    card: Option<PathBuf>,
+    trees: Vec<PathBuf>,
+    since: Option<chrono::DateTime<chrono::Utc>>,
+    snapshot: Option<PathBuf>,
+    base: String,
+    job: Option<PathBuf>,
+}
+
+const RESUME_USAGE: &str = "usage: plangraph resume-digest --role ROLE [--project P] [--card FILE] [--tree DIR]... [--since RFC3339] [--snapshot FILE] [--base REF] [--job DIR]";
+
+fn resume_args(args: &[String]) -> Result<ResumeArgs, String> {
+    let mut a = ResumeArgs {
+        role: String::new(),
+        project: None,
+        card: None,
+        trees: Vec::new(),
+        since: None,
+        snapshot: None,
+        base: "origin/main".into(),
+        job: None,
+    };
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let v = it.next().ok_or(RESUME_USAGE)?.clone();
+        match flag.as_str() {
+            "--role" => a.role = v,
+            "--project" => a.project = Some(v),
+            "--card" => a.card = Some(v.into()),
+            "--tree" => a.trees.push(v.into()),
+            "--snapshot" => a.snapshot = Some(v.into()),
+            "--base" => a.base = v,
+            "--job" => a.job = Some(v.into()),
+            "--since" => {
+                let t = chrono::DateTime::parse_from_rfc3339(&v)
+                    .map_err(|_| "--since needs RFC 3339")?;
+                a.since = Some(t.with_timezone(&chrono::Utc));
+            }
+            _ => return Err(RESUME_USAGE.into()),
+        }
+    }
+    if a.role.is_empty() {
+        return Err(RESUME_USAGE.into());
+    }
+    Ok(a)
+}
+
+fn resume_cli(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, String> {
+    let a = resume_args(args)?;
+    let now = chrono::Utc::now();
+    let snap_path = a
+        .snapshot
+        .clone()
+        .unwrap_or_else(|| expand(home, &cfg.paths.keeper_snapshot));
+    let snapshot = std::fs::read_to_string(&snap_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let card = a
+        .card
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok());
+    let mut lines = match &snapshot {
+        Some(snap) => {
+            let fallback = std::fs::metadata(&snap_path)
+                .and_then(|m| m.modified())
+                .map(chrono::DateTime::<chrono::Utc>::from)
+                .unwrap_or(now);
+            let project = a
+                .project
+                .clone()
+                .or_else(|| cfg.resume.projects.get(&a.role).cloned());
+            resume::keeper_section(&resume::KeeperInput {
+                snapshot: snap,
+                generated_fallback: fallback,
+                role: &a.role,
+                project: project.as_deref(),
+                card: card.as_deref(),
+                now,
+                stale_minutes: cfg.resume.stale_minutes,
+                aliases: &cfg.resume.role_aliases,
+            })
+        }
+        None => vec![
+            "== Keeper".into(),
+            "note: no readable keeper snapshot".into(),
+        ],
+    };
+    let trees = if a.trees.is_empty() {
+        vec![std::env::current_dir().map_err(|e| e.to_string())?]
+    } else {
+        a.trees.clone()
+    };
+    lines.push(match a.since {
+        Some(t) => format!(
+            "== Git {} tree(s), commits since {}",
+            trees.len(),
+            t.format("%Y-%m-%dT%H:%MZ")
+        ),
+        None => format!("== Git {} tree(s), last 3 commits", trees.len()),
+    });
+    for tree in &trees {
+        lines.extend(resume_git::tree_summary(tree, &a.base, a.since));
+    }
+    if let Some(job) = &a.job {
+        lines.push("== Waits".into());
+        lines.extend(crate::watchers::digest(job).map_err(|e| e.to_string())?);
+    }
+    for line in &lines {
+        println!("{line}");
+    }
+    let flags = ["STALE", "EXPIRED", "LAPSED"]
+        .iter()
+        .filter(|f| lines.iter().any(|l| l.contains(*f)))
+        .collect::<Vec<_>>();
+    record(
+        home,
+        json!({"command": "resume-digest", "role": a.role, "flags": flags, "exit": 0}),
+    );
+    Ok(0)
+}

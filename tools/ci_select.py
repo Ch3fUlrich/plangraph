@@ -120,6 +120,7 @@ RUST_INPUTS: tuple[str, ...] = (
     ".gitignore",
     "docs/schemas/**",
     "docs/flow-watchdog.md",
+    "docs/site-config.md",  # rust/plangraph-cli/tests/site_config.rs parses its example.
     "docs/placement-rules.md",
     "docs/rust-hooks.md",
     "docs/spawner-reliability.md",
