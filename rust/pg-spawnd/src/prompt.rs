@@ -160,6 +160,9 @@ pub(crate) fn prepare_launch_group(
         .and_then(Value::as_str)
         .unwrap_or("implement");
     crate::pre_review::prepare(args, launch)?;
+    if !dry {
+        crate::memory_legs::inject_configured(args, leg, launch);
+    }
     if let Some(routed) = leg_max_request_tokens(leg) {
         launch.max_request_tokens = launch
             .max_request_tokens
