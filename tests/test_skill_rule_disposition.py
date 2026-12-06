@@ -31,13 +31,13 @@ def _gaps():
 
 def test_table_has_88_unique_ids():
     ids = [row[0] for row in _rows()]
-    assert len(ids) == 88
-    assert len(set(ids)) == 88
+    assert len(ids) == 94
+    assert len(set(ids)) == 94
 
 
 def test_disposition_counts():
     counts = Counter(row[1] for row in _rows())
-    assert counts == {"delete": 28, "code": 23, "card": 37}
+    assert counts == {"delete": 28, "code": 23, "card": 43}
 
 
 def test_every_row_has_a_why():

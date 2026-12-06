@@ -44,7 +44,7 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 - Maximum parallelism: every batch without a dependency on running work and without a shared write set runs at
   the same time, up to the free capacity of the connected hosts. Count busy writers and ready unbatched
   high-priority items on every pass; below target, form new batches the same pass.
-- Batches carry 5 to 20 related items each, one area per batch. Hand the coordinator every ready batch at once,
+- Batches carry 5 to 15 related items each, one area per batch. Hand the coordinator every ready batch at once,
   not one per pass. Never pause: when batches finish, add the next most important batches for speed, stability
   and cost, until plangraph is stable.
 - Priority chooses what starts, never what lands: a sealed or accepted head goes to review and into side-main

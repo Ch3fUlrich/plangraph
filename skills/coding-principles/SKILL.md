@@ -41,6 +41,12 @@ Comments and docs state the constraint, the tradeoff, the non-obvious reason; co
 
 - Keep `SKILL.md` / `README` in sync with behavior in the same change, never as a follow-up.
   Public interfaces get a one-line contract: what it does, how to call it, what it needs.
+- Docs are part of every change, never a follow-up: every new or changed function gets a doc
+  comment (Rust `///`, Python docstring) stating what it does and what it needs; every new
+  command, subcommand or behaviour gets its docs page section and its `capabilities.toml` row
+  with that page; every new source file gets its `.docs-map` line so the docs gate
+  (`tools/check_changelog_docs.py`) forces later changes to update the page. A reviewer
+  reports a missing doc as a MED finding.
 
 ## Principle 5 — Backtracking via changelogs and ADRs (rigid)
 
