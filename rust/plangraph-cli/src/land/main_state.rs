@@ -145,15 +145,37 @@ pub fn stall_bound(green_push_durations: &[i64]) -> i64 {
     (2 * median).max(MIN_STALL_SECS)
 }
 
+/// A job counts as satisfied when it succeeded, or was skipped by the suite selection of a push: the
+/// attempt's select job and its ci-gate job both succeeded (ci-gate validates every selected suite).
+fn job_ok(job: &Job, skip_allowed: bool) -> bool {
+    match job.conclusion.as_deref() {
+        Some("success") => true,
+        Some("skipped") => skip_allowed,
+        _ => false,
+    }
+}
+
+/// Skips are allowed for a suite other than select and ci-gate, which must themselves succeed.
+fn skip_allowed(matrix: &Matrix, attempt: &Attempt, suite: &str) -> bool {
+    !matches!(suite, "select" | "ci-gate")
+        && ["select", "ci-gate"].iter().all(|gate| {
+            attempt.jobs.iter().any(|j| {
+                matrix.suite(&attempt.tier, &j.name) == Some(*gate)
+                    && j.conclusion.as_deref() == Some("success")
+            })
+        })
+}
+
 fn expected_ok(matrix: &Matrix, attempt: &Attempt) -> bool {
     let Some(expected) = matrix.tiers.get(&attempt.tier) else {
         return false;
     };
-    expected.keys().all(|name| {
+    expected.iter().all(|(name, suite)| {
+        let skips = skip_allowed(matrix, attempt, suite);
         attempt
             .jobs
             .iter()
-            .any(|j| &j.name == name && j.conclusion.as_deref() == Some("success"))
+            .any(|j| &j.name == name && job_ok(j, skips))
     })
 }
 
@@ -167,12 +189,13 @@ fn stalled(attempt: &Attempt, now: i64, t: i64) -> bool {
     attempt.status != "completed" && now - attempt.started >= t
 }
 
-/// Suites an attempt ran with every job of the suite succeeded.
+/// Suites of an attempt whose every job succeeded, or was skipped by the selection while the attempt's select and
+/// ci-gate jobs succeeded (`skip_allowed`).
 fn green_suites(matrix: &Matrix, attempt: &Attempt) -> BTreeSet<String> {
     let mut seen: BTreeMap<&str, bool> = BTreeMap::new();
     for job in &attempt.jobs {
         if let Some(suite) = matrix.suite(&attempt.tier, &job.name) {
-            let ok = job.conclusion.as_deref() == Some("success");
+            let ok = job_ok(job, skip_allowed(matrix, attempt, suite));
             let entry = seen.entry(suite).or_insert(true);
             *entry &= ok;
         }

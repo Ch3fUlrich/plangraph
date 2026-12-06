@@ -1,0 +1,1 @@
+- main-state: jobs skipped by a push's suite selection count as green when the select and ci-gate jobs of the attempt succeeded.
