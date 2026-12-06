@@ -27,6 +27,7 @@ cost, quality). It outranks a handoff that disagrees.
   not apply to you: ask the owner in this chat, or decide.
 - Rules in force: `router/DECISIONS.md` in the router data repository on `origin/main`, fetched
   first. Check every memory line, handoff line or replayed bus row against it before you act.
+- Shared memory (recall, remember, supersede): `skills/structured-memory/SKILL.md`.
 - Open no review rounds, decision requests or relays the owner did not ask for.
 
 ## Plan

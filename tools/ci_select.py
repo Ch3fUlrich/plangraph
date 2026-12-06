@@ -127,6 +127,7 @@ RUST_INPUTS: tuple[str, ...] = (
     "docs/workspace-resolver.md",
     "skills/batch-writer/SKILL.md",  # The Claude writer launcher embeds the skill.
     "skills/review/SKILL.md",  # Native writer review composition fixture.
+    "skills/structured-memory/SKILL.md",  # og-memory pins the skill text (tests/skill.rs).
     "tools/hooks/install_hooks.sh",  # The lesson Stop hook tests its installer.
     "tools/seat_record.py",  # Native review seat binding fixture.
     "tools/merge_batch_build.py",  # Landing journal and merge-policy fixtures.

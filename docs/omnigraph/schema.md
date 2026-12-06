@@ -1,5 +1,12 @@
 # Structured Memory Schema (Omnigraph)
 
+> **Legacy topology (historical).** This page describes the earlier one-graph-per-project
+> declarations and their fact/hub node types. The live structured memory is one shared
+> Omnigraph graph named `plangraph` holding typed `MemoryRecord` facts keyed by
+> `(project, kind, slug)` plus one `MemorySavedState` each; see
+> [the structured-memory skill](../../skills/structured-memory/SKILL.md) and
+> [the og-memory contract](../og-memory-contract.md). Everything below is history.
+
 The memory graph is **typed**. Rather than storing unstructured conversation blobs,
 agents write specific node types with explicit edges, so memory is queryable,
 reviewable, and stays "rules-integrated".
@@ -7,13 +14,13 @@ reviewable, and stays "rules-integrated".
 Omnigraph tooling and cluster files below live in the AutoOS repository;
 shortened `scripts/…` and `cluster/…` paths are relative to its `infra/mcp-servers/`.
 
-**One graph per project** (hard isolation). Each repo's memory lives in its own graph
-named after the repo folder — `agent-skills`, `sibling-analysis-repo`, `finance-repo`,
+**One graph per project** (hard isolation) — *historical; see the banner above.* Each repo's memory lives in its own graph
+named after the repo folder — `example-repo`, `sibling-analysis-repo`, `finance-repo`,
 `site-repo`, … — declared in `infra/mcp-servers/cluster/cluster.yaml`. Every graph
 shares this one schema (`cluster/memory.pg`). The shared **`memory`** graph holds **only**
 global-scope `Preference`s. Inside a project graph, everything still edges back to that
 repo's `Project` node; a node with no `Project` edge renders as "global", which is a bug
-for project-specific info. See [SKILL.md](../SKILL.md) for the recall/persist protocol and
+for project-specific info. See [the structured-memory skill](../../skills/structured-memory/SKILL.md) for the recall/persist protocol and
 [operations.md](operations.md) for the operational rules.
 
 > **This file must mirror `infra/mcp-servers/cluster/memory.pg`.** That file is the
@@ -96,14 +103,14 @@ The `load` tool (**not** `ingest`) accepts newline-delimited records: nodes carr
 This AutoOS example gives each node its hub edge **and** at least one relational edge:
 
 ```jsonl
-{"type":"Project","data":{"slug":"agent-skills","name":"Agent Skills","path":"~/code/agent-skills","summary":"Reusable agent skills + self-hosted MCP stack"}}
+{"type":"Project","data":{"slug":"example-repo","name":"Example Repo","path":"~/code/example-repo","summary":"Reusable agent skills + self-hosted MCP stack"}}
 {"type":"Component","data":{"slug":"as-omnigraph-cluster","name":"Omnigraph cluster","kind":"infra","location":"infra/mcp-servers/cluster/"}}
 {"type":"Decision","data":{"slug":"omnigraph-over-mem0","title":"Omnigraph replaces Mem0 as default memory","rationale":"Typed, queryable, reviewable memory keeps rules integrated (ADR 0001). The fallback it originally kept was removed in ADR 0003 — Omnigraph is the only memory layer.","status":"accepted","date":"2026-07-09"}}
 {"type":"Rule","data":{"slug":"skill-single-source","statement":"A skill's SKILL.md is the source of truth; starters/instructions are thin pointers","severity":"must"}}
-{"edge":"PartOf","from":"as-omnigraph-cluster","to":"agent-skills"}
-{"edge":"DecidedIn","from":"omnigraph-over-mem0","to":"agent-skills"}
+{"edge":"PartOf","from":"as-omnigraph-cluster","to":"example-repo"}
+{"edge":"DecidedIn","from":"omnigraph-over-mem0","to":"example-repo"}
 {"edge":"Affects","from":"omnigraph-over-mem0","to":"as-omnigraph-cluster"}
-{"edge":"ConstrainsProject","from":"skill-single-source","to":"agent-skills"}
+{"edge":"ConstrainsProject","from":"skill-single-source","to":"example-repo"}
 ```
 
 Global-scope `Preference`s are the one thing that legitimately has no `Project` edge, and
@@ -119,7 +126,7 @@ use `String` for `date`, so this does not bite here.)
 
 ## Slug conventions
 
-- `Project.slug` = repository folder name (e.g. `agent-skills`, `site-repo`) — and
+- `Project.slug` = repository folder name (e.g. `example-repo`, `site-repo`) — and
   the graph is named the same.
 - Other slugs are **lowercase** kebab-case, unique within their project graph; a case
   variant creates a duplicate node that auto-merge cannot collapse.

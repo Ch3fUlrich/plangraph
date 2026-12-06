@@ -19,6 +19,8 @@ pub struct Input {
     pub project: Option<String>,
     pub envelope: Option<Envelope>,
     pub query: Option<String>,
+    /// Recall only: also return superseded earlier versions.
+    pub history: Option<bool>,
 }
 pub fn dispatch<T: Transport>(
     m: &mut Memory<T>,
@@ -34,7 +36,7 @@ pub fn dispatch<T: Transport>(
     match op {
         "remember" => {
             let e = input.envelope.ok_or("MissingEnvelope")?;
-            if input.query.is_some() {
+            if input.query.is_some() || input.history.is_some() {
                 return Err("InvalidInput".into());
             }
             m.remember(&project, &e, c)
@@ -58,7 +60,12 @@ pub fn dispatch<T: Transport>(
                 .iter()
                 .map(|b| format!("{:?}", b.reason))
                 .collect();
-            Ok(json!({"saved":saved,"retained_blocked":blocked,"stale":r.stale}))
+            let mut out = json!({"saved":saved,"retained_blocked":blocked,"stale":r.stale,
+                "graph_commit":r.graph_commit});
+            if input.history == Some(true) {
+                out["superseded"] = json!(r.superseded);
+            }
+            Ok(out)
         }
         _ => Err("InvalidOperation".into()),
     }
@@ -77,9 +84,16 @@ pub fn cli<T: Transport>(
             "--scope" => "scope",
             "--project" => "project",
             "--query" => "query",
+            "--history" => "history",
             _ => return Err("InvalidFlag".into()),
         };
-        if fields.insert(key.into(), json!(pair[1])).is_some() {
+        let value = match (key, pair[1].as_str()) {
+            ("history", "true") => json!(true),
+            ("history", "false") => json!(false),
+            ("history", _) => return Err("InvalidFlag".into()),
+            _ => json!(pair[1]),
+        };
+        if fields.insert(key.into(), value).is_some() {
             return Err("DuplicateFlag".into());
         }
     }
@@ -109,6 +123,8 @@ pub fn mcp<T: Transport>(m: &mut Memory<T>, c: &Capabilities, request: Value) ->
                 let mut properties = json!({"scope":{"enum":["global","project"]},"project":{"type":"string"},"query":{"type":"string"}});
                 if name == "memory_remember" {
                     properties["envelope"] = json!({"type":"object"});
+                } else {
+                    properties["history"] = json!({"type":"boolean"});
                 }
                 json!({"name":name,"inputSchema":{"type":"object","properties":properties,"required":["scope"]}})
             });
@@ -225,5 +241,38 @@ mod tests {
         let r = cli(&mut b, &caps(), &args("recall"), "").unwrap();
         assert_eq!(r["saved"].as_array().unwrap().len(), 1);
         assert_eq!(r["retained_blocked"], json!(["WritesDisabled"]));
+    }
+    #[test]
+    fn recall_shows_history_only_when_asked() {
+        let mut m = Memory::new(MockTransport::default());
+        let mut e = crate::tests::fact();
+        cli(
+            &mut m,
+            &caps(),
+            &args("remember"),
+            &serde_json::to_string(&e).unwrap(),
+        )
+        .unwrap();
+        e.content = "Second version".into();
+        cli(
+            &mut m,
+            &caps(),
+            &args("remember"),
+            &serde_json::to_string(&e).unwrap(),
+        )
+        .unwrap();
+        let current = cli(&mut m, &caps(), &args("recall"), "").unwrap();
+        assert_eq!(current["saved"].as_array().unwrap().len(), 1);
+        assert_eq!(current["saved"][0]["content"], "Second version");
+        assert!(current.get("superseded").is_none());
+        let mut history = args("recall");
+        history.extend(["--history".into(), "true".into()]);
+        let all = cli(&mut m, &caps(), &history, "").unwrap();
+        assert_eq!(all["superseded"][0]["content"], "Use typed facts");
+        history[4] = "yes".into();
+        assert_eq!(
+            cli(&mut m, &caps(), &history, ""),
+            Err("InvalidFlag".into())
+        );
     }
 }
