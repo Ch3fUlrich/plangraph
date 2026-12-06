@@ -122,3 +122,17 @@ def test_mcp_spawn_records_the_session_that_runs_the_server(tmp_path, monkeypatc
         saved = await server.call_tool('plangraph_agent_result', {'run_id': record['run_id']})
         assert (saved['parent_session'], saved['parent_role']) == ('plan-order-0042', 'plan-order')
     asyncio.run(run())
+
+
+def test_mcp_spawn_refusal_names_the_card(tmp_path, monkeypatch):
+    # An MCP admission refusal names the refused card, so per-head counts never fall back to
+    # the spawner tree's HEAD.
+    import pytest
+    monkeypatch.setattr('plangraph.spawner.run_refusal.named_spawn_refusal', lambda name: 'host not allowed')
+    card = {'estimate_tokens': 1000, 'diff_ref': {'repo': str(tmp_path), 'base': 'a1', 'head': 'b2'}}
+    server = MCPSpawnerServer(state=tmp_path)
+    with pytest.raises(Exception, match='host not allowed') as refused:
+        asyncio.run(server.call_tool('plangraph_agent_spawn',
+                                     {'card': card, 'prompt': 'review', 'role': 'review', 'host': 'elsewhere'}))
+    saved = server.service.result(refused.value.run_id)
+    assert saved['status'] == 'refused' and saved['diff_head'] == 'b2' and len(saved['card_hash']) == 64

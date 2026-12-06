@@ -18,7 +18,7 @@ def service(tmp_path, monkeypatch):
         refusals = []
         payloads = []
 
-        def save_refusal(self, exc, role):
+        def save_refusal(self, exc, role, **fields):   # fields: the refused card (card=...)
             self.refusals.append((exc, role))
 
         async def spawn(self, **payload):

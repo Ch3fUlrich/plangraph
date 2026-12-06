@@ -64,3 +64,28 @@ def test_spawner_no_changes_dirty_at_exit_keeps_stderr(tmp_path):
                   stderr_tail=job.stderr, events=job.events, ended=1)
     service._save(record)
     assert service._path('run-dirty').with_name('stderr.log').read_text() == job.stderr
+
+
+@pytest.mark.parametrize('kind,reason,legs', [
+    ('native-codex', 'no_commit: the writer ended its turn without a new commit after 9913397e', ['native-codex']),
+    ('external-harness', 'harness exit 1', []),
+])
+def test_failed_run_without_a_launched_leg_keeps_its_reason_as_error(tmp_path, kind, reason, legs):
+    # A run that failed before or outside a spawner leg names its own cause, never the
+    # skip label of the unlaunched plan leg (run_terminated_before_leg) or 'harness failed'.
+    service = SpawnService(state=tmp_path)
+    record = dict(run_id='run-unlaunched', run_kind=kind, role='implement', status='failed', exit_code=7,
+                  reason=reason, started=0, ended=1, plan={'legs': [{'id': leg} for leg in legs]})
+    service._save(record)
+    saved = service.result('run-unlaunched')
+    assert saved['error'] == reason
+    assert all(a['skip_reason'] == 'run_terminated_before_leg' for a in saved.get('attempts', []))
+
+
+def test_failed_launched_leg_still_names_its_skip_reason_as_error(tmp_path):
+    service = SpawnService(state=tmp_path)
+    record = dict(run_id='run-launched', role='implement', status='failed', exit_code=1,
+                  reason='exit1_after_stdout', started=0, ended=1,
+                  attempts=[dict(leg='cx-gpt-6.2-sol-medium', status='failed', skip_reason='Error: model unavailable')])
+    service._save(record)
+    assert service.result('run-launched')['error'] == 'Error: model unavailable'

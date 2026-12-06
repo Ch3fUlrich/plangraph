@@ -68,7 +68,7 @@ role card.
 | R-lead-04 | card | role card: orchestrator | D-5658 cut smaller after two rounds |
 | R-lead-05 | card | role card: orchestrator | D-5658 prove live fixes with live runs |
 | R-lead-06 | card | role card: orchestrator | D-5658 route before seat family claims |
-| R-lead-07 | card | role card: orchestrator | D-5661 stop spawns on stale bases |
+| R-lead-07 | card | role card: orchestrator | D-5661, D-7171 stop writer spawns on stale bases, admit clean-merging reviews |
 | R-batch-01 | card | role card: batch | D-5952 one writer per related change set |
 | R-batch-02 | card | role card: batch | D-5952 fixed brief fields and status line |
 | R-batch-03 | card | role card: batch | D-5952 fast checks before any review |

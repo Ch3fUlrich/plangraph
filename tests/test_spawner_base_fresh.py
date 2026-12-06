@@ -80,8 +80,9 @@ def test_every_worker_role(repository, dispatch, hardened, role, decision):
     old = advance(origin, repo)
     card = dict(estimate_tokens=100, base_decision=decision)
     if role in ('review', 'judge'):
-        (repo / 'review.txt').write_text('reviewed change')
-        git(repo, 'add', 'review.txt')
+        # A reviewed head is refused on a lagging base only when it conflicts with main.
+        (repo / 'change.txt').write_text('reviewed change')
+        git(repo, 'add', 'change.txt')
         git(repo, 'commit', '-m', 'reviewed lane')
         card['diff_ref'] = dict(repo=str(repo), base=old, head=git(repo, 'rev-parse', 'HEAD'))
     service, calls = dispatch[0](hardened), dispatch[1]
@@ -89,6 +90,29 @@ def test_every_worker_role(repository, dispatch, hardened, role, decision):
         writer_families=['deepseek'], dry_run=True, wait_seconds=None))
     assert record['status'] == 'failed'
     assert record['reason'] == 'base_stale: behind=2' and record['exit_code'] == 1
+    assert not calls
+@pytest.mark.parametrize('hardened', [False, True])
+@pytest.mark.parametrize('role', ['review', 'judge'])
+@pytest.mark.parametrize('merged', [False, True])
+def test_review_of_a_fixed_head_on_a_lagging_base(repository, dispatch, hardened, role, merged):
+    # EVIDENCE-SURVIVES-CLEAN-REBASE (4): never rebase for freshness. A review of a fixed head
+    # (still open, or already contained in main) that merges into main without a conflict is
+    # admitted on a lagging checkout; the lag is recorded on the run.
+    origin, repo = repository
+    base = git(repo, 'rev-parse', 'HEAD')
+    (repo / 'review.txt').write_text('reviewed change')
+    git(repo, 'add', 'review.txt')
+    git(repo, 'commit', '-m', 'reviewed lane')
+    if merged:
+        git(repo, 'push', 'origin', 'HEAD:main')
+    advance(origin, repo)
+    card = dict(estimate_tokens=100, diff_ref=dict(repo=str(repo), base=base, head=git(repo, 'rev-parse', 'HEAD')))
+    service, calls = dispatch[0](hardened), dispatch[1]
+    record = asyncio.run(service.spawn(card, 'Review the diff', role=role,
+        writer_families=['deepseek'], dry_run=True, wait_seconds=None))
+    assert record['status'] == 'dry_run', record.get('reason')
+    assert record['base_behind'] == 2
+    assert record['base_sha'] == git(origin, 'rev-parse', 'main')
     assert not calls
 @pytest.mark.parametrize('hardened', [False, True])
 @pytest.mark.parametrize('mode', ['pinned', 'worktree', 'seats', 'seats_plain'])
@@ -106,10 +130,15 @@ def test_launch_variants_cannot_bypass(repository, dispatch, hardened, mode):
         git(repo, 'branch', 'lane/resume', old)
         card.update(lane_branch='lane/resume', continuation=True)
         options['run_worktree'] = True
+    if mode == 'seats_plain':
+        # seats_plain reviews the stale checkout's own head; a lagging review is refused only
+        # when that head conflicts with main (test_review_of_a_fixed_head_on_a_lagging_base).
+        (repo / 'change.txt').write_text('conflicting lane change')
+        git(repo, 'add', 'change.txt')
+        git(repo, 'commit', '-m', 'conflicting lane')
     if mode in ('seats', 'seats_plain'):
-        # seats_plain reviews the stale head itself; its diff is the last commit, never empty.
-        card['diff_ref'] = dict(repo=str(repo), base=old + '~1' if mode == 'seats_plain' else old,
-                                head=old if mode == 'seats_plain' else git(repo, 'rev-parse', 'HEAD'))
+        card['diff_ref'] = dict(repo=str(repo), base=old,
+                                head=git(repo, 'rev-parse', 'HEAD'))
         options.update(seats=True, role='review', writer_families=['deepseek'])
         route = service._route
         service._route = lambda *a, **k: replace(route(*a, **k), review_seats=route(*a, **k).legs)
@@ -300,7 +329,10 @@ def test_review_checks_worker_checkout_even_with_fresh_diff(tmp_path, monkeypatc
     record = dict(role=role, cwd=worker)
     assert not asyncio.run(base_fresh.admit_base(service, record, card, launch=launch))
     assert record['reason'] == 'base_stale: behind=1'
-    assert calls == [(worker, 'HEAD', True)] and saved == [record]
+    # A lagging worker fetches the reviewed repository for the merge proof (D-7171); the fake
+    # reviewed head never merges, so the worker's lag still refuses.
+    assert calls == [(worker, 'HEAD', True), *([(reviewed, 'fresh-diff', True)] if diff else [])]
+    assert saved == [record]
 
 
 @pytest.mark.parametrize('supervisor', [False, True])
@@ -506,10 +538,39 @@ def test_separate_review_repository_fetches_before_admission(repository, role, l
     service = SimpleNamespace(runner=SimpleNamespace(default_cwd=str(worker)), _save=saved.append)
     record = dict(role=role, cwd=str(worker))
     card = dict(diff_ref=dict(repo=str(reviewed), head=old))
-    assert not asyncio.run(admit_base(service, record, card, launch=launch))
-    assert record['reason'] == ('base_stale: fetch_failed' if offline else 'base_stale: behind=2')
+    # The lag of the reviewed head is measured against the freshly fetched origin: a clean lag
+    # is admitted with its size recorded, a failed fetch refuses.
+    assert asyncio.run(admit_base(service, record, card, launch=launch)) == (not offline)
+    if offline:
+        assert record['reason'] == 'base_stale: fetch_failed'
+    else:
+        assert record['base_behind'] == 2 and record['base_sha'] == git(origin, 'rev-parse', 'main')
     assert git(reviewed, 'rev-parse', 'origin/main') == (old if offline else git(origin, 'rev-parse', 'main'))
-    assert saved == [record]
+    assert saved == ([record] if offline or launch else [])   # an admission check saves only at launch
+
+
+@pytest.mark.parametrize('conflict', [False, True])
+def test_lagging_worker_with_separate_review_repository_fetches_before_the_merge_proof(repository, conflict):
+    # The merge proof needs the origin tip in the reviewed repository: a lagging worker check
+    # fetches the separate review repository first instead of refusing on a missing object.
+    from types import SimpleNamespace
+    from plangraph.spawner.base_fresh import admit_base
+    origin, worker = repository
+    reviewed = worker.parent / 'reviewed'
+    git(worker.parent, 'clone', str(origin), str(reviewed))
+    (reviewed / ('change.txt' if conflict else 'review.txt')).write_text('reviewed change')
+    git(reviewed, 'add', '.')
+    git(reviewed, 'commit', '-m', 'reviewed lane')
+    advance(origin, worker)   # the worker checkout and the reviewed head both lag by two
+    service = SimpleNamespace(runner=SimpleNamespace(default_cwd=str(worker)), _save=lambda r: None)
+    record = dict(role='review', cwd=str(worker))
+    card = dict(diff_ref=dict(repo=str(reviewed), head=git(reviewed, 'rev-parse', 'HEAD')))
+    assert asyncio.run(admit_base(service, record, card)) == (not conflict), record.get('reason')
+    assert git(reviewed, 'rev-parse', 'origin/main') == git(origin, 'rev-parse', 'main')
+    if conflict:
+        assert record['reason'] == 'base_stale: behind=2'
+    else:
+        assert record['base_behind'] == 2
 
 
 @pytest.mark.parametrize('alias', [False, True])
@@ -1140,6 +1201,8 @@ def test_clean_native_review_binds_exact_head_and_observed_main(repository):
         assert record['base_sha'] == main
         assert record['review_base'] == binding
         assert not admit(launch, native_writer_run=None, review_base=binding)[0]
+        # A native review card without its writer run never takes the clean-lag admission (D-7171).
+        assert not admit(launch, native_writer_run=None)[0]
         assert not admit(launch, diff_ref=dict(card['diff_ref'], head=base))[0]
         assert not admit(launch, diff_ref=dict(card['diff_ref'], base=main))[0]
         binding['main'] = base
