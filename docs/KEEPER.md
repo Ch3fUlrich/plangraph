@@ -129,6 +129,11 @@ two events that finish an item (X7b adds the router's decision close beside the 
 and may set `corrects` to a DONE key (validated by the store: target must be `done`). Events table: `BEFORE UPDATE/DELETE` always abort.
 `principals`/`audit_log` are not locked.
 
+## Read cache (LE-KEEPER-READS-CPU-BOUND-RETRY-BACKLOG)
+Read verbs (show, ready, snapshot) reuse one hydrated item list and dependency map per write generation; every committed or
+rolled-back `_write()` and `apply_ops` bumps the generation, a store inside its own open write transaction reads uncommitted
+rows without the cache, and callers receive copies. Each `request_timing` log line ends with `principal=<name>`.
+
 ## Verbs (Store) — role rules, state machine, errors
 Every verb: authenticate → authorise → validate → one transaction (event + cache + edges) → audit_log row (ok or refused).
 Refusals raise `Refused(code, msg)`; codes: `forbidden, not_found, bad_state, bad_transition, locked, epoch_stale, lease_held, cycle, validation,
