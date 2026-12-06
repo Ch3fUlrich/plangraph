@@ -47,7 +47,7 @@ def run_stop(report, monkeypatch, tmp_path: Path, text: str, *, cwd=None) -> lis
         json.dumps({"session_id": SID, "transcript_path": str(transcript),
                     "cwd": str(cwd) if cwd is not None else None})))
     assert report.run_hook() == 0
-    inbox = tmp_path / "state" / "inbox" / f"{PARENT}.jsonl"
+    inbox = tmp_path / "state" / "inbox" / f"{report.inbox_name(PARENT)}.jsonl"
     if not inbox.exists():
         return []
     return [json.loads(row) for row in inbox.read_text(encoding="utf-8").splitlines()]

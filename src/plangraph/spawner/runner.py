@@ -31,7 +31,7 @@ from plangraph.spawner.resolver import detect_model_family
 from plangraph.spawner.gateway_models import record_served_witness
 from plangraph.planner.legs import DEFAULT_LEGS, EXPLICIT_LEGS, mimo_pro_review, role_leg
 from plangraph.spawner.winjob import WinJobApi  # re-export: tests patch runner.WinJobApi
-from plangraph.routing_support import background_process_options
+from plangraph.routing_support import background_process_options, claude_seat
 
 _KEEPER_UNCONFIGURED_WARN_S = 600
 _keeper_unconfigured_last_warned = None
@@ -280,7 +280,7 @@ class SpawnerRunner:
         # process cwd; a caller's PWD put probe commits into the caller's worktree.
         child_env['PWD'] = _abspath(work_dir)
         if cmd[0] == 'claude':   # D-3605: subscription login only; D-3649: an allowlisted env, never a scrubbed copy
-            child_env = with_agent_shell(claude_child_env(child_env))
+            child_env = with_agent_shell(claude_child_env(child_env)) | claude_seat.writer_identity(extra_env)
         child_env = cargo_child_env(child_env, pin_configured=True, target=review_target)
         render_reason = None
         tools_event = None
@@ -838,12 +838,12 @@ def spawn_service(*args, **kwargs):
         async def _continue_writer(self, record, output):
             if record.get('status') != 'needs_input':
                 return await super()._continue_writer(record, output)
-        def __init__(self, *args, completion_sink=None, keeper_sink=None, **kwargs):
+        def __init__(self, *args, completion_sink=None, keeper_sink=None, session_sink=None, **kwargs):
             super().__init__(*args, **kwargs)
-            from .notify import FileInbox
+            from .notify import FileInbox, KeeperSink, SessionInbox
             self.completion_sink = completion_sink or FileInbox(self.state)
-            from .notify import KeeperSink
             self.keeper_sink = keeper_sink or KeeperSink()
+            self.session_sink = session_sink or SessionInbox()   # the spawning session's fleet inbox
             self._running_records = {}
             if hasattr(self.runner, '__dict__'):
                 self.runner.state = self.state  # probes share this service's run directory
@@ -854,7 +854,7 @@ def spawn_service(*args, **kwargs):
         def _save(self, record, *, retry=False):
             import socket
             record.setdefault('host', os.environ.get('PLANGRAPH_HOST_NAME') or socket.gethostname())
-            from .notify import completion_event, completion_recipient, CommandSink, KeeperNotConfigured, KeeperRefused, KeeperSink, settle_refusal
+            from .notify import annotate_parent, completion_event, completion_recipient, CommandSink, KeeperNotConfigured, KeeperRefused, not_applicable, settle_refusal, spawn_command
             job = getattr(self.runner, 'jobs', {}).get(record.get('job_id'))
             if job is not None:
                 record['last_activity_ts'] = getattr(job, 'last_activity_ts', None)
@@ -865,29 +865,27 @@ def spawn_service(*args, **kwargs):
                         meta = attempt.get('leg')
                         attempt['skip_reason'] = redact(failure_reason(job, harness=meta.get('harness') if isinstance(meta, dict) else None))
             terminal = record.get('ended') is not None and record.get('status') not in ('running', 'stalled_no_leg')
-            record.setdefault('wait_cmd', 'plangraph-spawn wait ' + record['run_id'])
+            record.setdefault('wait_cmd', spawn_command('wait', record['run_id']))
+            if not retry and not self._path(record['run_id']).exists(): annotate_parent(record)   # the creating caller only
             if not retry and super()._save(record) is False:
                 return
             if terminal and 'completion' not in record:
-                record['completion'] = completion_event(record, record.get('cwd') or getattr(self.runner, 'default_cwd', os.getcwd()))
+                record['completion'] = completion_event(record, record.get('cwd') or getattr(self.runner, 'default_cwd', os.getcwd()), record.get('cwd') in (None, getattr(self.runner, 'default_cwd', None)))
                 if record.get('role') == 'review' and record['completion'].get('head_sha'):
                     record.setdefault('head_sha', record['completion']['head_sha'])
-                if record.get('status') == 'needs_input':
-                    record['completion'].update(event='NEEDS_INPUT', question=record['question'])
                 super()._save(record)
             if terminal and not origin_refusal(record):
                 from .notify import deliver_verdict; deliver_verdict(self._path(record['run_id']).parent, record, self.keeper_sink)
-                for recipient, sink in (('parent', self.completion_sink), ('keeper', self.keeper_sink)):
+                for recipient, sink in (('parent', self.completion_sink), ('keeper', self.keeper_sink), ('session', self.session_sink)):
                     marker = self._path(record['run_id']).parent / (recipient + '.delivered')
                     if marker.exists():
                         continue
                     try:
-                        no_keeper_item = (recipient == 'keeper' and isinstance(sink, KeeperSink)
-                                          and not record['completion'].get('item'))
-                        if not no_keeper_item:
+                        skip = not_applicable(recipient, sink, record['completion'])
+                        if not skip:
                             sink.deliver(completion_recipient(recipient, record), record['completion'])
                         from .private_io import atomic_write_private
-                        atomic_write_private(marker, 'not-applicable: no item\n' if no_keeper_item else 'delivered\n')
+                        atomic_write_private(marker, f'not-applicable: {skip}\n' if skip else 'delivered\n')
                     except KeeperRefused as refusal:
                         settle_refusal(marker, recipient, refusal)
                     except KeeperNotConfigured:
@@ -913,7 +911,7 @@ def spawn_service(*args, **kwargs):
         def retry_completions(self):
             """Re-drive durable terminal records after a supervisor/bridge outage."""
             for record in self.ps()['runs']:
-                recipients = ['parent', 'keeper', 'verdict'] if record.get('role') == 'review' else ['parent', 'keeper']
+                recipients = ['parent', 'keeper'] + ['verdict'] * (record.get('role') == 'review') + ['session'] * ('parent_role' in record)
                 markers = [r + '.delivered' for r in recipients]
                 if os.environ.get('PLANGRAPH_SPAWN_NOTIFY_CMD'):
                     markers += [r + '.hook.delivered' for r in ('parent', 'keeper')]

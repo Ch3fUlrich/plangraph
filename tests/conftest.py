@@ -303,6 +303,10 @@ def hermetic_spawner_host(monkeypatch, tmp_path_factory, request):
     monkeypatch.setenv('XDG_STATE_HOME', str(state))
     monkeypatch.setenv('PLANGRAPH_SPAWN_STATE', str(state / 'plangraph'))
     monkeypatch.setenv('ROUTING_STATE_DIR', str(state / 'routing'))  # the host session counter, never the operator's
+    # Run completions go to the spawning session's fleet inbox: never a live session's.
+    monkeypatch.setenv('FLEET_STATE_DIR', str(state / 'fleet'))
+    monkeypatch.delenv('FLEET_SESSION_NAME', raising=False)
+    monkeypatch.delenv('PLANGRAPH_SPAWN_PARENT_SESSION', raising=False)
     monkeypatch.setenv('PLANGRAPH_CATALOG_DB', str(state / 'absent-catalog.db'))
     from plangraph.routing_support import catalog_db
     monkeypatch.setattr(catalog_db, 'DEFAULT_DB_PATH', state / 'absent-catalog.db')

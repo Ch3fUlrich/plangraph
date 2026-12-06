@@ -11,7 +11,7 @@ parent to report to: exit 0, no-op.
 The session's name and its parent come from `FLEET_SESSION_NAME` or from the
 launch records under `$FLEET_LAUNCH_DIR` (else `~/.local/state/routing/launch`).
 A match appends exactly ONE JSON line — redacted and truncated to 300 chars —
-to `<state>/inbox/<parent>.jsonl` with a single `os.write` under `O_APPEND`, so
+to `<state>/inbox/<role of parent>.jsonl` (`inbox_name`) with a single `os.write` under `O_APPEND`, so
 two writers can never interleave half a record. `fleet_inject.py` later feeds
 those lines back to the parent as `additionalContext`.
 
@@ -82,6 +82,17 @@ def state_dir() -> Path:
     if override:
         return Path(override)
     return Path.home() / ".local" / "state" / "fleet"
+
+
+def inbox_name(session: str) -> str:
+    """The inbox file stem of a session: its role, so `<role>-NNNN` loses the counter.
+
+    Every writer (this Stop hook, the spawner's run completions) and every reader
+    (`fleet_inject`, `resume-digest`) names the inbox through this, so a successor
+    session reads what its predecessor left unread.
+    """
+    match = re.fullmatch(r"(.+)-\d{4}", session)
+    return match.group(1) if match else session
 
 
 def launch_dir() -> Path:
@@ -259,7 +270,7 @@ def append_inbox(parent: str, record: dict) -> None:
     inbox = ensure_dir(state_dir() / "inbox")
     payload = (json.dumps(record) + "\n").encode("utf-8")
     flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(inbox / ("%s.jsonl" % parent)), flags, 0o600)
+    fd = os.open(str(inbox / ("%s.jsonl" % inbox_name(parent))), flags, 0o600)
     try:
         if os.write(fd, payload) != len(payload):
             raise OSError("short write")

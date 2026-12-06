@@ -151,7 +151,9 @@ def test_spawn_completion_uses_selected_checkout(service, checkouts, capsys, too
     assert service.launch_cwds == [expected]
     assert record['cwd'] == service.runner.jobs[record['job_id']].cwd == expected
     assert record['served_model'] != 'unwitnessed'
-    assert record['completion']['head_sha'] == git(expected, 'rev-parse', 'HEAD')
+    # Without a checkout of its own the review reports the reviewed head, never the spawner's HEAD.
+    reported = card['diff_ref']['head'] if source == 'default' else git(expected, 'rev-parse', 'HEAD')
+    assert record['completion']['head_sha'] == reported
     assert service.result(record['run_id']) == record
     assert service.runner.default_cwd == str(caller) and Path.cwd() == caller
     if source == 'both':
