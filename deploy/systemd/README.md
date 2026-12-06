@@ -177,7 +177,7 @@ rollout, build the entry point with
 Use that entry point as the release step in the host-sync schedule. It installs
 every binary a workspace crate marks in `[package.metadata.plangraph]`
 (`host-binaries`; `optional-host-binaries` for the keeper backup): today
-`pg-spawnd`, `pg-disk-hygiene`, `plangraph`, `turn-budget-hook` and `pg-telemetry`,
+`pg-spawnd`, `pg-disk-hygiene`, `plangraph`, `turn-budget-hook`, `pg-telemetry` and `pg-ctx`,
 and a new crate ships by marking itself. It writes them to
 `~/.local/bin` and records the installed Rust tree in
 `${XDG_STATE_HOME:-$HOME/.local/state}/plangraph/release-built-tree`.

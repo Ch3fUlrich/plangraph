@@ -295,6 +295,7 @@ mod tests {
             "pg-worktree-sweep",
             "turn-budget-hook",
             "pg-telemetry",
+            "pg-ctx",
         ] {
             assert!(
                 regular.iter().any(|(_, bin)| bin == name),

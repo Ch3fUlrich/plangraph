@@ -1,39 +1,61 @@
 use super::{Location, NavResult, Symbol};
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use tree_sitter::{Language, Node, Parser};
 
-pub(super) fn language(path: &str) -> Option<Language> {
+/// A tree-sitter grammar and the stable name that keys its cached syntax artifacts.
+pub(super) struct Grammar {
+    pub id: &'static str,
+    pub language: Language,
+}
+
+fn grammar_of(id: &'static str, language: Language) -> Grammar {
+    Grammar { id, language }
+}
+
+pub(super) fn grammar(path: &str) -> Option<Grammar> {
     Some(match path.rsplit_once('.')?.1 {
-        "rs" => tree_sitter_rust::LANGUAGE.into(),
-        "py" | "pyi" => tree_sitter_python::LANGUAGE.into(),
-        "js" | "jsx" | "cjs" | "mjs" => tree_sitter_javascript::LANGUAGE.into(),
-        "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
-        "sh" | "bash" => tree_sitter_bash::LANGUAGE.into(),
-        "md" => tree_sitter_md::LANGUAGE.into(),
+        "rs" => grammar_of("rust", tree_sitter_rust::LANGUAGE.into()),
+        "py" | "pyi" => grammar_of("python", tree_sitter_python::LANGUAGE.into()),
+        "js" | "jsx" | "cjs" | "mjs" => {
+            grammar_of("javascript", tree_sitter_javascript::LANGUAGE.into())
+        }
+        "ts" | "mts" | "cts" => grammar_of(
+            "typescript",
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        ),
+        "tsx" => grammar_of("tsx", tree_sitter_typescript::LANGUAGE_TSX.into()),
+        "sh" | "bash" => grammar_of("bash", tree_sitter_bash::LANGUAGE.into()),
+        "md" => grammar_of("markdown", tree_sitter_md::LANGUAGE.into()),
         _ => return None,
     })
 }
 
-pub(super) fn shell_script(source: &str) -> Option<Language> {
+pub(super) fn shell_script(source: &str) -> Option<Grammar> {
     let shebang = source.lines().next()?.strip_prefix("#!")?;
     shebang
         .split_whitespace()
         .filter_map(|word| word.rsplit('/').next())
         .any(|name| matches!(name, "sh" | "bash"))
-        .then(|| tree_sitter_bash::LANGUAGE.into())
+        .then(|| grammar_of("bash", tree_sitter_bash::LANGUAGE.into()))
 }
 
 pub(super) fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
     &source[node.byte_range()]
 }
 
-pub(super) fn location(path: &str, node: Node<'_>) -> Location {
+fn lines(node: Node<'_>) -> (usize, usize) {
     let end = node.end_position();
+    let start = node.start_position().row + 1;
+    (start, (end.row + usize::from(end.column != 0)).max(start))
+}
+
+pub(super) fn location(path: &str, node: Node<'_>) -> Location {
+    let (start_line, end_line) = lines(node);
     Location {
         path: path.to_owned(),
-        start_line: node.start_position().row + 1,
-        end_line: (end.row + usize::from(end.column != 0)).max(node.start_position().row + 1),
+        start_line,
+        end_line,
     }
 }
 
@@ -45,12 +67,39 @@ pub(super) fn parse(language: &Language, source: &str) -> NavResult<tree_sitter:
         .ok_or_else(|| "tree-sitter parse cancelled".into())
 }
 
+/// A definition without its path, so one artifact serves every path holding the same blob.
+#[derive(Deserialize, Serialize)]
 pub(super) struct Definition {
-    pub symbol: Symbol,
+    pub name_text: String,
+    pub qualified_name: String,
+    pub kind: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub signature: String,
+    pub doc_comment: Option<String>,
     pub name: Range<usize>,
     pub body: Option<Range<usize>>,
 }
 
+impl Definition {
+    pub fn symbol(&self, path: &str) -> Symbol {
+        Symbol {
+            name: self.name_text.clone(),
+            qualified_name: self.qualified_name.clone(),
+            kind: self.kind.clone(),
+            location: Location {
+                path: path.to_owned(),
+                start_line: self.start_line,
+                end_line: self.end_line,
+            },
+            signature: self.signature.clone(),
+            doc_comment: self.doc_comment.clone(),
+        }
+    }
+}
+
+/// The path-independent parse result of one blob under one grammar.
+#[derive(Deserialize, Serialize)]
 pub(super) struct Syntax {
     pub definitions: Vec<Definition>,
     pub calls: Vec<Range<usize>>,
@@ -166,22 +215,16 @@ fn call_target(node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-pub(super) fn extract(path: &str, source: &str, tree: &tree_sitter::Tree) -> Syntax {
+pub(super) fn extract(source: &str, tree: &tree_sitter::Tree) -> Syntax {
     let mut syntax = Syntax {
         definitions: Vec::new(),
         calls: Vec::new(),
     };
-    visit(path, source, tree.root_node(), &mut Vec::new(), &mut syntax);
+    visit(source, tree.root_node(), &mut Vec::new(), &mut syntax);
     syntax
 }
 
-fn visit<'a>(
-    path: &str,
-    source: &'a str,
-    node: Node<'_>,
-    scope: &mut Vec<&'a str>,
-    syntax: &mut Syntax,
-) {
+fn visit<'a>(source: &'a str, node: Node<'_>, scope: &mut Vec<&'a str>, syntax: &mut Syntax) {
     let mut scoped = false;
     if let Some(kind) = symbol_kind(node) {
         let name = node.child_by_field_name("name").or_else(|| {
@@ -204,15 +247,15 @@ fn visit<'a>(
                     || body.map_or(node.end_byte(), |body| body.start_byte()),
                     |n| n.start_byte(),
                 );
+            let (start_line, end_line) = lines(node);
             syntax.definitions.push(Definition {
-                symbol: Symbol {
-                    name: name_text.to_owned(),
-                    qualified_name: scope.join("::"),
-                    kind: kind.into(),
-                    location: location(path, node),
-                    signature: source[node.start_byte()..signature_end].trim().to_owned(),
-                    doc_comment: doc_comment(node, source),
-                },
+                name_text: name_text.to_owned(),
+                qualified_name: scope.join("::"),
+                kind: kind.into(),
+                start_line,
+                end_line,
+                signature: source[node.start_byte()..signature_end].trim().to_owned(),
+                doc_comment: doc_comment(node, source),
                 name: name.byte_range(),
                 body: matches!(kind, "function" | "method")
                     .then(|| body.map(|body| body.byte_range()))
@@ -225,7 +268,7 @@ fn visit<'a>(
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        visit(path, source, child, scope, syntax);
+        visit(source, child, scope, syntax);
     }
     if scoped {
         scope.pop();
