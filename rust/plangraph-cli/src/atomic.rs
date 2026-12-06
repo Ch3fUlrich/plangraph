@@ -120,6 +120,20 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_with(path, bytes, |_| Ok(()))
 }
 
+/// Replace a file that other readers share (a tracked file): the replacement keeps the
+/// existing file's permissions instead of the private temp file's 0600.
+pub fn write_keeping_permissions(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let permissions = match fs::metadata(path) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    write_with(path, bytes, |file| match permissions {
+        Some(permissions) => file.set_permissions(permissions),
+        None => Ok(()),
+    })
+}
+
 #[cfg(unix)]
 pub fn write_executable(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
