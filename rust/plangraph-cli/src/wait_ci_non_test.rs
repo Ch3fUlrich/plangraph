@@ -47,6 +47,13 @@ const DRAFT_PREFIX: &str = "Draft lane check ";
 pub(crate) const DRAFT_WITNESS: &str = "Draft lane without test proof";
 const SELECT_SUITE: &str = "Select suites for this change";
 
+/// A title that marks a Tests run as a draft lane or metadata run (still to be verified by its jobs).
+pub(crate) fn marker_title(id: u64, title: &Value) -> bool {
+    title.as_str().is_some_and(|title| {
+        title.starts_with(DRAFT_PREFIX) || title == format!("PR metadata check {id}")
+    })
+}
+
 /// Ignore an off-path Tests run only after checking the exact attempt from Actions.
 pub(crate) fn verified_non_test_run(
     id: u64,
