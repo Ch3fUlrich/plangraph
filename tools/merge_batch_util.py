@@ -399,9 +399,9 @@ def repo_info(repo=None):
     return data["nameWithOwner"], (data.get("defaultBranchRef") or {}).get("name")
 
 
-def add_label(repo, number, label):
+def add_label(repo, number, label, description="PR needs an update before it can join a merge batch"):
     """Label a PR through the REST API (gh 2.45's `pr edit` dies on Projects (classic)), creating
-    the label once when the repo lacks it; False unless the returned list confirms it."""
+    the label (with *description*) once when the repo lacks it; False unless the returned list confirms it."""
     for attempt in (1, 2):
         done = gh("api", "--method", "POST", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={label}",
                   ok=None)
@@ -416,7 +416,7 @@ def add_label(repo, number, label):
             return any(entry["name"] == label for entry in labels)
         if attempt == 1:
             gh("label", "create", label, "--repo", repo, "--color", "d93f0b",
-               "--description", "PR needs an update before it can join a merge batch", ok=None)
+               "--description", description, ok=None)
     return False
 
 

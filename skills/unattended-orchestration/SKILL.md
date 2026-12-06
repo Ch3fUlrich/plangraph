@@ -154,7 +154,8 @@ The detached service owns the wait and its authorized push/merge steps; result
 files are the recovery contract when the orchestrator is killed.
 
 The only waits: `plangraph wait ci --pr N` (or `--branch B`) ends on the status of the newest
-run for that head, never on the check rollup, and has a deadline; `plangraph wait files --status
+run for that head (read through the REST API while `gh run list` fails), ends with
+a named error (exit 2) after five failed `gh` reads in a row, and has a deadline; `plangraph wait files --status
 FILE --result FILE` ends on writer status files and seat result files. Both write
 `<name>.json` under `$CLAUDE_JOB_DIR/waits`, which `resume-digest JOB` lists. A hand loop that
 polls `gh` or `ssh` with `sleep` is refused by the Bash guard. Start a wait that can outlive
