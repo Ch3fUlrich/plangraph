@@ -682,3 +682,63 @@ fn a_proof_ref_is_judged_by_its_own_runs() {
         State::Pending
     );
 }
+
+fn selection_matrix() -> Matrix {
+    let hosted: BTreeMap<String, String> = [
+        ("Select suites for this change", "select"),
+        ("rust", "rust"),
+        ("UI tests in headless Chromium", "browser"),
+        ("Rust replay spike tests", "rust-spike"),
+        ("ci-gate", "ci-gate"),
+    ]
+    .iter()
+    .map(|(j, s)| (j.to_string(), s.to_string()))
+    .collect();
+    Matrix {
+        tiers: BTreeMap::from([("hosted".to_owned(), hosted)]),
+    }
+}
+
+fn selected_push(browser: Option<&str>, gate: &str) -> State {
+    let mut jobs = vec![
+        job("Select suites for this change", "success"),
+        job("rust", "success"),
+        job("Rust replay spike tests", "skipped"),
+        job("ci-gate", gate),
+    ];
+    if let Some(c) = browser {
+        jobs.push(job("UI tests in headless Chromium", c));
+    }
+    let push = run(
+        1,
+        "push",
+        vec![attempt(1, "completed", Some("success"), 0, "hosted", jobs)],
+    );
+    evaluate(&selection_matrix(), &[push], 0, 100, T)
+}
+
+#[test]
+fn jobs_skipped_by_the_selection_are_green_when_select_and_ci_gate_succeeded() {
+    assert_eq!(selected_push(Some("skipped"), "success"), State::Green);
+}
+
+#[test]
+fn skipped_jobs_are_red_when_ci_gate_did_not_succeed() {
+    assert!(matches!(
+        selected_push(Some("skipped"), "failure"),
+        State::Red { .. }
+    ));
+}
+
+#[test]
+fn a_missing_expected_job_is_red_even_with_the_selection_green() {
+    assert!(matches!(selected_push(None, "success"), State::Red { .. }));
+}
+
+#[test]
+fn a_failed_expected_job_is_red_even_with_the_selection_green() {
+    assert!(matches!(
+        selected_push(Some("failure"), "success"),
+        State::Red { .. }
+    ));
+}
