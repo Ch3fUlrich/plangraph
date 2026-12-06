@@ -26,8 +26,11 @@ def test_role_mode_argv(role, mode, tmp_path, monkeypatch):
     prefix = ["claude", "-p", "--model", "claude/test", "--output-format", "stream-json", "--verbose"]
     args = claude_access_args(role, mode)
     assert cmd == prefix + args
-    if role != "review":
-        assert args == ["--permission-mode", "plan"]  # V5: exact old argv
+    if role == "orchestrate":
+        assert args == ["--permission-mode", "plan"]  # V5: exact old argv for roles that never write
+        return
+    if role == "implement":
+        assert args[:2] == ["--permission-mode", "acceptEdits"]  # LE-CLAUDE-IMPLEMENT-RUNS-CAN-EDIT
         return
     # V1: permission strings remain exactly the old layer, never broadened.
     assert args[:8] == ["--permission-mode", "default", "--setting-sources", "user",
@@ -38,6 +41,28 @@ def test_role_mode_argv(role, mode, tmp_path, monkeypatch):
     config = Path(args[args.index("--mcp-config") + 1])
     assert config.is_absolute() and config.is_file()
     assert json.loads(config.read_text()) == {"mcpServers": {}}
+
+
+@pytest.mark.parametrize("role", ["implement", "fix"])
+def test_writer_can_edit_and_commit_but_never_push(role):
+    args = claude_access_args(role)
+    assert args[args.index("--permission-mode") + 1] == "acceptEdits"
+    allowed = args[args.index("--allowedTools") + 1].split(",")
+    assert {"Read", "Edit", "Write", "Bash(git add *)", "Bash(git commit *)"} <= set(allowed)
+    denied = args[args.index("--disallowedTools") + 1].split(",")
+    assert {"Bash(git push*)", "Bash(git config*)", "Bash(*--no-verify*)"} <= set(denied)
+    assert "bypassPermissions" not in args and "--dangerously-skip-permissions" not in args
+    assert "--strict-mcp-config" in args   # a writer gets no spawner or other MCP server
+    config = Path(args[args.index("--mcp-config") + 1])
+    assert json.loads(config.read_text()) == {"mcpServers": {}}
+
+
+def test_writer_identity_is_the_git_author_and_committer_only():
+    env = {"GIT_AUTHOR_NAME": "w", "GIT_AUTHOR_EMAIL": "run-x@writer.plangraph.invalid",
+           "GIT_COMMITTER_NAME": "w", "GIT_COMMITTER_EMAIL": "run-x@writer.plangraph.invalid",
+           "GIT_DIR": "/elsewhere", "ANTHROPIC_API_KEY": "v"}
+    assert claude_seat.writer_identity(env) == {k: v for k, v in env.items() if k.startswith(("GIT_AUTHOR", "GIT_COMMITTER"))}
+    assert claude_seat.writer_identity(None) == {}
 
 
 @pytest.mark.parametrize("client", [None, "claude"])

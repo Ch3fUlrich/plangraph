@@ -628,7 +628,9 @@ isolate state and mock the kick. The HANDOFF-NOW and HARD-CAP lines carry the ab
 command `python3 <guard path> ready <handoff>` (`ready_command`); `ctx_guard_session.py`
 has no ready step and exits 2 naming that command when called with `ready` or `status`.
 `tools/hooks/install_hooks.sh` copies the Python hooks by default. The installer
-leaves harness settings to the operator. Register the
+leaves harness settings to the operator. A session's fleet inbox is its role's file,
+`<state>/inbox/<role>.jsonl` (`fleet_report.inbox_name`: a `<role>-NNNN` name loses its
+counter); `fleet_report`, `fleet_inject` and the spawner's run completions all name it there. Register the
 guarded missing-file wrapper on both `PreToolUse` (with an all-tools matcher) and
 `PostToolUse` (using either `context_guard.py` or `ctx_guard_session.py`, not both):
 
