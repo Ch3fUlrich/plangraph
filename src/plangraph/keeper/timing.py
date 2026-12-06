@@ -393,6 +393,9 @@ def _emit(event, kind, wait, hold, parts):
                 return
             line += (f" verb={verb} total_ms={parts.total_ms} query_ms={query}"
                      f" snapshot_write_ms={parts.get('write_ms', 0)}")
+            who = getattr(parts, "principal", None)
+            if who:
+                line += f" principal={''.join(str(who).split())}"
         if getattr(parts, "pending", None) is not None:
             parts.pending.append(line)
         else:
@@ -401,10 +404,18 @@ def _emit(event, kind, wait, hold, parts):
         pass  # closed stderr (or broken instrumentation) must never affect the operation
 
 
+def note_principal(name):
+    """Name the caller on the open request's timing line (known only after authentication)."""
+    parts = _context(get=True)
+    if parts is not None and name:
+        parts.principal = name
+
+
 class RequestTimer:
     """Time a lock hold or an unlocked operation using the same logging setting."""
 
-    def __init__(self, lock, kind="other", event="request_timing", *, verb=None, label=None, unlocked=False):
+    def __init__(self, lock, kind="other", event="request_timing", *, verb=None, label=None, unlocked=False, principal=None):
+        self.principal = principal
         self.lock, self.kind, self.event = None if unlocked else lock, kind, event
         self.log_timing = getattr(lock, "log_timing", True)
         self.verb = verb
@@ -439,6 +450,7 @@ class RequestTimer:
         self.lock_token = _request_timer.set(self)
         self.parts = _Parts()
         self.parts.verb = self.verb
+        self.parts.principal = self.principal
         self.parts.pending = []
         self.token = _context(self.parts)
         return self

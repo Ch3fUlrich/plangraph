@@ -170,7 +170,8 @@ class KeeperHandler(BaseHTTPRequestHandler):
                 return  # 413 already sent
             if method == "GET" and name == "messages" and api_routes.committed_messages(server, principal):
                 return api_routes.send_messages(self, principal, query)
-            with timing.RequestTimer(server.lock, "read" if method == "GET" else "write", verb=name, label=api_routes.dispatch_label(name, body)):
+            with timing.RequestTimer(server.lock, "read" if method == "GET" else "write", verb=name, label=api_routes.dispatch_label(name, body),
+                                    principal=getattr(principal, "name", None)):
                 if revoked is not None:
                     self._read_revoked_receipt(name, principal, body, revoked)
                     return
@@ -223,6 +224,7 @@ class KeeperHandler(BaseHTTPRequestHandler):
                 except Refused as exc:
                     self._auth_failure(name, "GET", exc, store=store)
                     return
+                timing.note_principal(getattr(principal, "name", None))
                 api_routes.run_gate(principal, name)
                 payload, as_text = self._read(name, extra, query, principal, store=store)
             (self._text if as_text else self._json)(200, payload)
@@ -678,10 +680,12 @@ class KeeperHTTPServer(ThreadingHTTPServer):
     def read_store(self, *, defer_audit=False):
         """Run a read against committed rows and deliver its audits through the writer."""
         audits = []
+        # Read before the snapshot opens: a write committing after this only makes the stamp older.
+        generation = getattr(getattr(self.store, "_item_cache", None), "generation", None)
         try:
             with db.read_transaction(self.read_path, schema=self.read_schema, dsn=self.read_dsn) as conn:
                 view = copy(self.store)
-                view.conn, view._batch = conn, None
+                view.conn, view._batch, view._read_gen = conn, None, generation
 
                 def record(*args, **kw):
                     audits.append(("_audit", args, kw))

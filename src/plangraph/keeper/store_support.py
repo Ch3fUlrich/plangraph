@@ -9,6 +9,7 @@ transaction/authorisation core.
 from __future__ import annotations
 
 import json
+import threading
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -58,6 +59,26 @@ def _json_dict(value):
     except (ValueError, TypeError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+class ItemCache:
+    """The hydrated item list and dependency map, shared by a store and its read views.
+
+    ``generation`` is bumped after every committed (or rolled back) write; ``built`` is the
+    generation the held graph was read at.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.generation = 0
+        self.built = None
+        self.items = None
+        self.deps = None
+
+    def bump(self):
+        with self.lock:
+            self.generation += 1
+            self.items = self.deps = self.built = None
 
 
 class SupportMixin:
@@ -432,21 +453,63 @@ class SupportMixin:
         item["operator"] = bool(item.get("operator"))
         return item
 
+    def _item_cache_usable(self):
+        """The cached graph is valid for committed reads only, never inside a write transaction.
+
+        A committed-read view carries the generation read before its snapshot opened
+        (``_read_gen``); the writing store has no such stamp and bypasses the cache while
+        one of its own transactions is open, because that transaction sees uncommitted rows.
+        """
+        if getattr(self, "_read_gen", None) is not None:
+            return True
+        return not self._writing and self._batch is None and not self.conn.in_transaction
+
+    def _item_cache_gen(self):
+        stamp = getattr(self, "_read_gen", None)
+        return self._item_cache.generation if stamp is None else stamp
+
     def _dep_map(self):
+        if self._item_cache_usable():
+            return {k: list(v) for k, v in self._cached_graph()[1].items()}
+        return self._build_dep_map()
+
+    def _build_dep_map(self):
         deps = {}
         for row in self.conn.execute("SELECT src,dst FROM edges"):
             deps.setdefault(row["src"], []).append(row["dst"])
         return {k: sorted(v) for k, v in deps.items()}
 
-    def _all_items(self):
-        """Every item in the views/SPEC item shape (with deps resolved)."""
-        deps = self._dep_map()
+    def _build_items(self, deps):
         out = []
         for row in self.conn.execute("SELECT * FROM items ORDER BY key"):
             item = self._hydrate(dict(row))
             item["depends_on"] = deps.get(item["key"], [])
             out.append(item)
         return out
+
+    def _cached_graph(self):
+        """(items, deps) built once per committed generation; callers copy before use."""
+        cache = self._item_cache
+        stamp = self._item_cache_gen()
+        with cache.lock:
+            if cache.built == stamp and cache.items is not None:
+                return cache.items, cache.deps
+        deps = self._build_dep_map()
+        items = self._build_items(deps)
+        with cache.lock:
+            # A write that committed meanwhile makes this build stale: use it once, keep nothing.
+            if stamp == cache.generation:
+                cache.built, cache.items, cache.deps = stamp, items, deps
+        return items, deps
+
+    def _all_items(self):
+        """Every item in the views/SPEC item shape (with deps resolved)."""
+        if not self._item_cache_usable():
+            return self._build_items(self._build_dep_map())
+        # Callers may edit what they get, so each call hands out its own copies.
+        return [dict(item, evidence_kinds=list(item["evidence_kinds"]),
+                     depends_on=list(item["depends_on"]))
+                for item in self._cached_graph()[0]]
 
     @staticmethod
     def _evidence_record(row):

@@ -383,6 +383,7 @@ def test_synthetic_budget_retries_prune_departed_candidates(env, synthetic_merge
     monkeypatch.setattr(refresh, "SCAN_BUDGET_SECONDS", 1)
     for key in ("demo:REPLAY-01", "demo:REPLAY-06"):
         env.conn.execute("UPDATE items SET state='done' WHERE key=?", (key,))
+        synthetic_merge_refresh.refresh.server.store._item_cache.bump()  # raw SQL bypasses the write path that invalidates it
         assert scan("resume") == ("failed", 0, 0)
         assert post(apply=False)[1]["error"] == "merge_index_failed"
         retained.remove(("demo", key))
@@ -433,6 +434,8 @@ def test_synthetic_refresh_prunes_departed_deploy(env, synthetic_merge_refresh, 
         assert refresh._retry_cache[1].keys() == both
 
     env.conn.execute("UPDATE items SET state='done' WHERE key='demo:B'")
+
+    synthetic_merge_refresh.refresh.server.store._item_cache.bump()  # raw SQL bypasses the write path that invalidates it
     assert replay.scan("start") == (second_state, 0, 0)
     if second_state == "ready":
         assert refresh._bundle["_deploy_warm"].keys() == retained
@@ -478,6 +481,7 @@ def test_synthetic_post_restart_budget_retry_keeps_unreached_deploy(env, synthet
 
     # Expire before the second repository's candidates are visited.
     env.conn.execute("UPDATE items SET state='done' WHERE key='demo:B'")
+    synthetic_merge_refresh.refresh.server.store._item_cache.bump()  # raw SQL bypasses the write path that invalidates it
     replay.ref_ms.update(pending=18_000, slow=0)
     reads.clear()
     assert replay.scan("resume") == ("failed", 0, 1)
