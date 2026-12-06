@@ -126,7 +126,8 @@ def test_explicit_leg_error_rule(tmp_path, monkeypatch, rc, stderr, expected):
     runner = SimpleNamespace(spawn=spawn, _processes={}, _tasks={}, provider_responses={})
     service = SpawnService(state=tmp_path, runner=runner)
     result = asyncio.run(service.spawn(card={'estimate_tokens': 100}, leg=leg.id,
-        override_reason='W31A explicit regression', wait_seconds=None))
+        override_reason='W31A explicit regression', wait_seconds=None,
+        no_fallthrough=True))   # --leg-only: the strict pin keeps one attempt; a plain pin falls through
     assert result['status'] == expected
     assert len(result['attempts']) == 1
     assert result['attempts'][0]['skip_reason'] == (stderr if rc else None)

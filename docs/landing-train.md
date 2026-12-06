@@ -133,6 +133,40 @@ Use `--review` for a foreground review. For a detached user unit, add
 lifecycle journal. The unit result records the child exit code and reports
 a stuck-work alert for a failed child or empty review.
 
+## Close a landed train
+
+`plangraph land-train finish --pr N --previous-main SHA --data-repo DIR [--repo DIR]
+[--deploy host=H,unit=U[,is_active=active|installed]]... [--note TEXT] [--by TEXT] [--apply]`
+(rust/plangraph-cli/src/land/finish.rs) closes a merged train after its rollout:
+
+1. It reads the PR (merged into main), its head, its merge commit and the green `tests.yml` run of
+   the head, and the `GO-KEYS`: the delivered `Plan-Item` keys of the head not in the previous main,
+   read by the keeper's own `train_trailer_keys`.
+2. It writes the GO row `GO #<pr> GO-HEAD <head> merged as <merge> (CI <run> green[; note])
+   GO-KEYS [...]` with the next free `D-<n>` (the highest in the data repository's decisions log
+   and changelog, plus one) and checks the cell with the keeper's `go-row check --repo --head
+   --exclude <previous main>`, which must answer `accept`.
+3. With `--apply` it commits the row and its changelog line on `land/d<n>-go-<pr>` in a temporary
+   worktree of the data repository, opens the pull request (REST), waits for its checks
+   (`--data-workflow`, default `router-tests.yml`) and merges it at the pushed commit. A data PR
+   whose checks are not green stays open and nothing is closed.
+4. Per key it writes one deploy evidence row per `--deploy` (l1 role) and runs
+   `close-merged <key> D-<n> --apply` (router role). A failed key is reported and the others go on.
+
+Run it again after any failure: it resumes and never writes a second row or decision id. A GO row
+for the same PR and head already on the data main is reused (its cell is checked again); a pushed
+`land/d<n>-go-<pr>` branch is merged through its open PR (or a new one) with its own D-id, unless
+another row took that D-id on the data main meanwhile: then the row is written again with a fresh
+D-id on a new branch and the stale PR is closed. Keys the keeper shows `done` or `cancelled` are
+skipped.
+
+Without `--apply` it does every read and the `go-row check` and prints the row and what it would
+write. The keeper commands come from `--keeper-router` / `--keeper-l1` or `PG_LAND_KEEPER_ROUTER` /
+`PG_LAND_KEEPER_L1` (a command line split on spaces); the repositories come from their `origin`.
+
+`merge_batch.py push` labels a new train PR into main `ci-full` through the REST labels endpoint
+when it opens it (`gh pr edit --add-label` fails on repositories with classic project cards).
+
 ## A red train
 
 Changes to shared test execution or setup need a successful full Tests workflow on their

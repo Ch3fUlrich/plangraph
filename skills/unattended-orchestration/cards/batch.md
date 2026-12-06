@@ -4,7 +4,7 @@ Role: the batch-mode orchestrator and its writers. One strong writer takes sever
 cards, starts an independent reviewer on its head and fixes findings in the same session.
 The orchestrator combines accepted heads into one batch PR.
 
-R-batch-01: Give one strong writer a brief of related cards with disjoint write sets, in one worktree at the fetched origin default head.
+R-batch-01: Give one strong writer a package of 5 to 15 related cards with disjoint write sets, in one worktree at the fetched origin default head; it owns code, tests, fixes and the PR end to end.
   Never split related ready items across writers, for any agent type; a batch of one is right only when no related item is ready.
   When one leg is out of quota the batch goes to the next implement leg; single-task (`piecewise`) runs follow the worker card.
   While Codex is not served, Claude Sonnet or Opus write batches, in Claude Code or through agy; no batch waits for a quota reset (routing DECISIONS 3.58 (2), D-6366).
@@ -35,7 +35,9 @@ R-batch-06: Use `VERDICT: ACCEPT` or `VERDICT: REQUEST_CHANGES` for writer revie
   Never translate a reviewer's verdict yourself.
   (why: the driver and merge gate require different verdict formats; source: plangraph:BATCH-PORT-WRITER-DRIVER, tools/merge_batch_land.py::check_approval)
 R-batch-07: Admit runs only with at least 5 GB free on `/` on every host; stop running writers at 2 GB free, with no percentage threshold.
-  Share one Cargo target per host. (why: duplicated targets filled the disk and killed writers; source: routing DECISIONS 7.1 D-5946, plangraph:LE-WORKTREE-CARGO-TARGET-FILLS-DISK)
+  Share one Cargo dependency cache per host; each concurrent run gets its own target for its final binaries.
+  The run removes its target at its end; the disk guard deletes idle ones.
+  (why: full disks, and shared binaries failed parallel tests; source: D-5946, plangraph:LE-WORKTREE-CARGO-TARGET-FILLS-DISK)
 R-batch-08: Place writers through spawner host admission and overflow using free RAM and disk, trying dell first; never use a host-local launcher.
   (why: a local launch left a free host idle; source: routing DECISIONS 7.1, plangraph:LE-PLAN-ORDER-WRITERS-BYPASS-HOST-PLACEMENT)
 R-batch-09: Combine heads with accepted keeper-bound spawner reviews and green fast gates using `tools/merge_batch.py build` and `push`.
@@ -54,6 +56,21 @@ R-batch-12: After merge, close merged items with GO and review evidence; sweep t
   Preserve dirty trees, unpushed work and live or unit-referenced worktrees.
   (why: stale worktrees waste disk and obscure live work; source: plangraph:MERGED-WORKTREE-BRANCH-SWEEP, LE-CLOSE-MERGED-AFTER-BATCH-MERGE)
 
+R-batch-16: Facts first: the brief carries the measured cause, the done criteria and the files; an unknown cause gets a short research run before the writer, never inside it.
+  (why: writers that researched causes themselves spent most of their tokens on it; source: 2026-12-05 Opus package runs, measured briefs)
+R-batch-17: One independent review per PR head; the owner fixes every finding in one round; the re-review reads only the fix commits; a rebase with an unchanged patch keeps its review.
+  (why: 509 of 1419 reviews were repeats of failed or stale ones; source: plangraph PR #1349, D-7171, plangraph:EVIDENCE-SURVIVES-CLEAN-REBASE)
+R-batch-18: The writer runs the package's tests on a connected host before it reports, and its report quotes the summary lines; the spawner starts the review seats when the writer ends with a commit.
+  (why: writers without tests and hand-started seats were the slowest steps; source: plangraph:WRITERS-COMPILE-AND-TEST-BEFORE-REPORT, plangraph PR #1356 host-run)
+R-batch-19: Route writers and seats by measured success (share of runs ending with a commit and passing tests, per leg), not price; no hand pins, and a pin keeps the route's fallthrough.
+  (why: 70% of runs were pinned; pinned writers died silently on a 429; source: plangraph PR #1359, route-shadow report)
+R-batch-20: A broken tool is the first priority: it gets an owner in the same pass and the briefs carry the workaround; every run's end reaches the session that spawned it.
+  (why: a broken wait and an unread inbox cost 9 hours; source: plangraph PRs #1355, spawner parent-inbox)
+R-batch-21: Land on a fixed rhythm: one train when 3 to 5 heads are accepted, or every 4 hours with at least one.
+  The product builds it (`tools/merge_batch.py`, `plangraph wait ci`) and `plangraph land-train finish --apply` closes it in one step.
+  Claim a package once at its start; no keeper ceremony in between.
+  (why: trains assembled by hand waited hours on finished CI; source: plangraph PR #1355, LANDING-RHYTHM item)
+
 ## Port to code
 
 Keys below are in the `plangraph:` namespace. Work-mode ports are dependencies of
@@ -71,6 +88,11 @@ already ship. When a port lands and enforces the rule, replace its procedure wit
 | R-batch-10 | BATCH-PORT-GO-REQ |
 | R-batch-11 | LESSON-TO-GATE (cross-cutting) |
 | R-batch-12 | MERGED-WORKTREE-BRANCH-SWEEP, LE-CLOSE-MERGED-AFTER-BATCH-MERGE |
+| R-batch-16, 17 | EVIDENCE-SURVIVES-CLEAN-REBASE, plangraph PR #1349 (review admission) |
+| R-batch-18 | WRITERS-COMPILE-AND-TEST-BEFORE-REPORT, AUTO-REVIEW-ON-WRITER-COMMIT |
+| R-batch-19 | ROUTE-BY-MEASURED-SUCCESS, plangraph PR #1359 (pin fallthrough, route-shadow) |
+| R-batch-20 | spawner parent-inbox delivery, CI-WAIT-RETURNS-WHEN-CI-ENDS |
+| R-batch-21 | LANDING-RHYTHM-TIMER, plangraph PR #1355 (land-train finish) |
 
 R-batch-13: Freeze `land` and `merge-part` while main's latest tests run is not
   completed green on main's tip. Only a GO row naming the exact head and token

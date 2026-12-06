@@ -22,7 +22,12 @@ PATH, including tools launched by gate scripts.
 The Rust worker fetches the pushed base into a per-run ref, refuses ancestry
 behind fetched origin/main, and creates a detached worktree in the
 run state directory under `runs/<run-id>/worktree`, outside the repository. It runs gpt-6.2-sol (lead writer leg, operator D-6397) at medium
-reasoning with the brief on stdin. A card may name `effort` `high` or `xhigh` only
+reasoning with the brief on stdin. Before the first turn, and again after a
+relaunch onto a refreshed base, it runs `pg-ctx nav-build --commit <base>` in the
+worktree and saves `nav_index` (`index_identity`, `index_commit`, `index`) in the
+record before the turn starts. A failed build ends the run before any turn with
+`context_refused: <error>`; a host without `pg-ctx` on the recorded PATH runs the
+turn and records `nav_index.unavailable`. A card may name `effort` `high` or `xhigh` only
 together with `effort_decision: "D-<n>"`; any other effort refuses with
 `effort_invalid` or `effort_needs_decision` before Codex starts, and the manifest
 and ledger row record the effort used. The worker drives the batch writer loop itself (R-batch-01..04, 06;

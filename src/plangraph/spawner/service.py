@@ -2,12 +2,12 @@
 from __future__ import annotations
 from .env_redact import allow_shas_for_run, first_reason, harness_limit_line, redact, unavailable_reason
 from .gateway_witness import witness_order, witness_gate_legs
-from .exit_outcome import (REVIEW_CHECKOUT_DIRTY, failure_reason, fallthrough_reason,
+from .exit_outcome import (REVIEW_CHECKOUT_DIRTY, dead_leg, failure_reason, fallthrough_reason,
                            refusal_record, release_attempts, terminal_reason)
 from .git_guard import annotate_tree, prepare_worktree, selected_checkout, writer_launch, run_tree
 from .stderr_capture import clean_attempts, write_stderr_log
 from plangraph.routing_errors import ParameterRefused
-from plangraph.planner.seats import seat_family, with_head_writers
+from plangraph.planner.seats import plan_refusal_reason, seat_family, with_head_writers
 from plangraph.planner.routing import CODEX_LIMITED
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -22,6 +22,8 @@ from .output_keep import OUTPUT_KEEP, keep_output
 from .item_key import annotate_item, batch_members, valid_item
 from .base_fresh import admit_base
 
+#: Exit code of a check refused before any command; worker-core env_check::PREFLIGHT_EXIT.
+CHECK_PREFLIGHT_EXIT = 20
 
 def exact_inline_diff_ref(reference, timeout):
     """Resolve moving refs before assembling a MiMo inline request."""
@@ -48,10 +50,12 @@ def exact_inline_diff_ref(reference, timeout):
 
 
 def remote_native_running(record):
-    """True for a native Codex run placed on another host that is not settled yet; only these need a remote refresh.
+    """True for a native Codex, review or check run placed on another host that is not settled yet;
+    only these need a remote refresh.
 
     A receipt saved with a terminal status but no `ended` is unsettled too: the target writes the status first."""
-    return ((record.get('run_kind') == 'native-codex' or record.get('role') == 'review')
+    from .remote_ps import refreshed_remotely
+    return (refreshed_remotely(record)
             and bool(record.get('overflow_remote'))
             and (record.get('status') == 'running'
                  or (record.get('ended') is None and record.get('status') not in ('queued', 'dry_run'))))
@@ -199,7 +203,10 @@ class SpawnService(SeatSpawnMixin):
         if record.get('status') == 'failed':
             if not record.get('exit_code'):
                 record['exit_code'] = 1
-            record['error'] = record.get('error') or '; '.join(
+            # A run that launched no spawner leg (native-codex, an external harness, a pre-launch
+            # stop) carries its cause in `reason`; the unlaunched legs' skip labels say nothing.
+            launched = any(a.get('status') != 'skipped' for a in record.get('attempts', []))
+            record['error'] = record.get('error') or (None if launched else record.get('reason')) or '; '.join(
                 a.get('skip_reason') or 'harness failed' for a in record.get('attempts', [])) or 'harness failed'
         if record.get('error'):
             record['error'] = '; '.join(p[:300] for p in clean(record['error']).split('; '))[:2000]
@@ -275,13 +282,14 @@ class SpawnService(SeatSpawnMixin):
                                benchmark=benchmark, require_bench=require_bench)
             from plangraph.planner.routing import SpawnRefused, explicit_only_skips
             if plan.error and not (repository_preview and not plan.legs):
-                refused = SpawnRefused("\n".join([plan.error, *(f"skip {row['leg']}: {row['reason']}" for row in plan.skipped)]))
+                reason = plan_refusal_reason(plan)
+                refused = SpawnRefused("\n".join([reason, *(f"skip {row['leg']}: {row['reason']}" for row in plan.skipped)]))
                 # The record's error is the reason alone; the skip list is its own field.
-                refused.reason, refused.skipped = plan.error, [dict(row) for row in plan.skipped]
+                refused.reason, refused.skipped = reason, [dict(row) for row in plan.skipped]
                 raise refused
             return replace(plan, skipped=type(plan.skipped)((*plan.skipped, *explicit_only_skips(role))), reasons=self._seat_reasons([s.family for s in plan.review_seats], plan.reasons))
         except Exception as exc:
-            self.save_refusal(exc, role)
+            self.save_refusal(exc, role, card=card)
             raise
     def _route(self, card, role='implement', writer_families=(), review_of=None, *, benchmark=None, require_bench=False):
         from plangraph.routing_support.leg_state_flag import service_plan, SpawnRefused
@@ -382,6 +390,8 @@ class SpawnService(SeatSpawnMixin):
                       legs=list(exc.legs) if isinstance(exc, BenchRequired) else [],
                       evidence=list(exc.gaps) if isinstance(exc, BenchRequired) else [], **extra)
         if placement is not None: record.update(placement=placement, host=placement['host'])
+        from .item_key import annotate_card_identity
+        annotate_card_identity(record, card)
         from .notify import annotate_native
         try:
             annotate_item(record, card)
@@ -394,6 +404,111 @@ class SpawnService(SeatSpawnMixin):
         vars(exc).setdefault('run_id', record['run_id'])   # callers reload this exact record, never match error text
         return record
 
+    async def _spawn_check(self, *, card, cwd=None, dry_run=False, wait_seconds=0, _placement=None):
+        """Run one model-less check card through pg-spawnd; no leg and no routing.
+
+        The card names the sha and argv commands (or a ci_select class). The result
+        keeps the exit code, tail and the receipt stamp bound to that sha, so
+        ``wait``/``result`` and review seats read the same record.
+        """
+        from . import overflow
+        from .host_ready import cargo_child_env, harness_path
+        from .item_key import annotate_item
+        from .notify import annotate_native
+        from plangraph.fleet_snapshot import _projection_binary
+        from plangraph.planner.routing import SpawnRefused
+        import shutil, subprocess
+        head = card.get('sha') if isinstance(card, dict) else None
+        record = dict(run_id='run-' + uuid.uuid4().hex, role='check', run_kind='check',
+                      head_sha=head, status='running', exit_code=None,
+                      card_hash=hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest(),
+                      started=time.time(), ended=None,
+                      cwd=cwd or getattr(self.runner, 'default_cwd', os.getcwd()),
+                      attempts=[], stdout_tail='', plan=dict(p_source='check'), base_admitted=True)
+        if _placement:
+            record.update(placement=_placement, host=_placement.get('host'))
+        annotate_item(record, card)
+        annotate_native(record, card)
+        self._save(record)
+        if dry_run:
+            record.update(status='dry_run', ended=time.time())
+            self._save(record)
+            return record
+
+        def refuse(name, detail):
+            # A missing prerequisite is a preflight refusal like `plangraph env check`'s.
+            exc = SpawnRefused(f'check: {name}: {detail}')
+            exc.check_name = name
+            raise exc
+
+        async def execute():
+            try:
+                if not isinstance(card, dict):
+                    raise SpawnRefused('check card required')
+                repo = Path(record['cwd']).resolve()
+                python = await asyncio.to_thread(overflow.repo_interpreter, overflow.registry_caps(), repo)
+                if not python:
+                    refuse('venv', 'no interpreter in hosts registry (repos.<repo>.python)')
+                try:
+                    binary = _projection_binary()
+                except RuntimeError:
+                    refuse('cli', 'pg-spawnd is missing')
+                # The same toolchain PATH and shared Cargo target a writer leg gets, so a
+                # check reuses the builds of this host instead of compiling from scratch.
+                env = dict(os.environ)
+                env['PATH'] = harness_path(env, native_writer=True)
+                env = cargo_child_env(env, pin_configured=True)
+                plangraph = shutil.which('plangraph', path=env['PATH'])
+                if not plangraph:
+                    refuse('cli', 'plangraph is missing from PATH')
+                argv = [binary, 'check', '--repo', str(repo), '--python', python, '--plangraph', plangraph]
+                timeout = float(os.environ.get('PLANGRAPH_CHECK_TIMEOUT', '0') or 0) or None
+                done = await asyncio.to_thread(
+                    subprocess.run, argv, input=json.dumps(card), capture_output=True,
+                    text=True, encoding='utf-8', errors='replace', timeout=timeout, env=env)
+                lines = [line for line in done.stdout.splitlines() if line.strip()]
+                try:
+                    result = json.loads(lines[-1]) if lines else None
+                except ValueError:
+                    result = None
+                if not isinstance(result, dict) or result.get('run_kind') != 'check':
+                    record.update(status='failed', exit_code=done.returncode or 1,
+                                  error='check result unreadable')
+                else:
+                    record.update(status=result.get('status') or ('completed' if done.returncode == 0 else 'failed'),
+                                  exit_code=result.get('exit_code', done.returncode),
+                                  head_sha=result.get('head_sha') or head,
+                                  checks=result.get('checks') or [],
+                                  check_preflight=result.get('preflight'),
+                                  check_stamp=result.get('stamp'),
+                                  check_output_hash=result.get('output_hash'),
+                                  stdout_tail=result.get('tail') or '')
+                    if result.get('error'):
+                        record['error'] = result['error']
+                if done.stderr.strip():
+                    record['check_stderr'] = done.stderr[-4000:]
+            except SpawnRefused as exc:
+                record.update(status='refused', exit_code=2, refusal=type(exc).__name__, error=str(exc))
+                if name := getattr(exc, 'check_name', None):
+                    record.update(exit_code=CHECK_PREFLIGHT_EXIT, check_preflight='failed:' + name)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                record.update(status='failed', exit_code=1,
+                              error='check run failed: ' + type(exc).__name__)
+            finally:
+                record['ended'] = time.time()
+                self._save(record)
+
+        task = asyncio.create_task(execute())
+        self.tasks[record['run_id']] = task
+        if wait_seconds is None:
+            await task
+        elif wait_seconds > 0:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), wait_seconds)
+            except asyncio.TimeoutError:
+                pass
+        return self.result(record['run_id'], attempts=SAVE_READ_ATTEMPTS)
+
     async def _spawn(self, card=None, prompt='', role='implement', writer_families=(),
                     review_of=None, model=None, leg=None, override_reason=None,
                     dry_run=False, wait_seconds=0, no_fallthrough=False, benchmark=None, require_bench=False, review_scope=None,
@@ -403,6 +518,9 @@ class SpawnService(SeatSpawnMixin):
         from plangraph.planner.routing import hand_picked, SpawnRefused, SpawnPlan
         from plangraph.planner.legs import mimo_pro_review, spawnable_legs
         if not card: raise ParameterRefused('spawn by card; card required')
+        if role == 'check':
+            return await self._spawn_check(card=card, cwd=cwd, dry_run=dry_run,
+                                           wait_seconds=wait_seconds, _placement=_placement)
         from .prompt_input import workspace_review
         disposable = workspace_review(card, role)
         if 'review_archive' in card and not disposable:
@@ -413,6 +531,7 @@ class SpawnService(SeatSpawnMixin):
                 dry_run=dry_run, wait_seconds=wait_seconds, no_fallthrough=no_fallthrough,
                 benchmark=benchmark, require_bench=require_bench, review_scope=review_scope,
                 override_reason=override_reason, run_worktree=run_worktree, _placement=_placement, cwd=cwd)
+        pin_down = pinned_id = None   # a pinned leg skipped before launch; the pin that launches as pinned
         if _plan is not None:
             plan = _plan
         elif model is not None or leg is not None or not card:
@@ -479,7 +598,12 @@ class SpawnService(SeatSpawnMixin):
                 chosen = choice.leg
             if role == 'research' and card.get('web_required') and not chosen.has_web_tools:
                 raise SpawnRefused('web_access_unavailable: ' + chosen.id)
-            require_available(chosen, self.leg_reader, card)
+            try:
+                require_available(chosen, self.leg_reader, card)
+            except SpawnRefused as exc:
+                if no_fallthrough:
+                    raise
+                pin_down = str(exc)   # skipped for the route's legs below, or refused if there are none
             if role in ('implement', 'review'):
                 from plangraph.planner.legs import role_leg
                 from plangraph.planner.route_policy import codex_leg_effort
@@ -492,9 +616,21 @@ class SpawnService(SeatSpawnMixin):
                     raise SpawnRefused('excluded writer family')
                 if not has_repository_review_tools(chosen):
                     raise SpawnRefused('repository_review_tools_unavailable: ' + chosen.id)
+            routed = None
+            if chosen.tier == 'paid' or not no_fallthrough:
+                try:
+                    routed = self._route(card, role, writer_families, review_of,
+                        benchmark=benchmark, require_bench=require_bench)
+                except SpawnRefused:
+                    if chosen.tier == 'paid':
+                        raise
+            from plangraph.routing_support.liveness import pin_fallthrough
+            # A seat-coverage error (two review families) leaves the route's legs eligible behind a pin.
+            rest = pin_fallthrough(chosen, routed.legs) if routed is not None and not no_fallthrough else ()
+            if pin_down and not rest:
+                raise SpawnRefused(pin_down)
             if chosen.tier == 'paid':
-                available = self._route(card, role, writer_families, review_of,
-                    benchmark=benchmark, require_bench=require_bench)
+                available = routed
                 from plangraph.planner.measured_down import measured_down
                 down = measured_down(self.state)
                 free = [candidate.id for candidate in available.legs if candidate.tier == 'free' and candidate.id not in down]
@@ -511,7 +647,10 @@ class SpawnService(SeatSpawnMixin):
                 effort = rule_level(card)
             except (TypeError, ValueError) as exc:
                 raise SpawnRefused(str(exc)) from exc
-            plan = SpawnPlan((chosen,), (), 'override', (), (), effort=effort)
+            pinned_id = None if pin_down else chosen.id
+            plan = SpawnPlan(rest if pin_down else (chosen, *rest),
+                             (dict(leg=chosen.id, reason=pin_down),) if pin_down else (), 'override', (), (),
+                             effort=effort, agy_quota_states=routed.agy_quota_states if routed else {})
         else:
             # The spawn wrapper owns refusal persistence; route() owns it only
             # for standalone route requests, otherwise one error is saved twice.
@@ -520,7 +659,7 @@ class SpawnService(SeatSpawnMixin):
                 from .resolver import plan_for_launch_async
                 plan = await plan_for_launch_async(replace(plan, placement=_placement or plan.placement), dry_run=dry_run)
         if plan.error or not plan.first_leg:
-            refused = SpawnRefused(plan.error or 'no eligible leg')
+            refused = SpawnRefused(plan_refusal_reason(plan) if plan.error else 'no eligible leg')
             refused.reason, refused.skipped = refused.args[0], [dict(row) for row in plan.skipped]
             raise refused
         plan = replace(plan, legs=witness_gate_legs(card, role, plan.legs), placement=_placement or plan.placement)  # before run artifacts
@@ -531,6 +670,8 @@ class SpawnService(SeatSpawnMixin):
              started=time.time(), ended=None, attempts=[], stdout_tail='', exit_code=None, override_reason=override_reason,
             cwd=cwd or getattr(self.runner, 'default_cwd', os.getcwd()), **({'placement': _placement} if _placement else {}),
             **({'route_reason': CODEX_LIMITED} if CODEX_LIMITED in plan.reasons else {}))   # D-6652: a Sonnet writer served while Codex is limited
+        if pin_down:
+            record['attempts'].append(dict(leg=asdict(chosen), status='skipped', skip_reason=pin_down))
         if not (run_worktree and not dry_run) and not await admit_base(self, record, card): return self.result(record['run_id'])
         if disposable and _placement and _placement.get('host'):
             record['host'] = _placement['host']
@@ -583,7 +724,7 @@ class SpawnService(SeatSpawnMixin):
                         missing_diff = not dry_run and mimo_pro_review(chosen, role) and card.get('diff_ref') is None
                         # Preserve render refusals when the host and the review material are both unavailable.
                         leg_prompt = await self._prepare_leg_prompt(prompt, card, role, chosen, pack,
-                            document_review=dry_run or missing_diff or leg is not None,
+                            document_review=dry_run or missing_diff or (leg is not None and chosen.id == pinned_id),
                             deadline=watchdog.get('deadline'))
                         leg_prompt = await review_sonnet_diff_prompt(leg_prompt, card, role, chosen, deadline=watchdog.get('deadline'))
                     except InlineDiffError as exc:
@@ -665,6 +806,8 @@ class SpawnService(SeatSpawnMixin):
                                 continue
                         break
                     unavailable = fallthrough_reason(self, chosen, job, record, card=card)
+                    # A pin falls through only when its leg is dead; an ordinary failure ends the run on it.
+                    pin_ends = chosen.id == pinned_id and not dead_leg(job, stop)
                     if unavailable: job.status, job.exit_code = 'failed', job.exit_code or 1
                     reason = unavailable or (failure_reason(job, stop, harness=chosen.harness)
                         if job.status in ('failed', 'skipped') else None)
@@ -689,10 +832,10 @@ class SpawnService(SeatSpawnMixin):
                         writer_family=chosen.family if job.served_family in (None, '', 'unwitnessed') else job.served_family,
                         stdout_tail=record.get('stdout_tail', '') + job.stdout,
                         stderr_tail=record.get('stderr_tail', '') + job.stderr, events=record.get('events', []) + getattr(job, 'events', []))
-                    if role == 'review' and (unavailable or (stop and chosen != plan.legs[-1])) and not (no_fallthrough or dry_run): record.update(status='running', exit_code=None)
+                    if role == 'review' and (unavailable or (stop and chosen != plan.legs[-1])) and not (no_fallthrough or dry_run or pin_ends): record.update(status='running', exit_code=None)
                     if lease is None or record['status'] == 'running':
                         self._save(record)
-                    if record.get('reason') == 'model_refusal' or (not stop and not unavailable) or no_fallthrough or dry_run:
+                    if record.get('reason') == 'model_refusal' or (not stop and not unavailable) or no_fallthrough or dry_run or pin_ends:
                         if not dry_run and record.get('reason') != 'model_refusal':
                             await self._continue_writer(record, job.stdout)
                         break

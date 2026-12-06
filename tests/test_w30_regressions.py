@@ -101,7 +101,8 @@ def test_explicit_leg_unavailable_one_attempt(tmp_path, monkeypatch):
     service = spawn_service(state=tmp_path, runner=SpawnerRunner(default_cwd=str(tmp_path)))
     service.client_probe = lambda harness: harness == 'opencode'
     result = asyncio.run(service.spawn(card={'estimate_tokens': 100}, prompt='x',
-        leg=leg.id, override_reason='W30 unavailable model regression', wait_seconds=None))
+        leg=leg.id, override_reason='W30 unavailable model regression', wait_seconds=None,
+        no_fallthrough=True))   # --leg-only: the strict pin keeps one attempt; a plain pin falls through
     assert result['status'] == 'failed'
     assert len(result['attempts']) == 1
     assert 'Model unavailable: fixture' in result['stderr_tail']

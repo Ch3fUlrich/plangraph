@@ -34,39 +34,22 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let local_vars =
         git(root, &["rev-parse", "--local-env-vars"]).map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let directory = tempfile::Builder::new()
-        .prefix("check-")
-        .suffix("-fast")
-        .tempdir_in(state)
-        .map_err(|error| error.to_string())?;
-    let checkout = directory.path().to_str().ok_or("non-UTF8 checkout path")?;
-    {
-        let _lock = worktree::mutation_lock(root).map_err(|error| error.to_string())?;
-        git(
-            root,
-            &["worktree", "add", "--detach", "--", checkout, &head],
-        )
-        .map_err(|error| error.to_string())?;
-    }
+    let owned = worktree::Detached::add(root, &head, "fast").map_err(|error| error.to_string())?;
+    let checkout = owned.path().to_path_buf();
     let results = state.join(format!("results-{}-{head}", std::process::id()));
     let mut check = Command::new(executable);
     check
         .env(RESULTS_ENV, &results)
         .env(pg_worker_core::cargo_build_target::PIN_ENV, encoded)
-        .current_dir(checkout)
+        .current_dir(&checkout)
         .arg("fast-checks")
         .args(args.iter().filter(|arg| arg.as_str() != "--owned-worktree"));
     for variable in local_vars.lines() {
         check.env_remove(variable);
     }
     let checked = pin.revalidate().and_then(|()| check.status());
-    let removed = (|| {
-        let _lock = worktree::mutation_lock(root)?;
-        git(root, &["worktree", "remove", "--force", "--", checkout])
-    })();
-    if let Err(error) = removed {
-        // Keep the path registered for disk hygiene if Git could not remove it.
-        let _ = directory.keep();
+    // A checkout Git could not remove stays registered on disk for disk hygiene.
+    if let Err(error) = owned.remove() {
         return Err(format!("owned worktree cleanup: {error}"));
     }
     let status = checked.map_err(|error| error.to_string())?;

@@ -46,6 +46,7 @@ tables below describe the units; the manifest decides where they are installed.
 | pg-ci-watch.service + .timer | Rust CI failure scan and keeper fix tasks every 5 min; see [CI watch](../../docs/ci-watch.md) | CI watcher host |
 | pg-merge-close.service + .timer, pg-merge-close-continue.service + .timer | `plangraph merge-close --scheduled`: a pending keeper scan is a `refresh_pending` line (exit 0, third in a row exits 1; the continue timer retries it within 240 s); close every open, claimed or in-review keeper item a merge into main names by `Plan-Item`, every 10 min (the land step calls it too); needs `PG_URL` and a `PG_TOKEN_FILE` of role `system`; `plangraph merge-close --count` prints the merged-but-not-done count; see [Keeper](../../docs/KEEPER.md) | keeper host |
 | pg-reconcile-merged.service + .timer | Hourly proposal-only dry run using a system Keeper token. Routing reads the `reconcile-merged` batch line from the service journal and the latest `watch.json` in the unit's state directory. | keeper host |
+| pg-route-shadow.service + .timer | daily `plangraph route-shadow --days 14 --out-dir` at 00:20 UTC: one `route-shadow-YYYY-MM-DD.json` in `~/.local/state/plangraph/route-shadow` with the static-versus-utility rows, the pinned share and the failure rate per group; needs `PG_URL` and `PG_TELEMETRY_TOKEN_FILE` (a token file path) in `plangraph.env`; see [routing](../../docs/routing.md#route-shadow-comparison) | keeper host |
 | pg-lane-cleanup.service + .timer | daily `plangraph lane-cleanup --apply` (delete merged, in-main-by-patch and recorded-superseded `lane/*` heads) and `close-probes`; needs `lane-cleanup.env` (`PG_GH_REPO`, `PG_LANE_STATE`, `PG_LANE_DELETE_REMOTE`) and the land App remote; see [lane lifetime](../../docs/lane-lifetime.md) | land host |
 | plangraph-keeper.service | persistent keeper daemon | keeper host |
 | pg-keeper-backup.service + .timer | daily keeper schema dump (newest 14 verified kept, ledger, restore test); see [keeper backup](../../docs/keeper-backup.md); needs `~/.config/plangraph/keeper-backup.env` (mode 0600, template `keeper-backup.env.example`) | keeper host |
@@ -177,7 +178,7 @@ rollout, build the entry point with
 Use that entry point as the release step in the host-sync schedule. It installs
 every binary a workspace crate marks in `[package.metadata.plangraph]`
 (`host-binaries`; `optional-host-binaries` for the keeper backup): today
-`pg-spawnd`, `pg-disk-hygiene`, `plangraph`, `turn-budget-hook` and `pg-telemetry`,
+`pg-spawnd`, `pg-disk-hygiene`, `plangraph`, `turn-budget-hook`, `pg-telemetry` and `pg-ctx`,
 and a new crate ships by marking itself. It writes them to
 `~/.local/bin` and records the installed Rust tree in
 `${XDG_STATE_HOME:-$HOME/.local/state}/plangraph/release-built-tree`.
@@ -187,6 +188,15 @@ Install matching builds of the worker tools before enabling build mounts. In
 the worker service's effective environment, run `pg-spawnd host build-target`
 and export the `primary` from its JSON as `CARGO_TARGET_DIR` before invoking
 `host-sync --install-release`.
+
+A normal `host-sync` run with a data checkout also copies
+`router/ops/fleet-launch-policy.json` to
+`${XDG_CONFIG_HOME:-$HOME/.config}/plangraph/fleet-launch-policy.json`, the
+copy `pg-spawnd` reads on hosts without that checkout. Run
+`host-sync --install-host-policy SOURCE` on a host that has no router data
+checkout, after copying the policy to it. A failed install prints
+`FAIL host policy: ...`; `pg-spawnd host check-spawn-host` names the same setup
+step when no policy is installed.
 
 An authorized release install also writes a JSON receipt alongside the tree
 stamp with the build commit and the SHA-256 digest of every published binary.

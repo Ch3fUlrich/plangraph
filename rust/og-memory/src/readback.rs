@@ -9,7 +9,7 @@ pub(super) fn matching(snapshot: &Snapshot, e: &Envelope) -> Option<Receipt> {
         .map(|f| f.receipt.clone())
 }
 
-fn same(a: &Envelope, b: &Envelope) -> bool {
+pub(super) fn same(a: &Envelope, b: &Envelope) -> bool {
     a.version == b.version
         && a.project == b.project
         && a.kind == b.kind

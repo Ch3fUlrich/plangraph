@@ -1,36 +1,8 @@
 //! `plangraph wait` against a fake `gh` on PATH and real git remotes (a shell stands in for `gh`: unix only).
 #![cfg(unix)]
+mod wait_support;
 use std::{fs, path::Path, process::Command};
-
-/// A `gh` that answers `run list` and `pr view` and fails on anything else, logging every call.
-fn fake_gh(dir: &Path, runs: &str) -> std::path::PathBuf {
-    let bin = dir.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::write(dir.join("runs.json"), runs).unwrap();
-    fs::write(dir.join("tip"), "abc\n").unwrap();
-    fs::write(dir.join("comments.json"), r#"{"comments":[]}"#).unwrap();
-    let script = format!(
-        "#!/bin/sh\necho \"$@\" >> {log}\ncase \"$1 $2\" in\n  \"run list\") [ -f {delay} ] && sleep $(cat {delay}); cat {runs} ;;\n  api\\ *) cat {tip} ;;\n  \"pr view\") case \"$*\" in *comments*) cat {comments} ;; *) echo '{{\"headRefName\":\"lane/x\",\"headRefOid\":\"abc\"}}' ;; esac ;;\n  *) exit 9 ;;\nesac\n",
-        log = dir.join("gh.log").display(),
-        runs = dir.join("runs.json").display(),
-        delay = dir.join("delay").display(),
-        tip = dir.join("tip").display(),
-        comments = dir.join("comments.json").display()
-    );
-    pg_worker_core::executable_test_support::write_executable(bin.join("gh"), script);
-    bin
-}
-
-fn wait(dir: &Path, bin: &Path, args: &[&str]) -> std::process::Output {
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    Command::new(env!("CARGO_BIN_EXE_plangraph"))
-        .arg("wait")
-        .args(args)
-        .env("PATH", path)
-        .env("CLAUDE_JOB_DIR", dir.join("job"))
-        .output()
-        .unwrap()
-}
+use wait_support::{fake_gh, wait};
 
 #[test]
 fn a_green_run_with_skipped_jobs_ends_the_wait_and_never_reads_the_rollup() {

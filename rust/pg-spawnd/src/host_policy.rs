@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-pub(crate) const FILENAME: &str = "fleet-launch-policy.json";
+pub(crate) use pg_worker_core::host_policy_copy::FILENAME;
 
 fn configured_path(key: &str) -> Result<Option<PathBuf>, String> {
     match env::var_os(key) {
@@ -18,17 +18,42 @@ fn configured_path(key: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn fleet_ops() -> Result<Option<PathBuf>, String> {
+fn configured_ops() -> Result<Option<PathBuf>, String> {
     if let Some(ops) = configured_path("PLANGRAPH_FLEET_OPS")? {
         return Ok(Some(ops));
     }
     if let Some(router) = configured_path("ROUTER_HOME")? {
         return Ok(Some(router.join("ops")));
     }
-    Ok(env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.join("ops")))
-        .filter(|ops| ops.is_dir()))
+    Ok(None)
+}
+
+fn executable_ops() -> Option<PathBuf> {
+    Some(env::current_exe().ok()?.parent()?.parent()?.join("ops")).filter(|ops| ops.is_dir())
+}
+
+/// The copy `host-sync` installs on every host, when it exists. The config root
+/// is the one `host-sync` writes under: `XDG_CONFIG_HOME`, else `HOME` or
+/// `USERPROFILE` with `.config`.
+fn installed_policy() -> Option<PathBuf> {
+    let set = |key: &str| env::var_os(key).filter(|value| !value.is_empty());
+    let root = set("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| {
+        set("HOME")
+            .or_else(|| set("USERPROFILE"))
+            .map(|home| PathBuf::from(home).join(".config"))
+    })?;
+    let path = pg_worker_core::host_policy_copy::under(&root);
+    path.is_file().then_some(path)
+}
+
+const NO_POLICY: &str = "host policy unavailable: cannot locate fleet ops; run host-sync \
+    --install-host-policy or set FLEET_HOST_POLICY or PLANGRAPH_FLEET_OPS";
+
+fn fleet_ops() -> Result<Option<PathBuf>, String> {
+    if let Some(ops) = configured_ops()? {
+        return Ok(Some(ops));
+    }
+    Ok(executable_ops())
 }
 
 /// Session launch also supports invocation from the router's working directory.
@@ -41,9 +66,14 @@ pub(crate) fn load(default: Option<&Path>) -> Result<Option<Value>, String> {
     let path = match (&explicit, default) {
         (Some(path), _) => path.clone(),
         (None, Some(path)) => path.to_owned(),
-        (None, None) => fleet_ops()?
-            .ok_or("host policy unavailable: cannot locate fleet ops; set FLEET_HOST_POLICY or PLANGRAPH_FLEET_OPS")?
-            .join(FILENAME),
+        (None, None) => match configured_ops()? {
+            Some(ops) => ops.join(FILENAME),
+            // The per-host copy is what an installed spawner reads when the
+            // router's data checkout is not on that host.
+            None => installed_policy()
+                .or_else(|| executable_ops().map(|ops| ops.join(FILENAME)))
+                .ok_or(NO_POLICY)?,
+        },
     };
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,

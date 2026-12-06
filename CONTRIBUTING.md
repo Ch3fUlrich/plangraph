@@ -55,7 +55,7 @@ It fetches both refs from origin and validates the pair against the full head SH
 
 A train push runs `preflight --lane` (scrub, commit policy, file size and document headroom, new-code language, changelog/docs-map, skill rule lint, and logged formatting and lints on the shared target for affected Rust crates). Affected Rust tests and pytest run in CI, or on a build host for a fast-checks receipt. For local train fixes, use the [bounded selector](docs/TESTING.md); the Bash guard rejects whole-tree pytest on lane and train branches. A lane push is a branch head outside `main` and `phase/*`. Phase pushes keep file-only affected preflight. A direct push to `main` or a tag keeps the full preflight. Use `plangraph land-train push --repo DIR --branch land/train-NAME` for a built train. The wrapper passes the builder's ordered part-head manifest through `PLANGRAPH_TRAIN_MANIFEST` and runs fast preflight through the installed hook. The hook uses `plangraph land-train check-chain` on `PATH` to check that each two-parent merge above the merge-base with `origin/main` matches the manifest in order. Replay verification uses the same validator and binds standalone resolver diffs and attribution to the review artifact. Single-parent `Train N: resolve` and `Train N: drop` commits require `Writer` and `Harness` trailers. The first push uses the manifest check. Subsequent pushes also check the existing PR's folded parts against foreign open PRs. Scrub and commit policy still run.
 
-A part (a batch waiting for a train) enters a train only after its own head passed: the push preflight checks (`preflight --lane`) and the entry set (`tools/ci_select.py entry-set --base B --head H --run`: suites from `select`, Rust crates and their reverse dependencies from preflight, Python tests from the affected selector, whose unknown-input fallback is the full suite, rule 3.9); a change that selects Rust CI, a Python-only quota change included, also needs the native Windows run (`windows` in the plan). The latest completed CI attempt on the head must not be red, and a red attempt followed by a green one clears only with a recorded flake disposition (rule 3.46; `attempt_problems`, `ready_problems`). The `land-part` label excludes a pull request from the `ci-full` label rule. See [CI selection and full-run reuse](#ci-selection-and-full-run-reuse) for the default-branch proof and fallback rules. `merge_batch push --ci-run` (and `tools/ci_select.py part-cost`) appends, per merged part from the Tests run matching its PR number and head and once for the candidate, queue seconds, run seconds and cold/warm runner to `part-cost.jsonl` in the telemetry directory. `pg-policy --part-entry BASE HEAD PARENT|- [OTHER...]` refuses a part that merges foreign history (`imported_history`), is built on another open head without naming it (`undeclared_dependency`) or shares commits outside the base with one (`shared_history`); `merge_batch build` runs that predicate on every part against all open pull request heads, and the readiness verdict from each part's own CI on its head (ci-gate stands for the fast checks, entry suites and Windows job; a rerun that turned green needs the `flake-dispositioned` label); a refusal stops the build unless `--force-set`, which logs it. `.gitattributes`, at any depth, is a gate path that needs a `Gate-Edit` trailer. So is `rust/plangraph-cli/src/land/go_verify.rs`, the verifier of a computed GO; the `ci-gate` job runs `land-train go-verify --evidence` once an evidence file exists, and `tools/gate_wiring_check.py` refuses removing or loosening that step even with a `Gate-Edit`.
+A part (a batch waiting for a train) enters a train only after its own head passed: the push preflight checks (`preflight --lane`) and the entry set (`tools/ci_select.py entry-set --base B --head H --run`: suites from `select`, Rust crates and their reverse dependencies from preflight, Python tests from the affected selector, whose unknown-input fallback is the full suite, rule 3.9; `--class <suite>` keeps the selected commands of one class, and `browser` or `pytest-postgres` run their CI job's command, the latter with `PG_DSN`, as the spawner's check role asks for a card's `ci_select`); a change that selects Rust CI, a Python-only quota change included, also needs the native Windows run (`windows` in the plan). The latest completed CI attempt on the head must not be red, and a red attempt followed by a green one clears only with a recorded flake disposition (rule 3.46; `attempt_problems`, `ready_problems`). The `land-part` label excludes a pull request from the `ci-full` label rule. See [CI selection and full-run reuse](#ci-selection-and-full-run-reuse) for the default-branch proof and fallback rules. `merge_batch push --ci-run` (and `tools/ci_select.py part-cost`) appends, per merged part from the Tests run matching its PR number and head and once for the candidate, queue seconds, run seconds and cold/warm runner to `part-cost.jsonl` in the telemetry directory. `pg-policy --part-entry BASE HEAD PARENT|- [OTHER...]` refuses a part that merges foreign history (`imported_history`), is built on another open head without naming it (`undeclared_dependency`) or shares commits outside the base with one (`shared_history`); `merge_batch build` runs that predicate on every part against all open pull request heads, and the readiness verdict from each part's own CI on its head (ci-gate stands for the fast checks, entry suites and Windows job; a rerun that turned green needs the `flake-dispositioned` label); a refusal stops the build unless `--force-set`, which logs it. `.gitattributes`, at any depth, is a gate path that needs a `Gate-Edit` trailer. So is `rust/plangraph-cli/src/land/go_verify.rs`, the verifier of a computed GO; the `ci-gate` job runs `land-train go-verify --evidence` once an evidence file exists, and `tools/gate_wiring_check.py` refuses removing or loosening that step even with a `Gate-Edit`.
 
 `tools/merge_batch.py push` runs the Windows tests of the batch head before it pushes: when CI would run the Windows job (a full run or any affected selection that includes Rust, including some Python-only changes) and `PLANGRAPH_WINDOWS_HOST` names the native Windows ssh host (ws-build), it sends the head as a git bundle, clones it into a disposable directory with its own capped cargo target, runs the `cargo test` commands of the `rust-windows` job of `tests.yml` (parsed from the workflow with PyYAML from `requirements-ci.txt`) with `--no-fail-fast`, and removes the checkout. A red run refuses the push and names the failing test ids; a green one stores `windows ok head=... host=... commands=N seconds=S`, which `go-req` prints (nothing is added when none ran for that head).
 
@@ -123,6 +123,8 @@ PR label writes use the REST issue-label endpoint through `gh api`, avoiding
 `gh pr edit` and its deprecated Projects (classic) GraphQL fields. The merge
 batch helper reports a label as added only when the returned label list contains
 its name; missing labels or malformed responses leave `labeled` false and warn.
+`merge_batch.py push` labels a train PR it opens into main `ci-full` this way (a label it has to
+create gets its own description); an unconfirmed label is a warning, and `land` labels it again.
 
 `tools/merge_batch.py build --name NAME --prs 1,2 --plan plangraph:KEY` records the
 batch PLAN key. `--deviations TEXT` records nonconformance, including forced
@@ -244,12 +246,12 @@ the fixed runner.py sample does not modify files, and the full run uses a 6 GiB
 systemd user scope. Use `affected` or `full` to measure each separately.
 
 Rust review record assertions run on every platform; keeper-backed assertions run only on Unix because the keeper imports POSIX `fcntl`.
-Rust review tests also execute keeper evidence and planner routing code; changes to `src/plangraph/keeper/errors.py`, `src/plangraph/planner/routing.py`, `src/plangraph/planner/measured_down.py`, `src/plangraph/planner/provider_stop.py` and `src/plangraph/routing_support/liveness.py` select Rust CI through `RUST_INPUTS`. `rust/pg-spawnd/tests/witness_job_identity.rs` reads `src/plangraph/config/prompt_transport_v1.json`, so that contract file is a `RUST_INPUTS` entry as well. `rust/plangraph-cli/src/runner/config.rs` tests parse `docs/operations/ci-runners.example.toml`, which is a `RUST_INPUTS` entry too. `rust/pg-spawnd/tests/ci_step_timeout.rs` reads `.github/actions/bounded-step/action.yml`, so that action file is a `RUST_INPUTS` entry as well. `rust/pg-spawnd/src/role_header.rs` embeds `src/plangraph/config/role_headers.json`, so that header table is a `RUST_INPUTS` entry too. `rust/pg-spawnd/src/round_progress_tests.rs` reads the round setting in `src/plangraph/settings.py`, so that file is a `RUST_INPUTS` entry as well.
+Rust review tests also execute keeper evidence and planner routing code; changes to `src/plangraph/keeper/errors.py`, `src/plangraph/planner/routing.py`, `src/plangraph/planner/measured_down.py`, `src/plangraph/planner/provider_stop.py` and `src/plangraph/routing_support/liveness.py` select Rust CI through `RUST_INPUTS`. `rust/pg-spawnd/tests/witness_job_identity.rs` reads `src/plangraph/config/prompt_transport_v1.json`, so that contract file is a `RUST_INPUTS` entry as well. `rust/plangraph-cli/src/runner/config.rs` tests parse `docs/operations/ci-runners.example.toml`, which is a `RUST_INPUTS` entry too. `rust/plangraph-cli/tests/site_config.rs` parses the example in `docs/site-config.md`, so that page is a `RUST_INPUTS` entry as well. `rust/pg-spawnd/tests/ci_step_timeout.rs` reads `.github/actions/bounded-step/action.yml`, so that action file is a `RUST_INPUTS` entry as well. `rust/pg-spawnd/src/role_header.rs` embeds `src/plangraph/config/role_headers.json`, so that header table is a `RUST_INPUTS` entry too. `rust/pg-spawnd/src/round_progress_tests.rs` reads the round setting in `src/plangraph/settings.py`, so that file is a `RUST_INPUTS` entry as well.
 
 `tools/ci_select.py` selects `rust` and `rust-windows` through the shared `rust`
 output for paths in `RUST_INPUTS`, including documentation under `docs/schemas/`.
 The Claude writer launcher embeds `skills/batch-writer/SKILL.md`, so edits to that
-skill also select Rust CI. `src/plangraph/config/secret_paths.json` is a `RUST_WORKER_INPUTS` entry, so a change to it alone selects `rust` and `rust-worker`. `tests/test_ci_select_rust_inputs.py` scans `rust/` for include
+skill also select Rust CI; og-memory pins `skills/structured-memory/SKILL.md` the same way. `src/plangraph/config/secret_paths.json` is a `RUST_WORKER_INPUTS` entry, so a change to it alone selects `rust` and `rust-worker`. `tests/test_ci_select_rust_inputs.py` scans `rust/` for include
 literals, manifest-relative reads and paths leaving `rust/`; new repository inputs belong in `RUST_INPUTS`. For deployment tests, register each systemd unit
 and environment template they read. The merge-close tests read the
 `pg-reconcile-merged` and `pg-merge-close` (with `-continue`) service and timer units.
@@ -410,6 +412,26 @@ New Python source outside tests needs a `path | reason (D-id)` line in
 `tools/new_code_allowlist.txt`, which `python3 tools/check_new_code_lang.py` reads; for
 example the keeper's host-sample store stays Python because the keeper is Python (D-5038).
 The `spawner/gateway_models.py` entry covers a responsibility-only extraction of existing Python model admission and row parsing; `gateway_witness.py` keeps compatible re-exports.
+
+## Lesson catalogue
+
+`lessons/catalogue.jsonl` keeps every lesson, incident and follow-up item the keeper cancelled
+or merged, one JSON object per line: `key`, `title`, `symptom`, `cause`, `fix`, `enforced_by`
+(a `path::test` on main or `null`), `keeper_state`, `class`, `merged_into`, `first_seen` and
+`recurrences`, plus dated `notes` once a recurrence is recorded. The text is scrubbed like any
+public file (`<host>`, `<user-path>`, `<private>` placeholders); the keeper item holds the full text.
+
+- `plangraph lessons search <terms...> [--limit N]` ranks entries by how many terms match and
+  where (title and key first, then symptom and cause, then fix) and prints key, title, cause,
+  fix and `enforced_by`. It exits 1 when nothing matches.
+- `plangraph lessons seen <key> --note <text>` adds one to `recurrences` and records the note in
+  that line only. From the second recurrence it prints the keeper command that brings the lesson
+  back: `pg incident` for an open item, `pg reopen KEY D-NNN` for one in review (record the
+  decision first), and for a cancelled or done item a `pg define` of a `<ID>-RECUR-<n>` successor
+  that carries the symptom, cause and fix.
+
+Both find the catalogue by walking up from the working directory, or take `--catalogue PATH`.
+`rust/plangraph-cli/tests/lessons_catalogue.rs` fails CI when a line misses a required field.
 
 ## AutoOS references
 
@@ -606,7 +628,9 @@ isolate state and mock the kick. The HANDOFF-NOW and HARD-CAP lines carry the ab
 command `python3 <guard path> ready <handoff>` (`ready_command`); `ctx_guard_session.py`
 has no ready step and exits 2 naming that command when called with `ready` or `status`.
 `tools/hooks/install_hooks.sh` copies the Python hooks by default. The installer
-leaves harness settings to the operator. Register the
+leaves harness settings to the operator. A session's fleet inbox is its role's file,
+`<state>/inbox/<role>.jsonl` (`fleet_report.inbox_name`: a `<role>-NNNN` name loses its
+counter); `fleet_report`, `fleet_inject` and the spawner's run completions all name it there. Register the
 guarded missing-file wrapper on both `PreToolUse` (with an all-tools matcher) and
 `PostToolUse` (using either `context_guard.py` or `ctx_guard_session.py`, not both):
 

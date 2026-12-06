@@ -417,3 +417,21 @@ def test_batch_key_limit_matches_the_feeder_policy_limit():
     source = (Path(__file__).resolve().parents[1] / 'rust/plangraph-cli/src/feeder/mod.rs').read_text()
     limit = re.search(r'pub const MAX_BATCH_ITEMS: usize = (\d+);', source)
     assert limit and int(limit.group(1)) == MAX_BATCH_KEYS
+
+
+def test_queue_and_admission_refusals_name_the_card(tmp_path):
+    # Every refusal path names the refused card, so a count per reviewed head never falls back
+    # to the spawner tree's HEAD (queue close, CLI admission refusal).
+    from types import SimpleNamespace
+    from plangraph.spawner.cli import _exception_record
+    from plangraph.spawner.seat_spawn import _close_queue, _open_queue
+    from plangraph.spawner.service import SpawnService
+    service = SpawnService(state=tmp_path)
+    card = {'estimate_tokens': 1, 'diff_ref': {'repo': '/repo', 'base': 'a1', 'head': 'b2'}}
+    queued = _open_queue(service, 'review', SimpleNamespace(reason='hosts busy'), 60, card=card)
+    closed = _close_queue(service, queued, status='refused', exit_code=2, reason='no host')
+    refused = _exception_record(service, SpawnRefused('card refused'), 'review', card)
+    for record in (closed, refused):
+        saved = service.result(record['run_id'])
+        assert saved['status'] == 'refused'
+        assert saved['diff_head'] == 'b2' and len(saved['card_hash']) == 64

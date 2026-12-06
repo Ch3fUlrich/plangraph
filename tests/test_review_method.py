@@ -163,8 +163,8 @@ def test_finding_9_cli_spawn_refused_audited(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv('PLANGRAPH_SETTINGS', raising=False)
     saved_records = []
     orig_save = SpawnService.save_refusal
-    def mock_save(self, exc, role):
-        rec = orig_save(self, exc, role)
+    def mock_save(self, exc, role, **fields):
+        rec = orig_save(self, exc, role, **fields)
         saved_records.append((exc, role, rec))
         return rec
     monkeypatch.setattr(SpawnService, 'save_refusal', mock_save)
@@ -197,7 +197,7 @@ def test_cli_settings_errors_audited_as_review_method_invalid(tmp_path, monkeypa
     path.write_text('{')
     monkeypatch.setenv('PLANGRAPH_SETTINGS', str(path))
     calls = []
-    monkeypatch.setattr(SpawnService, 'save_refusal', lambda self, exc, role: calls.append((exc, role)))
+    monkeypatch.setattr(SpawnService, 'save_refusal', lambda self, exc, role, **fields: calls.append((exc, role)))
     rc = main(['--state', str(tmp_path / 'state'), 'spawn', 'task', '--card', '{"key":"demo:C"}',
                '--role', 'review', '--review-scope', 'batch', '--dry-run'])
     assert rc == 2

@@ -91,6 +91,19 @@ def _check(repo, default=None, fetch=True, timeout=60, ref='HEAD', *, native_rev
 def base_fresh(repo, *, default=None, fetch=True, timeout=60, ref='HEAD') -> dict:
     """Compare `ref` (default: the run cwd's HEAD) with origin's default branch, fetching by default."""
     return _check(repo, default, fetch, timeout, ref)
+def merges_cleanly(repo, origin, head, timeout=60):
+    """True when `head` merges into the commit `origin` without a textual conflict (git merge-tree);
+    any git failure (missing object, unknown revision, old git) is False."""
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', origin or '') or not isinstance(head, str) \
+            or not head or head.startswith('-'):
+        return False
+    try:
+        merged = subprocess.run(['git', '-C', os.fspath(repo), 'merge-tree', '--write-tree', '--no-messages',
+                                 origin, head], env=_git_env(), capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return merged.returncode == 0
 
 def fresh_worktree_base(repo, *, base='origin/main', default='main', fetch=True):
     """Fetch, fast-forward main safely, and refuse a stale worktree creation base."""
@@ -296,23 +309,42 @@ async def admit_base(service, record, card, *, launch=False):
         else:
             result = await asyncio.to_thread(base_fresh, repo)
     decision = card.get('base_decision')
-    decisions = {}
+    decisions, clean, lagged = {}, {}, set()
+    # A review of a fixed head needs no fresh base (EVIDENCE-SURVIVES-CLEAN-REBASE (4): never
+    # rebase for freshness): a lagging checkout or head passes when the reviewed head merges
+    # into the observed origin tip without a conflict. Writers, fetch failures and native
+    # review bindings (also a claimed binding without its writer run) keep the strict check.
+    claimed = 'review_base' in card or 'native_writer_run' in card
+    review_head = diff.get('head') if native is None and not claimed and isinstance(diff, dict) else None
+    review_repo = (diff.get('repo') or repo) if review_head else None
     async def accepted(check):
         if check['ok']:
             return True
         if (check.get('behind') is None or check['behind'] <= 0
                 or check['reason'] != f"base_stale: behind={check['behind']}"):
             return False
+        origin = check.get('origin_sha')
+        if isinstance(review_head, str) and review_head and origin:
+            if origin not in clean:
+                clean[origin] = await asyncio.to_thread(merges_cleanly, review_repo, origin, review_head)
+            if clean[origin]:
+                lagged.add(check['behind'])
+                return True
         key = (check.get('base_sha'), check.get('origin_sha'))
         if key not in decisions:
             decisions[key] = await asyncio.to_thread(_decision_waives, decision, check)
         return decisions[key]
-    if native is None and await accepted(result) and diff is not None:
+    async def review_check():
         diff_repo = diff.get('repo') or repo
         same_repo = os.path.normcase(os.path.realpath(diff_repo)) == os.path.normcase(os.path.realpath(repo))
         # The cached check reuses the worker check's refs, so it also reuses its resolved default branch.
-        reviewed = await asyncio.to_thread(_check, diff_repo, default=result.get('default_branch') if same_repo else None,
-                                           fetch=not same_repo, ref=diff.get('head', ''))
+        return await asyncio.to_thread(_check, diff_repo, default=result.get('default_branch') if same_repo else None,
+                                       fetch=not same_repo, ref=diff.get('head', ''))
+    reviewed = None
+    if review_head and not result['ok'] and result.get('behind'):
+        reviewed = await review_check()   # the merge proof of a lagging worker needs the fetched origin tip
+    if native is None and await accepted(result) and diff is not None:
+        reviewed = reviewed if reviewed is not None else await review_check()
         if not await accepted(reviewed):
             result = reviewed
     if await accepted(result):
@@ -320,6 +352,8 @@ async def admit_base(service, record, card, *, launch=False):
             record['review_base'] = dict(native)
         record['base_sha'] = card['base_sha'] = result['origin_sha']
         record['checked_base_sha'] = card['checked_base_sha'] = result.get('base_sha')
+        if lagged:
+            record['base_behind'] = max(lagged)
         record['card'] = dict(card)
         if isinstance(decision, str) and re.fullmatch(r'D-[0-9]+', decision): record['base_decision'] = decision
         if launch:

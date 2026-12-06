@@ -63,40 +63,40 @@ receipt, timestamp, superseded flag, or project property may be written.
 ### Parameterized recall projections (query route)
 
 Bind `$project: String` to the validated caller scope, never interpolate it.
-These are exact scalar projection blocks using the repository's GQ
-`match`/`where`/`return` form. They return candidates, **not complete
-Envelopes**: the approved companion records are needed for `Transport::read`.
-Hub-linked candidates must not be assumed to belong exclusively to that hub.
+These are exact scalar projection blocks in the live 0.13 grammar (checked
+against the server): parameters are always declared, filters are property
+matches inside `match` (there is no `where` clause), and each column is
+aliased, because an unaliased column comes back keyed `var.prop`. They return
+candidates, **not complete Envelopes**: the approved companion records are
+needed for `Transport::read`. Hub-linked candidates must not be assumed to
+belong exclusively to that hub.
 
 ```gq
 query memoryRecallDecisions($project: String) {
-  match { $n: Decision $n decidedIn $p: Project }
-  where { $p.slug == $project }
-  return { $n.slug, $n.title, $n.rationale, $n.status, $n.date }
+  match { $p: Project { slug: $project } $n: Decision $n decidedIn $p }
+  return { $n.slug as slug, $n.title as title, $n.rationale as rationale,
+           $n.status as status, $n.date as date }
 }
 ```
 
 ```gq
 query memoryRecallRules($project: String) {
-  match { $n: Rule $n constrainsProject $p: Project }
-  where { $p.slug == $project }
-  return { $n.slug, $n.statement, $n.severity }
+  match { $p: Project { slug: $project } $n: Rule $n constrainsProject $p }
+  return { $n.slug as slug, $n.statement as statement, $n.severity as severity }
 }
 ```
 
 ```gq
 query memoryRecallConventions($project: String) {
-  match { $n: Convention $n appliesTo $p: Project }
-  where { $p.slug == $project }
-  return { $n.slug, $n.name, $n.example }
+  match { $p: Project { slug: $project } $n: Convention $n appliesTo $p }
+  return { $n.slug as slug, $n.name as name, $n.example as example }
 }
 ```
 
 ```gq
 query memoryRecallPreferences($project: String) {
-  match { $n: Preference }
-  where { $n.scope == $project }
-  return { $n.slug, $n.statement, $n.scope }
+  match { $n: Preference { scope: $project } }
+  return { $n.slug as slug, $n.statement as statement, $n.scope as scope }
 }
 ```
 
@@ -106,13 +106,14 @@ typed search parameters and end with an explicit trailing `limit`; a ranked
 subset cannot substitute for the snapshot used by remember's equality check.
 Do not silently truncate a snapshot; fail closed on incomplete responses.
 
-### Remember and update (mutate route): approved, not applied
+### Remember and update (mutate route): applied, live
 
-See [approved GQ mapping](og-memory-gq-mapping.md) for parameterized upserts,
-receipt follow-up, reconciliation, and fixture-only wiring scope (D-4743,
-D-4745). The additive fixture is `memory-v1-approved.pg` beside `memory.pg`.
-Existing fact types and hub edges are unchanged; D-3895 still freezes writes
-until the operator completes OG-MEM-SCHEMA-APPLY.
+See [the GQ mapping](og-memory-gq-mapping.md) for parameterized upserts,
+receipt follow-up and reconciliation (D-4743, D-4745). The schema is
+`memory-v1-approved.pg` beside `memory.pg`; OG-MEM-SCHEMA-APPLY applied it to
+the shared `plangraph` graph and writes are live through `og-memory`.
+Existing fact types and hub edges are unchanged. (History: D-3895's live-write
+freeze held until that apply.)
 
 ### HTTP 0.13 and read-modify-write preconditions
 
@@ -134,7 +135,7 @@ commit or drop the precondition. A lost/malformed mutation response is
 automatically. Successful mutation also requires readback and a matching
 receipt. `Unverified` may mean committed; it is not rollback.
 
-### Answered questions (schema application still pending)
+### Answered questions (schema applied)
 
 1. **O1 — ANSWERED (D-4743), provenance/version:** What approved fixture schema additions or
    durable metadata mechanism store and retrieve `version`, `source.type`,
@@ -260,14 +261,15 @@ schema syntax is documented in MCP's bundled schema authoring examples.
 
 ### Operator decision packet — O1–O4 ANSWERED (D-4743)
 
-All blocks below are **APPROVED (D-4743), not applied**, not deployed
-schema or live write authorization. The operator approved this additive
-companion representation; OG-MEM-SCHEMA-APPLY remains operator-owned;
-existing keyed fact types and hub edges remain unchanged. New types avoid
-unsupported in-place key changes (MCP bundled schema authoring examples, “Keep
-@key stable”). Names are approved schema identifiers, never caller values.
+All blocks below were **APPROVED (D-4743)** and are now **applied by
+OG-MEM-SCHEMA-APPLY** to the shared `plangraph` graph; writes are live. (History:
+this packet recorded the approval before that apply.) The operator approved this
+additive companion representation; existing keyed fact types and hub edges
+remain unchanged. New types avoid unsupported in-place key changes (MCP bundled
+schema authoring examples, “Keep @key stable”). Names are approved schema
+identifiers, never caller values.
 
-**O2 APPROVED (D-4743), not applied — identity:** introduce a companion authoritative record;
+**O2 APPROVED (D-4743), applied — identity:** introduce a companion authoritative record;
 retain caller slug separately from its composite derived identity. `kind`
 must be validated to the four allowed kinds; project targets use Project.slug.
 Existing fact nodes become projections, not authoritative cross-project keys.
@@ -282,7 +284,7 @@ node MemoryRecord {
 }
 ```
 
-**O1 APPROVED (D-4743), not applied — provenance/version:** include these nullable additions on
+**O1 APPROVED (D-4743), applied — provenance/version:** include these nullable additions on
 MemoryRecord; enforce complete presence for new V1 records and reject legacy
 records missing metadata rather than synthesizing provenance.
 
@@ -295,7 +297,7 @@ sourceHash: String?
 actor: String?
 ```
 
-**O3 APPROVED (D-4743), not applied — scope/relations:** owner scope is MemoryRecord.project;
+**O3 APPROVED (D-4743), applied — scope/relations:** owner scope is MemoryRecord.project;
 automatic hub links are projections only. Store the exact ordered relation
 pair vector as canonical JSON in one scalar, preserving duplicates and empty
 vectors; decode/validate before recall. No extra target changes owner scope.
@@ -305,7 +307,7 @@ vectors; decode/validate before recall. No extra target changes owner scope.
 relationsJson: String?
 ```
 
-**O4 APPROVED (D-4743), not applied — saved state:** a companion keyed state record can store an
+**O4 APPROVED (D-4743), applied — saved state:** a companion keyed state record can store an
 explicit superseded flag and a serialized exact commit receipt per record.
 It must not be populated with a guessed future receipt: publication returns
 the receipt only afterward. Use the approved conditional follow-up

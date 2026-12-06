@@ -38,6 +38,7 @@ mod launch;
 mod leg_ref;
 mod lifecycle_cli;
 mod manage_key_alert;
+mod memory_legs;
 #[cfg(all(test, unix))]
 mod named_host_spawn_tests;
 mod native_steer;
@@ -54,6 +55,7 @@ mod placement_admission;
 mod pre_review;
 mod prompt;
 mod prompt_git;
+mod prompt_prefix;
 use pg_spawnd::{pyjson, role_header};
 mod reconcile;
 #[allow(dead_code)]

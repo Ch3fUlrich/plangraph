@@ -58,7 +58,7 @@ def test_claude_or_anthropic_writer_never_gets_haiku():
 
 
 def test_argv_has_model_stdin_prompt_and_no_api_key():
-    cmd = build_command("secret prompt", "claude-haiku-5-5", client="claude")
+    cmd = build_command("secret prompt", "claude-haiku-5-5", role="research", client="claude")
     assert cmd[:2] == ["claude", "-p"] and "claude-haiku-5-5" in cmd
     assert "stream-json" in cmd and "secret prompt" not in cmd
     at = cmd.index("--permission-mode")
@@ -84,10 +84,18 @@ def test_offline_review_fallback_keeps_the_scope_and_denies_paths_out():
     assert {"Bash(*$*)", "Bash(*`*)", "Bash(*..*)", "Bash(python3 -m pytest -q /*)"} <= set(denied)
 
 
-def test_non_review_role_stays_in_plan_mode_without_tools():
-    cmd = build_command("p", "claude-haiku-5-5", role="implement", client="claude")
+@pytest.mark.parametrize("role", ["research", "orchestrate"])
+def test_non_review_role_stays_in_plan_mode_without_tools(role):
+    """Roles that neither write nor review (implement and fix write, see below)."""
+    cmd = build_command("p", "claude-haiku-5-5", role=role, client="claude")
     assert cmd[cmd.index("--permission-mode") + 1] == "plan"
     assert "--allowedTools" not in cmd
+
+
+def test_implement_role_gets_an_edit_capable_mode():
+    cmd = build_command("p", "claude-haiku-5-5", role="implement", client="claude")
+    assert cmd[cmd.index("--permission-mode") + 1] == "acceptEdits"
+    assert "Bash(git commit *)" in cmd[cmd.index("--allowedTools") + 1].split(",")
 
 
 def test_harnesses_validation_accepts_claude(tmp_path):

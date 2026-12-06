@@ -1,0 +1,116 @@
+//! `plangraph resume-digest --role` through the binary: snapshot from `--snapshot`, project
+//! from the site config, Git for `--tree`, watcher outcomes for `--job`, and one record.
+#![cfg(unix)]
+use serde_json::json;
+use std::fs;
+use std::process::Command;
+
+#[test]
+fn the_role_page_has_keeper_git_and_waits_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let now = chrono::Utc::now();
+    let iso = |minutes: i64| {
+        (now - chrono::Duration::minutes(minutes))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    };
+    fs::write(
+        p.join("snapshot.json"),
+        json!({"generated": iso(5), "items": [
+            {"key": "proj:HELD", "project": "proj", "kind": "lane", "state": "claimed",
+             "claimed_by": "w-0007", "priority": 3, "updated_at": iso(10), "lease_until": iso(1)},
+            {"key": "proj:NEXT", "project": "proj", "kind": "lane", "state": "open",
+             "priority": 5, "title": "next one", "depends_on": []}]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(p.join("site.toml"), "[resume.projects]\nw = \"proj\"\n").unwrap();
+    let tree = p.join("tree");
+    fs::create_dir_all(&tree).unwrap();
+    let git = Command::new("git")
+        .arg("-C")
+        .arg(&tree)
+        .args(["init", "-q", "-b", "main"])
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let job = p.join("job");
+    fs::create_dir_all(job.join("watchers/push")).unwrap();
+    fs::write(
+        job.join("watchers/push/request.toml"),
+        "argv = ['false']\ncwd = '/'\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["resume-digest", "--role", "w", "--snapshot"])
+        .arg(p.join("snapshot.json"))
+        .arg("--tree")
+        .arg(&tree)
+        .arg("--job")
+        .arg(&job)
+        .env("HOME", p)
+        .env("XDG_STATE_HOME", p.join("state"))
+        .env("PLANGRAPH_SITE_CONFIG", p.join("site.toml"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(
+        lines[0].starts_with("== Keeper snapshot 5m old"),
+        "{stdout}"
+    );
+    assert!(
+        lines.contains(&"held by w (claimed, in_review): 1"),
+        "{stdout}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("  proj:HELD claimed 10m lease EXPIRED p3")),
+        "{stdout}"
+    );
+    assert!(
+        lines.contains(&"ready in proj (top 1 of 1, 1 open):"),
+        "{stdout}"
+    );
+    assert!(lines.contains(&"  p5 proj:NEXT next one"), "{stdout}");
+    assert!(
+        lines.contains(&"== Git 1 tree(s), last 3 commits"),
+        "{stdout}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(": main | no origin/main | dirty 0")),
+        "{stdout}"
+    );
+    let waits = lines.iter().position(|l| *l == "== Waits").expect(&stdout);
+    assert!(lines[waits + 1].starts_with("push: pending"), "{stdout}");
+    let log = fs::read_to_string(p.join("state/plangraph/site-commands.jsonl")).unwrap();
+    assert!(
+        log.contains("\"command\":\"resume-digest\"") && log.contains("\"EXPIRED\""),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_missing_role_is_a_usage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["resume-digest", "--project", "x"])
+        .env("HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .env("PLANGRAPH_SITE_CONFIG", dir.path().join("absent.toml"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("usage: plangraph resume-digest --role ROLE")
+    );
+}

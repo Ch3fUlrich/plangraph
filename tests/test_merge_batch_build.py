@@ -472,6 +472,8 @@ def test_push_waits_for_slow_hook_and_records_pr(env, tools_importable, monkeypa
     assert merge_batch_land.cmd_push(argparse.Namespace(name="slow", ci_run=None)) == 0
     state = json.loads(env.state_file("slow").read_text())
     assert (state["status"], state["pr"]) == ("pushed", 100)
+    # The new train PR into main carries ci-full from its creation (REST labels endpoint).
+    assert [label["name"] for label in env.load()["prs"]["100"]["labels"]] == ["ci-full"]
     assert env.git("rev-parse", "refs/heads/batch/slow", cwd=env.origin) == state["head"]
     assert "slow Rust check" in capfd.readouterr().err
 

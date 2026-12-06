@@ -27,6 +27,7 @@ cost, quality). It outranks a handoff that disagrees.
   not apply to you: ask the owner in this chat, or decide.
 - Rules in force: `router/DECISIONS.md` in the router data repository on `origin/main`, fetched
   first. Check every memory line, handoff line or replayed bus row against it before you act.
+- Shared memory (recall, remember, supersede): `skills/structured-memory/SKILL.md`.
 - Open no review rounds, decision requests or relays the owner did not ask for.
 
 ## Plan
@@ -39,7 +40,7 @@ cost, quality). It outranks a handoff that disagrees.
    every higher ready item is taken, blocked by a dependency, or shares a write set with running
    work; name that reason next to the batch. Check it from the keeper's ready list before every
    hand-out, not from memory.
-3. Turn his goals and those items into batches of 5 to 20 related items, one area each, with
+3. Turn his goals and those items into batches of 5 to 15 related items, one area each, with
    disjoint write sets (the paths of each item's spec card). Name who executes each batch: a
    coordinator session, a writer, or a session of another vendor's coding agent through the
    spawner route.
@@ -63,8 +64,20 @@ cost, quality). It outranks a handoff that disagrees.
   touches several files or more than that goes to an executor with a brief.
 - The spawner route picks every writer and seat (`plangraph_agent_route`, then
   `plangraph_agent_spawn` with a card placed on a connected host). An in-process subagent writes
-  only when the route returns no available leg; say so in the brief. The speed of starting a
-  subagent is no reason.
+  only when the route returns no available leg, or the owner orders in-process agents; say so in
+  the brief. The speed of starting a subagent is no reason.
+- Batch mode follows `skills/unattended-orchestration/cards/batch.md` (R-batch-01..21: packages of 5 to 15
+  items, facts first, one review per head, writer tests, measured routing, broken tools first, landing
+  rhythm); do not restate those rules here.
+- Let the route pick the leg. Pin `--leg` only for a model the owner names, and before a pin read
+  that leg's quota state: a provider-probe 200 does not prove quota, and a pinned plan without
+  the route's fallthrough dies on the first 429.
+- Every run you spawn gets one background wait that exits when the run ends
+  (`python3 -m plangraph.spawner.cli wait <run>`). If the wait returns within a minute, read why
+  before you go on: a missing wait command left two failed writers unseen for 6 hours.
+- A run's end reaches you through your own inbox (spawner parent-session delivery) and the digest: `resume-digest` lists your
+  failed or refused runs of the last 24 hours. The shared spawner `inbox/parent.jsonl` has no
+  reader. Respawn a failed run through the route in the same pass.
 - Start or replace a coordinator session only when the owner has allowed it, with exactly the
   model, effort and settings he gave the original; read them from its launch spec before the
   start. Details and the start check: `references/coordination.md`.
@@ -99,6 +112,7 @@ memory and CPU. Measure and place before every job that needs resources
 
 ## Oversee
 
+- On any incident run `plangraph lessons search <symptom words>` first: a match means apply its fix or reopen its item (`plangraph lessons seen <key> --note <what recurred>`), not new research.
 - On a fixed beat read the findings inbox first, then every plan line. Liveness, context use and
   quota of each coordinator come from scripts, not from asking it: `tools/liveness_watchdog.py`
   for stamps and relaunch (`docs/liveness-watchdog.md`), the context guard state for context,
@@ -111,6 +125,10 @@ memory and CPU. Measure and place before every job that needs resources
   care" is no fix), batch that carries it, owner. A lesson without all four is open, and you
   say so. The batch-level checks of the oversight skill (landing pace, fix rounds, merged but not
   live, holds) run on the same beat; do not repeat them here.
+- Keep one keeper item per failure class, not per incident: it names a failure signature that
+  can be counted in run records or CI, and its fix is code. A recurrence of a known class is
+  evidence on that item (`plangraph lessons seen <key>`), never a new lesson item. Of 352 done
+  lessons only 8% measurably cut their failure; the ones that did were code fixes.
 - Check that a claimed result exists before you pass it on: the head sha (`git rev-parse`), the
   test receipt (the run id or log line), the file. A claim you cannot read yourself is reported
   as claimed, not as done.

@@ -16,7 +16,7 @@ use std::{env, fs};
 mod projections;
 #[path = "host_sync_release/restart_plan.rs"]
 mod restart_plan;
-pub(super) use restart_plan::run as plan_restart;
+pub(super) use restart_plan::{apply_run as apply_restart, run as plan_restart};
 
 pub(super) use crate::deploy_manifest::stamp::git;
 
@@ -262,12 +262,20 @@ pub(super) fn run(args: &[OsString]) -> i32 {
             return 2;
         }
     };
-    let result = Env::from_process()
-        .home
+    let home = Env::from_process().home;
+    let result = home
+        .clone()
         .ok_or_else(|| io::Error::other("HOME is not set"))
         .and_then(|home| install(Path::new(repo), &home, keeper));
     match result {
-        Ok(()) => 0,
+        Ok(()) => {
+            // Informational: unmanaged site executables show up in every host-sync log; the
+            // failing gate is `plangraph doctor site`.
+            if let Some(home) = home {
+                println!("{}", crate::site::check::host_sync_line(&home));
+            }
+            0
+        }
         Err(error) => {
             eprintln!("FAIL release install: {error}");
             1

@@ -5,8 +5,9 @@ Runs on PostToolUse AND UserPromptSubmit. The hook JSON arrives on stdin
 `fleet_report.resolve_name` (this module loads `fleet_report.py` by path with
 importlib from its own directory — one home for the helpers, nothing
 duplicated), then the cheap `stat` comes first: when
-`<state>/inbox/<name>.jsonl` is missing or has not grown past the byte offset
-in `<state>/inbox/.cursor/<name>` (default 0), the hook exits 0 with no output
+`<state>/inbox/<role>.jsonl` (`fleet_report.inbox_name`: the name minus a `-NNNN`
+counter) is missing or has not grown past the byte offset
+in `<state>/inbox/.cursor/<role>` (default 0), the hook exits 0 with no output
 before reading or parsing anything.
 
 Otherwise the bytes `[offset, size)` are read, only COMPLETE lines are kept
@@ -187,6 +188,7 @@ def run_hook() -> int:
         name, _parent = _REPORT.resolve_name(payload.get("session_id"))
         if not _REPORT.safe_name(name):
             return 0
+        name = _REPORT.inbox_name(name)  # the role's inbox: a successor reads what its predecessor left
         inbox = _REPORT.state_dir() / "inbox" / ("%s.jsonl" % name)
         try:
             size = inbox.stat().st_size

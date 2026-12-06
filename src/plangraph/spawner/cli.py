@@ -189,14 +189,14 @@ def _status_line(run):
     line += f' (exit {run_exit_code(run)})'
     return f'ALERT {line}' if status == 'refused' else line
 
-def _exception_record(service, exc, role):
+def _exception_record(service, exc, role, card=None):
     """The saved record of a refusal raised during admission, found by the run id it carries.
 
     SeatSpawnMixin.spawn attaches the id after save_refusal; matching by error text could pick another
     run. An unreadable record yields a nonzero failure and never a second refusal."""
     run_id = getattr(exc, 'run_id', None)
     if run_id is None:
-        return service.save_refusal(exc, role)
+        return service.save_refusal(exc, role, card=card)
     try:
         return service.result(run_id)
     except (OSError, ValueError):
@@ -210,7 +210,7 @@ def _supervise():
         try:
             record = await admitted_spawn(service, payload)
         except Exception as exc:
-            record = _exception_record(service, exc, payload.get('role', 'implement'))
+            record = _exception_record(service, exc, payload.get('role', 'implement'), payload.get('card'))
             print(json.dumps(record), flush=True)
             print(_status_line(record), file=sys.stderr, flush=True)
             return run_exit_code(record)
@@ -239,6 +239,13 @@ class _DeprecatedWriterFamily(argparse.Action):
         print('warning: --writer-family is deprecated: it names the family EXCLUDED from review, '
               'not the reviewer; use --exclude-family', file=sys.stderr)
         setattr(namespace, self.dest, [*(getattr(namespace, self.dest, None) or []), values])
+
+
+def _session_name(value):
+    from .notify import SESSION_NAME
+    if not SESSION_NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError('a session name like <role>-NNNN')
+    return value
 
 
 def _card(value):
@@ -270,7 +277,7 @@ def main(argv=None):
         p.add_argument('--card', type=_card)
         p.add_argument('--require-bench', action='store_true')
         p.add_argument('--bench-db', action='append')
-        p.add_argument('--role', choices=('implement', 'review', 'orchestrate', 'research'), default='implement')
+        p.add_argument('--role', choices=('implement', 'review', 'orchestrate', 'research', 'check'), default='implement')
         # The family EXCLUDED from review (the writer's), not a reviewer choice.
         p.add_argument('--exclude-family', dest='writer_family', action='append', default=[])
         p.add_argument('--writer-family', dest='writer_family', action=_DeprecatedWriterFamily, default=[],
@@ -293,7 +300,11 @@ def main(argv=None):
             p.add_argument('--run-worktree', action='store_true', help='isolate each attempt from origin/main')
             p.add_argument('--wait', type=float, default=0)
             p.add_argument('--no-fallthrough', action='store_true')
+            p.add_argument('--leg-only', action='store_true',
+                           help='with --leg/--model: run only the pinned leg; without it a dead pin falls through to the route')
             p.add_argument('--seats', action='store_true', help='role review: spawn every seat route picks (per writer part)')
+            p.add_argument('--parent-session', type=_session_name,
+                           help='session (<role>-NNNN) whose fleet inbox gets the run end; default FLEET_SESSION_NAME')
     commands.add_parser('ps').add_argument('--all-hosts', action='store_true',
                                            help='no-op alias: plain ps already includes configured SSH hosts')
     p = commands.add_parser('runs', help='read host lifecycle transitions')
@@ -334,6 +345,9 @@ def main(argv=None):
     p.add_argument('run_id')
     p.add_argument('--prompt-file', required=True, type=Path)
     args = parser.parse_args(argv)
+    if getattr(args, 'parent_session', None):
+        # notify.annotate_parent reads it where the record is created, in this process or a supervisor.
+        os.environ['PLANGRAPH_SPAWN_PARENT_SESSION'] = args.parent_session
     if args.verb == 'quota-result':
         from .env_redact import harness_limit_line
         from .exit_outcome import quota_models
@@ -390,7 +404,7 @@ def main(argv=None):
             options = benchmark_options(args.require_bench, args.bench_db) if args.verb in ('route', 'spawn') else {}
         except Exception as exc:
             if args.verb in ('route', 'spawn'):
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
             raise
         if args.verb == 'route':
             from .prompt_input import workspace_review
@@ -431,48 +445,53 @@ def main(argv=None):
             try:
                 refuse_card_sandbox(args.card)   # before model resolution or any supervisor start
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
                 raise
             if args.model is not None:
                 from plangraph.planner.routing import validate_model
                 try:
                     validate_model(args.model)
                 except Exception as exc:
-                    service.save_refusal(exc, args.role)
+                    service.save_refusal(exc, args.role, card=args.card)
                     raise
             if not args.card:
                 exc = SpawnRefused('spawn by card; card required')
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
                 raise exc
             from .prompt_input import resolve_prompt, review_source_cwd, workspace_review
+            from .target import strict_pin
             try:
-                prompt = resolve_prompt(args.prompt, args.prompt_file)
+                no_fallthrough = strict_pin(args.no_fallthrough, args.leg_only,
+                                            pinned=args.leg is not None or args.model is not None)
+                # A check role runs argv, not a model: it carries no prompt.
+                prompt = ('' if args.role == 'check'
+                          else resolve_prompt(args.prompt, args.prompt_file))
                 from .prompt_guard import admit_prompt
                 if args.role == 'implement': admit_prompt(prompt, SpawnRefused)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
                 raise
             payload = dict(card=args.card, prompt=prompt, role=args.role, writer_families=args.writer_family,
                 review_of=args.review_of, model=args.model, review_scope=args.review_scope,
                 run_worktree=args.run_worktree, cwd=args.cwd, leg=args.leg, override_reason=args.override_reason,
-                dry_run=args.dry_run, no_fallthrough=args.no_fallthrough, seats=args.seats, **options)
+                dry_run=args.dry_run, no_fallthrough=no_fallthrough, seats=args.seats, **options)
             from plangraph.settings import admit_review_scope
             try:
                 admit_review_scope(args.card, args.role, args.review_scope)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
                 raise
             from .inline_diff import refuse_empty_diff
             try:
                 refuse_empty_diff(args.card, args.role, dry_run=args.dry_run)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
                 raise
             # Explicit model/leg overrides intentionally bypass routing, not admission.
             # Reviews that can move must route on the admitted worker, where legs may differ.
             movable_review = (workspace_review(args.card, args.role)
                               or review_source_cwd(args.card, args.role, args.cwd))
-            if (not args.model and not args.leg and not movable_review
+            if (not args.model and not args.leg and not movable_review and args.role != 'check'
                     and (args.card or {}).get('run_kind') != 'native-codex'):
                 # service.route saves the refusal record itself (one record per route error).
                 service.route(args.card, args.role, args.writer_family, args.review_of, **options)

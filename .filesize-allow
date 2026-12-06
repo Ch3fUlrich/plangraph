@@ -18,3 +18,5 @@ tests/test_stall_watchdog.py D-5900 temporary stacked-transition exemption: cohe
 tests/test_spawner_overflow.py D-5900 temporary stacked-transition exemption: cohesive existing file grows while the authorized D-5840 800-line tool awaits main; retained baseline cannot be raised; removed with final baseline cleanup
 tests/test_keeper_pg_reconnect.py temporary 800-line train exception for Postgres connection loss, HTTP failure responses and fatal daemon shutdown; keeps shared driver fixtures and existing test node IDs together
 tests/test_md_sync_archive.py temporary 800-line train exception for QUESTIONS.md archive round trips, redaction and atomic writes; keeps shared archive fixtures and existing test node IDs together
+src/plangraph/spawner/overflow.py 1017 lines after train-1206a joined PR #1349 (refusal card names) and #1353 (remote placement); split remote placement out with the next overflow change
+tools/ci_select.py 1003 lines after train-1206a joined PR #1354 (check-role suites) and #1363 (og-memory Rust input); split the entry-set commands out with the next ci_select change

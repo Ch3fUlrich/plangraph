@@ -2309,6 +2309,7 @@ dependencies = [
  "pg-worker-core",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "ureq",
 ]
 
@@ -2379,6 +2380,7 @@ dependencies = [
  "scip",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tree-sitter",
  "tree-sitter-bash",

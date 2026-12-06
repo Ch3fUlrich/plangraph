@@ -8,6 +8,14 @@ impl Model {
         if !next.unattended() {
             next.asleep_age = 0;
         }
+        // A window lives only while its wait is armed; crash, adoption, rollback and a
+        // fired waiter all cancel it with the wait.
+        if !next.session.armed {
+            next.arm = None;
+        }
+        if !next.exhausted() {
+            next.exhausted_age = 0;
+        }
         *self = next;
         Ok(())
     }
@@ -26,6 +34,7 @@ impl Model {
             Event::Arm => {
                 Self::guard(observing && life == Life::Active && !self.session.armed)?;
                 self.session.armed = true;
+                self.start_window();
             }
             Event::WaiterFire => {
                 Self::guard(
@@ -47,6 +56,7 @@ impl Model {
             Event::BeginTurn => {
                 Self::guard(life == Life::Idle && self.session.notify)?;
                 (self.session.life, self.session.notify) = (Life::Active, false);
+                self.session.ready = false;
                 self.move_payload(Stage::Queued, Stage::Fired);
             }
             Event::EndTurn => {
@@ -61,6 +71,7 @@ impl Model {
                 Self::guard(life != Life::Stopped)?;
                 self.clear_wait();
                 self.session = Session::new(Life::Stopped);
+                self.slots[usize::from(self.current)] = false;
             }
             Event::Escalate(id) => self.escalate(id)?,
             Event::Alarm(id) => self.alarm(id)?,
@@ -73,6 +84,7 @@ impl Model {
             Event::AdoptStopped => {
                 Self::guard(life == Life::Stopped)?;
                 self.session = Session::new(Life::Idle);
+                self.slots[usize::from(self.current)] = true;
                 if self
                     .events
                     .iter()
@@ -98,13 +110,31 @@ impl Model {
             Event::Rollback => {
                 Self::guard(observing)?;
                 self.force_off();
+                self.abort_unadopted();
             }
             Event::RevokeGo => {
                 self.go = false;
                 if self.mode == Mode::Active {
                     self.force_off();
                 }
+                self.abort_unadopted();
             }
+            Event::CardReady => {
+                Self::guard(life == Life::Idle)?;
+                self.session.ready = true;
+            }
+            Event::BeginRecycle => self.begin_recycle()?,
+            Event::ConfirmRecycle => self.confirm_recycle()?,
+            Event::AdoptRecycle => self.adopt_recycle()?,
+            Event::AbortRecycle => self.abort_recycle()?,
+            Event::CrashSlot(slot) => self.crash_slot(slot)?,
+            Event::StopOk => self.stop(true)?,
+            Event::StopFail => self.stop(false)?,
+            Event::SlotExhaustedAlarm => self.raise_slot_alarm()?,
+            Event::SendMsg => self.add_message()?,
+            Event::ReadMsg { msg, session } => self.read_message(msg, session)?,
+            Event::HandleMsg { msg, session } => self.handle_message(msg, session)?,
+            Event::WindowEnd { slot, arm } => self.window_end(slot, arm)?,
         }
         Ok(())
     }

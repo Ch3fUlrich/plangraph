@@ -139,7 +139,32 @@ def sandbox_available(env):
         return _smoke_sandbox(command) if available is None else available
 
 
+WRITER_ROLES = ("implement", "fix")
+#: A writer edits and commits in its own worktree. Headless runs cannot ask, so a Bash
+#: command outside this list is denied; the deny list wins over any allow rule.
+WRITER_TOOLS = (READ_TOOLS + ",Edit,Write,Bash(git status*),Bash(git diff*),Bash(git log*),"
+                "Bash(git show *),Bash(git rev-parse *),Bash(git add *),Bash(git commit *),"
+                "Bash(python3 -m pytest *),Bash(cargo test *),Bash(cargo check *),"
+                "Bash(cargo fmt*),Bash(cargo clippy *)")
+WRITER_DENIED = ("Bash(git push*),Bash(git config*),Bash(git reset*),Bash(git rebase*),"
+                 "Bash(git checkout*),Bash(git switch*),Bash(git worktree*),Bash(*--no-verify*),"
+                 "Bash(git commit -n*),Bash(git commit * -n*)")
+#: The run's own git identity (git_guard.writer_launch): the no-change check and the
+#: Writer attribution read it, and the claude env allowlist would drop it.
+WRITER_IDENTITY_ENV = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
+
+def writer_identity(env) -> dict[str, str]:
+    """The git author and committer names of ``env`` (a launch's extra env), nothing else."""
+    return {name: value for name, value in (env or {}).items() if name in WRITER_IDENTITY_ENV}
+
+
 def claude_access_args(role: str, tool_mode: str = "tools") -> list[str]:
+    """Permission flags of a Claude run: writers edit and commit, reviews read and test, the rest plan."""
+    if role in WRITER_ROLES:
+        return ["--permission-mode", "acceptEdits", "--allowedTools", WRITER_TOOLS,
+                "--disallowedTools", WRITER_DENIED, "--strict-mcp-config", "--mcp-config",
+                str(files("plangraph").joinpath("config/empty-mcp.json"))]
     if role != "review":
         return ["--permission-mode", "plan"]
     return ["--permission-mode", "default", "--setting-sources", "user",

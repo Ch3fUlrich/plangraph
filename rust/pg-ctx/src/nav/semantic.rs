@@ -85,6 +85,8 @@ pub(super) struct Edges {
 #[derive(Default)]
 pub(super) struct Inputs {
     docs: Vec<(String, Document, String)>,
+    /// One line per input in the given order: its prefix and the SHA-256 of the parsed bytes.
+    pub(super) digests: Vec<String>,
 }
 
 fn relative(path: &str) -> bool {
@@ -100,7 +102,14 @@ impl Inputs {
             if !input.prefix.is_empty() && !relative(&input.prefix) {
                 return Err(format!("invalid SCIP repository prefix {:?}", input.prefix).into());
             }
-            let index = scip::types::Index::parse_from_bytes(&fs::read(&input.file)?)
+            let bytes = fs::read(&input.file)?;
+            result.digests.push(format!(
+                "{}:{} {}",
+                input.prefix.len(),
+                input.prefix,
+                super::digest(&bytes)
+            ));
+            let index = scip::types::Index::parse_from_bytes(&bytes)
                 .map_err(|error| format!("{}: {error}", input.file.display()))?;
             let tool = index.metadata.tool_info.name.clone();
             for doc in index.documents {
