@@ -61,7 +61,8 @@ def test_mimo_service_refuses_invalid_inline_material_before_launch(diff_ref, tm
     async def run(card, prompt):
         return await service.spawn(card=dict(card, estimate_tokens=1000),
             prompt=prompt, role='review', writer_families=['gpt'], leg='mimo-v2.6-pro',
-            override_reason='Verify inline payload admission', wait_seconds=None)
+            override_reason='Verify inline payload admission', wait_seconds=None,
+            no_fallthrough=True)   # --leg-only: the pinned MiMo leg alone
 
     missing = asyncio.run(run({}, 'Review this change.'))
     assert missing['status'] == 'failed' and 'no diff_ref' in missing['error']

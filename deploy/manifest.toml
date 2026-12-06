@@ -177,6 +177,13 @@ env_files = ["plangraph.env"]
 first_run = "systemctl --user start pg-reconcile-merged.service writes watch.json in its state directory"
 
 [[unit]]
+name = "pg-route-shadow"
+files = ["pg-route-shadow.service", "pg-route-shadow.timer"]
+hosts = ["keeper"]
+env_files = ["plangraph.env"]
+first_run = "systemctl --user start pg-route-shadow.service writes route-shadow-YYYY-MM-DD.json under ~/.local/state/plangraph/route-shadow"
+
+[[unit]]
 name = "pg-ci-watch"
 files = ["pg-ci-watch.service", "pg-ci-watch.timer"]
 hosts = ["keeper"]

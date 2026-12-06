@@ -1,0 +1,15 @@
+[Unit]
+Description=Daily route-shadow report: static routing against benchmark utility, pinned share and failure rates
+After=network-online.target
+
+[Service]
+Type=oneshot
+# PG_URL and PG_TELEMETRY_TOKEN_FILE (the path of an unscoped Keeper reader token file, mode 0600)
+# come from plangraph.env; PLANGRAPH_CATALOG_DB selects a catalog other than the default.
+EnvironmentFile=-%h/.config/plangraph/plangraph.env
+StateDirectory=plangraph/route-shadow
+StateDirectoryMode=0700
+# Fourteen whole UTC days before today; one route-shadow-YYYY-MM-DD.json per day.
+ExecStart=%h/.local/bin/plangraph route-shadow --days 14 --out-dir %S/plangraph/route-shadow
+TimeoutStartSec=600
+UMask=0077

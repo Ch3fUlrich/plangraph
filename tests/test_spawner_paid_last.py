@@ -270,3 +270,127 @@ def test_paid_pin_uses_route_exclusions(tmp_path, monkeypatch):
     record = asyncio.run(service.spawn(card={'estimate_tokens': 100}, role='review',
         writer_families=['gpt'], leg='paid', dry_run=True))
     assert record['override_reason'] == 'No eligible free leg is up on this host'
+
+
+QUOTA = 'error: Individual quota reached. Resets in 2h'
+
+
+def pin_table(monkeypatch):
+    """A pinned leg, an excluded writer-family leg and one eligible route leg."""
+    pin = replace(legs.DEFAULT_LEGS[0], id='pin-test', model='test/pin', tier='free', harness='opencode',
+                  disabled=None, roles=('review',), family='pin-family', tool_mode='tools')
+    writer = replace(pin, id='writer-test', model='test/writer', family='gpt')
+    other = replace(pin, id='next-test', model='test/next', family='next-family')
+    use_table(monkeypatch, (writer, pin, other))
+    return pin, other
+
+
+def leg_runner(tmp_path, stderr_by_model):
+    """Each model fails with its stderr line, or completes with a review verdict."""
+    from types import SimpleNamespace
+    calls = []
+    async def spawn(**kw):
+        calls.append(kw['model_or_combo'])
+        stderr = stderr_by_model.get(kw['model_or_combo'], '')
+        return SimpleNamespace(job_id='job-%d' % len(calls), status='failed' if stderr else 'completed',
+            exit_code=1 if stderr else 0, stdout='' if stderr else 'FILES READ: src/lib.rs\nVERDICT: pass\n',
+            stderr=stderr, served_model='unwitnessed', served_family='unwitnessed',
+            served_witness_reason='test', events=[], command=[], survivors=[])
+    return SimpleNamespace(spawn=spawn, calls=calls, default_cwd=str(tmp_path),
+        _processes={}, _tasks={}, jobs={}, provider_responses={})
+
+
+def pin_service(tmp_path, kind, runner):
+    from types import SimpleNamespace
+    from plangraph.routing_support.leg_state import LegStateStore
+    from plangraph.spawner.runner import spawn_service
+    store = LegStateStore(tmp_path / 'legs.sqlite')
+    sink = SimpleNamespace(deliver=lambda *a: None)
+    options = dict(runner=runner, state=tmp_path / 'state', leg_reader=store)
+    service = (SpawnService(**options) if kind == 'base'
+               else spawn_service(**options, completion_sink=sink, keeper_sink=sink))
+    return service, store
+
+
+def pin_options(**extra):
+    return dict(card={'estimate_tokens': 100}, role='review', writer_families=['gpt'], leg='pin-test',
+                override_reason='pinned for the fallthrough fixture', wait_seconds=None, **extra)
+
+
+@pytest.mark.parametrize('kind', ['base', 'dispatch'])
+def test_pinned_leg_falls_through_to_the_route_on_a_dead_leg(tmp_path, monkeypatch, kind):
+    """ROUTE-HOST-DEAD-LEG-SKIP-BEFORE-SPAWN: a pin keeps the route's other eligible legs, in route
+    order and without excluded families, as fallthrough after a harness limit."""
+    pin, other = pin_table(monkeypatch)
+    runner = leg_runner(tmp_path, {pin.model: QUOTA})
+    service, store = pin_service(tmp_path, kind, runner)
+    record = service.result(asyncio.run(service.spawn(**pin_options()))['run_id'])
+    assert runner.calls == [pin.model, other.model]
+    assert [leg['id'] for leg in record['plan']['legs']] == [pin.id, other.id]
+    assert record['plan']['p_source'] == 'override'
+    assert record['status'] == 'completed', record
+    assert 'quota' in record['attempts'][0]['skip_reason']
+    assert store.leg_status(pin.model)['state'] == 'limited'
+
+
+@pytest.mark.parametrize('kind', ['base', 'dispatch'])
+@pytest.mark.parametrize('stderr', ['Traceback (most recent call last):\nRuntimeError: harness crashed', ''])
+def test_pinned_review_ending_ordinarily_never_launches_the_route(tmp_path, monkeypatch, kind, stderr):
+    """A pin falls through only on a dead leg (harness limit, unavailable model, provider stop): a
+    pinned review that crashes, or completes without a verdict, ends the run on the pinned leg."""
+    pin, _ = pin_table(monkeypatch)
+    runner = leg_runner(tmp_path, {pin.model: stderr} if stderr else {})
+    if not stderr:   # a clean exit without a verdict
+        spawn = runner.spawn
+        async def no_verdict(**kw):
+            job = await spawn(**kw)
+            job.stdout = 'I looked at it.'
+            return job
+        runner.spawn = no_verdict
+    service, store = pin_service(tmp_path, kind, runner)
+    record = service.result(asyncio.run(service.spawn(**pin_options()))['run_id'])
+    assert runner.calls == [pin.model]
+    assert record['status'] == 'failed'
+    assert store.leg_status(pin.model)['state'] == 'ok'
+
+
+@pytest.mark.parametrize('kind', ['base', 'dispatch'])
+def test_leg_only_pin_keeps_the_strict_single_leg_plan(tmp_path, monkeypatch, kind):
+    pin, _ = pin_table(monkeypatch)
+    runner = leg_runner(tmp_path, {pin.model: QUOTA})
+    service, _ = pin_service(tmp_path, kind, runner)
+    record = service.result(asyncio.run(service.spawn(**pin_options(no_fallthrough=True)))['run_id'])
+    assert runner.calls == [pin.model]
+    assert [leg['id'] for leg in record['plan']['legs']] == [pin.id]
+    assert record['status'] == 'failed'
+
+
+@pytest.mark.parametrize('kind', ['base', 'dispatch'])
+def test_limited_pin_is_skipped_before_spawn_even_after_a_probe_pass(tmp_path, monkeypatch, kind):
+    """A real 429 inside its reset window outranks a later provider-probe 200: the pin is skipped
+    before launch and the route serves; with --leg-only the spawn is refused."""
+    import time
+    pin, other = pin_table(monkeypatch)
+    runner = leg_runner(tmp_path, {})
+    service, store = pin_service(tmp_path, kind, runner)
+    store.record_harness_limit(pin.model, QUOTA, 'spawner:harness', now=time.time() - 60)
+    store.record_probe_pass(pin.model, 'review-probe', now=time.time() - 30)
+    record = service.result(asyncio.run(service.spawn(**pin_options()))['run_id'])
+    assert runner.calls == [other.model]
+    assert record['status'] == 'completed'
+    assert record['attempts'][0]['status'] == 'skipped'
+    assert record['attempts'][0]['leg']['id'] == pin.id
+    assert record['plan']['skipped'][0]['leg'] == pin.id
+    with pytest.raises(SpawnRefused, match='pin-test'):
+        asyncio.run(service.spawn(**pin_options(no_fallthrough=True)))
+    assert runner.calls == [other.model]
+
+
+def test_leg_only_needs_a_pin_and_implies_no_fallthrough():
+    from plangraph.routing_errors import ParameterRefused
+    from plangraph.spawner.target import strict_pin
+    assert strict_pin(False, True, pinned=True) is True
+    assert strict_pin(True, False, pinned=True) is True
+    assert strict_pin(False, False, pinned=True) is False
+    with pytest.raises(ParameterRefused, match='--leg-only'):
+        strict_pin(False, True, pinned=False)
