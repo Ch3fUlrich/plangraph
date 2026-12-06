@@ -1,5 +1,7 @@
 //! Read-only comparison of recorded static routing and benchmark choices.
+mod groups;
 mod input;
+mod text;
 
 use chrono::{NaiveDate, Utc};
 use input::{Attempt, Bench, Identity};
@@ -10,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: plangraph route-shadow --since YYYY-MM-DD [--catalog PATH] [--attempts FILE] [--sample-floor N] [--json | --text]";
+const USAGE: &str = "usage: plangraph route-shadow (--since YYYY-MM-DD | --days N) [--catalog PATH] [--attempts FILE] [--sample-floor N] [--json | --text | --out-dir DIR]";
 const SAMPLE_FLOOR: usize = 10;
 
 #[derive(Serialize)]
@@ -26,6 +28,8 @@ struct Report<'a> {
     excluded_pinned: usize,
     excluded_unclassified: usize,
     verification_unavailable_cards: usize,
+    pinned_share: Option<f64>,
+    groups: Vec<groups::Group<'a>>,
     rows: Vec<ClassRow<'a>>,
 }
 
@@ -206,45 +210,6 @@ fn compare<'a>(rows: &'a [Attempt], bench: &Bench, floor: usize) -> Vec<ClassRow
         .collect()
 }
 
-fn write_text(out: &mut dyn Write, report: &Report<'_>) -> std::io::Result<()> {
-    writeln!(out, "Since {} UTC | generated {} | sample floor {} | benchmarks {} | rows read {} | in window {} | dropped before since {} | dropped missing route {} | dropped pinned {} | dropped unclassified {} | verification unavailable for {} cards",
-        report.since, report.generated_at.to_rfc3339(), report.sample_floor, report.bench_source,
-        report.rows_read, report.input_n, report.excluded_before_since, report.excluded_missing_route,
-        report.excluded_pinned, report.excluded_unclassified, report.verification_unavailable_cards)?;
-    writeln!(out, "Task class\tRole\tN\tSample\tFixed leg\tFixed picks/scored\tFixed observed\tFixed first pass (n)\tFixed USD/verified (n)\tUtility leg\tUtility picks/scored\tUtility observed\tUtility first pass (n)\tUtility USD/verified (n)\tFully scored runs")?;
-    if report.rows.is_empty() {
-        writeln!(out, "No classified, unpinned attempts in this window.")?;
-    }
-    for row in &report.rows {
-        let sample = if row.below_sample_floor {
-            "below floor"
-        } else {
-            "at floor or above"
-        };
-        write!(out, "{}\t{}\t{}\t{sample}", row.task_class, row.role, row.n)?;
-        for arm in [&row.fixed, &row.utility] {
-            let ratio = arm
-                .first_pass_rate
-                .map_or_else(|| "—".into(), |rate| format!("{:.1}%", 100.0 * rate));
-            let cost = arm
-                .cost_per_verified_success_usd
-                .map_or_else(|| "—".into(), |cost| format!("{cost:.3}"));
-            write!(
-                out,
-                "\t{}\t{}/{}\t{}\t{ratio} ({})\t{cost} ({})",
-                arm.leg.unwrap_or("—"),
-                arm.picks,
-                arm.decisions_n,
-                arm.observed_n,
-                arm.first_pass_n,
-                arm.verified_n
-            )?;
-        }
-        writeln!(out, "\t{}", row.utility_complete_n)?;
-    }
-    Ok(())
-}
-
 /// Print the comparison using the configured Keeper reader or a read-only export.
 pub fn cli(args: &[String]) -> i32 {
     if args == ["--help"] || args == ["-h"] {
@@ -279,6 +244,7 @@ fn run(
     out: &mut dyn Write,
 ) -> Result<(), String> {
     let (mut date, mut catalog, mut file, mut floor, mut json) = (None, None, None, None, None);
+    let (mut days, mut out_dir) = (None, None);
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
@@ -302,13 +268,36 @@ fn run(
                         .ok_or("--sample-floor must be a positive integer")?,
                 );
             }
-            "--json" | "--text" if json.is_none() => json = Some(arg == "--json"),
+            "--days" if days.is_none() => {
+                days = Some(
+                    args.next()
+                        .ok_or(USAGE)?
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or("--days must be a positive integer")?,
+                );
+            }
+            "--out-dir" if out_dir.is_none() && json.is_none() => {
+                out_dir = Some(PathBuf::from(args.next().ok_or(USAGE)?))
+            }
+            "--json" | "--text" if json.is_none() && out_dir.is_none() => {
+                json = Some(arg == "--json")
+            }
             _ => return Err(USAGE.into()),
         }
     }
-    let since = date.ok_or(USAGE)?;
-    let start = since.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
     let now = Utc::now();
+    let since = match (date, days) {
+        (Some(date), None) => date,
+        // A scheduled run names a rolling window of whole UTC days before today.
+        (None, Some(days)) => now
+            .date_naive()
+            .checked_sub_days(chrono::Days::new(days))
+            .ok_or("--days reaches before the supported date range")?,
+        _ => return Err(USAGE.into()),
+    };
+    let start = since.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
     if start.timestamp() < 0 || start > now {
         return Err("--since must be between 1970-01-01 and today UTC".into());
     }
@@ -335,6 +324,7 @@ fn run(
         return Err("duplicate attempt_id in route-shadow input".into());
     }
     let sample_floor = floor.unwrap_or(SAMPLE_FLOOR);
+    let groups = groups::groups(&rows);
     let report = Report {
         since,
         generated_at: now,
@@ -356,12 +346,23 @@ fn run(
             })
             .count(),
         verification_unavailable_cards,
+        pinned_share: groups::pinned_share(&groups),
+        groups,
         rows: compare(&rows, &bench, sample_floor),
     };
-    if json.unwrap_or(false) {
+    if let Some(dir) = out_dir {
+        // One JSON file per UTC day: a rerun on the same day replaces that day's file atomically.
+        let path = dir.join(format!("route-shadow-{}.json", now.date_naive()));
+        let mut bytes = serde_json::to_vec(&report).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| crate::atomic::write(&path, &bytes))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        writeln!(out, "{}", path.display()).map_err(|e| e.to_string())
+    } else if json.unwrap_or(false) {
         serde_json::to_writer(&mut *out, &report).map_err(|e| e.to_string())?;
         writeln!(out).map_err(|e| e.to_string())
     } else {
-        write_text(out, &report).map_err(|e| e.to_string())
+        text::write_text(out, &report).map_err(|e| e.to_string())
     }
 }

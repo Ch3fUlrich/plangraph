@@ -33,6 +33,8 @@ _AGY_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _AGY_QUOTA_KEY = re.compile(r"agy[/:](" + "|".join(_AGY_QUOTA_MODELS)
                            + r")(?:-(?:" + "|".join(_AGY_EFFORTS) + r"))?")
 _LIMIT_SOURCES = ("harness-stderr", "provider-response")
+#: The callers of the liveness and review probes (spawner/leg_probe.py): their pass never clears a limit.
+PROBE_CALLERS = ("leg-probe", "review-probe")
 
 
 def leg_key(leg):
@@ -322,9 +324,9 @@ class LegStateStore:
                     (*keys, account, combo, now))
                 rows = list(rows)
                 if agy and leg == "agy:" + _AGY_GEMINI_POOL[0]:
-                    # A successful probe can clear the pool's limit. Probe failures
+                    # A real success can clear the pool's limit. Probe failures
                     # and other liveness evidence still belong to the model probed.
-                    booking = _pool_booking(rows)
+                    booking = _held_booking(rows)
                     if booking is not None and now < _limit_end(booking):
                         return {'state': 'limited', 'evidence': _event_evidence(booking)}
                     model_keys = _event_keys(model_key, agy, pooled=False)
@@ -335,6 +337,11 @@ class LegStateStore:
                 rows = iter(r for i, r in enumerate(rows) if r['source'] != 'probe_failed_leg_serving'
                             and (r['source'] not in ('liveness-probe', 'review-liveness-probe') or i < serving))
                 row = next(rows, None)
+                if row is not None and row['status'] == 200 and not _real_success(row):
+                    # A real 429 outranks a later provider-probe 200 until its reset.
+                    held = _held_booking(list(rows))
+                    if held is not None and now < _limit_end(held):
+                        return {'state': 'limited', 'evidence': _event_evidence(held)}
                 if row is None or row["status"] == 200:
                     return {"state": "ok", "evidence": None}
                 evidence = _event_evidence(row)
@@ -430,11 +437,16 @@ def _event_evidence(row):
     return dict(evidence, event_id=row['id'])
 
 
-def _pool_booking(rows):
-    """Retain overlapping quota windows until a successful probe or the last reset."""
+def _real_success(row):
+    """A 200 from a real call. A probe caller's pass is not one: the probe never exercises real quota."""
+    return row['source'] == 'provider-probe' and row['caller'] not in PROBE_CALLERS
+
+
+def _held_booking(rows):
+    """The quota window that holds longest among overlapping bookings newer than the last real success."""
     bookings = []
     for row in rows:
-        if row['source'] == 'provider-probe':
+        if _real_success(row):
             break
         if row['source'] in _LIMIT_SOURCES:
             bookings.append(row)
