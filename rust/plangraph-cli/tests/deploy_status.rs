@@ -142,6 +142,30 @@ fn status_full_writes_current_pins() {
 }
 
 #[test]
+fn fleet_check_prints_the_ledger_it_writes_as_one_json_line() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command()
+        .args(["deploy-status", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let printed: Ledger = serde_json::from_str(&stdout).unwrap();
+    let written: Ledger =
+        serde_json::from_slice(&std::fs::read(fixture.ledger_path()).unwrap()).unwrap();
+    assert_eq!(printed, written);
+    assert_eq!(printed.pins, Some(Pins::from_repo(&fixture.repo).unwrap()));
+    let refused = fixture
+        .command()
+        .args(["deploy-status", "--yaml"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+}
+
+#[test]
 fn fleet_view_prefers_exact_id_then_time_then_name() {
     let fixture = Fixture::new();
     let registry = pg_worker_core::hosts::HostRegistry::load(&fixture.registry).unwrap();

@@ -11,6 +11,17 @@ pub struct Model {
     pub(crate) session: Session,
     pub(crate) events: Vec<Evt>,
     pub(crate) asleep_age: u8,
+    /// The slot of the current session; slot 0 is the first session.
+    pub(crate) current: u8,
+    /// Allocation history: one entry per consumed slot, `true` while its session is live.
+    pub(crate) slots: Vec<bool>,
+    pub(crate) recycle: Option<Recycle>,
+    pub(crate) messages: Vec<Message>,
+    pub(crate) arm: Option<Arm>,
+    pub(crate) next_arm: u16,
+    /// Ticks the exhausted-slot obligation has been owed.
+    pub(crate) exhausted_age: u8,
+    pub(crate) slot_alarm: bool,
 }
 
 impl Model {
@@ -43,6 +54,14 @@ impl Model {
             session: Session::new(Life::Idle),
             events,
             asleep_age: 0,
+            current: 0,
+            slots: vec![true],
+            recycle: None,
+            messages: Vec::new(),
+            arm: None,
+            next_arm: 0,
+            exhausted_age: 0,
+            slot_alarm: false,
         }
     }
 
@@ -82,6 +101,40 @@ impl Model {
     /// Whether a wake is queued for the current live session.
     pub fn wake_pending(&self) -> bool {
         self.session.notify
+    }
+
+    /// The slot of the current session.
+    pub fn current_slot(&self) -> u8 {
+        self.current
+    }
+
+    /// Slots consumed so far, live or stopped.
+    pub fn slots_used(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Whether the session in `slot` is live.
+    pub fn slot_live(&self, slot: u8) -> bool {
+        self.slots.get(usize::from(slot)).copied().unwrap_or(false)
+    }
+
+    /// The phase of the replacement in flight, if any.
+    pub fn recycle_phase(&self) -> Option<Phase> {
+        self.recycle.map(|r| r.phase)
+    }
+
+    /// The slot and identity of the live quiet-window arm.
+    pub fn live_arm(&self) -> Option<(u8, u16)> {
+        self.arm.map(|a| (a.slot, a.id))
+    }
+
+    pub fn message(&self, msg: u8) -> Option<Message> {
+        self.messages.get(usize::from(msg)).copied()
+    }
+
+    /// Whether the exhausted-slot alarm was raised.
+    pub fn slot_alarm(&self) -> bool {
+        self.slot_alarm
     }
 
     /// Maximum time between supervisor passes used by the timing model.
