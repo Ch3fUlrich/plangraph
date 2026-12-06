@@ -3,16 +3,17 @@
 //! `pg-spawnd steps` reads a [`Plan`] on stdin. The WSL hop carries it because
 //! `wsl.exe --exec` runs no shell and the steps need ordering, an environment file,
 //! file writes, a commit-presence fallback and a bracketed receipt.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Instant,
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     /// Load the guest's missing Keeper connection settings and host identity.
@@ -29,7 +30,7 @@ pub struct Plan {
     pub steps: Vec<Step>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     #[serde(default)]
@@ -54,23 +55,27 @@ pub struct Step {
     /// Exit code reported when this step fails, in place of the step's own.
     #[serde(default)]
     pub fail_code: Option<i32>,
+    /// Send the step's stderr into the same stream as its stdout, so a caller that keeps
+    /// the output (a check role's tail, a named preflight failure) sees both in order.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge_stderr: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WriteFile {
     pub path: String,
     pub mode: u32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnsureCommit {
     pub sha: String,
     pub fetch_argv: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
     pub begin: String,
@@ -191,11 +196,13 @@ fn command(
 }
 
 /// Run one argv; its stdout is copied to `out` so receipts and output stay in order.
+/// With `merge_stderr`, stderr shares that pipe; otherwise it stays the caller's stderr.
 fn run_argv(
     argv: &[String],
     env: &[(String, String)],
     cwd: Option<&Path>,
     stdin: Option<&[u8]>,
+    merge_stderr: bool,
     out: &mut dyn Write,
 ) -> Result<i32, String> {
     let mut cmd = command(argv, env, cwd)?;
@@ -203,11 +210,24 @@ fn run_argv(
         Stdio::piped()
     } else {
         Stdio::null()
-    })
-    .stdout(Stdio::piped());
+    });
+    let mut merged = None;
+    if merge_stderr {
+        let (reader, writer) = io::pipe().map_err(|e| e.to_string())?;
+        let stderr = writer.try_clone().map_err(|e| e.to_string())?;
+        cmd.stdout(writer).stderr(stderr);
+        merged = Some(reader);
+    } else {
+        cmd.stdout(Stdio::piped());
+    }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    // The Command keeps the pipe's write ends; drop it so the reader sees end of file.
+    drop(cmd);
     let writer = stdin.map(|bytes| (child.stdin.take(), bytes.to_vec()));
-    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+    let mut stdout: Box<dyn io::Read> = match merged {
+        Some(reader) => Box::new(reader),
+        None => Box::new(child.stdout.take().ok_or("no stdout")?),
+    };
     let feeder = writer.and_then(|(pipe, bytes)| {
         pipe.map(|mut pipe| std::thread::spawn(move || pipe.write_all(&bytes)))
     });
@@ -274,6 +294,7 @@ fn run_action(
     out: &mut dyn Write,
 ) -> Result<i32, String> {
     let env = env.to_vec();
+    let merge = step.merge_stderr;
     let content = match (&step.stdin_text, &step.stdin_hex) {
         (_, Some(hex)) => Some(decode_hex(hex)?),
         (Some(text), None) => Some(text.clone().into_bytes()),
@@ -291,12 +312,12 @@ fn run_action(
             &format!("{}^{{commit}}", ensure.sha),
         ]
         .map(String::from);
-        if run_argv(&present, &env, cwd, None, out)? == 0 {
+        if run_argv(&present, &env, cwd, None, merge, out)? == 0 {
             return Ok(0);
         }
-        let fetched = run_argv(&ensure.fetch_argv, &env, cwd, None, out)?;
+        let fetched = run_argv(&ensure.fetch_argv, &env, cwd, None, merge, out)?;
         return Ok(if fetched == 0 {
-            run_argv(&present, &env, cwd, None, out)?
+            run_argv(&present, &env, cwd, None, merge, out)?
         } else {
             fetched
         });
@@ -305,23 +326,46 @@ fn run_action(
     if let Some(receipt) = &step.receipt {
         writeln!(out, "{}", receipt.begin).map_err(|e| e.to_string())?;
         out.flush().map_err(|e| e.to_string())?;
-        let code = run_argv(argv, &env, cwd, content.as_deref(), out);
+        let code = run_argv(argv, &env, cwd, content.as_deref(), merge, out);
         writeln!(out, "\n{}", receipt.end).map_err(|e| e.to_string())?;
         out.flush().map_err(|e| e.to_string())?;
         return code;
     }
-    run_argv(argv, &env, cwd, content.as_deref(), out)
+    run_argv(argv, &env, cwd, content.as_deref(), merge, out)
+}
+
+/// One executed step: its plan position, exit code and wall seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepReport {
+    pub index: usize,
+    pub code: i32,
+    pub seconds: f64,
+}
+
+/// The plan's exit code and the steps that actually ran (a stop leaves later steps out).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunReport {
+    pub exit_code: i32,
+    pub steps: Vec<StepReport>,
 }
 
 /// Run the plan; the result is the exit code (the first failing step's, else 0).
 /// A step that cannot start or a bad env file counts as code 1 and is reported on stderr.
 pub fn run(plan: &Plan, out: &mut dyn Write) -> i32 {
+    run_collect(plan, out).exit_code
+}
+
+/// Run the plan and report every executed step, so a caller can bind a receipt to each one.
+pub fn run_collect(plan: &Plan, out: &mut dyn Write) -> RunReport {
     let mut env = if plan.host_env_defaults {
         match host_env_defaults() {
             Ok(pairs) => pairs,
             Err(error) => {
                 eprintln!("host environment: {error}");
-                return 1;
+                return RunReport {
+                    exit_code: 1,
+                    steps: Vec::new(),
+                };
             }
         }
     } else {
@@ -335,7 +379,10 @@ pub fn run(plan: &Plan, out: &mut dyn Write) -> i32 {
             Ok(pairs) => env.extend(pairs),
             Err(error) => {
                 eprintln!("env file: {error}");
-                return 1;
+                return RunReport {
+                    exit_code: 1,
+                    steps: Vec::new(),
+                };
             }
         }
     }
@@ -344,14 +391,24 @@ pub fn run(plan: &Plan, out: &mut dyn Write) -> i32 {
     if let Some(dir) = cwd {
         if !dir.is_dir() {
             eprintln!("cwd is not a directory");
-            return 1;
+            return RunReport {
+                exit_code: 1,
+                steps: Vec::new(),
+            };
         }
     }
     let mut first_failure = 0;
-    for step in &plan.steps {
+    let mut steps = Vec::new();
+    for (index, step) in plan.steps.iter().enumerate() {
+        let started = Instant::now();
         let code = run_step(step, &env, cwd, out).unwrap_or_else(|error| {
             eprintln!("step failed: {error}");
             1
+        });
+        steps.push(StepReport {
+            index,
+            code,
+            seconds: started.elapsed().as_secs_f64(),
         });
         if code != 0 {
             if first_failure == 0 {
@@ -362,7 +419,10 @@ pub fn run(plan: &Plan, out: &mut dyn Write) -> i32 {
             }
         }
     }
-    first_failure
+    RunReport {
+        exit_code: first_failure,
+        steps,
+    }
 }
 
 /// Parse a plan from JSON text.

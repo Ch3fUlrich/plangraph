@@ -359,3 +359,28 @@ fn the_usage_line_names_baseline() {
         .unwrap()
         .contains("baseline --keeper-only [--since RFC3339]"));
 }
+
+#[test]
+fn env_check_names_a_failing_preflight_and_keeps_the_plain_form() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let missing = repo.join("absent-python");
+    let output = cli(
+        root.path(),
+        &[
+            "env",
+            "check",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--python",
+            missing.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(20));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("env check failed: venv"), "{stderr}");
+    let plain = cli(root.path(), &["env", "check"]);
+    assert_eq!(plain.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&plain.stdout).starts_with("environment checked"));
+}

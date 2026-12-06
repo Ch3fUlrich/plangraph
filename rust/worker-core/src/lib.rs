@@ -13,6 +13,7 @@ pub mod admission;
 pub mod batch_steps;
 pub mod budget;
 pub mod check;
+pub mod check_role;
 pub mod config;
 pub mod confine;
 pub mod cpu;
@@ -23,6 +24,7 @@ pub mod disk_hygiene;
 pub mod disk_runtime;
 #[cfg(target_os = "linux")]
 pub mod disk_watermark;
+pub mod env_check;
 pub mod events;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub mod executable_test_support;

@@ -83,13 +83,17 @@ def registry_caps():
 
 
 def placement_config(registry, role=None):
-    """Derive placement routes from the authoritative registry."""
+    """Derive placement routes from the authoritative registry.
+
+    A check role is placed like implement (it runs the same host commands and builds),
+    so it uses that role's eligible hosts and resource ramp."""
     try:
         config = generate(registry)['overflow-hosts.json']
         config['registry'] = True
         if role is not None:
+            placement_role = 'implement' if role == 'check' else role
             config['hosts'] = {name: host for name, host in config['hosts'].items()
-                               if role in host.get('roles', [role])}
+                               if placement_role in host.get('roles', [placement_role])}
         return config
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         logging.warning('invalid hosts registry routes; overflow disabled')
@@ -145,6 +149,7 @@ def local_development_refused(registry, role='implement'):
 
 
 def host_caps(registry, name, role='implement'):
+    role = 'implement' if role == 'check' else role
     host = host_config(registry, name)
     if host:
         caps = host.get('caps')
@@ -422,6 +427,29 @@ def repos_public(config, repo, diff=None):
     allowed = {repository_identity(p) for p in config.get('public_repos', [])}
     return all(repository_identity(p) in allowed
                for p in [repo, *([diff.get('repo')] if diff is not None else [])])
+
+
+def repo_interpreter(registry, path):
+    """The interpreter the host registry records for the repository at `path`.
+
+    `repos.<id>.python` in the hosts config the spawner already loads; a check role
+    never assumes a `.venv`. Returns None when no entry matches that root.
+    """
+    if not path:
+        return None
+    target = Path(path).expanduser().resolve()
+    hosts = registry.get('hosts') if isinstance(registry, dict) else None
+    rows = hosts.values() if isinstance(hosts, dict) else hosts or ()
+    for host in rows:
+        repos = host.get('repos') if isinstance(host, dict) else None
+        entries = repos.values() if isinstance(repos, dict) else repos if isinstance(repos, list) else ()
+        for repo in entries:
+            if not isinstance(repo, dict) or not isinstance(repo.get('python'), str):
+                continue
+            root = repo.get('root') or repo.get('path')
+            if isinstance(root, str) and Path(root).expanduser().resolve() == target:
+                return repo['python']
+    return None
 
 
 def target_checkout(host, card):

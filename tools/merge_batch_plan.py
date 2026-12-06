@@ -615,6 +615,14 @@ def _postgres_test(root, head, path):
     return "sqlite3" not in text and bool(re.search(r"keeper_util|door_util|plangraph\.keeper|from plangraph import", text))
 
 
+def postgres_tests(root, head):
+    """The `pytest-postgres` CI job's test set: tests/contract plus the top-level Postgres tests."""
+    root = Path(root)
+    return (["tests/contract"] if (root / "tests/contract").is_dir() else []) + [
+        f"tests/{path.name}" for path in sorted((root / "tests").glob("test_*.py"))
+        if _postgres_test(root, head, f"tests/{path.name}")]
+
+
 def _rust_replay_inventory(root, fork, head, paths, inventories):
     manifests = {name for name in git("ls-tree", "-r", "--name-only", "-z", head, "--", "rust", cwd=root).stdout.split("\0")
                  if name.endswith("/Cargo.toml")}

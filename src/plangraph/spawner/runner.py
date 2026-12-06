@@ -942,7 +942,7 @@ def spawn_service(*args, **kwargs):
                 raise SpawnRefused('question_rounds_exhausted')
             from .prompt_input import workspace_review
             disposable = workspace_review(card, role)
-            if seats or model is not None or leg is not None or not card or disposable:
+            if seats or model is not None or leg is not None or not card or disposable or role == 'check':
                 return await super()._spawn(
                     card=card, prompt=prompt, role=role, writer_families=writer_families,
                     review_of=review_of, model=model, leg=leg, override_reason=override_reason,

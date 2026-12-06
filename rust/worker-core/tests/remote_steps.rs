@@ -1,5 +1,5 @@
 #![cfg(unix)]
-use pg_worker_core::remote_steps::{execute, parse_env_file};
+use pg_worker_core::remote_steps::{execute, parse, parse_env_file, run_collect};
 use serde_json::{json, Value};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
@@ -203,4 +203,42 @@ fn non_ascii_hex_is_a_step_failure_not_a_panic() {
     let (code, _) = run(json!({"steps": [
         {"write_file": {"path": dir.path().join("f"), "mode": 0o600}, "stdin_hex": "aéx"}]}));
     assert_eq!(code, 1);
+}
+
+#[test]
+fn collect_reports_every_executed_step_and_the_first_failure() {
+    let body = json!({"steps": [{"argv": ["true"]}, {"argv": ["false"]}, {"argv": ["true"]}]});
+    let plan = parse(&body.to_string()).unwrap();
+    let mut out = Vec::new();
+    let report = run_collect(&plan, &mut out);
+    assert_eq!(report.exit_code, 1);
+    assert_eq!(
+        report
+            .steps
+            .iter()
+            .map(|s| (s.index, s.code))
+            .collect::<Vec<_>>(),
+        [(0, 0), (1, 1)]
+    );
+    let body = json!({"keep_going": true, "steps": [{"argv": ["true"]}, {"argv": ["false"]}, {"argv": ["true"]}]});
+    let report = run_collect(&parse(&body.to_string()).unwrap(), &mut Vec::new());
+    assert_eq!(
+        report
+            .steps
+            .iter()
+            .map(|s| (s.index, s.code))
+            .collect::<Vec<_>>(),
+        [(0, 0), (1, 1), (2, 0)]
+    );
+}
+
+#[test]
+fn a_merged_step_sends_its_stderr_into_the_kept_output_and_a_plain_step_does_not() {
+    let script = ["sh", "-c", "echo to-out; echo to-err >&2; exit 3"];
+    let (code, out) = run(json!({"steps": [{"argv": script, "merge_stderr": true}]}));
+    assert_eq!(code, 3);
+    assert!(out.contains("to-out") && out.contains("to-err"), "{out}");
+    let (code, out) = run(json!({"steps": [{"argv": script}]}));
+    assert_eq!(code, 3);
+    assert!(out.contains("to-out") && !out.contains("to-err"), "{out}");
 }
