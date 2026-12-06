@@ -71,3 +71,86 @@ fn readiness_followup_steps_supply_guest_defaults_without_replacing_process_valu
     assert_eq!(code, Some(0));
     assert_eq!(out, format!("https://override.example.invalid\n{0}/keys/keeper.token\nwsl-worker\n/bin/bash\nunset\n{0}/pg-spawnd\n", home.display()));
 }
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}");
+    String::from_utf8(out.stdout).unwrap().trim().into()
+}
+
+fn script(dir: &std::path::Path, name: &str, body: &str) -> String {
+    pg_worker_core::executable_test_support::write_ready_script(
+        dir,
+        name,
+        &format!("#!/bin/sh\n{body}\n"),
+    )
+    .display()
+    .to_string()
+}
+
+fn check(repo: &std::path::Path, plangraph: &str, card: &str) -> (Option<i32>, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"));
+    cmd.arg("check")
+        .arg("--repo")
+        .arg(repo)
+        .arg("--python")
+        .arg("python3")
+        .arg("--plangraph")
+        .arg(plangraph);
+    steps_using(cmd, card)
+}
+
+#[test]
+fn check_runs_the_preflight_then_the_card_commands_and_prints_the_result() {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    git(repo.path(), &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    let tools = tempfile::tempdir().unwrap();
+    let plangraph = script(tools.path(), "plangraph", "exit 0");
+    let card = format!(r#"{{"sha":"{head}","commands":[["echo","checked"]]}}"#);
+    let (code, out) = check(repo.path(), &plangraph, &card);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("checked"), "{out}");
+    let result = out.lines().rfind(|line| !line.is_empty()).unwrap();
+    let result: serde_json::Value = serde_json::from_str(result).unwrap();
+    assert_eq!(result["run_kind"], "check");
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["head_sha"], head);
+    assert!(result["stamp"].is_string());
+}
+
+#[test]
+fn check_refuses_before_commands_and_exits_20_when_the_preflight_fails() {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    git(repo.path(), &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    let tools = tempfile::tempdir().unwrap();
+    let plangraph = script(
+        tools.path(),
+        "plangraph",
+        "echo 'env check failed: toolchain: rustc is not pinned' >&2; exit 20",
+    );
+    let marker = repo.path().join("ran");
+    let card = format!(
+        r#"{{"sha":"{head}","commands":[["touch","{}"]]}}"#,
+        marker.display()
+    );
+    let (code, out) = check(repo.path(), &plangraph, &card);
+    assert_eq!(code, Some(20), "{out}");
+    assert!(
+        !marker.exists(),
+        "no command may run after a refused preflight"
+    );
+    let result = out.lines().rfind(|line| !line.is_empty()).unwrap();
+    let result: serde_json::Value = serde_json::from_str(result).unwrap();
+    assert_eq!(result["status"], "refused");
+    assert_eq!(result["preflight"], "failed:toolchain");
+}

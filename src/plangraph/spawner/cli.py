@@ -270,7 +270,7 @@ def main(argv=None):
         p.add_argument('--card', type=_card)
         p.add_argument('--require-bench', action='store_true')
         p.add_argument('--bench-db', action='append')
-        p.add_argument('--role', choices=('implement', 'review', 'orchestrate', 'research'), default='implement')
+        p.add_argument('--role', choices=('implement', 'review', 'orchestrate', 'research', 'check'), default='implement')
         # The family EXCLUDED from review (the writer's), not a reviewer choice.
         p.add_argument('--exclude-family', dest='writer_family', action='append', default=[])
         p.add_argument('--writer-family', dest='writer_family', action=_DeprecatedWriterFamily, default=[],
@@ -446,7 +446,9 @@ def main(argv=None):
                 raise exc
             from .prompt_input import resolve_prompt, review_source_cwd, workspace_review
             try:
-                prompt = resolve_prompt(args.prompt, args.prompt_file)
+                # A check role runs argv, not a model: it carries no prompt.
+                prompt = ('' if args.role == 'check'
+                          else resolve_prompt(args.prompt, args.prompt_file))
                 from .prompt_guard import admit_prompt
                 if args.role == 'implement': admit_prompt(prompt, SpawnRefused)
             except SpawnRefused as exc:
@@ -472,7 +474,7 @@ def main(argv=None):
             # Reviews that can move must route on the admitted worker, where legs may differ.
             movable_review = (workspace_review(args.card, args.role)
                               or review_source_cwd(args.card, args.role, args.cwd))
-            if (not args.model and not args.leg and not movable_review
+            if (not args.model and not args.leg and not movable_review and args.role != 'check'
                     and (args.card or {}).get('run_kind') != 'native-codex'):
                 # service.route saves the refusal record itself (one record per route error).
                 service.route(args.card, args.role, args.writer_family, args.review_of, **options)

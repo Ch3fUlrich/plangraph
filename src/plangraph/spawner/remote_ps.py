@@ -600,9 +600,14 @@ def changed_runs(state, bookmark, *, transport=query_host, review_fleet=False):
             'next_cursor': {'local': local_page['next_cursor'], 'hosts': next_hosts}}
 
 
+def refreshed_remotely(record):
+    """Runs whose record the placing host refreshes from the target: native Codex, reviews, checks."""
+    return record.get('run_kind') == 'native-codex' or record.get('role') in ('review', 'check')
+
+
 def native_receipt(record):
     """Keep target process evidence and the current round on an origin receipt."""
-    if record.get('overflow_remote') and (record.get('run_kind') == 'native-codex' or record.get('role') == 'review'):
+    if record.get('overflow_remote') and refreshed_remotely(record):
         record['origin_receipt'] = True
         identity = {key: record.pop(key) for key in list(record)
                     if key in ('pid', 'pid_start', 'job_id', 'job_name', 'escapees')

@@ -22,6 +22,22 @@ pub fn write_private_executable(path: impl AsRef<Path>, body: impl AsRef<[u8]>) 
     publish(path.as_ref(), body.as_ref(), 0o700);
 }
 
+/// Write a side-effect-free script fixture and run it once through [`spawn`], so code under
+/// test that execs it directly (without the busy-exec retry) cannot meet a text file that a
+/// concurrent fork still holds open for writing. Forks after the first exec hold no writer.
+pub fn write_ready_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = write_script(dir, name, body);
+    spawn(
+        Command::new(&path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
+    .and_then(|mut child| child.wait())
+    .unwrap();
+    path
+}
+
 /// Spawn a fixture, retrying while a concurrent fork still holds its write descriptor.
 pub fn spawn(command: &mut Command) -> io::Result<Child> {
     crate::stall::spawn_retrying(command)

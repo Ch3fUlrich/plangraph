@@ -4,6 +4,9 @@ use crate::git::{check_rev, git, GitError};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub mod detached;
+pub use detached::Detached;
+
 const PREFIX: &str = "attempt/";
 
 /// Identity of an attempt: a card and a 1-based attempt number.
