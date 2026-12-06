@@ -411,6 +411,26 @@ New Python source outside tests needs a `path | reason (D-id)` line in
 example the keeper's host-sample store stays Python because the keeper is Python (D-5038).
 The `spawner/gateway_models.py` entry covers a responsibility-only extraction of existing Python model admission and row parsing; `gateway_witness.py` keeps compatible re-exports.
 
+## Lesson catalogue
+
+`lessons/catalogue.jsonl` keeps every lesson, incident and follow-up item the keeper cancelled
+or merged, one JSON object per line: `key`, `title`, `symptom`, `cause`, `fix`, `enforced_by`
+(a `path::test` on main or `null`), `keeper_state`, `class`, `merged_into`, `first_seen` and
+`recurrences`, plus dated `notes` once a recurrence is recorded. The text is scrubbed like any
+public file (`<host>`, `<user-path>`, `<private>` placeholders); the keeper item holds the full text.
+
+- `plangraph lessons search <terms...> [--limit N]` ranks entries by how many terms match and
+  where (title and key first, then symptom and cause, then fix) and prints key, title, cause,
+  fix and `enforced_by`. It exits 1 when nothing matches.
+- `plangraph lessons seen <key> --note <text>` adds one to `recurrences` and records the note in
+  that line only. From the second recurrence it prints the keeper command that brings the lesson
+  back: `pg incident` for an open item, `pg reopen KEY D-NNN` for one in review (record the
+  decision first), and for a cancelled or done item a `pg define` of a `<ID>-RECUR-<n>` successor
+  that carries the symptom, cause and fix.
+
+Both find the catalogue by walking up from the working directory, or take `--catalogue PATH`.
+`rust/plangraph-cli/tests/lessons_catalogue.rs` fails CI when a line misses a required field.
+
 ## AutoOS references
 
 `python3 tools/autoos_refs_check.py --only opencode` scans the OpenCode config root alone for AutoOS paths in `instructions` entries and skill links.
