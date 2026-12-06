@@ -100,5 +100,6 @@ The writer fixture passes a fleet launch record to the versioned renderer and ch
 the resulting model and session UUID against the commit gate. It also verifies that
 the renderer refuses the legacy Claude trailer and a missing or shortened session ID.
 
-For the crate's commit-stamped symbol and documentation index, see
-[pg-ctx navigation](../rust/pg-ctx/README.md).
+For the crate's commit-keyed symbol and documentation index (pinned `--commit`
+builds, the blob-keyed syntax cache shared by all worktrees, and the byte caps of
+both caches), see [pg-ctx navigation](../rust/pg-ctx/README.md).

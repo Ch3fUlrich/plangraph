@@ -19,6 +19,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train go-verify --evidence FILE\n\
   plangraph land-train merge-body --repo DIR --manifest FILE --seat-records DIR [--review-runs FILE] [--check BODYFILE]\n\
   plangraph land-train cut-check --repo DIR --base REV --head REV\n\
+  plangraph land-train finish --pr N --previous-main SHA --data-repo DIR [--deploy host=H,unit=U]... [--apply]   (GO row, data PR, deploy evidence, close-merged; see land/finish.rs)\n\
 parts FILE: JSON array of {pr, head, parent: {pr, head} | null, receipt: {run_id, head}} in selection order (the registrar's READY entries)\n\
 resolution log FILE: {\"writers\": {build: writer}, \"log\": [[append, result], ...]}; adopted results come from its replay";
 
@@ -179,6 +180,10 @@ pub(super) fn run_inner(
     python: &dyn Fn() -> Command,
 ) -> Result<Vec<String>, String> {
     let (cmd, rest) = args.split_first().ok_or(USAGE)?;
+    if cmd == "finish" {
+        // Its own flags: --apply takes no value and --deploy repeats.
+        return super::finish_cli::run_cli(rest);
+    }
     let mut flags = std::collections::BTreeMap::new();
     let mut it = rest.iter();
     while let Some(k) = it.next() {

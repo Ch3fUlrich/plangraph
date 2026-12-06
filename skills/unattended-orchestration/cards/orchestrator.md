@@ -18,6 +18,7 @@ R-lead-03: Every seat card carries its item key. (why: seats need a clear item l
 R-lead-04: After two design rounds with no agreement, the L1 cuts the item smaller. (why: smaller items help design move on; source: D-5658)
 R-lead-05: A fix for a live failure is done only after a live proof run. (why: tests alone do not prove a live fix; source: D-5658)
 R-lead-06: Before any statement about seat families the L1 calls the spawner `route` verb. (why: check routing before making claims; source: D-5658)
-R-lead-07: No worker, seat or session starts on a base behind the origin default branch.
+R-lead-07: No worker or session starts on a base behind the origin default branch.
   Fetch first, cut the worktree at the fetched origin default head, and name the base sha in the card.
-  A stale base or a failed fetch stops the spawn. (why: every spawn needs a fresh base; source: D-5661)
+  A review seat may start on a lagging base only when `git merge-tree` shows the reviewed head merges into the fetched origin head without a conflict, and the run records the lag as `base_behind`.
+  A stale writer base, a review conflict or a failed fetch stops the spawn. (why: writers need a fresh base, clean-merging reviews stay valid; source: D-5661, D-7171)

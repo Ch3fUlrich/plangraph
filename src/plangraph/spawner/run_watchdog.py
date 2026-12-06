@@ -228,6 +228,7 @@ async def collect(runner, job_id, proc):
     from .runner import redact
     from .reap import cancel_and_close
     from .env_redact import early_refusal, harness_limit_line, redact_env_values, OutputLines, redact_output, sandbox_denial
+    from .exit_outcome import book_live_limit
     job = runner.jobs[job_id]
     env = runner._child_envs.get(job_id, os.environ)
     limits = getattr(job, '_watchdog_limits', None) or thresholds()
@@ -397,6 +398,8 @@ async def collect(runner, job_id, proc):
             if w.writer and w.edit is None:
                 delay = min(delay, EDIT_RETRY_S)   # Q7: keep retrying a lost baseline
             done, _ = await asyncio.wait(waiters, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+            if refused.is_set():
+                book_live_limit(runner, job)   # leg state first: concurrent spawns read it before the reap
             if refused.is_set() and not task.done() and job.status in ('cancelled', 'stalled', 'timeout'):
                 # Q14/M9/M15: a cancel/stall/timeout verdict is never stomped;
                 # the refusal is booked (job.refusal) but the verdict stands.
@@ -453,6 +456,7 @@ async def collect(runner, job_id, proc):
                 job.events.append(event)
                 job.events.extend([{'event': 'run_timeout'}] if job.status == 'timeout' else [])
                 logging.getLogger(__name__).info('%s %s rule=%s', job_id, job.status, event.get('rule') or event['reason'])
+                gate.book_now(runner)   # a limit line the verdict beat is leg state before the reap
                 await runner._reap_process(job_id, proc)
                 if job.survivors:   # kill_incomplete: never wait on a process we may not signal
                     return await cancel_and_close(task, proc, getattr(job, '_live_log', None)) or (b'', b'')   # V4: no transport leak on this early return
@@ -461,6 +465,9 @@ async def collect(runner, job_id, proc):
                     return await proc.communicate()
                 break
         return await gate.finish(runner, job_id, proc, await task)
+    except asyncio.CancelledError:
+        gate.book_now(runner)   # cancel_job stops this monitor before its reap: a seen limit is leg state first
+        raise
     finally:
         refusal_wait.cancel(); ticker.cancel(); loop_wait.cancel()
         if not task.done():

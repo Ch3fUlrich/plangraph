@@ -68,7 +68,7 @@ role card.
 | R-lead-04 | card | role card: orchestrator | D-5658 cut smaller after two rounds |
 | R-lead-05 | card | role card: orchestrator | D-5658 prove live fixes with live runs |
 | R-lead-06 | card | role card: orchestrator | D-5658 route before seat family claims |
-| R-lead-07 | card | role card: orchestrator | D-5661 stop spawns on stale bases |
+| R-lead-07 | card | role card: orchestrator | D-5661, D-7171 stop writer spawns on stale bases, admit clean-merging reviews |
 | R-batch-01 | card | role card: batch | D-5952 one writer per related change set |
 | R-batch-02 | card | role card: batch | D-5952 fixed brief fields and status line |
 | R-batch-03 | card | role card: batch | D-5952 fast checks before any review |
@@ -83,6 +83,12 @@ role card.
 | R-batch-12 | card | role card: batch | D-5952 close merged items, sweep worktrees |
 | R-batch-14 | code | rust/pg-policy/tests/plan_item_trailers.rs::part_description_flags_every_key_missing_a_commit_trailer | D-6054 warn for every named key without a writer trailer |
 | R-batch-15 | card | role card: batch | D-6054 plan-order dry-run proof before DONE |
+| R-batch-16 | card | role card: batch | facts-first briefs; measured 2026-12-05 package runs |
+| R-batch-17 | card | role card: batch | plangraph PR #1349 review admission, D-7171 |
+| R-batch-18 | card | role card: batch | WRITERS-COMPILE-AND-TEST-BEFORE-REPORT, plangraph host-run |
+| R-batch-19 | card | role card: batch | plangraph PR #1359 pin fallthrough, route-shadow timer |
+| R-batch-20 | card | role card: batch | spawner parent-inbox delivery (PR #1360), CI-WAIT-RETURNS-WHEN-CI-ENDS |
+| R-batch-21 | card | role card: batch | plangraph PR #1355 land-train finish; LANDING-RHYTHM-TIMER |
 | R-worker-01 | card | role card: worker | derive cells from registry render |
 | R-worker-02 | card | role card: worker | portable failing-first tests |
 | R-worker-03 | card | role card: worker | keep runs cheap |

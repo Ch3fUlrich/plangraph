@@ -192,7 +192,7 @@ def notify_leg_refused(service, record, chosen, reason):
 
 def _limit_target(service):
     from . import leg_state
-    target = service.leg_reader
+    target = getattr(service, 'leg_reader', None)   # a runner without a reader books the default store
     if not hasattr(target, 'record_harness_limit'):
         target = getattr(target, '__self__', None)
     return target if hasattr(target, 'record_harness_limit') else leg_state
@@ -228,6 +228,27 @@ def _book_failure(service, chosen, line, card=None):
                                     harness=harness, **scope)
     if isinstance(target, LegAdapter) and target.enabled:
         target.quarantine(key(chosen))
+
+
+def book_live_limit(owner, job):
+    """Book a confirmed harness-limit refusal on the job's leg at once, before the run is reaped.
+
+    Concurrent spawns of the same leg read it at admission instead of meeting the limit
+    themselves; the leg loop's fallthrough_reason does not book the run a second time.
+    """
+    leg, refusal = getattr(job, '_leg', None), getattr(job, 'refusal', None)
+    if leg is None or not refusal or getattr(job, '_limit_booked', None):
+        return
+    line = harness_limit_line(1, '', refusal) or harness_limit_line(1, refusal, '')
+    if not line:
+        return   # an auth or other refusal: the leg loop decides with the whole output
+    try:
+        _book_failure(owner, leg, line)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('live harness-limit booking failed')
+        return
+    job._limit_booked = line
 
 
 def tool_call_only(job, record):
@@ -268,6 +289,13 @@ def review_no_verdict(text, finish=None, *, toolless=False, require_files=True):
     if require_files and verdict == 'pass' and (toolless or not has_files_read(text)):
         return 'no_verdict: files_read_missing'
     return None
+
+
+def dead_leg(job, stop=None):
+    """The leg itself cannot serve this run: a harness limit or an unavailable model that
+    fallthrough_reason classified, or a provider stop. Only this lets a pinned leg fall through;
+    a crash, a missing verdict or another ordinary failure ends the run on the pin."""
+    return bool(stop) or bool(getattr(job, '_dead_leg', None))
 
 
 def fallthrough_reason(service, chosen, job, record, *, card=None):
@@ -315,7 +343,8 @@ def fallthrough_reason(service, chosen, job, record, *, card=None):
         # 'Resets in ...' lines keep their own reset because
         # record_harness_limit applies down_s only when the line carries no
         # reset time.
-        _book_failure(service, chosen, line, card)
+        if not getattr(job, '_limit_booked', None):   # the run watchdog books the first refusal live
+            _book_failure(service, chosen, line, card)
         # M9/M15: a guard or cancel verdict is never stomped by a fallthrough.
         if record.get('reason') not in TERMINAL_REASONS:
             record['reason'] = 'harness_limit'
@@ -326,6 +355,7 @@ def fallthrough_reason(service, chosen, job, record, *, card=None):
                 reason = token + ': ' + line
                 break
         notify_leg_refused(service, record, chosen, reason)
+        job._dead_leg = reason
         return reason
     streams = (job.stdout, job.stderr)
     reason = unavailable_reason(job.exit_code, *(map(without_progress, streams) if is_opencode(job) else streams))
@@ -335,6 +365,7 @@ def fallthrough_reason(service, chosen, job, record, *, card=None):
         if 'not_served_on_host' not in reason.lower():
             _book_failure(service, chosen, 'model_unavailable: ' + reason, card)
         notify_leg_refused(service, record, chosen, reason)
+        job._dead_leg = reason
     stop = getattr(getattr(service, 'runner', None), 'provider_responses', {}).get(getattr(job, 'job_id', None))
     if (not reason and record.get('role') == 'review' and stop
             and not getattr(job, 'survivors', ())

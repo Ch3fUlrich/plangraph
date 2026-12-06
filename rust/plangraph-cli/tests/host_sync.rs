@@ -101,6 +101,78 @@ fn correct_path_is_a_noop_even_without_data_checkout() {
 }
 
 #[test]
+fn installs_the_host_policy_copy_from_the_data_checkout() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let path_dir = root.path().join("existing-bin");
+    let data = root.path().join("private-data");
+    for tool in ["handoff-check", "resume-digest", "fleet-name"] {
+        make_exec(&path_dir.join(tool));
+    }
+    let policy = data.join("router/ops/fleet-launch-policy.json");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, br#"{"hosts":[]}"#).unwrap();
+    let destination = home.join(".config/plangraph/fleet-launch-policy.json");
+
+    let first = run_bin(
+        env!("CARGO_BIN_EXE_host-sync"),
+        &home,
+        &path_dir,
+        &[("PG_DATA_DIR", &data)],
+        &[],
+    );
+    assert_eq!(first.status.code(), Some(0), "{}", stdout(&first));
+    assert!(stdout(&first).contains("INSTALLED "), "{}", stdout(&first));
+    assert_eq!(fs::read(&destination).unwrap(), br#"{"hosts":[]}"#);
+    let second = run_bin(
+        env!("CARGO_BIN_EXE_host-sync"),
+        &home,
+        &path_dir,
+        &[("PG_DATA_DIR", &data)],
+        &[],
+    );
+    assert_eq!(second.status.code(), Some(0));
+    assert!(stdout(&second).contains(&format!("SAME {}", destination.display())));
+}
+
+#[test]
+fn installs_a_copied_host_policy_on_a_host_without_a_data_checkout() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let path_dir = root.path().join("existing-bin");
+    for tool in ["handoff-check", "resume-digest", "fleet-name"] {
+        make_exec(&path_dir.join(tool));
+    }
+    let source = root.path().join("copied-fleet-launch-policy.json");
+    fs::write(&source, br#"{"hosts":[{"name":"fixture"}]}"#).unwrap();
+    let out = run_bin(
+        env!("CARGO_BIN_EXE_host-sync"),
+        &home,
+        &path_dir,
+        &[],
+        &["--install-host-policy", source.to_str().unwrap()],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let destination = home.join(".config/plangraph/fleet-launch-policy.json");
+    assert_eq!(
+        fs::read(&destination).unwrap(),
+        br#"{"hosts":[{"name":"fixture"}]}"#
+    );
+    let missing = run_bin(
+        env!("CARGO_BIN_EXE_host-sync"),
+        &home,
+        &path_dir,
+        &[],
+        &[
+            "--install-host-policy",
+            root.path().join("missing.json").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("FAIL host policy:"));
+}
+
+#[test]
 fn links_missing_handoff_check_from_data_checkout_and_second_run_is_noop() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");

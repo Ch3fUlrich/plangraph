@@ -287,6 +287,18 @@ def test_spawn_path_child_env_is_exactly_the_allowlist(monkeypatch, tmp_path, ca
     assert home_ok and cfg_ok and pwd_ok and xdg_ok
 
 
+def test_writer_identity_reaches_the_claude_writer(monkeypatch, tmp_path):
+    """The no-change check and the Writer attribution need the run's own git identity in the child."""
+    identity = {'GIT_AUTHOR_NAME': 'w', 'GIT_AUTHOR_EMAIL': 'run-x@writer.plangraph.invalid',
+                'GIT_COMMITTER_NAME': 'w', 'GIT_COMMITTER_EMAIL': 'run-x@writer.plangraph.invalid'}
+    env, _ = drive_spawn(monkeypatch, tmp_path, role='implement', path_dirs=[fake_binary(tmp_path / 'bin', 'claude')],
+                         extra_env=dict(identity, SMUGGLED_BY_CALLER='v'))
+    assert env is not None
+    identity_ok = all(env.get(name) == value for name, value in identity.items())
+    assert identity_ok
+    check_env({name: value for name, value in env.items() if name not in identity})
+
+
 def test_missing_claude_binary_is_a_harness_missing_skip_not_an_exec_failure(monkeypatch, tmp_path):
     empty = tmp_path / 'empty'
     empty.mkdir()

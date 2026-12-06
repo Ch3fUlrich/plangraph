@@ -215,6 +215,9 @@ impl Runs {
         let mut base = json!({"card_hash":crate::pyjson::card_hash(&args["card"]),"role":role,
             "plan":plan,"chosen_leg":null,"request_side_model":null,"witness_kind":null,
             "writer_family":leg["family"],"cwd":launch.cwd.to_string_lossy(),"job_id":job_id});
+        if let Some(project) = crate::memory_legs::applies_configured(args, leg) {
+            base[crate::memory_legs::RECORD_PROJECT] = json!(project);
+        }
         // The reservation this seat was admitted under (seat_admission), so the slot is not counted twice.
         if let Some(token) = args.get(crate::seat_admission::TOKEN_FIELD) {
             base[crate::seat_admission::TOKEN_FIELD] = token.clone();
@@ -605,6 +608,9 @@ pub(crate) fn finish_with_allowlist(
     } else {
         status
     };
+    if status == Status::Completed {
+        crate::memory_legs::after_run(record, &crate::memory_legs::Cli);
+    }
     let (dry, unwitnessed) = (status == Status::DryRun, json!("unwitnessed"));
     let completion = json!({"leg":leg,"status":status.as_str(),
         "served_model":if dry { &leg["model"] } else { &unwitnessed },

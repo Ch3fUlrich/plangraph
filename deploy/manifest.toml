@@ -94,6 +94,13 @@ env_family = "disk-hygiene"
 first_run = "pg-disk-hygiene --repo REPO --root WORKTREES --pins PINS (dry run) lists candidates, then the service exits 0"
 
 [[unit]]
+name = "og-memory-sync"
+files = ["og-memory-sync.service", "og-memory-sync.timer"]
+hosts = ["all"]
+env_files = ["og-memory.env"]
+first_run = "og-memory sync-status prints enabled=false and the service exits 0 printing SyncDisabled; after og-memory sync-enable a run writes status.json in ~/.local/state/og-memory"
+
+[[unit]]
 name = "pg-worktree-sweep"
 files = ["pg-worktree-sweep.service", "pg-worktree-sweep.timer"]
 hosts = ["all"]
@@ -175,6 +182,13 @@ files = ["pg-reconcile-merged.service", "pg-reconcile-merged.timer"]
 hosts = ["keeper"]
 env_files = ["plangraph.env"]
 first_run = "systemctl --user start pg-reconcile-merged.service writes watch.json in its state directory"
+
+[[unit]]
+name = "pg-route-shadow"
+files = ["pg-route-shadow.service", "pg-route-shadow.timer"]
+hosts = ["keeper"]
+env_files = ["plangraph.env"]
+first_run = "systemctl --user start pg-route-shadow.service writes route-shadow-YYYY-MM-DD.json under ~/.local/state/plangraph/route-shadow"
 
 [[unit]]
 name = "pg-ci-watch"
@@ -478,8 +492,8 @@ first_run = "pg-usage prints the read-only census"
 [[binary]]
 package = "og-memory"
 bin = "og-memory"
-hosts = ["keeper"]
-first_run = "og-memory answers its health request"
+hosts = ["all"]
+first_run = "og-memory probe-access prints HealthOk; og-memory sync-status prints enabled=false until sync-enable"
 
 [[binary]]
 package = "pg-keeper-backup"

@@ -151,7 +151,9 @@ def test_spawn_completion_uses_selected_checkout(service, checkouts, capsys, too
     assert service.launch_cwds == [expected]
     assert record['cwd'] == service.runner.jobs[record['job_id']].cwd == expected
     assert record['served_model'] != 'unwitnessed'
-    assert record['completion']['head_sha'] == git(expected, 'rev-parse', 'HEAD')
+    # Without a checkout of its own the review reports the reviewed head, never the spawner's HEAD.
+    reported = card['diff_ref']['head'] if source == 'default' else git(expected, 'rev-parse', 'HEAD')
+    assert record['completion']['head_sha'] == reported
     assert service.result(record['run_id']) == record
     assert service.runner.default_cwd == str(caller) and Path.cwd() == caller
     if source == 'both':
@@ -235,7 +237,10 @@ def test_overflow_keeps_explicit_cwd(checkouts, tmp_path, monkeypatch, source, d
     monkeypatch.setattr(overflow, 'ready_records', lambda *a: {'remote': dict(
         ssh='remote', ok=True, fresh=True, live_runs=0,
         mem_available_mb=100000, role_mb=2048, floor_mb=3000)})
-    monkeypatch.setattr(overflow.subprocess, 'run', lambda *a, **kw: pytest.fail('explicit cwd left host'))
+    real_run = subprocess.run
+    # Repository identity reads the local Git common directory; nothing else may run.
+    monkeypatch.setattr(overflow.subprocess, 'run', lambda argv, **kw: real_run(argv, **kw)
+                        if argv[:1] == ['git'] and 'rev-parse' in argv else pytest.fail('explicit cwd left host'))
     if source != 'equals':
         monkeypatch.setattr(overflow, 'remote_spawn', lambda *a: pytest.fail('explicit cwd offered remotely'))
     service = spawn_service(SpawnerRunner(default_cwd=str(caller)), state=tmp_path / 'state')

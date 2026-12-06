@@ -183,9 +183,10 @@ def _open_queue(service, role, decision, window, host=None, card=None, options=N
               'owner_pid_start': (_stat(os.getpid()) or (None,) * 5)[4]}
     if host:
         record['host'] = host
-    from .item_key import annotate_item
+    from .item_key import annotate_card_identity, annotate_item
     from .notify import annotate_native
     annotate_item(record, card)
+    annotate_card_identity(record, card)
     annotate_native(record, card)
     service._save(record)
     return record
@@ -232,7 +233,8 @@ def admit(service, options, *, card=None, preview=False):
     registry = overflow.registry_caps()
     config = overflow.placement_config(registry, role)
     local, orchestration_only = overflow.placement_policy(registry, config)
-    remote_first = orchestration_only
+    development_last_resort = overflow.local_development_refused(registry, role)
+    remote_first = orchestration_only or development_last_resort
     state = getattr(service, 'state', None)
     native = (card or {}).get('run_kind') == 'native-codex'
     placed = bool(local) and os.environ.get('PLANGRAPH_PLACED_HOST') == local
@@ -240,7 +242,8 @@ def admit(service, options, *, card=None, preview=False):
                                and not review_workspace)
     explicit_cwd = options.get('cwd') is not None or 'cwd' in (card or {})
     pinned_cwd = explicit_cwd and not (config.get('registry') and review_source_cwd(card, role, options.get('cwd')))
-    compare_local = (config.get('registry') and not (placed or pinned_cwd or local_repository_review)
+    compare_local = (config.get('registry') and not development_last_resort
+                     and not (placed or pinned_cwd or local_repository_review)
                      and (native or role == 'review' and (card or {}).get('diff_ref') is not None))
     if review_workspace:
         remote_first = False
@@ -361,8 +364,9 @@ def admit(service, options, *, card=None, preview=False):
             decision = overflow.decide(memory, role_mb, floor, rows, public,
                                        remote_first=remote_first, local_refusal=health,
                                        host_order=tuple(config.get('hosts', {})), compare_local=compare_local,
-                                       local_fallback=local_host.get('placement_fallback', False))
-            if benchmark_local and decision.reason == 'local_fallback_no_remote':
+                                       local_fallback=local_host.get('placement_fallback', False),
+                                       last_resort=development_last_resort)
+            if benchmark_local and decision.reason.startswith('local_fallback_no_remote'):
                 decision = overflow.Decision(None, 'local_benchmark_database')
             if options.get('benchmark') is not None and decision.host is not None:
                 decision = overflow.Decision(None, 'local benchmark database cannot be forwarded')
@@ -375,7 +379,9 @@ def admit(service, options, *, card=None, preview=False):
                 return use_local()
             if remote_first:
                 options['_placement'] = placement
-                if decision.host is None and decision.reason in ('local_fallback_no_remote', 'local_benchmark_database'):
+                if decision.host is None and (
+                        decision.reason.startswith('local_fallback_no_remote')
+                        or decision.reason == 'local_benchmark_database'):
                     return use_local()
             if decision.host is None:
                 if window > 0 and queued is None:
@@ -450,9 +456,10 @@ def admit(service, options, *, card=None, preview=False):
     record.setdefault('started', time.time())
     if placement.get('host'):
         record.setdefault('host', placement['host'])
-    from .item_key import annotate_item
+    from .item_key import annotate_card_identity, annotate_item
     from .notify import annotate_native
     annotate_item(record, card)
+    annotate_card_identity(record, card)
     annotate_native(record, card)
     if native and record['status'] == 'refused' and not record.get('origin_receipt'):
         record.setdefault('ended', time.time())
@@ -766,8 +773,9 @@ class SeatSpawnMixin:
         plan = self._route(card, role, writer_families, review_of,
                            benchmark=options.pop('benchmark'), require_bench=options.pop('require_bench'))
         if plan.error:
-            refused = SpawnRefused(plan.error)
-            refused.reason, refused.skipped = plan.error, [dict(row) for row in plan.skipped]
+            from plangraph.planner.seats import plan_refusal_reason
+            refused = SpawnRefused(plan_refusal_reason(plan))
+            refused.reason, refused.skipped = refused.args[0], [dict(row) for row in plan.skipped]
             raise refused
         from plangraph.planner.seats import with_head_writers
         writers = with_head_writers(card, role, writer_families)

@@ -23,7 +23,7 @@ from .legs import CARD_NEEDS, LEG_ROLES, TOOL_MODES, research_route_pool, unmet_
 from .provider_stop import next_leg_after_provider_stop
 from .readiness import WINDOW_TOKENS, USABLE_FRACTION
 from .review_order import review_key, catalog_tiers
-from .seats import (_check_diff_ref, family_spellings, claude_writer_fence, pick_native_review_seats,
+from .seats import (TWO_FAMILIES_UNAVAILABLE, _check_diff_ref, family_spellings, claude_writer_fence, pick_native_review_seats,
                     pick_seats, writer_parts, seat_family, smart_review_legs, uses_smart_review)  # noqa: F401
 
 __all__ = ["RouteError", "Route", "effective_estimate", "pick_window_class",
@@ -776,7 +776,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
             reasons.append(seat_policy)
     error = None
     if role == "review" and len(seats) < (1 if seat_policy == "smart_review_seat" else 2):
-        error = "two distinct review families unavailable"
+        error = TWO_FAMILIES_UNAVAILABLE
     elif open_parts:
         error = "seat coverage unmet for writer parts: " + ", ".join(open_parts)
     if error:

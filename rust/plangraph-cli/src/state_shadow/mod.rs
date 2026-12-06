@@ -3,6 +3,7 @@ mod github;
 mod journal;
 mod local;
 mod sources;
+mod wake;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -46,9 +47,16 @@ struct Config {
     quota: PathBuf,
     #[serde(default = "lease_margin")]
     lease_margin_seconds: i64,
+    /// The timer interval of `state wake`: one digest wake per interval.
+    #[serde(default = "wake_interval")]
+    wake_interval_seconds: i64,
 }
 
 fn lease_margin() -> i64 {
+    600
+}
+
+fn wake_interval() -> i64 {
     600
 }
 
@@ -165,17 +173,10 @@ fn scan(
     Ok(())
 }
 
-pub fn run(home: &std::path::Path, env: &Env, args: &[String]) -> Result<()> {
-    let [wait, role_flag, role, rest @ ..] = args else {
-        return Err("usage: plangraph state wait --role ROLE [--once]".into());
-    };
-    if wait != "wait"
-        || role_flag != "--role"
-        || !pg_worker_core::turn_budget::safe_name(role)
-        || !(rest.is_empty() || rest == ["--once"])
-    {
-        return Err("usage: plangraph state wait --role ROLE [--once]".into());
-    }
+const USAGE: &str = "usage: plangraph state wait --role ROLE [--once] | state wake --role ROLE";
+
+/// Read and validate the role's shadow configuration.
+fn load_config(home: &std::path::Path, env: &Env, role: &str) -> Result<Config> {
     let config_path = env
         .get("PLANGRAPH_STATE_CONFIG")
         .map(PathBuf::from)
@@ -193,12 +194,43 @@ pub fn run(home: &std::path::Path, env: &Env, args: &[String]) -> Result<()> {
         || config.transcript.file_stem().and_then(|stem| stem.to_str()) != Some(&config.session_id)
         || config.lease_margin_seconds <= 0
         || config.lease_margin_seconds > 86400
+        || !(60..=86400).contains(&config.wake_interval_seconds)
         || !github::valid_repo(&config.github_repo)
         || chrono::DateTime::parse_from_rfc3339(&config.github_since).is_err()
         || !local::sha(&config.decision_base)
     {
         return Err("shadow role or source configuration invalid".into());
     }
+    Ok(config)
+}
+
+pub fn run(home: &std::path::Path, env: &Env, args: &[String]) -> Result<()> {
+    let [verb, role_flag, role, rest @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    if role_flag != "--role" || !pg_worker_core::turn_budget::safe_name(role) {
+        return Err(USAGE.into());
+    }
+    match (verb.as_str(), rest) {
+        ("wait", []) => collect(home, env, role, false),
+        ("wait", [once]) if once == "--once" => collect(home, env, role, true),
+        ("wake", []) => {
+            let config = load_config(home, env, role)?;
+            let wake = wake::check(
+                &config.directory.join(role),
+                chrono::Utc::now().timestamp(),
+                config.wake_interval_seconds,
+            )
+            .map_err(|error| format!("shadow wake: {error}"))?;
+            println!("{}", wake::line(wake.as_ref()));
+            Ok(())
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn collect(home: &std::path::Path, env: &Env, role: &str, once: bool) -> Result<()> {
+    let config = load_config(home, env, role)?;
     let keeper = Arc::new(crate::keeper_events::Client::new(env)?);
     sources::authorize(&config, &keeper)?;
     let directory = config.directory.join(role);
@@ -213,7 +245,7 @@ pub fn run(home: &std::path::Path, env: &Env, args: &[String]) -> Result<()> {
     loop {
         let started = Instant::now();
         scan(&config, &keeper, &mut state, &directory, &mut pending)?;
-        if rest == ["--once"] {
+        if once {
             return Ok(());
         }
         std::thread::sleep(Duration::from_secs(60).saturating_sub(started.elapsed()));

@@ -1,4 +1,4 @@
-# Plangraph Spawner & Model Routing Architecture — [disk admission and build mounts](operations/spawner-disk-admission.md) · [work drives](operations/worker-disks.md) · [writer feeder](writer-feeder.md)
+# Plangraph Spawner & Model Routing Architecture — [disk admission and build mounts](operations/spawner-disk-admission.md) · [work drives](operations/worker-disks.md) · [writer feeder](writer-feeder.md) · [model-less check role](operations/spawner-check-role.md)
 
 | Config key | Values | Default / details |
 | --- | --- | --- |
@@ -102,7 +102,9 @@ or `~/.config/plangraph/hosts.json`), the same location used by fleet-sync.
 Local identity is `PLANGRAPH_HOST_NAME` when set, otherwise registry `self`;
 IDs and aliases resolve case-insensitively. The registry also supplies SSH
 routes, eligible roles, and the `public_repos` list of approved repository
-IDs (default `plangraph`). A host takes remote work only with `remote_placement: true`. Missing registry caps exclude a host from overflow. Local admission uses
+IDs (default `plangraph`). A public repository is matched by its Git common
+directory, so a linked worktree at any depth counts as the registered
+checkout it belongs to. A host takes remote work only with `remote_placement: true`. Missing registry caps exclude a host from overflow. Local admission uses
 conservative defaults of floor 3000 MB and role 2048 MB when the registry is
 unavailable. The independent OOM guard (D-5057/D-5075) still applies.
 
@@ -112,6 +114,11 @@ freshness and launches from a disposable checkout at the reviewed head with no G
 Native reviews that need a private freshness proof stay on the owning writer's host.
 Each candidate must meet its memory floor and role reservation. The most free RAM above
 the floor wins, with `placement_fallback` hosts considered after the ready workers.
+A host whose `roles` list no development role, or whose `max_runs` is zero,
+orchestrates: it takes an implement, review, research, judge or check role only
+after every connected worker refuses. That local fallback is recorded with
+`local_fallback_no_remote; refused: <host>: <reason>; ...` so the decision row
+names every refusal.
 Spawn records carry `placement` with `host`, `reason`, and `free_mb`. Route planning accepts
 a placement snapshot. Other eligible spawns try SSH overflow when local admission refuses.
 Dry runs launch nothing; a workspace review's dry run still records the `placement` host. Private or unknown repositories and local benchmark databases stay local.
@@ -120,33 +127,9 @@ health thresholds. In-worker native reviews with a disposable checkout can run l
 without host registration if worker placement is allowed and the host meets disk and RAM limits.
 See [placement rules](placement-rules.md).
 
-A spawn request that names a host needs a matching `host_exceptions` row when
-the fleet launch policy lists hosts. Routing records the host, a numeric
-`D-<n>` decision, and an `until` date in `YYYY-MM-DD` format. The exception
-applies through that date in UTC. Spawn admission and explicit overflow use
-the same policy as fleet sessions, including the `FLEET_HOST_POLICY` override.
-For installed spawners, set `FLEET_HOST_POLICY` to the policy file or
-`PLANGRAPH_FLEET_OPS` to the fleet ops directory. `ROUTER_HOME/ops` and an
-installed router's adjacent `ops` directory are also recognized. A missing
-default file at a known location means placement is off. Invalid or unreadable
-policy and an unresolved fleet ops location refuse caller-selected hosts.
-
-Python MCP and explicit overflow require a local `pg-spawnd` that supports
-`host check-spawn-host`. Stage the matching Rust helper with the Python
-release using the standard host-sync release bundle. Python resolves it on
-`PATH`, in `~/.local/bin`, or in the checkout's `rust/target/release`.
-Older helpers refuse explicit targets with an upgrade message. Hosts selected
-by overflow placement continue through ordinary transport on mixed versions.
-
-SSH overflow uses `overflow.remote_spawn` with per-call nonce begin/end sentinel
-lines around the remote spawn JSON. Only the single bracketed JSON receipt is
-accepted; shell-init banners, env-file echoes and JSON after the end are ignored.
-Missing, repeated or reversed sentinel pairs report `receipt_unbracketed` without
-retrying an already acknowledged spawn. Remote stderr stays private, and the
-existing credential-shape masking helper masks receipts before stdout exposure.
-Unreadable receipts or receipts without a nonblank remote run ID produce a
-local tracking ID, `acknowledged_unknown=true` and `status=unknown` on the
-selected host; they are never refused or retried.
+Named hosts, the host launch policy, explicit overflow and the remote launch
+(receipts, commit transfer) are in
+[remote placement](operations/spawner-remote-placement.md).
 
 Install the package on each host, then use `python -m plangraph.spawner.cli`
 (or `python tools/plangraph-spawn.py` from a source checkout). No central keeper
@@ -164,10 +147,10 @@ Cards may also be inline JSON; `spawn --prompt-file FILE` replaces the prompt ar
 relative, missing, non-checkout and conflicting flag/card paths are refused.
 Without either, the caller's cwd is unchanged. The selected path is recorded in
 `record.cwd` and passed to the runner; `completion.head_sha` is that checkout's
-HEAD at completion. Review records also carry it as `head_sha`, and `seat_verdict --head` checks it even when response artifacts are present. Python review dispatch records the brief digest and the serving attempt's response finish reason for [train delta admission](landing-train.md), and witness routing checks the [rendered gateway provider](opencode-gateway.md).
+HEAD at completion; a review without its own checkout (the spawner's default cwd, or never launched) reports its diff_ref head or none (`notify.reviewed_head`). Review records also carry it as `head_sha`, and `seat_verdict --head` checks it even when response artifacts are present. Python review dispatch records the brief digest and the serving attempt's response finish reason for [train delta admission](landing-train.md), and witness routing checks the [rendered gateway provider](opencode-gateway.md).
 Explicit cwd takes precedence over `diff_ref.repo` for placement; explicit-cwd runs stay local regardless of the public allowlist (below-floor runs queue). SSH overflow is only eligible without explicit cwd and requires every checkout/diff repository to pass the public allowlist; a supplied `diff_ref` without `repo` is refused. Run worktrees retain `selected_cwd` for fresh attempts and fixer continuations even after the parent's attempt is pruned; legacy records recover the service's default checkout. Cwd must be a checkout root with a committed HEAD and is stored as its resolved absolute path. Validation runs once off the async loop; checkout Git operations ignore repository redirects, injected config parameters and alternate object directories.
 `--dry-run` plans without a child. Spawn returns a `wait_cmd`:
-`plangraph-spawn wait RUN_ID --timeout SECONDS` (omit timeout to block indefinitely).
+`plangraph-spawn wait RUN_ID` (add `--timeout SECONDS`; omit it to block indefinitely). It names the command that runs on the spawning host: the checkout's executable `tools/plangraph-spawn` by absolute path, else `plangraph-spawn` on PATH, else `python3 -m plangraph.spawner.cli`.
 Never use `pgrep -f` wait loops, including in writer/seat briefs: they can match
 the waiting shell itself. Wait reads atomic run records, not process names;
 its timeout stops waiting, not the writer. Process waits use `plangraph wait-pid`
@@ -222,8 +205,8 @@ and retains ordered creation evidence in `worktree_attempts`; `base_sha` is the
 attempt's starting commit (main head or continuation tip). A failed fixer creation
 records no worktree and a null cwd, never its parent's path. Runner `JobInfo.cwd`,
 process cwd and child PWD use that path. With the flag off, cwd is unchanged;
-dry runs create nothing. Admission fetches origin's default branch (an `origin/HEAD` that names a branch the remote lacks, as in a clone of a lane checkout, is unknown and the default is `main`) and refuses stale workers, continuations and seats (`base_stale`); a card `base_decision` needs scoped operator proof from the configured decision authority to waive known lag; cleanup removes only unadmitted attempts created by this run and never continuations; detached CLI waits for admission (180-second timeout: `base_admission_timeout`, exit 1); the pre-launch leg probes inside that wait get a third of the timeout each and half in all per spawn (`leg_probe.ProbeBudget`), so a dispatched probe timeout books a probe failure and the spawn can fail over until it refuses `probe_budget_exhausted`; no pg-reap lock sharing is
-implemented, and enabling by default and the Rust port remain later slices.
+dry runs create nothing. Admission fetches origin's default branch (an `origin/HEAD` that names a branch the remote lacks, as in a clone of a lane checkout, is unknown and the default is `main`) and refuses stale workers and continuations (`base_stale`); a review or judge of a `diff_ref` head is admitted on a lagging checkout or head when that head merges into the fetched origin tip without a conflict (`git merge-tree`; the run records `base_behind`), and refused `base_stale` on a conflict or a failed fetch; a card `base_decision` needs scoped operator proof from the configured decision authority to waive known lag; cleanup removes only unadmitted attempts created by this run and never continuations; detached CLI waits for admission (180-second timeout: `base_admission_timeout`, exit 1); the pre-launch leg probes inside that wait get a third of the timeout each and half in all per spawn (`leg_probe.ProbeBudget`), so a dispatched probe timeout books a probe failure and the spawn can fail over until it refuses `probe_budget_exhausted`; no pg-reap lock sharing is
+implemented, and enabling by default and the Rust port remain later slices. A refusal record names the refused card (`card_hash`, and `diff_head` for a `diff_ref`). A failed run that launched no spawner leg (native Codex, an external harness) keeps its own `reason` as `error` instead of the unlaunched legs' `run_terminated_before_leg` label.
 
 Session `launch` uses the same fetched-base admission before preparing launch
 arguments, reserving its counter or writing its prompt. A stale checkout refuses
@@ -264,10 +247,7 @@ These records are the only source for `--review-of`; unknown ids refuse. Supervi
 
 On terminal save the supervisor publishes a completion per run to
 `inbox/parent.jsonl` and the authenticated Keeper sink. Native cards with `parent_session` use that session's inbox. Events
-include stable `event_id`, DONE/FAILED/REFUSED, run_id, rc, head_sha, take_cmd and
-discard_cmd. `PLANGRAPH_SPAWN_PARENT_SESSION` and `PLANGRAPH_SPAWN_ITEM` identify
-the destination session and keeper item. The private parent inbox does not by
-itself inject a message into an agent session. Terminal run records are the
+include stable `event_id`, DONE/FAILED/REFUSED/NEEDS_INPUT, run_id, rc, head_sha, leg, reason, detail, next, take_cmd and discard_cmd. `PLANGRAPH_SPAWN_ITEM` names the keeper item. The process that creates a run record fixes its spawning session once (`notify.annotate_parent`): `spawn --parent-session NAME` (passed on as `PLANGRAPH_SPAWN_PARENT_SESSION`), else the caller's `FLEET_SESSION_NAME` (the MCP stdio server inherits its session's). The record keeps `parent_session` and `parent_role` (`<role>-NNNN` minus the counter), and the completion is also appended as one row to that session's fleet inbox `<fleet state>/inbox/<role>.jsonl` (`$FLEET_STATE_DIR`, else `~/.local/state/fleet`), which `fleet_inject` and `resume-digest` show: `FAILED <run> leg=<leg> reason=<reason (detail)>; next: <step>` (DONE, FAILED, or BLOCKED for NEEDS_INPUT; marker `session.delivered`). Without a known parent the record carries `parent_warning` and the completion goes to `inbox/parent.jsonl` only. Terminal run records are the
 durable retry journal. The pluggable `deliver(recipient, event)` sink can bridge
 a fleet bus. The default keeper sink uses the spawner-role `record_run` API;
 it does not close items or bypass the keeper's authorization checks. Itemless completions still reach `inbox/parent.jsonl`; the keeper marker records `not-applicable: no item` regardless of transport configuration. Silent-run alerts persist in `watchdog/alerts/*.json` as `kind=stall` with `stalled_at` and `noticed_at`, while bridge outbox events keep `kind=completion`. See [stall watchdog operations](stall-watchdog.md) for pre-dispatch alerts, child CPU sampling, and container ownership.
@@ -285,7 +265,7 @@ Writing run roles (implement/fix) guard shared .git/config against in-place muta
 
 Slice 1 cancellation with survivors ends the run as `failed` with reason `kill_incomplete` and never publishes `cancelled`; already-terminal cancellation results keep their status and exit code. Leg probes track spawned job IDs (not shared working directories), wait at most five seconds per launch/cancel/monitor cleanup operation, and attempt every owned job even after an error. Incomplete cleanup retains the temporary directory and reports the error. A canceled probe propagates cancellation after cleanup, with any cleanup error as the cause. `setsid` containment and periodic reaping are not implemented yet.
 `--model`/`--leg` require `--override-reason` of at least ten characters,
-audited through `routing.hand_picked` to `spawn-overrides.jsonl`.
+audited through `routing.hand_picked` to `spawn-overrides.jsonl`. A pinned plan keeps the route's other eligible legs behind the pin, in route order and without the route's excluded families (`liveness.pin_fallthrough`), and carries the route's `agy_quota_states`; a pinned leg that ends on a harness limit or another unavailable reason falls through to them like a routed leg (a provider stop too); an ordinary failure, a review crash or a missing verdict included, ends the run on the pin (`exit_outcome.dead_leg`). Admission skips a pinned leg whose leg state is limited or down (a real 429 or harness limit inside its reset window outranks a later provider-probe pass): the run records a `skipped` attempt and plan skip for the pin and starts on the route's first leg, and the spawn is refused when the route has no other leg. `--leg-only` (or `--no-fallthrough`, MCP `no_fallthrough`) keeps the strict single-leg plan and refuses a dead pin; `--leg-only` without `--leg` or `--model` is refused.
 The Mimo path fence still applies to overrides. Review seats: [spawner-seats.md](spawner-seats.md) (D-3198).
 
 CLI `probe --leg ID` / `probe --all-writers` / `probe --all-reviewers` (`--timeout S`, `--json`) and MCP `plangraph_agent_probe`: [liveness and env knobs](spawner-leg-state.md) (`PLANGRAPH_LEG_DOWN_S`, `PLANGRAPH_LEG_PROBE_TIMEOUT_S`, `PLANGRAPH_LEG_PROBE_TTL_S`). A named Hydrogen probe checks its review transport and requires the reply `OK`. AGY review streams without a result record `no_verdict` and retain the transport reason. Scheduled review probing (`deploy/systemd/plangraph-review-probe.{service,timer}`) runs `probe --all-reviewers` (routed review legs only) with a tiny `OK` prompt, runs Codex legs in a disposable git repository, records an AGY `RESOURCE_EXHAUSTED` reply as a limited leg that later probes skip, and triggers `pg-spawnd check-manage-key` to emit one probe-time `missing_manage_key` alert without refusing calls. Codex writer probes use `workspace-write` and include the disposable checkout's `.git` directory. A sandbox-blocked commit reports a probe defect without recording a leg event.
@@ -665,4 +645,4 @@ stress test. Windows CI and recorded reruns provide platform evidence.
 
 Native writer progress admission: [run contract](native-writer-progress-admission.md). Restart reclaims a pre-launch slot only with proven owner death, a matching queued record and evidence that no launch scope started. The Linux supervisor writes sampled `peak_rss_mb` and `cpu_seconds` to the terminal run record when measurements are available. Review seat admission per leg: [seat admission](checkpoints/LE-SEAT-BURST-DRAINS-SMART-REVIEW-LEG.md). Disk floor guards, allocated Cargo cap accounting and cleanup-before-refusal: [disk admission](operations/spawner-disk-admission.md).
 
-[Per-item checkpoint and status notes](checkpoints/), e.g. [keeper-refused completion deliveries](checkpoints/LE-KEEPER-REFUSED-CALL-LOOPS.md). Add new notes there, one file per item, rather than appending here. A Codex writer of any role except review gets `--add-dir` for its cwd's git common directory and the cargo pool root (`spawner/git_guard.py::codex_writer_dirs`); the spawn is refused before launch when either is not writable. A native run supervisor holds the shared cargo lease only while it launches the writer. MiMo Pro reviews with OpenCode's read-only tools (read, glob, grep, list; shell only for plain `git diff/show/status/log/rev-parse`, `cargo test` and `pytest`, with deny rules for shell metacharacters, redirects and git output, exec and config options); implement and orchestrate stay inline-only. Tools that run cargo find it in `$CARGO_HOME/bin` or `~/.cargo/bin` when PATH lacks it.
+[Per-item checkpoint and status notes](checkpoints/), e.g. [keeper-refused completion deliveries](checkpoints/LE-KEEPER-REFUSED-CALL-LOOPS.md). Add new notes there, one file per item, rather than appending here. A Codex writer of any role except review gets `--add-dir` for its cwd's git common directory and the cargo pool root (`spawner/git_guard.py::codex_writer_dirs`); the spawn is refused before launch when either is not writable. A native run supervisor holds the shared cargo lease only while it launches the writer. MiMo Pro reviews with OpenCode's read-only tools (read, glob, grep, list; shell only for plain `git diff/show/status/log/rev-parse`, `cargo test` and `pytest`, with deny rules for shell metacharacters, redirects and git output, exec and config options); implement and orchestrate stay inline-only. Tools that run cargo find it in `$CARGO_HOME/bin` or `~/.cargo/bin` when PATH lacks it. A Claude writer (implement or fix) runs with `--permission-mode acceptEdits`, Read, Grep, Glob, Edit, Write and Bash only for `git status/diff/log/show/rev-parse/add/commit`, pytest and `cargo test/check/fmt/clippy`; push, config, reset, rebase, checkout, switch, worktree and hook skips are denied, and it gets no MCP server (`routing_support/claude_seat.py::claude_access_args`). It keeps the run's git identity, so an exit 0 without a commit or tree change ends `writer_no_changes`. Research and orchestrate runs stay in plan mode.

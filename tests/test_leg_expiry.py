@@ -74,11 +74,17 @@ def test_omniroute_expired_or_down_no_route_or_override(tmp_path, state):
     plan = plan_spawn(card, role="implement", leg_reader=reader)
     assert leg.id not in {candidate.id for candidate in plan.legs}
     for selection in ({"leg": leg.id}, {"model": leg.model}):
-        with pytest.raises(SpawnRefused, match=state):
+        with pytest.raises(SpawnRefused, match=state):   # --leg-only: the strict pin is refused
             asyncio.run(SpawnService(runner=SpawnerRunner(), state=tmp_path, leg_reader=reader).spawn(
                 card=card, prompt="task", role="implement", override_reason="D-4151 hermetic regression",
-                dry_run=True, **selection))
+                dry_run=True, no_fallthrough=True, **selection))
     assert not (tmp_path / "spawn-overrides.jsonl").exists()
+    # A plain pin never launches the dead leg either: it is skipped before the route's legs.
+    record = asyncio.run(SpawnService(runner=SpawnerRunner(), state=tmp_path, leg_reader=reader).spawn(
+        card=card, prompt="task", role="implement", override_reason="D-4151 hermetic regression",
+        dry_run=True, leg=leg.id))
+    assert record["attempts"][0]["status"] == "skipped" and state in record["attempts"][0]["skip_reason"]
+    assert leg.id not in {row["id"] for row in record["plan"]["legs"]}
 
 
 def local_state_definitions(source, *, allow_operator_expiry=False):

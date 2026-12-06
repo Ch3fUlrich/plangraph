@@ -3,6 +3,7 @@
 mod invariants;
 mod model;
 mod params;
+mod recycle;
 mod time;
 mod transition;
 mod types;

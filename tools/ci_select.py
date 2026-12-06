@@ -68,6 +68,7 @@ RUST_INPUTS: tuple[str, ...] = (
     "deploy/feeder/**",
     "deploy/ci-watch/**",  # rust/plangraph-cli embeds the job matrix (land::main_gh).
     "deploy/manifest.toml",  # the plangraph-cli deploy_manifest tests read it.
+    "lessons/catalogue.jsonl",  # plangraph-cli lessons_catalogue checks every line's fields.
     *(f"deploy/*{suffix}{tail}" for suffix in DEPLOY_UNIT_SUFFIXES for tail in ("", ".in")),  # fnmatch: * crosses directories.
     "deploy/systemd/disk-hygiene.env.example",
     "deploy/systemd/keeper-backup.env.example",
@@ -119,12 +120,14 @@ RUST_INPUTS: tuple[str, ...] = (
     ".gitignore",
     "docs/schemas/**",
     "docs/flow-watchdog.md",
+    "docs/site-config.md",  # rust/plangraph-cli/tests/site_config.rs parses its example.
     "docs/placement-rules.md",
     "docs/rust-hooks.md",
     "docs/spawner-reliability.md",
     "docs/workspace-resolver.md",
     "skills/batch-writer/SKILL.md",  # The Claude writer launcher embeds the skill.
     "skills/review/SKILL.md",  # Native writer review composition fixture.
+    "skills/structured-memory/SKILL.md",  # og-memory pins the skill text (tests/skill.rs).
     "tools/hooks/install_hooks.sh",  # The lesson Stop hook tests its installer.
     "tools/seat_record.py",  # Native review seat binding fixture.
     "tools/merge_batch_build.py",  # Landing journal and merge-policy fixtures.
@@ -579,19 +582,39 @@ def entry_set(root, base: str, head: str) -> dict:
             "rust_packages": packages, "rust_tests": rust_tests, "fallback": fallback, "windows": bool(suites["rust"])}
 
 
-def entry_commands(plan: dict, base: str = "origin/main", head: str = "HEAD", root=None) -> list[list[str]]:
-    """The commands that run an entry set on Linux; the Windows run is separate (a plan's `windows`)."""
-    commands: list[list[str]] = []
+def postgres_command(plan: dict, base: str, head: str, root) -> list[str]:
+    """The Postgres CI job on its keeper backend: the whole set for a full run, else its affected tests."""
+    within = _load_tool("merge_batch_plan").postgres_tests(root or ".", head)
+    backend = ["env", "PG_KEEPER_BACKEND=postgres", sys.executable]
     if plan.get("fallback"):
-        commands.append([sys.executable, "-m", "pytest", "tests", "-q"])   # unknown input: the full suite
-    elif plan.get("python_tests"):
-        commands.append([sys.executable, str(TOOLS_DIR / "affected_tests.py"), "--base", base, "--head", head,
-                         *(["--root", str(root)] if root else []), "--local", "--run"])
-    tests = plan.get("rust_tests")
-    if tests is None and plan.get("rust_packages"):
-        tests = [["cargo", "test", "--no-fail-fast",
-                  *(arg for package in plan["rust_packages"] for arg in ("-p", package))]]
-    commands.extend(tests or [])
+        return [*backend, "-m", "pytest", "-q", *within]
+    return [*backend, str(TOOLS_DIR / "affected_tests.py"), "--base", base, "--head", head,
+            *(["--root", str(root)] if root else []), "--within", *within, "--run"]
+
+
+def entry_commands(plan: dict, base: str = "origin/main", head: str = "HEAD", root=None,
+                   suite: str | None = None) -> list[list[str]]:
+    """The commands that run an entry set on Linux; the Windows run is separate (a plan's `windows`).
+
+    A `suite` (a spawner check role's `ci_select`) keeps the selected parts of `pytest` or a Rust
+    class; `browser` and `pytest-postgres` run their CI job's command (Postgres needs `PG_DSN`)."""
+    if suite == "browser":
+        return [[sys.executable, "-m", "pytest", "-q", "tests/browser", "-m", "browser"]]   # tests.yml browser
+    if suite == "pytest-postgres":
+        return [postgres_command(plan, base, head, root)]
+    commands: list[list[str]] = []
+    if suite not in ("rust", "rust-worker", "rust-spike"):
+        if plan.get("fallback"):
+            commands.append([sys.executable, "-m", "pytest", "tests", "-q"])   # unknown input: the full suite
+        elif plan.get("python_tests"):
+            commands.append([sys.executable, str(TOOLS_DIR / "affected_tests.py"), "--base", base, "--head", head,
+                             *(["--root", str(root)] if root else []), "--local", "--run"])
+    if suite != "pytest":
+        tests = plan.get("rust_tests")
+        if tests is None and plan.get("rust_packages"):
+            tests = [["cargo", "test", "--no-fail-fast",
+                      *(arg for package in plan["rust_packages"] for arg in ("-p", package))]]
+        commands.extend(tests or [])
     return commands
 
 
@@ -716,6 +739,8 @@ def main(argv: list[str] | None = None) -> int:
     entry_parser.add_argument("--run", action="store_true")
     entry_parser.add_argument("--replay", action="store_true", help="record five changed-test observations")
     entry_parser.add_argument("--environment", choices=REPLAY_ENVIRONMENTS, default="default")
+    entry_parser.add_argument("--class", dest="suite", choices=(*SUITES, "entry-set"), default=None,
+                              help="run one selected class of commands (a spawner check role's ci_select)")
     cost_parser = subparsers.add_parser("part-cost", help="append the CI cost of a part head to telemetry")
     cost_parser.add_argument("--jobs-json", required=True, help="file with the jobs of the run (GitHub jobs API)")
     cost_parser.add_argument("--pr", type=int, required=True)
@@ -849,13 +874,15 @@ def main(argv: list[str] | None = None) -> int:
                 replay_failed = not receipt["ok"]
             if not args.run:
                 return int(replay_failed)
+        if args.run and args.suite == "pytest-postgres" and not os.environ.get("PG_DSN"):
+            print("entry-set: the pytest-postgres class needs PG_DSN for its test database", file=sys.stderr); return 1
         plan = entry_set(root, args.base, args.head)
         print(json.dumps(plan, sort_keys=True), flush=True)
         # Import the part's source before any installed or inherited checkout.
         python_path = [str(root / "src"), os.environ.get("PYTHONPATH")]
         python_env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, python_path)))
         failed = int(replay_failed)
-        for command in entry_commands(plan, args.base, args.head, root) if args.run else []:
+        for command in entry_commands(plan, args.base, args.head, root, args.suite) if args.run else []:
             is_cargo = command[0] == "cargo"
             cwd = root / "rust" if is_cargo else root
             if subprocess.run(command, cwd=cwd, env=None if is_cargo else python_env).returncode:
