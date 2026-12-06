@@ -30,9 +30,36 @@ pub(super) fn head(root: &Path) -> NavResult<String> {
     Ok(git(root, &["rev-parse", "HEAD"])?.trim().to_owned())
 }
 
+/// The full object id of `rev`, which must name a commit.
+pub(super) fn resolve(root: &Path, rev: &str) -> NavResult<String> {
+    let spec = format!("{rev}^{{commit}}");
+    git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &spec,
+        ],
+    )
+    .map(|sha| sha.trim().to_owned())
+    .map_err(|_| format!("{rev:?} does not name a commit in this repository").into())
+}
+
+/// The per-worktree file naming the index of the last unpinned build.
 pub(super) fn default_index(root: &Path) -> NavResult<PathBuf> {
     Ok(root
         .join(git(root, &["rev-parse", "--git-path", "pg-ctx-nav.json"])?.trim_end_matches('\n')))
+}
+
+/// The cache root shared by every worktree of the repository.
+pub(super) fn cache_root(root: &Path) -> NavResult<PathBuf> {
+    let common = git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    Ok(PathBuf::from(common.trim_end_matches('\n')).join("pg-ctx"))
 }
 
 pub(super) fn files(root: &Path, commit: &str) -> NavResult<Vec<(String, gix::ObjectId)>> {

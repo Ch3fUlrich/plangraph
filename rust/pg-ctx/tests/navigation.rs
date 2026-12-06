@@ -3,6 +3,9 @@ use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "navigation/commit_keyed.rs"]
+mod commit_keyed;
+
 fn checked(output: Output) -> Vec<u8> {
     assert!(
         output.status.success(),

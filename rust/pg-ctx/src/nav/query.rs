@@ -5,6 +5,7 @@ use std::path::Path;
 
 #[derive(Serialize)]
 pub struct Navigation {
+    pub index_identity: String,
     pub index_commit: String,
     pub worktree_head: String,
     pub stale: bool,
@@ -20,6 +21,8 @@ pub struct Navigation {
     pub implementations: Vec<semantic::Definition>,
     pub last_commits: Vec<RecentCommit>,
     pub scip_covered_paths: Vec<String>,
+    /// The key named a symbol, path, section, rule, item or SCIP definition of the index.
+    pub resolved: bool,
 }
 
 #[derive(Serialize)]
@@ -30,10 +33,20 @@ pub struct Call {
     pub definitions: Vec<super::Location>,
 }
 
-pub(super) fn lookup(mut index: Index, root: &Path, key: &str) -> NavResult<Navigation> {
+/// `pinned`: the caller named the index and commit, so the worktree state is not compared.
+pub(super) fn lookup(
+    mut index: Index,
+    root: &Path,
+    key: &str,
+    pinned: bool,
+) -> NavResult<Navigation> {
     let worktree_head = git::head(root)?;
-    let changed_files = git::changed(root, &index.index_commit, &worktree_head)?;
-    let stale = index.index_commit != worktree_head || !changed_files.is_empty();
+    let changed_files = if pinned {
+        Vec::new()
+    } else {
+        git::changed(root, &index.index_commit, &worktree_head)?
+    };
+    let stale = !pinned && (index.index_commit != worktree_head || !changed_files.is_empty());
 
     let mut requested = BTreeSet::from([key]);
     let item_refs = index
@@ -178,6 +191,11 @@ pub(super) fn lookup(mut index: Index, root: &Path, key: &str) -> NavResult<Navi
             implementations.push(definition);
         }
     }
+    let resolved = !selected.is_empty()
+        || !paths.is_empty()
+        || !doc_ids.is_empty()
+        || !semantic_ids.is_empty()
+        || index.items.iter().any(|item| item.key == key);
     let items = index
         .items
         .into_iter()
@@ -203,6 +221,7 @@ pub(super) fn lookup(mut index: Index, root: &Path, key: &str) -> NavResult<Navi
         .map(|(_, section)| section)
         .partition(|section| markdown::is_rule(&section.location.path));
     Ok(Navigation {
+        index_identity: index.index_identity,
         index_commit: index.index_commit,
         worktree_head,
         stale,
@@ -228,5 +247,6 @@ pub(super) fn lookup(mut index: Index, root: &Path, key: &str) -> NavResult<Navi
             .into_iter()
             .filter(|path| paths.contains(path))
             .collect(),
+        resolved,
     })
 }

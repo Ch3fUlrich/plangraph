@@ -1,6 +1,8 @@
 //! Native CLI writer lifecycle, independent of placement and transport.
 use crate::writer_control::STOPPED;
 use serde_json::{json, Value};
+#[path = "native_writer_nav.rs"]
+pub(crate) mod nav;
 #[path = "native_writer_quota.rs"]
 pub(crate) mod quota;
 #[path = "native_writer_review_record.rs"]
@@ -21,6 +23,11 @@ pub(crate) trait Driver {
         Ok(None)
     }
     fn disk_gb(&mut self) -> Result<u64, String>;
+    /// Build or load the navigation index for `commit` before a writer turn: the record entry
+    /// naming its identity and commit, or None when the host has no index builder.
+    fn prepare_context(&mut self, _commit: &str) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
     fn execute(&mut self, session: Option<&str>, prompt: &str) -> Result<String, String>;
     fn head(&mut self) -> Result<String, String>;
     fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String>;
@@ -282,6 +289,9 @@ fn lifecycle(
     admit_disk(driver)?;
     record["base_admitted"] = json!(true);
     driver.save(record).map_err(|e| (6, e))?;
+    if saved_session.is_none() {
+        nav::admit(driver, record, 5)?;
+    }
     let skill = driver.skill(crate::role_header::skill_name(brief)).ok();
     let prompt = crate::role_header::compose("codex", brief, skill.as_deref());
     for attempt in 1..=3 {
@@ -320,6 +330,8 @@ fn lifecycle(
                 for key in ["session_id", "final_head", "resumes"] {
                     record.as_object_mut().unwrap().remove(key);
                 }
+                // The relaunched turn works on the refreshed base: its index is rebuilt first.
+                nav::admit(driver, record, 9)?;
             }
             result => return result,
         }
