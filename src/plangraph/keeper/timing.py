@@ -395,7 +395,7 @@ def _emit(event, kind, wait, hold, parts):
                      f" snapshot_write_ms={parts.get('write_ms', 0)}")
             who = getattr(parts, "principal", None)
             if who:
-                line += f" principal={''.join(str(who).split())}"
+                line += f" principal={'_'.join(str(who).split())}"
         if getattr(parts, "pending", None) is not None:
             parts.pending.append(line)
         else:

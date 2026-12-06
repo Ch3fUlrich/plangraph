@@ -27,12 +27,29 @@ def count_builds(monkeypatch):
     return calls
 
 
-def test_two_shows_without_a_write_build_the_item_list_once(w, monkeypatch):
+def test_reads_without_a_write_build_the_item_list_once(w, monkeypatch):
     calls = count_builds(monkeypatch)
-    w.store.show(w.p("reader"), "demo:A")
-    w.store.show(w.p("reader"), "demo:B")
     w.store.ready(w.p("reader"))
+    w.store.ready(w.p("reader"))
+    w.store.ready_data(w.p("reader"))
+    w.store.blocked(w.p("reader"))
     assert len(calls) == 1
+
+
+def test_show_on_read_views_builds_the_decision_clock_once(w, monkeypatch):
+    from copy import copy
+    from plangraph.keeper import store_context
+    built = []
+
+    class Counting(store_context._ClockReader):
+        def __init__(self, *args, **kw):
+            built.append(1)
+            super().__init__(*args, **kw)
+
+    monkeypatch.setattr(store_context, "_ClockReader", Counting)
+    for _ in range(3):      # each committed read runs on a fresh copy of the store
+        copy(w.store).show(w.p("reader"), "demo:A")
+    assert len(built) == 1
 
 
 def test_first_read_after_a_write_builds_once(w, monkeypatch):
@@ -86,7 +103,8 @@ def test_a_rolled_back_write_leaves_committed_rows(w):
     assert title_of(w.store, "demo:A") != "gone"
 
 
-def test_six_thousand_items_answer_show_and_ready_under_a_second(tmp_path):
+def test_six_thousand_items_smoke_bound_for_show_and_ready(tmp_path):
+    """A coarse smoke bound; the build-count tests above pin the cache itself."""
     world = World(tmp_path)
     try:
         for g in range(30):
@@ -112,4 +130,42 @@ def test_request_timing_line_names_the_principal(capsys):
         timing.note_principal("late one")
     lines = [line for line in capsys.readouterr().err.splitlines() if "request_timing" in line]
     assert lines[0].endswith("principal=l1main")
-    assert lines[1].endswith("principal=lateone")
+    assert lines[1].endswith("principal=late_one")
+
+
+def test_a_write_through_a_second_store_is_seen_by_a_cached_read(w):
+    """The projector commits through its own Store: the first store must not serve its cache."""
+    from plangraph.keeper import db
+    from plangraph.keeper.store import Store
+    other = Store(db.open_db(w.path, create=False, backend=None), clock=w.clock, verifiers=w.verifiers)
+    try:
+        assert "demo:C" not in {i["key"] for i in w.store._all_items()}   # warm the first store's cache
+        other.create_items(w.p("router"), [defn("C", kind="goal")])
+        assert "demo:C" in {i["key"] for i in w.store._all_items()}
+        other.cancel(w.p("router"), "demo:C", "gone")
+        assert next(i for i in w.store._all_items() if i["key"] == "demo:C")["state"] == "cancelled"
+    finally:
+        other.conn.close()
+
+
+def test_concurrent_reads_after_a_write_share_one_build(w, monkeypatch):
+    import threading
+    w.store.ready(w.p("reader"))
+    w.store.create_items(w.p("router"), [defn("C", kind="goal")])
+    calls = []
+
+    def slow_build(self, deps):
+        calls.append(1)
+        time.sleep(.2)          # hold the builder so the other readers pile up behind it
+        return [{"key": "demo:X"}]
+
+    monkeypatch.setattr(store_support.SupportMixin, "_item_stamp", lambda self: ("fixed",))
+    monkeypatch.setattr(store_support.SupportMixin, "_build_dep_map", lambda self: {})
+    monkeypatch.setattr(store_support.SupportMixin, "_build_items", slow_build)
+    seen = []
+    threads = [threading.Thread(target=lambda: seen.append(w.store._cached_graph()[0])) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1 and len(seen) == 6

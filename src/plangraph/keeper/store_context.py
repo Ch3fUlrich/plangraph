@@ -220,7 +220,7 @@ class ContextMixin:
             "SELECT COUNT(*) AS n, MAX(seq) AS m, COALESCE(SUM(seq), 0) AS s"
             f" FROM events WHERE {DEFINITION_EVENTS}").fetchone()
         stamp = (row["n"], row["m"], row["s"])
-        clock = getattr(self, "_ctx_clock", None)
+        clock = self._ctx_clock_box.get("clock")
         if clock is not None and clock["stamp"] == stamp:
             return clock
         clock = {"seqs": [], "marks": [], "last": {}, "stamp": stamp}
@@ -239,7 +239,7 @@ class ContextMixin:
             clock["marks"].append(mark)
         clock["last"] = reader.anchor
         clock["carried"] = reader.carried
-        self._ctx_clock = clock
+        self._ctx_clock_box["clock"] = clock
         return clock
 
     def _watermark(self, item, clock, cited):

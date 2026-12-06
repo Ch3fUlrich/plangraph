@@ -122,6 +122,7 @@ class Store(SupportMixin, InputMixin, CreateMixin, VerbsMixin, ReviewMixin,
         # Forge records of landings, kept for good: a merge-index scan works on a shallow copy of the
         # store, so the dict has to exist before the copy for the scan's answers to reach the server.
         self._landings = {}
+        self._ctx_clock_box = {}   # decision clock by stamp; shared so a read view does not rebuild it per request
         self._review_missing_counts = {}  # shared by committed read copies and the alert digest
         self._named_landings = {}   # (key, default commit) -> the named merge's landed sha, read by the scan
 

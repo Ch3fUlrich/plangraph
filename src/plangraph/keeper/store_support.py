@@ -64,21 +64,25 @@ def _json_dict(value):
 class ItemCache:
     """The hydrated item list and dependency map, shared by a store and its read views.
 
-    ``generation`` is bumped after every committed (or rolled back) write; ``built`` is the
-    generation the held graph was read at.
+    A held graph is valid for one key: the in-process ``generation`` (bumped after every write
+    this process commits or rolls back) plus the database stamp read at the start of the read
+    (``SupportMixin._item_stamp``), which also moves when another process (the projector)
+    commits through its own store.  ``build_lock`` makes one reader build per key while the
+    others wait for its result.
     """
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.build_lock = threading.Lock()
         self.generation = 0
-        self.built = None
+        self.key = None
         self.items = None
         self.deps = None
 
     def bump(self):
         with self.lock:
             self.generation += 1
-            self.items = self.deps = self.built = None
+            self.key = self.items = self.deps = None
 
 
 class SupportMixin:
@@ -487,19 +491,44 @@ class SupportMixin:
             out.append(item)
         return out
 
+    _STAMP_SQL = (
+        "SELECT (SELECT COUNT(*) FROM edges) AS ed, COUNT(*) AS n,"
+        " COALESCE(MAX(updated_at), '') AS up, COALESCE(MAX(lease_until), '') AS ls,"
+        " COALESCE(SUM(epoch), 0) AS ep, COALESCE(SUM(round), 0) AS rd,"
+        " COALESCE(SUM(priority), 0) AS pr,"
+        " COALESCE(SUM(CASE state WHEN 'open' THEN 1 WHEN 'claimed' THEN 2 WHEN 'in_review' THEN 3"
+        " WHEN 'done' THEN 4 WHEN 'cancelled' THEN 5 ELSE 6 END), 0) AS st,"
+        " COALESCE(SUM(LENGTH(key) * CASE state WHEN 'open' THEN 1 WHEN 'claimed' THEN 2"
+        " WHEN 'in_review' THEN 3 WHEN 'done' THEN 4 WHEN 'cancelled' THEN 5 ELSE 6 END), 0) AS sw FROM items")
+
+    def _item_stamp(self):
+        """Cheap change marker over the two tables the cache holds, read per request on the reader's own snapshot.
+
+        Every verb that changes an item sets ``updated_at`` (second resolution) or moves ``epoch``/``round``/
+        ``priority``/the lease/the state (two weighted state sums, so a state change inside one second counts), and a new or removed item or edge moves a count, so a commit by any process (the
+        projector writes through its own Store) moves at least one component.  Only items and edges
+        are read, so a read verb that touches no other table still touches no other table.
+        """
+        return tuple(self.conn.execute(self._STAMP_SQL).fetchone())
+
     def _cached_graph(self):
-        """(items, deps) built once per committed generation; callers copy before use."""
+        """(items, deps) built once per key; callers copy before use."""
         cache = self._item_cache
-        stamp = self._item_cache_gen()
+        generation = self._item_cache_gen()
+        key = (generation, self._item_stamp())
         with cache.lock:
-            if cache.built == stamp and cache.items is not None:
+            if cache.key == key and cache.items is not None:
                 return cache.items, cache.deps
-        deps = self._build_dep_map()
-        items = self._build_items(deps)
-        with cache.lock:
-            # A write that committed meanwhile makes this build stale: use it once, keep nothing.
-            if stamp == cache.generation:
-                cache.built, cache.items, cache.deps = stamp, items, deps
+        with cache.build_lock:          # single flight: late arrivals take the builder's result
+            with cache.lock:
+                if cache.key == key and cache.items is not None:
+                    return cache.items, cache.deps
+            deps = self._build_dep_map()
+            items = self._build_items(deps)
+            with cache.lock:
+                # A write that committed meanwhile makes this build stale: use it once, keep nothing.
+                if generation == cache.generation:
+                    cache.key, cache.items, cache.deps = key, items, deps
         return items, deps
 
     def _all_items(self):
