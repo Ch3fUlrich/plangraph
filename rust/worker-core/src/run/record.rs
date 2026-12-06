@@ -92,6 +92,28 @@ pub fn releases_ownership(status: &str) -> bool {
     }
 }
 
+/// The most item keys one card or run record holds (a batch or a landed part).
+pub const MAX_ITEM_KEYS: usize = 50;
+
+/// Whether `value` is an item key as run records and cards accept it: a project of
+/// alphanumerics and `._-`, a colon, and an id of at most 180 characters of alphanumerics and
+/// `._:-` (the id may hold further colons); at most 200 characters in all.
+pub fn valid_item_key(value: &str) -> bool {
+    let Some((project, id)) = value.split_once(':') else {
+        return false;
+    };
+    value.len() <= 200
+        && !project.is_empty()
+        && !id.is_empty()
+        && id.len() <= 180
+        && project
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
+
 pub fn valid_run_id(id: &str) -> bool {
     id.strip_prefix("run-").is_some_and(|s| {
         (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric())

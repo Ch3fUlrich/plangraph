@@ -1,0 +1,1 @@
+- `landing host-agent` resolves `plangraph` on the roster's push-worker `PATH` and refuses a stamp without the train CLI, a missing or relative worker PATH, or a shadow `plangraph`; `verify-hosts` sends each host's configured `PATH` on local and SSH dispatch.

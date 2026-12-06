@@ -2456,6 +2456,8 @@ dependencies = [
  "regex",
  "syn 2.0.119",
  "tempfile",
+ "tree-sitter",
+ "tree-sitter-python",
 ]
 
 [[package]]

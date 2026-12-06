@@ -183,6 +183,14 @@ and a new crate ships by marking itself. It writes them to
 `${XDG_STATE_HOME:-$HOME/.local/state}/plangraph/release-built-tree`.
 Keep `~/.local/bin` on the landing and pre-push workers' PATH.
 
+A release that changes the push gate goes binary first: stage the approved
+head in a disposable checkout, run `host-sync --install-release` and then
+`host-sync --check-release CHECKOUT HEAD`, and only after that readback
+advance the hook checkout. `plangraph landing verify-hosts REPO HEAD` then
+checks each roster host's hook bytes, stamped binaries and the `plangraph` its
+configured push-worker `PATH` resolves; a failed step keeps the old hook in
+service, and a retry starts a fresh attempt on the same release head.
+
 Install matching builds of the worker tools before enabling build mounts. In
 the worker service's effective environment, run `pg-spawnd host build-target`
 and export the `primary` from its JSON as `CARGO_TARGET_DIR` before invoking

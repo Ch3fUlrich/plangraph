@@ -241,14 +241,16 @@ def test_timeout_mid_spawn_still_cancels_child(tmp_path, monkeypatch):
     assert _events(store) == [(503, 'review-liveness-probe')]
 
 
-def test_probe_shared_lease_timeout_does_not_book(tmp_path, monkeypatch):
+def test_probe_shared_lease_timeout_does_not_book(tmp_path, monkeypatch, build_probe_argv):
     from test_leg_probe_budget import exercise_local_probe
-    exercise_local_probe(tmp_path, monkeypatch, code='cargo_lease_timeout', seed=False)
+    exercise_local_probe(tmp_path, monkeypatch, code='cargo_lease_timeout', seed=False,
+                         build_probe_argv=build_probe_argv)
 
 
-def test_probe_outer_wait_for_before_dispatch_does_not_book(tmp_path, monkeypatch):
+def test_probe_outer_wait_for_before_dispatch_does_not_book(tmp_path, monkeypatch, build_probe_argv):
     from test_leg_probe_budget import exercise_local_probe
-    exercise_local_probe(tmp_path, monkeypatch, code='probe_pre_dispatch_timeout', isolated=True, seed=False)
+    exercise_local_probe(tmp_path, monkeypatch, code='probe_pre_dispatch_timeout', isolated=True, seed=False,
+                         build_probe_argv=build_probe_argv)
 
 
 def test_probe_is_single_flight_per_leg(monkeypatch):

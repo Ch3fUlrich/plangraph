@@ -91,6 +91,7 @@ mod spawn;
 use pg_spawnd::state;
 #[cfg(test)]
 mod state_tests;
+mod test_inventory;
 mod tools;
 #[cfg(unix)]
 mod transport_unix;
