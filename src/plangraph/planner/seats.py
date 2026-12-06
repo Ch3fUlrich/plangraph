@@ -183,6 +183,31 @@ def head_writer_families(card):
     return families
 
 
+TWO_FAMILIES_UNAVAILABLE = "two distinct review families unavailable"
+
+
+def plan_refusal_reason(plan):
+    """The refusal reason of a plan with an error.
+
+    A two-family refusal also names the seated families and, per missing family, its first
+    skipped leg with the skip reason, so the caller knows what to wait for instead of
+    respawning the same review."""
+    error = plan.error
+    if error != TWO_FAMILIES_UNAVAILABLE:
+        return error
+    from plangraph.planner.legs import DEFAULT_LEGS, EXPLICIT_LEGS
+    table = {leg.id: leg for leg in (*DEFAULT_LEGS, *EXPLICIT_LEGS, *plan.legs, *plan.review_seats)}
+    seated = list(dict.fromkeys(seat_family(leg.family) for leg in plan.review_seats))
+    missing = {}
+    for row in plan.skipped:
+        leg = table.get(row.get("leg"))
+        family = seat_family(leg.family) if leg is not None else None
+        if family and family not in seated:
+            missing.setdefault(family, f"{family} ({leg.id}: {str(row.get('reason') or 'skipped')[:120]})")
+    return (f"{error}: seated {', '.join(seated) or 'none'}; "
+            f"missing {', '.join(missing.values()) or 'no other review family in the leg table'}")
+
+
 def with_head_writers(card, role, families):
     """``families`` plus the head ``Writer`` trailer families of a review card (each once): the one
     set used for planning, launch headers and the run record."""

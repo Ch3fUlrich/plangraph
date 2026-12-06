@@ -18,9 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
     ("R-lead-04", ("After two design rounds with no agreement, the L1 cuts the item smaller.",)),
     ("R-lead-05", ("A fix for a live failure is done only after a live proof run.",)),
     ("R-lead-06", ("Before any statement about seat families the L1 calls the spawner `route` verb.",)),
-    ("R-lead-07", ("No worker, seat or session starts on a base behind the origin default branch.",
+    ("R-lead-07", ("No worker or session starts on a base behind the origin default branch.",
                    "Fetch first", "cut the worktree at the fetched origin default head",
-                   "name the base sha in the card.", "A stale base or a failed fetch stops the spawn.")),
+                   "name the base sha in the card.",
+                   "A review seat may start on a lagging base only when `git merge-tree` shows the reviewed "
+                   "head merges into the fetched origin head without a conflict, and the run records the lag "
+                   "as `base_behind`.",
+                   "A stale writer base, a review conflict or a failed fetch stops the spawn.")),
 ])
 def test_l1_rule_disposition_and_single_card_copy(rule_id, phrases):
     table = (ROOT / "docs/skills/rule-disposition.md").read_text(encoding="utf-8")

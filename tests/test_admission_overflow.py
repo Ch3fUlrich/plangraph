@@ -421,6 +421,20 @@ def test_remote_first_final_refusal_keeps_the_target_lane_reason_and_holder(orch
     assert 'error' not in service.admit_spawn({'role': 'implement', 'prompt': 'task'})
 
 
+def test_placement_refusal_names_the_card(orchestration, monkeypatch):
+    # A placement refusal names the refused card, so per-head counts never fall back to the
+    # spawner tree's HEAD.
+    from plangraph.spawner import host_ready
+    service, _, remote, _, _ = orchestration
+    monkeypatch.setattr(host_ready, 'local_disk_admission', lambda *a, **k: (None, 'cargo_target_cap: cache full'))
+    remote.side_effect = overflow.RemoteRefusal('remote copy failed')
+    card = {'estimate_tokens': 1, 'diff_ref': {'repo': '/repo', 'base': 'a1', 'head': 'b2'}}
+    record = service.admit_spawn({'role': 'implement', 'prompt': 'task'}, card=card)
+    assert record['status'] == 'refused'
+    saved = service.result(record['run_id'])
+    assert saved['diff_head'] == 'b2' and len(saved['card_hash']) == 64
+
+
 @pytest.mark.parametrize('headroom,tied', [(False, False), (True, False), (False, True)])
 def test_orchestration_remote_ranking(orchestration, headroom, tied):
     service, rows, _, path, _ = orchestration

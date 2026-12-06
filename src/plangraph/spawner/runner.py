@@ -969,25 +969,20 @@ def spawn_service(*args, **kwargs):
                 ended=None, attempts=[], stdout_tail='', stderr_tail='', exit_code=None, cwd=cwd or getattr(self.runner, 'default_cwd', os.getcwd()), **({'placement': _placement} if _placement else {}))
             from .context_pack import annotate
             from .item_key import annotate_item
-            if not (run_worktree and not dry_run) and not await admit_base(self, record, card): return self.result(run_id)
-            pack = await asyncio.to_thread(annotate, record, prompt, card, record['cwd'])   # D-3622: bad context refuses; big-file warnings (D-3649: built once, off the loop)
             annotate_item(record, card)
             for skipped in plan.to_dict()['skipped']:
                 if any(marker in str(skipped) for marker in ('not_served_on_host', 'harness_missing')):
                     record.setdefault('skipped', []).append(skipped)
                     record['attempts'].append(dict(leg=skipped.get('leg'), status='skipped',
                         skip_reason=skipped.get('skip_reason') or skipped.get('reason')))
-            self._save(record)
-            if not plan.legs or plan.error:
-                host_skips = [s for s in plan.skipped if any(marker in str(s) for marker in ('not_served_on_host', 'harness_missing'))]
-                from plangraph.routing_support.liveness import provider_exhausted
-                exhausted = not plan.legs and (not plan.error or provider_exhausted(plan.skipped))
-                record.update(status='failed' if host_skips else 'limited' if exhausted else 'refused',
-                              exit_code=1 if host_skips else 4 if exhausted else 2, ended=time.time(),
-                              error='; '.join(s.get('skip_reason') or s.get('reason', '') for s in host_skips) if host_skips else plan.error,
-                              skipped=plan.to_dict()['skipped'], evidence=plan.to_dict()['skipped'])
+            if not plan.legs or plan.error:   # booked before base admission (a fetch) and the context pack
+                from .run_refusal import book_plan_refusal
+                book_plan_refusal(record, plan, card)
                 self._save(record)
                 return self.result(run_id, attempts=SAVE_READ_ATTEMPTS)
+            if not (run_worktree and not dry_run) and not await admit_base(self, record, card): return self.result(run_id)
+            pack = await asyncio.to_thread(annotate, record, prompt, card, record['cwd'])   # D-3622: bad context refuses; big-file warnings (D-3649: built once, off the loop)
+            self._save(record)
             async def execute():
                 tried = set()
                 current = plan

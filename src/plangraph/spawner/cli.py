@@ -189,14 +189,14 @@ def _status_line(run):
     line += f' (exit {run_exit_code(run)})'
     return f'ALERT {line}' if status == 'refused' else line
 
-def _exception_record(service, exc, role):
+def _exception_record(service, exc, role, card=None):
     """The saved record of a refusal raised during admission, found by the run id it carries.
 
     SeatSpawnMixin.spawn attaches the id after save_refusal; matching by error text could pick another
     run. An unreadable record yields a nonzero failure and never a second refusal."""
     run_id = getattr(exc, 'run_id', None)
     if run_id is None:
-        return service.save_refusal(exc, role)
+        return service.save_refusal(exc, role, card=card)
     try:
         return service.result(run_id)
     except (OSError, ValueError):
@@ -210,7 +210,7 @@ def _supervise():
         try:
             record = await admitted_spawn(service, payload)
         except Exception as exc:
-            record = _exception_record(service, exc, payload.get('role', 'implement'))
+            record = _exception_record(service, exc, payload.get('role', 'implement'), payload.get('card'))
             print(json.dumps(record), flush=True)
             print(_status_line(record), file=sys.stderr, flush=True)
             return run_exit_code(record)
@@ -404,7 +404,7 @@ def main(argv=None):
             options = benchmark_options(args.require_bench, args.bench_db) if args.verb in ('route', 'spawn') else {}
         except Exception as exc:
             if args.verb in ('route', 'spawn'):
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
             raise
         if args.verb == 'route':
             from .prompt_input import workspace_review
@@ -445,18 +445,18 @@ def main(argv=None):
             try:
                 refuse_card_sandbox(args.card)   # before model resolution or any supervisor start
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
                 raise
             if args.model is not None:
                 from plangraph.planner.routing import validate_model
                 try:
                     validate_model(args.model)
                 except Exception as exc:
-                    service.save_refusal(exc, args.role)
+                    service.save_refusal(exc, args.role, card=args.card)
                     raise
             if not args.card:
                 exc = SpawnRefused('spawn by card; card required')
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
                 raise exc
             from .prompt_input import resolve_prompt, review_source_cwd, workspace_review
             from .target import strict_pin
@@ -467,7 +467,7 @@ def main(argv=None):
                 from .prompt_guard import admit_prompt
                 if args.role == 'implement': admit_prompt(prompt, SpawnRefused)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
                 raise
             payload = dict(card=args.card, prompt=prompt, role=args.role, writer_families=args.writer_family,
                 review_of=args.review_of, model=args.model, review_scope=args.review_scope,
@@ -477,13 +477,13 @@ def main(argv=None):
             try:
                 admit_review_scope(args.card, args.role, args.review_scope)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
                 raise
             from .inline_diff import refuse_empty_diff
             try:
                 refuse_empty_diff(args.card, args.role, dry_run=args.dry_run)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role)
+                service.save_refusal(exc, args.role, card=args.card)
                 raise
             # Explicit model/leg overrides intentionally bypass routing, not admission.
             # Reviews that can move must route on the admitted worker, where legs may differ.
