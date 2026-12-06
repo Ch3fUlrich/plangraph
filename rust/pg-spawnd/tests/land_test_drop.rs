@@ -13,10 +13,9 @@ fn spawnd_path() -> OsString {
         .parent()
         .unwrap()
         .to_path_buf();
-    std::env::join_paths(
-        std::iter::once(dir)
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
-    )
+    std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
     .unwrap()
 }
 
