@@ -243,12 +243,28 @@ fn count_line(count: Option<usize>) -> String {
     }
 }
 
+/// `deploy-status` writes this host's ledger and prints its rows; `--json` prints the written
+/// ledger as one JSON line instead, which is what the fleet form reads from every host.
 pub fn run(home: &Path, args: &[String]) -> i32 {
-    if !args.is_empty() {
-        eprintln!("usage: plangraph deploy-status");
-        return 2;
-    }
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => {
+            eprintln!("usage: plangraph deploy-status [--json]");
+            return 2;
+        }
+    };
     match status_full(home) {
+        Ok(ledger) if json => match serde_json::to_string(&ledger) {
+            Ok(line) => {
+                println!("{line}");
+                0
+            }
+            Err(error) => {
+                eprintln!("deploy-status: {error}");
+                1
+            }
+        },
         Ok(ledger) => {
             for row in &ledger.rows {
                 println!(

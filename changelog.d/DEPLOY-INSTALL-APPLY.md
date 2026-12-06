@@ -1,1 +1,2 @@
 - Deployment application engine records pinned unit sources and the restart invocation, and resumes a failed restart from its pending journal; wiring host installs and proof publication is a follow-up.
+- No deploy needed: the journal has no production caller yet; the host-sync install command and its timer remain to be wired.
