@@ -169,3 +169,22 @@ def test_concurrent_reads_after_a_write_share_one_build(w, monkeypatch):
     for t in threads:
         t.join()
     assert len(calls) == 1 and len(seen) == 6
+
+
+def test_second_store_state_moves_with_equal_weight_are_seen_under_a_frozen_clock(w):
+    """Same-second transitions between states of equal weight moved no stamp component at 88d415367."""
+    from plangraph.keeper import db
+    from plangraph.keeper.store import Store
+    other = Store(db.open_db(w.path, create=False, backend=None), clock=w.clock, verifiers=w.verifiers)
+    try:
+        def state(key):
+            return next(i for i in w.store._all_items() if i["key"] == key)["state"]
+        assert state("demo:A") == "open"
+        # Same second as the creation of the rows, same count of items: only the state differs.
+        for key, new in (("demo:A", "parked"), ("demo:A", "failed")):
+            other.conn.execute("BEGIN IMMEDIATE")
+            other.conn.execute("UPDATE items SET state=? WHERE key=?", (new, key))
+            other.conn.execute("COMMIT")
+            assert state(key) == new
+    finally:
+        other.conn.close()

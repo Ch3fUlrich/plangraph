@@ -491,25 +491,25 @@ class SupportMixin:
             out.append(item)
         return out
 
+    # One statement (the snapshot query-count bound counts statements): the first row holds the
+    # table totals, the others one row per state with its item count and key-length sum.
     _STAMP_SQL = (
-        "SELECT (SELECT COUNT(*) FROM edges) AS ed, COUNT(*) AS n,"
-        " COALESCE(MAX(updated_at), '') AS up, COALESCE(MAX(lease_until), '') AS ls,"
-        " COALESCE(SUM(epoch), 0) AS ep, COALESCE(SUM(round), 0) AS rd,"
-        " COALESCE(SUM(priority), 0) AS pr,"
-        " COALESCE(SUM(CASE state WHEN 'open' THEN 1 WHEN 'claimed' THEN 2 WHEN 'in_review' THEN 3"
-        " WHEN 'done' THEN 4 WHEN 'cancelled' THEN 5 ELSE 6 END), 0) AS st,"
-        " COALESCE(SUM(LENGTH(key) * CASE state WHEN 'open' THEN 1 WHEN 'claimed' THEN 2"
-        " WHEN 'in_review' THEN 3 WHEN 'done' THEN 4 WHEN 'cancelled' THEN 5 ELSE 6 END), 0) AS sw FROM items")
+        "SELECT '' AS tag, (SELECT COUNT(*) FROM edges) AS a, COUNT(*) AS b,"
+        " COALESCE(MAX(updated_at), '') AS c, COALESCE(MAX(lease_until), '') AS d,"
+        " COALESCE(SUM(epoch), 0) AS e, COALESCE(SUM(round), 0) AS f,"
+        " COALESCE(SUM(priority), 0) AS g FROM items"
+        " UNION ALL SELECT state, COUNT(*), SUM(LENGTH(key)), '', '', 0, 0, 0 FROM items GROUP BY state"
+        " ORDER BY 1")
 
     def _item_stamp(self):
         """Cheap change marker over the two tables the cache holds, read per request on the reader's own snapshot.
 
         Every verb that changes an item sets ``updated_at`` (second resolution) or moves ``epoch``/``round``/
-        ``priority``/the lease/the state (two weighted state sums, so a state change inside one second counts), and a new or removed item or edge moves a count, so a commit by any process (the
+        ``priority``/the lease/the state (exact per-state counts, so a state change inside one second counts), and a new or removed item or edge moves a count, so a commit by any process (the
         projector writes through its own Store) moves at least one component.  Only items and edges
         are read, so a read verb that touches no other table still touches no other table.
         """
-        return tuple(self.conn.execute(self._STAMP_SQL).fetchone())
+        return tuple(tuple(row) for row in self.conn.execute(self._STAMP_SQL))
 
     def _cached_graph(self):
         """(items, deps) built once per key; callers copy before use."""
