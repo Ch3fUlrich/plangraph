@@ -232,7 +232,8 @@ def admit(service, options, *, card=None, preview=False):
     registry = overflow.registry_caps()
     config = overflow.placement_config(registry, role)
     local, orchestration_only = overflow.placement_policy(registry, config)
-    remote_first = orchestration_only
+    development_last_resort = overflow.local_development_refused(registry, role)
+    remote_first = orchestration_only or development_last_resort
     state = getattr(service, 'state', None)
     native = (card or {}).get('run_kind') == 'native-codex'
     placed = bool(local) and os.environ.get('PLANGRAPH_PLACED_HOST') == local
@@ -240,7 +241,8 @@ def admit(service, options, *, card=None, preview=False):
                                and not review_workspace)
     explicit_cwd = options.get('cwd') is not None or 'cwd' in (card or {})
     pinned_cwd = explicit_cwd and not (config.get('registry') and review_source_cwd(card, role, options.get('cwd')))
-    compare_local = (config.get('registry') and not (placed or pinned_cwd or local_repository_review)
+    compare_local = (config.get('registry') and not development_last_resort
+                     and not (placed or pinned_cwd or local_repository_review)
                      and (native or role == 'review' and (card or {}).get('diff_ref') is not None))
     if review_workspace:
         remote_first = False
@@ -361,8 +363,9 @@ def admit(service, options, *, card=None, preview=False):
             decision = overflow.decide(memory, role_mb, floor, rows, public,
                                        remote_first=remote_first, local_refusal=health,
                                        host_order=tuple(config.get('hosts', {})), compare_local=compare_local,
-                                       local_fallback=local_host.get('placement_fallback', False))
-            if benchmark_local and decision.reason == 'local_fallback_no_remote':
+                                       local_fallback=local_host.get('placement_fallback', False),
+                                       last_resort=development_last_resort)
+            if benchmark_local and decision.reason.startswith('local_fallback_no_remote'):
                 decision = overflow.Decision(None, 'local_benchmark_database')
             if options.get('benchmark') is not None and decision.host is not None:
                 decision = overflow.Decision(None, 'local benchmark database cannot be forwarded')
@@ -375,7 +378,9 @@ def admit(service, options, *, card=None, preview=False):
                 return use_local()
             if remote_first:
                 options['_placement'] = placement
-                if decision.host is None and decision.reason in ('local_fallback_no_remote', 'local_benchmark_database'):
+                if decision.host is None and (
+                        decision.reason.startswith('local_fallback_no_remote')
+                        or decision.reason == 'local_benchmark_database'):
                     return use_local()
             if decision.host is None:
                 if window > 0 and queued is None:

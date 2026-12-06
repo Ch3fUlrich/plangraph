@@ -59,6 +59,7 @@ pub mod host_launch;
 pub mod host_link;
 pub mod host_metrics;
 pub mod host_overflow;
+pub mod host_policy_copy;
 pub mod host_probe;
 pub mod host_readiness;
 pub mod hosts;

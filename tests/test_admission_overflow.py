@@ -457,6 +457,40 @@ def test_orchestration_local_fallback(orchestration, monkeypatch, memory, swap, 
     remote.assert_not_called()
 
 
+@pytest.mark.parametrize('roles,max_runs,refused', [
+    ([], 0, True), ([], 10, True), (['implement'], 0, True),
+    (['implement'], 10, False), (['research'], 10, False), (None, 10, False)])
+def test_only_an_orchestrating_host_is_a_development_last_resort(monkeypatch, roles, max_runs, refused):
+    monkeypatch.delenv('PLANGRAPH_HOST_NAME', raising=False)
+    host = dict(id='host-a', caps={'max_runs': max_runs, 'mem_floor_mb': 1024})
+    if roles is not None:
+        host['roles'] = roles
+    registry = {'self': 'host-a', 'hosts': [host]}
+    # A worker host with any development role keeps a role it does not list local-first.
+    assert overflow.local_development_refused(registry, 'review') is refused
+    assert overflow.local_development_refused(registry, 'seat') is False
+
+
+def test_controller_takes_a_development_role_only_after_every_worker_refuses(orchestration):
+    service, rows, remote, _, registry = orchestration
+    registry.write_text(json.dumps({'self': 'host-a', 'hosts': [
+        dict(id='host-a', roles=[], caps={'max_runs': 0, 'mem_floor_mb': 1024},
+             warmup={'ramp_mb': {'implement': 1024}}),
+        dict(id='host-b', roles=['implement'], caps={'max_runs': 10, 'mem_floor_mb': 1024},
+             warmup={'ramp_mb': {'implement': 1024}})]}))
+    record = service.admit_spawn({'role': 'implement', 'prompt': 'task'})
+    assert record['placement']['host'] == 'host-b'
+    remote.assert_called_once()
+
+    rows['host-b']['ok'] = False
+    options = {}
+    assert service.admit_spawn(options, card={}) is None
+    placement = options['_placement']
+    assert placement['host'] == 'host-a'
+    assert placement['reason'].startswith('local_fallback_no_remote; refused: ')
+    assert 'host-b: failed readiness' in placement['reason']
+
+
 def test_orchestration_route_record(orchestration, monkeypatch):
     from plangraph.planner.routing import SpawnPlan
     service, _, remote, _, _ = orchestration
