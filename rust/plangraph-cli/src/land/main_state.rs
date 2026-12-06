@@ -189,7 +189,8 @@ fn stalled(attempt: &Attempt, now: i64, t: i64) -> bool {
     attempt.status != "completed" && now - attempt.started >= t
 }
 
-/// Suites an attempt ran with every job of the suite succeeded.
+/// Suites of an attempt whose every job succeeded, or was skipped by the selection while the attempt's select and
+/// ci-gate jobs succeeded (`skip_allowed`).
 fn green_suites(matrix: &Matrix, attempt: &Attempt) -> BTreeSet<String> {
     let mut seen: BTreeMap<&str, bool> = BTreeMap::new();
     for job in &attempt.jobs {
