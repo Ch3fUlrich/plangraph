@@ -1,7 +1,7 @@
 //! Two conditional writes; the second stores only the first write's real receipt.
 use super::{recall, Http, Request};
 use crate::{
-    io::{Error, Receipt},
+    io::{Error, Receipt, Saved},
     Validated,
 };
 use serde_json::{json, Value};
@@ -31,6 +31,9 @@ fn receipt(response: &Value) -> Result<(&str, String), Error> {
     Ok((id, value.to_string()))
 }
 
+#[cfg(all(test, unix))]
+#[path = "http_supersede_tests.rs"]
+mod supersede_tests;
 #[cfg(all(test, unix))]
 #[path = "http_publish_tests.rs"]
 mod tests;
@@ -108,5 +111,29 @@ impl Http {
             return Err(Error::Unverified);
         }
         Ok(Receipt(saved_receipt.into()))
+    }
+
+    /// Conditional state write: keeps the record and its real receipt, sets the flag.
+    pub(super) fn supersede(&mut self, fact: &Saved, expected: &str) -> Result<(), Error> {
+        let e = &fact.envelope;
+        let state = self.mutate(
+            &Request {
+                query: STATE,
+                params: json!({
+            "project":e.project,"kind":e.kind,"slug":e.slug,
+            "receiptJson":fact.receipt.0,"superseded":true}),
+            },
+            expected,
+        )?;
+        let (commit, _) = receipt(&state)?;
+        let snapshot = self.read_at(&e.project, commit)?;
+        match snapshot
+            .facts
+            .iter()
+            .find(|f| f.envelope.kind == e.kind && f.envelope.slug == e.slug)
+        {
+            Some(saved) if saved.superseded && saved.receipt == fact.receipt => Ok(()),
+            _ => Err(Error::Unverified),
+        }
     }
 }

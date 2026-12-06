@@ -75,8 +75,8 @@ new ADR for the new decision (0003 here), and keep the old one findable:
   stands; only the escape hatch is gone.
 ```
 
-The same rule applies to memory: supersede an accepted `Decision` with a new node plus a
-`Supersedes` edge rather than overwriting its rationale (`skills/structured-memory/SKILL.md`).
+The same rule applies to memory: supersede a remembered fact by remembering the new content
+under the same slug, which keeps the earlier version as history (`skills/structured-memory/SKILL.md`).
 
 Statuses: `Proposed → Accepted → Superseded by NNNN → Deprecated`. Never edit the
 decision of an accepted ADR — supersede it with a new one and link both ways.

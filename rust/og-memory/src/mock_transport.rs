@@ -71,4 +71,26 @@ impl Transport for MockTransport {
         }
         Ok(receipt)
     }
+    fn mark_superseded(&mut self, fact: &Saved, expected: &str) -> Result<(), Error> {
+        if self.outage {
+            return Err(Error::Outage);
+        }
+        self.writes += 1;
+        if expected != self.revision.to_string() {
+            return Err(Error::Conflict);
+        }
+        let e = &fact.envelope;
+        let saved = self
+            .facts
+            .iter_mut()
+            .find(|f| {
+                f.envelope.project == e.project
+                    && f.envelope.kind == e.kind
+                    && f.envelope.slug == e.slug
+            })
+            .ok_or(Error::Unverified)?;
+        self.revision += 1;
+        saved.superseded = true;
+        Ok(())
+    }
 }

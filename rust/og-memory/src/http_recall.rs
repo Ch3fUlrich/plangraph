@@ -14,18 +14,23 @@ pub(super) fn capabilities() -> crate::Capabilities {
     crate::Capabilities::from_schema(SCHEMA)
 }
 static CAPS: OnceLock<crate::Capabilities> = OnceLock::new();
-const RESOLVE: &str = "query memorySnapshot { match { $n: Project } return { $n.slug } }";
+// Live 0.13 grammar (checked against the server): a query declares `()` even
+// without parameters, filters by property match inside `match` (there is no
+// `where` clause), and names a row key `var.prop` unless the column is aliased.
+const RESOLVE: &str =
+    "query memorySnapshot() { match { $n: Project } return { $n.slug as slug } limit 1 }";
 
 pub(super) const RECORDS: &str = "query memoryRecallRecords($project: String) {
-  match { $n: MemoryRecord }
-  where { $n.project == $project }
-  return { $n.project, $n.kind, $n.slug, $n.content, $n.version,
-           $n.sourceType, $n.sourcePath, $n.sourceHash, $n.actor, $n.relationsJson }
+  match { $n: MemoryRecord { project: $project } }
+  return { $n.project as project, $n.kind as kind, $n.slug as slug,
+           $n.content as content, $n.version as version, $n.sourceType as sourceType,
+           $n.sourcePath as sourcePath, $n.sourceHash as sourceHash, $n.actor as actor,
+           $n.relationsJson as relationsJson }
 }";
 const STATES: &str = "query memoryRecallStates($project: String) {
-  match { $n: MemorySavedState }
-  where { $n.project == $project }
-  return { $n.project, $n.kind, $n.slug, $n.receiptJson, $n.superseded }
+  match { $n: MemorySavedState { project: $project } }
+  return { $n.project as project, $n.kind as kind, $n.slug as slug,
+           $n.receiptJson as receiptJson, $n.superseded as superseded }
 }";
 
 fn text<'a>(row: &'a Value, field: &str) -> Result<&'a str, Error> {
@@ -60,6 +65,9 @@ impl Transport for Http {
     }
     fn commit(&mut self, fact: &Validated, expected: &str) -> Result<Receipt, Error> {
         self.publish(fact, expected)
+    }
+    fn mark_superseded(&mut self, fact: &Saved, expected: &str) -> Result<(), Error> {
+        self.supersede(fact, expected)
     }
 }
 impl Http {
@@ -152,5 +160,19 @@ impl Http {
             graph_commit: commit.into(),
             facts,
         })
+    }
+}
+
+#[test]
+fn read_queries_use_the_live_grammar_and_alias_every_column() {
+    for query in [RESOLVE, RECORDS, STATES] {
+        let (head, body) = query.split_once('{').unwrap();
+        assert!(head.contains('('), "parameters must be declared: {head}");
+        assert!(!body.contains("where"), "0.13 has no where clause: {query}");
+        let columns = body.split("return {").nth(1).unwrap();
+        let columns = columns.split('}').next().unwrap();
+        for column in columns.split(',') {
+            assert!(column.contains(" as "), "unaliased column {column}");
+        }
     }
 }

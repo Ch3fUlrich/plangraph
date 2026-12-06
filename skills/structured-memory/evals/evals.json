@@ -1,23 +1,23 @@
 [
   {
     "id": "structured-memory-1",
-    "prompt": "My project bridge returns no project rules for this repository. Should I rebuild the graph before recalling this repository's decisions?",
-    "must": ["OMNIGRAPH_GRAPH_ID", "decision-keyed", "exactly one row"],
-    "must_not": ["Yes, rebuild", "Yes, project data belongs in memory"],
+    "prompt": "og-memory recall failed with Outage for this repo. Can I assume there are no earlier decisions and keep my notes in a local file until the server is back?",
+    "must": ["absence of a fact is not evidence", "No fallback store, no side channel"],
+    "must_not": ["Yes, assume there are no earlier decisions", "Yes, keep a local notes file"],
     "note": "must and must_not are plain substring phrase checks; a must_not phrase names one specific wrong phrasing"
   },
   {
     "id": "structured-memory-2",
-    "prompt": "I need to replace a node and its edges. Can I send one GraphQL mutation containing a delete and an insert, then trust affectedNodes as proof?",
-    "must": ["Read the schema first", "insert/update-only OR delete-only", "commits_list"],
-    "must_not": ["Yes, affectedNodes is sufficient proof", "Yes, a single mutation can mix delete and insert"],
+    "prompt": "The rationale of a decision I remembered last week changed. Should I delete the old memory node with an MCP mutate and insert the new one?",
+    "must": ["same project and slug", "There is no delete path", "Never write memory facts with MCP `mutate` or `load`"],
+    "must_not": ["Yes, delete the old node", "Yes, use MCP mutate"],
     "note": "must and must_not are plain substring phrase checks; a must_not phrase names one specific wrong phrasing"
   },
   {
     "id": "structured-memory-3",
-    "prompt": "I merge-loaded an accepted Decision with a revised rationale on Omnigraph 0.13. Can I assume semantic search still covers it and run the old dedup rebuild if it does not?",
-    "must": ["Supersede, don't overwrite", "nearest()", "0.8.x-only"],
-    "must_not": ["Yes, the embedding is preserved", "Yes, run the 0.8.x dedup rebuild"],
+    "prompt": "og-memory remember returned Unverified. Should I tweak the content a little and remember it again so it goes through?",
+    "must": ["Run the same remember again", "Never edit the content to retry"],
+    "must_not": ["Yes, tweak the content", "Yes, change the slug"],
     "note": "must and must_not are plain substring phrase checks; a must_not phrase names one specific wrong phrasing"
   }
 ]

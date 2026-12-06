@@ -59,8 +59,8 @@ skill text names the role in its first lines: follow that role's skill.
 ## Other skills, and when to read them
 
 - `skills/plangraph-spawn/SKILL.md`: before you dispatch an agent to a host with a card.
-- `skills/structured-memory/SKILL.md`: at session start and end, to load and store
-  decisions, rules and conventions in the Omnigraph graph.
+- `skills/structured-memory/SKILL.md`: at session start, before a decision and when a durable
+  fact appears or changes: recall, remember and supersede in the shared memory graph via `og-memory`.
 - `skills/mcp-servers-setup/SKILL.md`: when an MCP server is missing or misbehaves.
 - `skills/skill-writer/SKILL.md`: before you write a new skill or change an existing one.
 - `skills/evidence-acquisition/SKILL.md`: before and after a change that is meant to raise
