@@ -267,8 +267,9 @@ with tempfile.TemporaryDirectory() as directory:
         tree = git(target, 'rev-parse', public + '^{tree}')
         newer = git(target, 'commit-tree', tree, '-p', public, '-m', 'newer default')
         git(target, 'update-ref', 'refs/remotes/origin/main', newer)
-        stale = service.admit_spawn({'role':'review', 'prompt':'fixture'}, card=dict(card))
-        assert stale['reason'] == 'base_stale: behind=1', stale
+        # D-7171: a review on a base one commit behind that merges cleanly starts and records the lag.
+        lagging = service.admit_spawn({'role':'review', 'prompt':'fixture'}, card=dict(card))
+        assert lagging['status'] == 'completed' and lagging.get('base_behind') == 1, lagging
     assert git(target, 'rev-parse', 'HEAD') == public
 "#])
         .output()

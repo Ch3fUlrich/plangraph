@@ -293,7 +293,7 @@ class MCPSpawnerServer:
             options = bench_entry.benchmark_options(arguments.get('require_bench', False), arguments.get('bench_db')) if name in ('plangraph_agent_route', 'plangraph_agent_spawn') else {}
         except Exception as exc:
             if name in ('plangraph_agent_route', 'plangraph_agent_spawn'):
-                self.service.save_refusal(exc, arguments.get('role', 'implement'))
+                self.service.save_refusal(exc, arguments.get('role', 'implement'), card=arguments.get('card'))
             raise
         if name == 'plangraph_agent_route':
             return self.service.route(arguments['card'], arguments.get('role', 'implement'),
@@ -307,18 +307,18 @@ class MCPSpawnerServer:
         if name == "plangraph_agent_spawn":
             if 'prompt' not in arguments:
                 exc = KeyError('prompt')
-                self.service.save_refusal(exc, arguments.get('role', 'implement'))
+                self.service.save_refusal(exc, arguments.get('role', 'implement'), card=arguments.get('card'))
                 raise exc
             if not arguments.get('card'):
                 exc = ParameterRefused('spawn by card; card required')
-                self.service.save_refusal(exc, arguments.get('role', 'implement'))
+                self.service.save_refusal(exc, arguments.get('role', 'implement'), card=arguments.get('card'))
                 raise exc
             if arguments.get('host') is not None:
                 from .run_refusal import named_spawn_refusal
                 refusal = named_spawn_refusal(arguments['host'])
                 if refusal is not None:
                     exc = ParameterRefused(refusal)
-                    self.service.save_refusal(exc, arguments.get('role', 'implement'))
+                    self.service.save_refusal(exc, arguments.get('role', 'implement'), card=arguments.get('card'))
                     raise exc
             native = arguments['card'].get('run_kind') == 'native-codex'
             wait = arguments.get('wait_seconds') or 0

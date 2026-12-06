@@ -268,6 +268,7 @@ Sonnet. Sonnet becomes eligible when those two are unavailable and the existing
 credential or required-seat gate admits it. D-6952 selects `agy-claude-sonnet-5-5-high` for that seat. The Claude subscription
 `claude-sonnet-5-5-high` follows it in the order and serves when the Antigravity
 Sonnet quota is limited or the Antigravity client is missing on the selected host.
+A review route that cannot seat its families refuses before any run is queued, base admission or context pack, with `two distinct review families unavailable: seated <families>; missing <family> (<leg>: <skip reason>), ...` (`planner.seats.plan_refusal_reason`).
 Both Sonnet seats bind their review to the checked head and require test evidence
 for a passing verdict. Antigravity Sonnet runs in plan mode in a disposable
 checkout and records the served model as Anthropic.

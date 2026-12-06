@@ -143,3 +143,20 @@ def retain_target_refusal(previous, receipt, placement):
     retained = native_receipt(dict(receipt, host=host, run_kind='native-codex',
                                    overflow_reason=placement['reason'], overflow_remote=True))
     return retained, dict(placement, host=host)
+
+
+def book_plan_refusal(record, plan, card):
+    """End a dispatched run whose plan has no leg or an error: failed on host skips, limited
+    when providers are exhausted, else refused with the plan's refusal reason."""
+    from plangraph.planner.seats import plan_refusal_reason
+    from plangraph.routing_support.liveness import provider_exhausted
+    from .item_key import annotate_card_identity
+    annotate_card_identity(record, card)
+    host_skips = [s for s in plan.skipped if any(marker in str(s) for marker in ('not_served_on_host', 'harness_missing'))]
+    exhausted = not plan.legs and (not plan.error or provider_exhausted(plan.skipped))
+    skipped = plan.to_dict()['skipped']
+    record.update(status='failed' if host_skips else 'limited' if exhausted else 'refused',
+                  exit_code=1 if host_skips else 4 if exhausted else 2, ended=time.time(),
+                  error='; '.join(s.get('skip_reason') or s.get('reason', '') for s in host_skips) if host_skips
+                  else plan_refusal_reason(plan) if plan.error else None,
+                  skipped=skipped, evidence=[dict(s) for s in skipped])
