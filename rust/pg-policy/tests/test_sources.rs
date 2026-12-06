@@ -181,6 +181,7 @@ fn build_probe_policy_requires_marker_or_recorded_argv() {
         "    assert len(build_probe_argv) == 1\n",
         "    assert build_probe_argv[-1][1:3] == ('pin', 'show')\n",
         "    assert ['x', 'host', 'build-target'][1:3] == ['host', 'build-target']\n",
+        "    assert build_probe_argv and ('host', 'build-target')[1:3] == ('build-target',)\n",
     ] {
         let source = format!("{probe}\ndef test_weak(build_probe_argv):\n{body}{extra}");
         assert_refused(&source, 4, "test_weak");

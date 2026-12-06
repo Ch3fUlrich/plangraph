@@ -52,6 +52,20 @@ fn children<'a>(node: Node<'a>) -> Vec<Node<'a>> {
     node.named_children(&mut cursor).collect()
 }
 
+/// Every identifier in a binding pattern, e.g. the target of a comprehension clause.
+fn identifiers(node: Node, src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "identifier" {
+            out.push(text(node, src).to_owned());
+        } else {
+            stack.extend(children(node));
+        }
+    }
+    out
+}
+
 /// The literal content of a string node (no prefix or quotes), or `None` for an f-string.
 fn string_value(node: Node, src: &str) -> Option<String> {
     if node.kind() != "string" || children(node).iter().any(|c| c.kind() == "interpolation") {
@@ -194,19 +208,75 @@ impl<'a> Module<'a> {
                 .any(|c| self.mentions_probe(c, env))
     }
 
+    /// Whether `node` reads a value bound to the capture: the capture itself, a comprehension
+    /// variable over it, or a subscript/attribute of either.
+    fn derives(&self, node: Node, bound: &HashSet<String>) -> bool {
+        match node.kind() {
+            "identifier" => bound.contains(text(node, self.src)),
+            "attribute" => node
+                .child_by_field_name("object")
+                .is_some_and(|object| self.derives(object, bound)),
+            "subscript" => node
+                .child_by_field_name("value")
+                .is_some_and(|value| self.derives(value, bound)),
+            "parenthesized_expression" => children(node)
+                .first()
+                .is_some_and(|first| self.derives(*first, bound)),
+            _ => false,
+        }
+    }
+
+    /// The capture names in `assert`: the capture arguments and every comprehension variable
+    /// bound over one of them.
+    fn capture_names(&self, assert: Node, captures: &HashSet<String>) -> HashSet<String> {
+        let mut bound = captures.clone();
+        loop {
+            let mut added = false;
+            let mut stack = vec![assert];
+            while let Some(node) = stack.pop() {
+                if node.kind() == "for_in_clause" {
+                    if let (Some(left), Some(right)) = (
+                        node.child_by_field_name("left"),
+                        node.child_by_field_name("right"),
+                    ) {
+                        if self.derives(right, &bound) {
+                            for name in identifiers(left, self.src) {
+                                added |= bound.insert(name);
+                            }
+                        }
+                    }
+                }
+                stack.extend(children(node));
+            }
+            if !added {
+                return bound;
+            }
+        }
+    }
+
     /// An assertion on a capture's command words: `host`, `build-target` at positions 1 and 2.
+    /// The slice or subscripts must read the capture, not a literal near it.
     fn qualifies(&self, assert: Node, captures: &HashSet<String>) -> bool {
+        let bound = self.capture_names(assert, captures);
         let (mut capture, mut words, mut slice, mut indexes) =
             (false, Vec::new(), false, BTreeSet::new());
         let mut stack = vec![assert];
         while let Some(node) = stack.pop() {
             match node.kind() {
-                "identifier" if captures.contains(text(node, self.src)) => capture = true,
+                "identifier" if bound.contains(text(node, self.src)) => capture = true,
                 "string" => words.extend(string_value(node, self.src)),
-                "slice" => slice |= text(node, self.src).replace(' ', "") == "1:3",
                 "subscript" => {
-                    if let Some(key) = node.child_by_field_name("subscript") {
-                        indexes.insert(text(key, self.src).to_owned());
+                    if let (Some(value), Some(key)) = (
+                        node.child_by_field_name("value"),
+                        node.child_by_field_name("subscript"),
+                    ) {
+                        if self.derives(value, &bound) {
+                            let key = text(key, self.src);
+                            slice |= key.replace(' ', "") == "1:3";
+                            if key == "1" || key == "2" {
+                                indexes.insert(key.to_owned());
+                            }
+                        }
                     }
                 }
                 _ => {}
