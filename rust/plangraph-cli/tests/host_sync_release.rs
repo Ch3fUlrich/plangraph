@@ -178,6 +178,10 @@ done
     assert!(bin.join("pg-disk-hygiene").is_file());
     assert!(bin.join("pg-telemetry").is_file());
     assert!(String::from_utf8_lossy(&output.stdout).contains("RELEASE INSTALLED"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("\nsite-check: unmanaged="),
+        "{output:?}"
+    );
     assert!(!bin.join("unit-breaker").exists());
     assert_eq!(
         fs::read_to_string(&stamp).unwrap().trim(),

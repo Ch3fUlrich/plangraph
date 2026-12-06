@@ -1,0 +1,107 @@
+# Site configuration
+
+The repository is public and holds no site values: host names, user paths, keeper URLs,
+token file paths, private project names. Those live in **one site configuration file**
+outside the repository, read by product commands. It is data, never code: a host that
+needs behaviour gets a `plangraph` subcommand, not a script.
+
+- Path: `$PLANGRAPH_SITE_CONFIG`, else `~/.config/plangraph/site.toml`.
+- Loader: `rust/plangraph-cli/src/site/config.rs` (`SiteConfig::load`). Unknown keys are
+  refused with the key name only; values never appear in messages or logs.
+- A missing file means the defaults shown below; a command that needs an unset key
+  (for example `keeper.url`) names the key and exits 2.
+- `~/` in a local path expands to the home directory. `$HOME` in a `host_run` value
+  expands on the remote host.
+- Secrets never go in the file: a keeper principal names its `token_file` (mode 0600,
+  checked before use; the token itself is read only by the keeper client).
+
+Host facts (SSH route, WSL distribution, checkout roots per repo) stay in the host
+registry `hosts.json` (`pg_worker_core::hosts`); the site config points at it with
+`paths.hosts` and selects a host by registry id or alias.
+
+## Schema
+
+```toml
+[paths]
+checkout = "~/code/plangraph"                         # product checkout on this host
+hosts = "~/.config/plangraph/hosts.json"              # host registry
+keeper_snapshot = "~/.local/share/plangraph/plan.snapshot.json"
+
+[host_run]                                            # plangraph host-run
+host = "build-host"                                   # registry id or alias; --host overrides
+repo = "plangraph"                                    # registry repo id = remote main checkout
+base = "origin/main"                                  # HEAD on it travels without a bundle
+jobs = 16                                             # CARGO_BUILD_JOBS on the host
+target_dir = "$HOME/.cache/plangraph/cargo-target"
+work_dir = "$HOME/.cache/plangraph"                   # disposable worktree host-run-<name>
+path_prepend = ["$HOME/.cargo/bin"]
+tail_lines = 45                                       # lines kept per command
+
+[keeper]                                              # plangraph keeper --as ROLE
+url = "http://keeper.example.invalid:8000"
+python = "python3"
+timeout_s = 60
+
+[keeper.profiles.plan-order]
+token_file = "~/.config/plangraph/plan-order.token"
+
+[keeper.profiles.attended-impl]
+token_file = "~/.config/plangraph/attended-impl.token"
+timeout_s = 120                                       # optional; url is optional too
+
+[resume]                                              # plangraph resume-digest --role
+stale_minutes = 30
+
+[resume.projects]                                     # role -> project of its ready list
+plan-order = "plangraph"
+
+[resume.role_aliases]                                 # session names outside <role>-NNNN
+router-00 = "routing"
+
+[site_check]                                          # plangraph doctor site
+dirs = [
+  { path = "~/.local/bin" },
+  { path = "~/.local/libexec" },
+  { path = "~/.local/share/plangraph/handoffs", depth = 3 },
+]
+allow = ["uv", "uvx", "gitleaks", "shellcheck", "protoc"]   # third-party tools by file name
+```
+
+## Commands that read it
+
+| Command | Keys | Replaces |
+|---|---|---|
+| `plangraph host-run [--host ID] CHECKOUT CMD...` | `paths.hosts`, `host_run.*` | per-session `ws-test.sh` kits |
+| `plangraph keeper --as ROLE ARGS...` | `paths.checkout`, `keeper.*` | one `pgk-<role>.sh` wrapper per principal |
+| `plangraph resume-digest --role ROLE [--card F] [--tree D]... [--since T] [--job D]` | `paths.keeper_snapshot`, `resume.*` | Keeper and Git sections of the router `resume-digest` |
+| `plangraph doctor site [--limit N]` | `paths.checkout`, `site_check.*` | nothing: the gate that keeps site directories script-free |
+
+`host-run` ships HEAD as a git bundle of `base..HEAD` when HEAD is not on `base`, checks
+it out in a disposable worktree beside the host's main checkout, runs each command from
+the worktree root, prints its last `tail_lines` lines and `== rc=N`, removes the worktree
+and exits 1 when any command failed.
+
+`keeper --as` runs the keeper client of `paths.checkout` in that checkout with `PG_URL`,
+`PG_TOKEN_FILE` and `PYTHONPATH` from the profile; a relative `--file` argument is made
+absolute from the caller's directory first. Exit 124 on timeout.
+
+`resume-digest --role` prints the snapshot age (`STALE` past `stale_minutes`), items the
+role holds with lease state (`EXPIRED`), `LAPSED` claims the card lists that the keeper
+does not, the project's ready list, open operator tasks for `routing`, and per tree the
+branch, ahead/behind `--base`, dirty count and commits since `--since`. `--job` adds the
+watcher outcomes of `plangraph resume-digest JOB`.
+
+`doctor site` walks every `site_check.dirs` entry to its depth, skips directories that hold
+a `.git` entry (checkout copies), and reports each executable or script that is not
+installed from the repository: `UNMANAGED <kind> <path>` with kind `script`, `binary`,
+`link` (a symlink leaving the product checkout), `backup` or `modified` (a receipted release
+binary whose bytes changed). Installed means named with its digest in a release receipt
+written by `plangraph host-sync --install-release`, or a symlink into `paths.checkout`. The
+last line is `site-check: unmanaged=N (...) installed=M allowed=K dirs=D missing_dirs=E`;
+exit 1 when N > 0. `host-sync --install-release` prints the same line after an install.
+
+Every run of these commands appends one JSON line (command, outcome, counts; no values or
+arguments) to `<state>/site-commands.jsonl`.
+
+The inventory of the site scripts these commands retire is
+[site-scripts-inventory.md](site-scripts-inventory.md).
