@@ -586,7 +586,7 @@ def postgres_command(plan: dict, base: str, head: str, root) -> list[str]:
     if plan.get("fallback"):
         return [*backend, "-m", "pytest", "-q", *within]
     return [*backend, str(TOOLS_DIR / "affected_tests.py"), "--base", base, "--head", head,
-            *(["--root", str(root)] if root else []), "--local", "--within", *within, "--run"]
+            *(["--root", str(root)] if root else []), "--within", *within, "--run"]
 
 
 def entry_commands(plan: dict, base: str = "origin/main", head: str = "HEAD", root=None,

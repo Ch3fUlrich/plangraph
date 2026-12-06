@@ -103,6 +103,7 @@ def test_the_postgres_class_runs_the_postgres_job_set_on_the_postgres_backend(tm
     [command] = ci_select.entry_commands(plan, base, head, root, suite="pytest-postgres")
     assert command[:3] == ["env", "PG_KEEPER_BACKEND=postgres", sys.executable]
     assert command[3].endswith("affected_tests.py") and command[-1] == "--run"
+    assert "--local" not in command  # a local run would drop PG_KEEPER_BACKEND and PG_DSN
     within = command[command.index("--within") + 1:-1]
     assert within == ["tests/contract", "tests/test_door.py", "tests/test_keeper_pg_unit.py"]
     full = ci_select.entry_commands(dict(plan, fallback=True), base, head, root, suite="pytest-postgres")
