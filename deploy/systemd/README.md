@@ -188,6 +188,15 @@ the worker service's effective environment, run `pg-spawnd host build-target`
 and export the `primary` from its JSON as `CARGO_TARGET_DIR` before invoking
 `host-sync --install-release`.
 
+A normal `host-sync` run with a data checkout also copies
+`router/ops/fleet-launch-policy.json` to
+`${XDG_CONFIG_HOME:-$HOME/.config}/plangraph/fleet-launch-policy.json`, the
+copy `pg-spawnd` reads on hosts without that checkout. Run
+`host-sync --install-host-policy SOURCE` on a host that has no router data
+checkout, after copying the policy to it. A failed install prints
+`FAIL host policy: ...`; `pg-spawnd host check-spawn-host` names the same setup
+step when no policy is installed.
+
 An authorized release install also writes a JSON receipt alongside the tree
 stamp with the build commit and the SHA-256 digest of every published binary.
 Run `plangraph host-sync --check-release REPO FULL_HEAD` on the target host

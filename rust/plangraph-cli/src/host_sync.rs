@@ -15,6 +15,9 @@ mod plan;
 #[path = "host_sync_release.rs"]
 pub(crate) mod release;
 
+#[path = "host_sync_policy.rs"]
+mod policy;
+
 #[path = "host_sync_protoc.rs"]
 mod protoc;
 #[path = "host_sync_wsl.rs"]
@@ -79,6 +82,9 @@ pub fn run_cli(args: &[OsString]) -> i32 {
     if matches!(args.first(), Some(flag) if flag == "--install-env") {
         return unit_env::run(&args[1..]);
     }
+    if matches!(args.first(), Some(flag) if flag == "--install-host-policy") {
+        return policy::run(&args[1..]);
+    }
     if matches!(args.first(), Some(flag) if flag == "--install-release") {
         return release::run(&args[1..]);
     }
@@ -101,7 +107,7 @@ pub fn run_cli(args: &[OsString]) -> i32 {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}");
-            eprintln!("usage: host-sync [--data-dir PATH] [--bin-dir PATH] | --install-release REPO | --check-release REPO HEAD [--with-keeper-backup] | --plan-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --apply-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --install-env FAMILY | --check-protoc | --install-wsl-guard POLICY HOST");
+            eprintln!("usage: host-sync [--data-dir PATH] [--bin-dir PATH] | --install-release REPO | --check-release REPO HEAD [--with-keeper-backup] | --plan-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --apply-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --install-env FAMILY | --install-host-policy SOURCE | --check-protoc | --install-wsl-guard POLICY HOST");
             return 2;
         }
     };
@@ -120,6 +126,22 @@ pub fn cli_main() -> i32 {
 pub fn sync(options: &Options, env: &Env) -> (i32, Vec<String>) {
     let mut lines = Vec::with_capacity(FLEET_TOOLS.len());
     let mut missing = Vec::new();
+    let mut policy_failed = false;
+
+    // A host with the tools already installed still synchronizes the policy
+    // the spawner reads, so every host can answer check-spawn-host.
+    if let Ok(data_dir) = resolve_data_dir(options, env) {
+        let source = policy::source(&data_dir);
+        if source.is_file() {
+            match policy::install(&source, env) {
+                Ok(line) => lines.push(line),
+                Err(error) => {
+                    policy_failed = true;
+                    lines.push(format!("FAIL host policy: {error}"));
+                }
+            }
+        }
+    }
 
     for tool in FLEET_TOOLS {
         if let Some(resolved) = resolve_on_path(tool, env.path.as_deref()) {
@@ -130,7 +152,7 @@ pub fn sync(options: &Options, env: &Env) -> (i32, Vec<String>) {
     }
 
     if missing.is_empty() {
-        return (0, lines);
+        return (i32::from(policy_failed), lines);
     }
 
     let bin_dir = match resolve_bin_dir(options, env) {
@@ -174,7 +196,7 @@ pub fn sync(options: &Options, env: &Env) -> (i32, Vec<String>) {
         }
     }
 
-    (i32::from(failed), lines)
+    (i32::from(failed || policy_failed), lines)
 }
 
 fn link_and_verify(

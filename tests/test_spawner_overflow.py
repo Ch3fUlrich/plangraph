@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -221,6 +222,34 @@ def inputs(tmp_path, monkeypatch):
                               '--card', str(card), '--prompt', str(prompt)]
 
 
+def _git_repo(root):
+    def git(*args):
+        return subprocess.run(['git', '-C', str(root), '-c', 'user.name=Test', '-c',
+                               'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', *args],
+                              check=True, capture_output=True, text=True)
+    root.mkdir(parents=True)
+    git('init', '-q')
+    git('commit', '--allow-empty', '-qm', 'initial')
+    return git
+
+
+def test_worktree_of_a_public_repo_counts_as_that_repo_at_any_depth(tmp_path):
+    repo = tmp_path / 'public-repo'
+    _git_repo(repo)
+    first = tmp_path / 'first-worktree'
+    second = tmp_path / 'second-worktree'
+    subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '--detach', str(first)],
+                   check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(first), 'worktree', 'add', '--detach', str(second)],
+                   check=True, capture_output=True)
+    config = {'public_repos': [str(repo)]}
+    assert o.repos_public(config, str(first))
+    assert o.repos_public(config, str(second))
+    private = tmp_path / 'private-repo'
+    _git_repo(private)
+    assert not o.repos_public(config, str(private))
+
+
 @pytest.mark.parametrize('config', [{}, {'public_repos': []}])
 def test_private_never_copies(inputs, monkeypatch, capsys, config):
     root, path, args = inputs
@@ -414,6 +443,173 @@ def test_remote_rewrite_and_quoting(monkeypatch):
     prepare = calls[-3][-1]
     assert 'git fetch --no-write-fetch-head -q origin -- abc' in prepare
     assert 'git cat-file -e' in prepare and 'plangraph.spawner.cli' not in prepare
+
+
+def _fixture_git(cwd, *args):
+    return subprocess.run(['git', '-C', str(cwd), '-c', 'user.name=Test', '-c',
+                           'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+                           *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _clone_with_unpushed_commit(tmp_path, worker=None):
+    """A lane commit only the local clone has; ``worker`` is cloned before origin has any commit."""
+    origin = tmp_path / 'origin.git'
+    subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', str(origin)], check=True)
+    if worker is not None:
+        subprocess.run(['git', 'clone', '-q', str(origin), str(worker)], check=True, capture_output=True)
+    work = tmp_path / 'work'
+    subprocess.run(['git', 'clone', '-q', str(origin), str(work)], check=True, capture_output=True)
+    _fixture_git(work, 'commit', '--allow-empty', '-qm', 'base')
+    _fixture_git(work, 'push', '-q', 'origin', 'HEAD:main')
+    _fixture_git(work, 'checkout', '-qb', 'lane/local')
+    _fixture_git(work, 'commit', '--allow-empty', '-qm', 'unpushed')
+    return work, _fixture_git(work, 'rev-parse', 'HEAD')
+
+
+def _worker_shell(monkeypatch, tmp_path, stage, received=None):
+    """Run every remote script in a login-shell stand-in whose cwd is not the checkout."""
+    real_run = subprocess.run
+    calls = []
+
+    def run(argv, **kwargs):
+        if argv[0] == 'git':
+            return real_run(argv, **kwargs)
+        if argv[0] == 'scp':
+            for source in argv[2:-1]:
+                path = Path(source)
+                shutil.copy(path, stage / path.name)
+                if received is not None:
+                    received[path.name] = path.read_bytes()
+            return SimpleNamespace(returncode=0, stdout='')
+        command = argv[-1]
+        calls.append(command)
+        if command == 'mktemp -d':
+            return SimpleNamespace(returncode=0, stdout=str(stage) + '\n')
+        if 'plangraph.spawner.cli' in command:
+            return SimpleNamespace(returncode=0, stdout=bracket(command, '{"run_id":"run-r","status":"running"}'))
+        done = real_run(['bash', '-c', command], cwd=tmp_path, capture_output=True, text=True)
+        return SimpleNamespace(returncode=done.returncode, stdout=done.stdout)
+
+    monkeypatch.setattr(o.subprocess, 'run', run)
+    return calls
+
+
+def test_remote_placement_ships_commits_missing_from_origin_and_pins_the_head(tmp_path, monkeypatch):
+    worker = tmp_path / 'worker'
+    work, sha = _clone_with_unpushed_commit(tmp_path, worker)
+    stage = tmp_path / 'stage'
+    stage.mkdir()
+    received = {}
+    _worker_shell(monkeypatch, tmp_path, stage, received)
+    host = dict(ssh='fixture', repo=str(worker), spawner_src='/fixture/src')
+    card = {'repo': str(work), 'run_kind': 'native-codex', 'base_ref': 'refs/heads/lane/local'}
+    result = o.remote_spawn('worker', host, card, 'fixture', [], automatic=True)
+    assert result['run_id'] == 'run-r'
+    forwarded = json.loads(received['card.json'])
+    assert forwarded['base_ref'].startswith('refs/heads/plangraph-placement/')
+    assert forwarded['repo'] == host['repo']
+    bundle = tmp_path / 'bundle'
+    bundle.write_bytes(received['placement.bundle'])
+    heads = subprocess.run(['git', 'bundle', 'list-heads', str(bundle)],
+                           check=True, capture_output=True, text=True).stdout
+    assert sha in heads
+    # The worker had none of the commits: origin's came by fetch, the lane's by bundle.
+    assert _fixture_git(worker, 'rev-parse', forwarded['base_ref'] + '^{commit}') == sha
+    assert card['base_ref'] == 'refs/heads/lane/local'
+
+
+def test_a_base_origin_carries_stays_with_the_worker(tmp_path):
+    work, _ = _clone_with_unpushed_commit(tmp_path)
+    other = tmp_path / 'other'
+    subprocess.run(['git', 'clone', '-q', str(tmp_path / 'origin.git'), str(other)],
+                   check=True, capture_output=True)
+    _fixture_git(other, 'commit', '--allow-empty', '-qm', 'newer main')
+    _fixture_git(other, 'push', '-q', 'origin', 'HEAD:main')
+    _fixture_git(work, 'fetch', '-q', 'origin')
+    stale_main = {'repo': str(work), 'run_kind': 'native-codex', 'base_ref': 'refs/heads/main'}
+    assert o.native_placement(str(work), stale_main, tmp_path) is None
+    unpushed = dict(stale_main, base_ref='refs/heads/lane/local')
+    assert o.native_placement(str(work), unpushed, tmp_path)['staged'] is not None
+    _fixture_git(work, 'branch', 'lane/at-origin', 'origin/main')
+    at_origin = o.native_placement(str(work), dict(stale_main, base_ref='refs/heads/lane/at-origin'), tmp_path)
+    assert at_origin['staged'] is None
+    assert at_origin['sha'] == _fixture_git(work, 'rev-parse', 'origin/main')
+    # A local tag is not known to be on origin, even at an origin commit.
+    _fixture_git(work, 'tag', 'local-only', 'origin/main')
+    tagged = o.native_placement(str(work), dict(stale_main, base_ref='refs/tags/local-only'), tmp_path)
+    assert tagged['staged'] is None and tagged['sha'] == at_origin['sha']
+    # A local main moved onto another origin branch is not what origin's main serves.
+    _fixture_git(other, 'checkout', '-qb', 'side', 'HEAD~1')
+    _fixture_git(other, 'commit', '--allow-empty', '-qm', 'side work')
+    _fixture_git(other, 'push', '-q', 'origin', 'side')
+    _fixture_git(work, 'fetch', '-q', 'origin')
+    _fixture_git(work, 'branch', '-f', 'main', 'origin/side')
+    moved = o.native_placement(str(work), stale_main, tmp_path)
+    assert moved['staged'] is None
+    assert moved['sha'] == _fixture_git(work, 'rev-parse', 'origin/side')
+
+
+def test_a_run_from_the_worker_checkout_needs_its_head_at_the_card_commit(tmp_path, monkeypatch):
+    worker = tmp_path / 'worker'
+    work, _ = _clone_with_unpushed_commit(tmp_path, worker)
+    _fixture_git(worker, 'fetch', '-q', 'origin')
+    _fixture_git(worker, 'checkout', '-q', 'origin/main')
+    stage = tmp_path / 'stage'
+    stage.mkdir()
+    calls = _worker_shell(monkeypatch, tmp_path, stage)
+    host = dict(ssh='fixture', repo=str(worker), spawner_src='/fixture/src')
+    with pytest.raises(o.RemoteRefusal, match='remote HEAD does not match the card commit'):
+        o.remote_spawn('worker', host, {'repo': str(work)}, 'fixture', [], automatic=True)
+    assert not any('plangraph.spawner.cli' in command for command in calls)
+    _fixture_git(work, 'checkout', '-q', 'main')
+    stage.mkdir()  # the refused launch removed its staging directory
+    assert o.remote_spawn('worker', host, {'repo': str(work)}, 'fixture', [], automatic=True)['run_id'] == 'run-r'
+
+
+def test_registered_worker_maps_a_worktree_to_its_public_checkout(tmp_path):
+    repo = tmp_path / 'public-repo'
+    _git_repo(repo)
+    worktree = tmp_path / 'job' / 'tree'
+    subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '--detach', str(worktree)],
+                   check=True, capture_output=True)
+    host = dict(repo='/fixture/default', registry=True, public_repo_ids={'pg': str(repo)},
+                repos={'pg': '/fixture/worker-checkout'})
+    assert o.target_checkout(host, {'repo': str(worktree)}) == '/fixture/worker-checkout'
+    both = {'repo': str(worktree), 'diff_ref': {'repo': str(repo)}}
+    assert o.target_checkout(host, both) == '/fixture/worker-checkout'
+    private = tmp_path / 'private-repo'
+    _git_repo(private)
+    with pytest.raises(o.RemoteRefusal, match='public repository checkout unavailable'):
+        o.target_checkout(host, {'repo': str(private)})
+
+
+def test_remote_placement_refuses_a_different_remote_head(tmp_path, monkeypatch):
+    work, sha = _clone_with_unpushed_commit(tmp_path)
+    spawned = []
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv[0] == 'git':
+            return real_run(argv, **kwargs)
+        if argv[0] == 'scp':
+            return SimpleNamespace(returncode=0, stdout='')
+        if argv[0] == 'ssh':
+            command = argv[-1]
+            if command == 'mktemp -d':
+                return SimpleNamespace(returncode=0, stdout='/fixture-stage\n')
+            if 'plangraph.spawner.cli' in command:
+                spawned.append(command)
+            elif 'rev-parse' in command:
+                return SimpleNamespace(returncode=0, stdout='f' * 40 + '\n')
+            return SimpleNamespace(returncode=0, stdout='')
+        return SimpleNamespace(returncode=0, stdout='')
+
+    monkeypatch.setattr(o.subprocess, 'run', run)
+    host = dict(ssh='fixture', repo='/fixture/repo', spawner_src='/fixture/src')
+    card = {'repo': str(work), 'run_kind': 'native-codex', 'base_ref': 'refs/heads/lane/local'}
+    with pytest.raises(o.RemoteRefusal, match='remote HEAD does not match the card commit'):
+        o.remote_spawn('worker', host, card, 'fixture', [], automatic=True)
+    assert spawned == []
 
 
 def test_record_host(tmp_path, monkeypatch):

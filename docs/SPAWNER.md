@@ -102,7 +102,9 @@ or `~/.config/plangraph/hosts.json`), the same location used by fleet-sync.
 Local identity is `PLANGRAPH_HOST_NAME` when set, otherwise registry `self`;
 IDs and aliases resolve case-insensitively. The registry also supplies SSH
 routes, eligible roles, and the `public_repos` list of approved repository
-IDs (default `plangraph`). A host takes remote work only with `remote_placement: true`. Missing registry caps exclude a host from overflow. Local admission uses
+IDs (default `plangraph`). A public repository is matched by its Git common
+directory, so a linked worktree at any depth counts as the registered
+checkout it belongs to. A host takes remote work only with `remote_placement: true`. Missing registry caps exclude a host from overflow. Local admission uses
 conservative defaults of floor 3000 MB and role 2048 MB when the registry is
 unavailable. The independent OOM guard (D-5057/D-5075) still applies.
 
@@ -112,6 +114,11 @@ freshness and launches from a disposable checkout at the reviewed head with no G
 Native reviews that need a private freshness proof stay on the owning writer's host.
 Each candidate must meet its memory floor and role reservation. The most free RAM above
 the floor wins, with `placement_fallback` hosts considered after the ready workers.
+A host whose `roles` list no development role, or whose `max_runs` is zero,
+orchestrates: it takes an implement, review, research, judge or check role only
+after every connected worker refuses. That local fallback is recorded with
+`local_fallback_no_remote; refused: <host>: <reason>; ...` so the decision row
+names every refusal.
 Spawn records carry `placement` with `host`, `reason`, and `free_mb`. Route planning accepts
 a placement snapshot. Other eligible spawns try SSH overflow when local admission refuses.
 Dry runs launch nothing; a workspace review's dry run still records the `placement` host. Private or unknown repositories and local benchmark databases stay local.
@@ -120,33 +127,9 @@ health thresholds. In-worker native reviews with a disposable checkout can run l
 without host registration if worker placement is allowed and the host meets disk and RAM limits.
 See [placement rules](placement-rules.md).
 
-A spawn request that names a host needs a matching `host_exceptions` row when
-the fleet launch policy lists hosts. Routing records the host, a numeric
-`D-<n>` decision, and an `until` date in `YYYY-MM-DD` format. The exception
-applies through that date in UTC. Spawn admission and explicit overflow use
-the same policy as fleet sessions, including the `FLEET_HOST_POLICY` override.
-For installed spawners, set `FLEET_HOST_POLICY` to the policy file or
-`PLANGRAPH_FLEET_OPS` to the fleet ops directory. `ROUTER_HOME/ops` and an
-installed router's adjacent `ops` directory are also recognized. A missing
-default file at a known location means placement is off. Invalid or unreadable
-policy and an unresolved fleet ops location refuse caller-selected hosts.
-
-Python MCP and explicit overflow require a local `pg-spawnd` that supports
-`host check-spawn-host`. Stage the matching Rust helper with the Python
-release using the standard host-sync release bundle. Python resolves it on
-`PATH`, in `~/.local/bin`, or in the checkout's `rust/target/release`.
-Older helpers refuse explicit targets with an upgrade message. Hosts selected
-by overflow placement continue through ordinary transport on mixed versions.
-
-SSH overflow uses `overflow.remote_spawn` with per-call nonce begin/end sentinel
-lines around the remote spawn JSON. Only the single bracketed JSON receipt is
-accepted; shell-init banners, env-file echoes and JSON after the end are ignored.
-Missing, repeated or reversed sentinel pairs report `receipt_unbracketed` without
-retrying an already acknowledged spawn. Remote stderr stays private, and the
-existing credential-shape masking helper masks receipts before stdout exposure.
-Unreadable receipts or receipts without a nonblank remote run ID produce a
-local tracking ID, `acknowledged_unknown=true` and `status=unknown` on the
-selected host; they are never refused or retried.
+Named hosts, the host launch policy, explicit overflow and the remote launch
+(receipts, commit transfer) are in
+[remote placement](operations/spawner-remote-placement.md).
 
 Install the package on each host, then use `python -m plangraph.spawner.cli`
 (or `python tools/plangraph-spawn.py` from a source checkout). No central keeper

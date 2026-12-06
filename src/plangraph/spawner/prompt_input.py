@@ -229,14 +229,42 @@ for path, expected in ((bundle, bundle_hash), (prompt, prompt_hash)):
         step(['git', 'fetch', '--no-write-fetch-head', '--no-tags', '--',
               bundle, 'refs/review/head'])
     for rev in ('base', 'head'):
-        check = ['git', 'cat-file', '-e', diff[rev] + '^{commit}']
         if bundled:
-            step(check)
+            step(['git', 'cat-file', '-e', diff[rev] + '^{commit}'])
         else:
-            present = shlex.join(check)
-            fetch = ['git', 'fetch', '--no-write-fetch-head', '-q', 'origin', '--', diff[rev]]
-            prepare.append(f'({present} || ({shlex.join(fetch)} && {present}))')
-            steps.append({'ensure_commit': {'sha': diff[rev], 'fetch_argv': fetch}})
+            _ensure_commit(prepare, steps, diff[rev])
+    return prepare, steps
+
+
+def _ensure_commit(prepare, steps, sha):
+    """Make ``sha`` present in the worker checkout, fetching it from origin when it is missing."""
+    present = shlex.join(['git', 'cat-file', '-e', sha + '^{commit}'])
+    fetch = ['git', 'fetch', '--no-write-fetch-head', '-q', 'origin', '--', sha]
+    prepare.append(f'({present} || ({shlex.join(fetch)} && {present}))')
+    steps.append({'ensure_commit': {'sha': sha, 'fetch_argv': fetch}})
+
+
+def placement_transfer_steps(checkout, directory, sha, ref, staged):
+    """Put ``sha`` under ``ref`` in the worker checkout.
+
+    ``staged`` is the bundle of the commits no origin ref contains, or None when
+    origin has ``sha``. The commits the bundle builds on come from origin.
+    """
+    prepare = ['cd ' + shlex.quote(checkout)]
+    steps = []
+
+    def step(argv):
+        prepare.append(shlex.join(argv))
+        steps.append({'argv': argv})
+
+    for commit in staged['prerequisites'] if staged else [sha]:
+        _ensure_commit(prepare, steps, commit)
+    if staged:
+        bundle = directory + '/' + staged['path'].name
+        step(['git', 'bundle', 'verify', bundle])
+        step(['git', 'fetch', '--no-write-fetch-head', '--no-tags', '--', bundle, staged['ref']])
+    step(['git', 'cat-file', '-e', sha + '^{commit}'])
+    step(['git', 'update-ref', ref, sha])
     return prepare, steps
 
 
