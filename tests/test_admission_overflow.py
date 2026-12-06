@@ -844,3 +844,26 @@ def test_final_native_lane_refusal_survives_a_later_generic_target_refusal(
     assert record['host'] == record['placement']['host'] == 'host-b'
     assert record['origin_receipt'] is True
     assert [run['run_id'] for run in service.ps()['runs']] == ['run-lane']
+
+
+def test_a_check_role_is_placed_with_the_implement_hosts_and_ramp(monkeypatch, tmp_path):
+    monkeypatch.setattr(overflow, 'generate', lambda registry: {
+        'overflow-hosts.json': {'hosts': {'worker': {'roles': ['implement']}}}})
+    assert 'worker' in overflow.placement_config({'hosts': []}, 'check')['hosts']
+    registry = {'hosts': [{
+        'id': 'worker',
+        'repos': {'plangraph': {'root': str(tmp_path), 'python': '/registry/python'}},
+        'caps': {'mem_floor_mb': 3000},
+        'warmup': {'ramp_mb': {'implement': 2048, 'review': 512}}}]}
+    assert overflow.host_caps(registry, 'worker', 'check') == \
+        overflow.host_caps(registry, 'worker', 'implement') == (2048, 3000)
+
+
+def test_the_check_interpreter_comes_from_the_hosts_registry(tmp_path):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    registry = {'hosts': [{'repos': {'plangraph': {'root': str(root), 'python': '/registry/python'}}}]}
+    assert overflow.repo_interpreter(registry, str(root)) == '/registry/python'
+    assert overflow.repo_interpreter(registry, str(tmp_path / 'elsewhere')) is None
+    assert overflow.repo_interpreter({'hosts': [{'repos': {'plangraph': {'root': str(root)}}}]},
+                                     str(root)) is None

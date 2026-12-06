@@ -1,4 +1,4 @@
-# Plangraph Spawner & Model Routing Architecture — [disk admission and build mounts](operations/spawner-disk-admission.md) · [work drives](operations/worker-disks.md) · [writer feeder](writer-feeder.md)
+# Plangraph Spawner & Model Routing Architecture — [disk admission and build mounts](operations/spawner-disk-admission.md) · [work drives](operations/worker-disks.md) · [writer feeder](writer-feeder.md) · [model-less check role](operations/spawner-check-role.md)
 
 | Config key | Values | Default / details |
 | --- | --- | --- |

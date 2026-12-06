@@ -209,7 +209,12 @@ fn run() -> i32 {
     if args.first().is_some_and(|s| s == "landing") {
         return plangraph_cli::landing::run(&effective, &args[1..]);
     }
-    if args == ["env", "check"] {
+    if args.first().map(String::as_str) == Some("env")
+        && args.get(1).map(String::as_str) == Some("check")
+    {
+        if args.len() > 2 {
+            return env::check_cli(&args[2..]);
+        }
         println!("environment checked {} keys", effective.len());
         return 0;
     }

@@ -75,6 +75,49 @@ def test_the_entry_commands_run_every_selected_part(tmp_path):
     assert ["cargo", "test", "--no-fail-fast", "-p", "pg-spawnd"] in commands
 
 
+def test_a_named_suite_class_keeps_only_its_own_commands():
+    plan = {"python_tests": ["tests/test_a.py"], "rust_packages": ["pg-spawnd"], "fallback": False}
+    rust = ci_select.entry_commands(plan, suite="rust")
+    assert rust == [["cargo", "test", "--no-fail-fast", "-p", "pg-spawnd"]]
+    python = ci_select.entry_commands(plan, suite="pytest")
+    assert len(python) == 1 and python[0][1].endswith("affected_tests.py")
+    assert ci_select.entry_commands(plan, suite="entry-set") == ci_select.entry_commands(plan)
+
+
+def test_the_browser_class_runs_the_browser_ci_command():
+    plan = {"python_tests": ["tests/test_a.py"], "rust_packages": [], "fallback": False}
+    browser = ci_select.entry_commands(plan, suite="browser")
+    assert browser == [[sys.executable, "-m", "pytest", "-q", "tests/browser", "-m", "browser"]]
+    workflow = (TOOLS.parent / ".github/workflows/tests.yml").read_text(encoding="utf-8")
+    assert "command: python -m pytest -q tests/browser -m browser" in workflow   # the CI browser job
+
+
+def test_the_postgres_class_runs_the_postgres_job_set_on_the_postgres_backend(tmp_path):
+    files = {"tests/contract/test_c.py": "def test_c():\n    pass\n",
+             "tests/test_keeper_pg_unit.py": "import sqlite3\n",
+             "tests/test_door.py": "from plangraph import door_util\n",
+             "tests/test_sqlite_only.py": "import sqlite3\nfrom plangraph import door_util\n",
+             "tests/test_plain.py": "def test_plain():\n    pass\n"}
+    root, base, head = tree(tmp_path, files, BASE)
+    plan = {"python_tests": ["tests/test_door.py"], "rust_packages": [], "fallback": False}
+    [command] = ci_select.entry_commands(plan, base, head, root, suite="pytest-postgres")
+    assert command[:3] == ["env", "PG_KEEPER_BACKEND=postgres", sys.executable]
+    assert command[3].endswith("affected_tests.py") and command[-1] == "--run"
+    assert "--local" not in command  # a local run would drop PG_KEEPER_BACKEND and PG_DSN
+    within = command[command.index("--within") + 1:-1]
+    assert within == ["tests/contract", "tests/test_door.py", "tests/test_keeper_pg_unit.py"]
+    full = ci_select.entry_commands(dict(plan, fallback=True), base, head, root, suite="pytest-postgres")
+    assert full == [["env", "PG_KEEPER_BACKEND=postgres", sys.executable, "-m", "pytest", "-q", *within]]
+
+
+def test_the_postgres_class_refuses_without_a_database(tmp_path, monkeypatch, capsys):
+    root, base, head = tree(tmp_path, {"tests/test_plain.py": "\n"}, BASE)
+    monkeypatch.delenv("PG_DSN", raising=False)
+    code = ci_select.main(["entry-set", "--root", str(root), "--base", base, "--head", head, "--run",
+                           "--class", "pytest-postgres"])
+    assert code == 1 and "PG_DSN" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("attempts,flakes,problems", [
     ([], set(), ["no completed attempt on this head"]),
     ([(1, "success")], set(), []),
