@@ -99,22 +99,26 @@ fn symlinked_memory_dirs_and_files_are_excluded_not_read() {
     let root = TempDir::new("symlink");
     let outside = root.0.join("outside");
     fs::create_dir_all(&outside).unwrap();
-    fs::write(
-        outside.join("secret.md"),
-        "---\ntype: user\n---\nsecret\n",
-    )
-    .unwrap();
+    fs::write(outside.join("secret.md"), "---\ntype: user\n---\nsecret\n").unwrap();
 
     let linked = root.0.join(encode("/srv/code/linked"));
     fs::create_dir_all(&linked).unwrap();
     symlink(&outside, linked.join("memory")).unwrap();
 
     let real = project(&root.0, "/srv/code/real", &[]);
-    symlink(outside.join("secret.md"), real.join("memory").join("link.md")).unwrap();
+    symlink(
+        outside.join("secret.md"),
+        real.join("memory").join("link.md"),
+    )
+    .unwrap();
 
     let dirs = memory_dirs(&root.0, "/srv").unwrap();
     let names: Vec<_> = dirs.iter().map(|d| d.dir_name.as_str()).collect();
-    assert_eq!(names, ["-srv-code-real"], "a symlinked memory dir is skipped");
+    assert_eq!(
+        names,
+        ["-srv-code-real"],
+        "a symlinked memory dir is skipped"
+    );
     let (files, excluded) = memory_files(&dirs[0].path).unwrap();
     assert!(files.is_empty(), "a symlinked file was read: {files:?}");
     assert_eq!(excluded, ["link.md"]);
