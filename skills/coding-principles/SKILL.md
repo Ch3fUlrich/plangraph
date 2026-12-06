@@ -87,7 +87,16 @@ A check that exercises the fallback proves nothing about the real system. Before
 believing a verification, ask: **which branch does production take, and did I take
 it?** Prefer asserting on the caller's real entry point over a convenient inner function.
 
-Never pipe a long-running command through `grep`/`tail` (a traceback is lost); redirect to a file.
+**Capture first, filter the file.** A command that runs over 60 s, on another host or over the
+network (test suite, CI shard, build, `gh run view --log`, an ssh run) writes all its output and
+its exit code to a named log file: `cmd > "$log" 2>&1; echo "rc=$?" >> "$log"`, or
+`set -o pipefail; cmd 2>&1 | tee "$log"`. Never put `grep`, `tail` or `head` on the producing
+side: a filter that matches nothing loses the run. Scan the file by script (exit code, counts,
+`FAILED` ids, the summary line; the last 40 lines when the summary is missing, which means the run
+was killed), keep only that summary in context, and never rerun a command to see its output
+another way. Delete the log once its facts are recorded; keep a failed run's log until the fix
+lands. Give pytest `-rfE --durations=25 -o faulthandler_timeout=300` so a run killed by a
+timeout still names the test that hung.
 
 ## Principle 10 — Develop on small batches; run the full data once (rigid)
 

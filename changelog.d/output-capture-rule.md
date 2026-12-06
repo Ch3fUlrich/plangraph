@@ -1,0 +1,1 @@
+- **Output capture rule:** coding-principles states the capture-first rule concretely: long, remote and network commands write all output plus the exit code to a named log, scripts scan the log, nothing filters on the producing side, and pytest gets the flags that name a hanging test.
