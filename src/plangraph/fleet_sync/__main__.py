@@ -66,10 +66,20 @@ def main(argv=None):
     host_sync = commands.add_parser('host-sync')
     host_sync.add_argument('--data-dir')
     host_sync.add_argument('--bin-dir')
+    ff = commands.add_parser('main-ff')
+    ff.add_argument('--repo', required=True)
+    ff.add_argument('--keeper-state', required=True)
+    ff.add_argument('--keeper-unit', default='plangraph-keeper.service')
+    ff.add_argument('--no-fetch', action='store_true')
     args = parser.parse_args(argv)
     try:
         if args.command == 'host-sync':
             return _run_host_sync(args.data_dir, args.bin_dir)
+        if args.command == 'main-ff':
+            code, line = advance.main_ff(args.repo, args.keeper_state,
+                fetch=not args.no_fetch, keeper_unit=args.keeper_unit)
+            print(line)
+            return code
         if args.command == 'check-checkout':
             send = drift.alert_sender()
             def notify(line):

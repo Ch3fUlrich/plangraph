@@ -202,3 +202,13 @@ requiring `pgrep`. Positive keeper detection takes precedence over a prior unit
 error in the HELD diagnostic. Headless user-bus failures and unavailable process
 tools remain inconclusive and HELD; no-process alone does not prove an unreadable
 user unit absent. See the state contract for the verified launch inventory.
+
+The `main-ff --repo CHECKOUT --keeper-state STATE` command holds clean main
+updates when existing keeper imports change; unreadable state holds, Git failures refuse.
+
+The revived `main-ff` command delegates update decisions, loaded-state checks,
+Git operations, locking, and private status publication to `pg-mainff` (Rust).
+It scans the committed Python source (a dependency-free tokenizer, no checkout code run) to follow literal imports, including lazy and
+relative imports and literal `import_module`/`__import__` calls; unterminated strings or
+unbalanced brackets hold the update. Cargo and the repository's pinned
+Rust toolchain must be installed for the Python compatibility command.

@@ -216,3 +216,15 @@ def _advance(registry, sha, hosts, go, dry_run, record, log, run):
         if not result['ok']:
             return 1
     return 0
+
+
+def main_ff(repo, keeper_state, *, fetch=True, keeper_unit='plangraph-keeper.service'):
+    """Delegate the keeper-aware update guard to its Rust implementation."""
+    manifest = Path(__file__).resolve().parents[3] / 'rust/Cargo.toml'
+    command = ['cargo', 'run', '--quiet', '--locked', '--manifest-path', str(manifest),
+               '-p', 'pg-mainff', '--', 'main-ff', '--repo', str(repo),
+               '--keeper-state', str(keeper_state), '--keeper-unit', keeper_unit]
+    if not fetch:
+        command.append('--no-fetch')
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    return result.returncode, result.stdout.strip() or 'REFUSED main-ff runtime unavailable'
