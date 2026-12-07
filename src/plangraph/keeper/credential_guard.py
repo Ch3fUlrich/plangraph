@@ -1,8 +1,8 @@
 r"""D-374: keep credential-shaped text out of item definitions and rendered pages.
 
-A ``word/secretish`` token (``\w+/\w{6,}``) within 120 characters of
-``credential|password|passwd|pwd|login`` is how a pasted ``user/password`` pair
-looks.  ``create``/``edit``/``import`` refuse it -- naming the item key and the
+A ``word/secretish`` token (``\w+/\w{6,}``) within 120 characters of the whole
+word ``credential(s)|password(s)|passwd|pwd|login(s)`` is how a pasted
+``user/password`` pair looks.  ``create``/``edit``/``import`` refuse it -- naming the item key and the
 field, echoing only the match's first two characters and its length, never the
 value or anything adjacent -- and ``pg render`` masks any that got in as
 ``[redacted]``.
@@ -31,7 +31,7 @@ import re
 from .errors import Refused
 
 _SHAPE = re.compile(r"\w+/\w{6,}")
-_WORD = re.compile(r"credential|password|passwd|pwd|login", re.IGNORECASE)
+_WORD = re.compile(r"\b(?:credentials?|passwords?|passwd|pwd|logins?)\b", re.IGNORECASE)
 #: a path-test token ends at whitespace or a list separator, so ``a/secret1,docs/x/y.md``
 #: cannot hide the pair inside one path-looking token.
 _TOKEN = re.compile(r"[^\s,;]+")

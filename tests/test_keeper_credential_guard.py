@@ -138,3 +138,22 @@ def test_pg_render_masks_and_counts_on_stderr(w, tmp_path, monkeypatch):
     html = out_file.read_text(encoding="utf-8")
     assert "[redacted]" in html and "Zq9xk2" not in html
     assert "masked 1" in err.getvalue() and "Zq9xk2" not in err.getvalue()
+
+
+def test_basetemp_random_pwd_substring_survives_while_real_credential_masks():
+    basetemp_cwd = (
+        "/tmp/pg-affected-pwdq_7du/pytest-0/popen-gw2/"
+        "test_remote_prompt_bytes_newli0/repo"
+    )
+    underscore_cwd = (
+        "/tmp/pg-affected-x_pwd_7u/pytest-0/popen-gw2/"
+        "test_remote_prompt_bytes_newli0/repo"
+    )
+    for path in (basetemp_cwd, underscore_cwd):
+        assert find_shapes(path) == []
+        assert mask(path) == (path, 0)
+    mixed = f'{{"cwd": "{basetemp_cwd}", "padding": "{"x" * 130}", "note": "pwd={SECRET}"}}'
+    masked, count = mask(mixed)
+    assert count == 1
+    assert basetemp_cwd in masked
+    assert SECRET not in masked and "pwd=[redacted]" in masked

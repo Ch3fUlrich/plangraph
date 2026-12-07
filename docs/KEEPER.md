@@ -608,7 +608,7 @@ lock as it always did.
 
 **Credential-shape guard (D-374, `credential_guard.py`).** `create_items`/`edit_definition`/`import_items`/`apply_ops` refuse (`validation`, naming the field,
 never echoing the value) a `title`/`note`/`done_criteria`/`description` (or any other folded field; `description` is its own column, cap 2000) in which a `word/secretish` token (`\w+/\w{6,}`) sits within 120
-characters of `credential|password|passwd|pwd|login`; there are no exemptions, so rephrase paths and URLs near credential words.
+characters of a whole word `\b(?:credentials?|passwords?|passwd|pwd|logins?)\b`; there are no exemptions, so rephrase paths and URLs near credential words.
 `pg render` masks any match that is already stored as `[redacted]` and prints `render: masked N credential-shaped string(s)` on stderr.
 
 ## Effective priority (PRIORITY-INHERIT-EFFECTIVE)
