@@ -25,6 +25,14 @@ TREE = "a" * 40
 APP = 4242
 
 
+@pytest.fixture(autouse=True)
+def _no_ci_job_environment(monkeypatch):
+    """The selector reads GITHUB_SHA (a text-only CI commit counts as tested) and writes GITHUB_OUTPUT:
+    a test that ran inside a CI job would inherit that job's commit and write into its outputs."""
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+
+
 def status(context, state, description, creator=APP, sid=1):
     return {"id": sid, "context": context, "state": state, "description": description, "creator": {"id": creator}}
 
