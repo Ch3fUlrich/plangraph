@@ -1,64 +1,11 @@
 #![cfg(unix)]
 mod common;
-use common::{git, write, Fixture};
+use common::{git, write, Fixture, Host};
 use pg_mainff::{
     advance,
-    process::{Error, Output, Runner, System},
+    process::{Error, Output, Runner},
 };
 use std::{cell::Cell, fs, path::Path};
-struct Host<'a> {
-    case: &'a str,
-    process: i32,
-    scopes: Cell<u32>,
-}
-fn output(code: i32, out: &str, err: &str) -> Result<Output, Error> {
-    Ok(Output {
-        code,
-        out: out.into(),
-        err: err.into(),
-    })
-}
-impl Runner for Host<'_> {
-    fn run(&self, args: &[&str]) -> Result<Output, Error> {
-        match args[0] {
-            "systemctl" => {
-                let user = args.contains(&"--user");
-                self.scopes
-                    .set(self.scopes.get() | if user { 1 } else { 2 });
-                match self.case {
-                    "missing-systemctl" => Err(Error::Missing),
-                    "timeout" => Err(Error::Timeout),
-                    "oserror" => Err(Error::Unavailable),
-                    "bus" => output(1, "", "Failed to connect to bus: unavailable"),
-                    "system-pid" if !user => output(0, "LoadState=loaded\nMainPID=123\n", ""),
-                    "loaded-zero" => output(0, "LoadState=loaded\nMainPID=0\n", ""),
-                    "bad-unit" => output(0, "LoadState=loaded\nMainPID=invalid\n", ""),
-                    "exit" => output(1, "", "private fixture cause"),
-                    _ => output(0, "LoadState=not-found\nMainPID=0\n", ""),
-                }
-            }
-            "ps" | "powershell.exe" => match self.process {
-                -1 => Err(Error::Missing),
-                -2 => Err(Error::Unavailable),
-                -3 => Err(Error::Timeout),
-                -4 => output(1, "", "private process failure"),
-                -5 => output(0, "bad fixture data", ""),
-                pid if pid > 0 => output(
-                    0,
-                    &format!("{pid} python3 python3 src/plangraph/keeper/daemon.py\n"),
-                    "",
-                ),
-                _ => output(0, "", ""),
-            },
-            _ => System.run(args),
-        }
-    }
-}
-impl Host<'_> {
-    fn check(&self, f: &Fixture) -> (i32, String) {
-        advance::main_ff(self, &f.repo, &f.state, false, "plangraph-keeper.service")
-    }
-}
 #[test]
 fn absent_state_checks_unit_scopes_and_process() {
     for (case, process, held, cause) in [

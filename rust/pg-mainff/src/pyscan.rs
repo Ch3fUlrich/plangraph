@@ -218,12 +218,16 @@ fn call(t: &[Tok], i: usize, package: &str, names: &mut Vec<String>) {
     if t.get(i + 1) != Some(&Tok::Op('(')) {
         return;
     }
-    let Some(Tok::Str(Some(name))) = t.get(i + 2) else {
-        return;
+    // The module is the first positional literal or the keyword `name="..."`.
+    let (name, mut j) = match (t.get(i + 2), t.get(i + 3), t.get(i + 4)) {
+        (Some(Tok::Str(Some(name))), _, _) => (name, i + 3),
+        (Some(Tok::Name(k)), Some(Tok::Op('=')), Some(Tok::Str(Some(name)))) if k == "name" => {
+            (name, i + 5)
+        }
+        _ => return,
     };
     let level = name.chars().take_while(|c| *c == '.').count();
     let mut base = package;
-    let mut j = i + 3;
     let mut positional = 1;
     while j < t.len() && !matches!(t[j], Tok::Op(')') | Tok::Newline) {
         match (&t[j], t.get(j + 1), t.get(j + 2)) {
@@ -278,6 +282,12 @@ def f():\n    import importlib\n    importlib.import_module('.n', package='p.q')
             "m.k",
         ];
         assert_eq!(scan(src, "p.q").unwrap(), want);
+    }
+
+    #[test]
+    fn keyword_name_calls_are_imports() {
+        let src = "import importlib\ndef f():\n    importlib.import_module(name='.n', package='p.q')\n    __import__(name=\"m.k\")\n";
+        assert_eq!(scan(src, "p").unwrap(), ["importlib", "p.q.n", "m.k"]);
     }
 
     #[test]

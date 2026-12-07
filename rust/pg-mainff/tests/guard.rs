@@ -1,11 +1,11 @@
 #![cfg(unix)]
 mod common;
-use common::{git, write, Fixture};
+use common::{git, write, Fixture, Host};
 use pg_mainff::{
     advance,
     process::{Error, Output, Runner, System},
 };
-use std::{fs, path::Path, process::Command};
+use std::{cell::Cell, fs, path::Path, process::Command};
 #[test]
 fn ff_checks_keeper_import_closure() {
     for (path, held) in [
@@ -46,6 +46,8 @@ fn unreadable_loaded_state_holds_instead_of_assuming_stopped() {
 }
 #[test]
 fn no_keeper_state_allows_move() {
+    // Hermetic: the absent-state case is fully covered by absent.rs through the same Host fake
+    // (not-found unit, no process); here the dead-PID and absent files run through it too.
     for state in [None, Some(i32::MAX as u32 - 1)] {
         let f = Fixture::new();
         let target = f.target("src/plangraph/keeper/daemon.py", "VALUE = 2\n");
@@ -57,7 +59,12 @@ fn no_keeper_state_allows_move() {
             )
             .unwrap(),
         }
-        let (code, line) = f.run();
+        let host = Host {
+            case: "not-found",
+            process: 0,
+            scopes: Cell::new(0),
+        };
+        let (code, line) = host.check(&f);
         assert_eq!(code, 0, "{state:?}: {line}");
         assert_eq!(f.head(), target);
     }
@@ -115,6 +122,34 @@ fn git_failures_refresh_status_with_named_cause() {
         assert_eq!(code, 2);
         assert_eq!(line, format!("REFUSED git {verb} failed"));
         assert_eq!(fs::read_to_string(status).unwrap(), line + "\n");
+        assert_eq!(f.head(), f.loaded);
+    }
+}
+#[test]
+fn status_write_failure_after_update_reports_the_update() {
+    let f = Fixture::new();
+    let target = f.target("src/plangraph/spawner/unused.py", "VALUE = 2\n");
+    // A directory at the status path makes the atomic status write fail.
+    fs::create_dir(advance::status_path(&System, &f.repo).unwrap()).unwrap();
+    let (code, line) = f.run();
+    assert_eq!(code, 2);
+    assert_eq!(line, format!("UPDATED main {target}; status write failed"));
+    assert_eq!(f.head(), target);
+}
+#[test]
+fn git_read_failures_in_import_analysis_name_the_verb() {
+    for verb in ["show", "diff"] {
+        let f = Fixture::new();
+        f.target("src/plangraph/keeper/daemon.py", "VALUE = 2\n");
+        let (code, line) = advance::main_ff(
+            &FailGit { verb },
+            &f.repo,
+            &f.state,
+            false,
+            "plangraph-keeper.service",
+        );
+        assert_eq!(code, 3, "{line}");
+        assert!(line.contains(&format!("(git {verb} failed)")), "{line}");
         assert_eq!(f.head(), f.loaded);
     }
 }

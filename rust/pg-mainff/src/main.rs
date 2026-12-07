@@ -54,7 +54,7 @@ fn main() {
             probe::running(std::path::Path::new(&args[1]), &System, cfg!(windows))
                 .map(|sha| json!(sha))
         }
-        _ => Err("usage: pg-mainff probe [UNIT] | running STATE".into()),
+        _ => Err("usage: pg-mainff main-ff --repo DIR --keeper-state FILE [--keeper-unit UNIT] [--no-fetch] | status REPO | probe [UNIT] | running STATE".into()),
     };
     match result {
         Ok(value) => println!("{value}"),

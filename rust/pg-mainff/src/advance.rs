@@ -66,8 +66,13 @@ fn keeper_hold(
             "HELD keeper code changed: {} loaded {loaded} target {target}",
             paths.join(", ").replace(['\n', '\r'], "?")
         )),
-        Err(_) => Some(format!(
-            "HELD keeper state/import analysis unavailable target {target}"
+        Err(error) => Some(format!(
+            "HELD keeper state/import analysis unavailable{} target {target}",
+            // Git failures carry a fixed "REFUSED git <verb> failed" cause; anything else stays unnamed.
+            error
+                .strip_prefix("REFUSED ")
+                .filter(|c| c.starts_with("git ") && c.ends_with(" failed"))
+                .map_or(String::new(), |c| format!(" ({c})"))
         )),
     }
 }
@@ -191,7 +196,11 @@ pub fn main_ff(
     }
     let result = update(run, &repo, state, fetch, unit).unwrap_or_else(|error| (2, error));
     if private_status(&status, &result.1).is_err() {
-        return (2, "REFUSED status write failed".into());
+        // The update may already have happened: report it, never call it refused.
+        return (
+            if result.0 == 0 { 2 } else { result.0 },
+            format!("{}; status write failed", result.1),
+        );
     }
     result
 }
