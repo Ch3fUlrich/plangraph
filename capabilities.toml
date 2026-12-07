@@ -1,0 +1,921 @@
+# The capability map: one live owner per capability, its purpose, its doc page and every entry point.
+# `plangraph capabilities check` (CI job new-code-lang) refuses an unregistered entry point, two rows for one
+# capability, a missing path and a retired original that still exists. Read this file before adding code.
+# status: live (production calls the owner), ported-python-dead (Rust owner live, Python original deleted),
+# python-only (Python owner, no Rust port). twins: other implementations production does not call.
+# Entry point ids: bin:NAME, cmd:BIN WORD, console:NAME, tool:PATH, script:PATH, unit:PATH, mcp:SERVER,
+# mcp-tool:SERVER/TOOL.
+
+[mcp_tools]
+omnigraph = "external"
+plangraph-keeper = "tests/fixtures/keeper_mcp_tools.json"
+pg-spawnd = "rust/pg-spawnd/src/tools_list.json"
+plangraph-spawner = { from = "rust/pg-spawnd/src/tools_list.json", except = ["plangraph_work_mode"] }
+og-memory = ["memory_remember", "memory_recall"]
+
+[[capability]]
+name = "plangraph-setup"
+summary = "Install and check host components, binaries and units from deploy/manifest.toml"
+doc = "docs/setup.md"
+owner = "rust/plangraph-cli/src/setup.rs"
+language = "rust"
+status = "live"
+entry_points = [
+  "bin:plangraph", "cmd:plangraph setup", "cmd:plangraph env", "cmd:plangraph deploy-status",
+  "cmd:plangraph --version", "bin:host-sync", "cmd:plangraph host-sync",
+]
+
+[[capability]]
+name = "capability-map"
+summary = "Check that capabilities.toml names one live owner and every entry point"
+doc = "CONTRIBUTING.md"
+owner = "rust/plangraph-cli/src/capabilities.rs"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph capabilities"]
+
+[[capability]]
+name = "ci-watch"
+summary = "Watch CI runs on main, record flakes and freeze main on red"
+doc = "docs/ci-watch.md"
+owner = "rust/plangraph-cli/src/ci_watch"
+language = "rust"
+status = "live"
+entry_points = [
+  "cmd:plangraph ci-watch", "unit:deploy/systemd/pg-ci-watch.service",
+  "unit:deploy/systemd/pg-ci-watch.timer",
+]
+
+[[capability]]
+name = "writer-feeder"
+summary = "Feed ready keeper items to writer slots within quota"
+doc = "docs/writer-feeder.md"
+owner = "rust/plangraph-cli/src/feeder"
+language = "rust"
+status = "live"
+entry_points = [
+  "cmd:plangraph feed", "cmd:plangraph quota", "unit:deploy/systemd/pg-feeder.service",
+  "unit:deploy/systemd/pg-feeder.timer",
+]
+
+[[capability]]
+name = "merge-close"
+summary = "Close keeper items whose pull request merged and reconcile merged heads"
+doc = "docs/landing-train.md"
+owner = "rust/plangraph-cli/src/merge_close.rs"
+language = "rust"
+status = "live"
+entry_points = [
+  "cmd:plangraph merge-close", "cmd:plangraph reconcile-merged", "unit:deploy/systemd/pg-merge-close.service",
+  "unit:deploy/systemd/pg-merge-close.timer", "unit:deploy/systemd/pg-merge-close-continue.service",
+  "unit:deploy/systemd/pg-merge-close-continue.timer", "unit:deploy/systemd/pg-reconcile-merged.service",
+  "unit:deploy/systemd/pg-reconcile-merged.timer",
+]
+
+[[capability]]
+name = "landing-train"
+summary = "Land part heads as one train: GO verification, timeline, main state, lane cleanup"
+doc = "docs/landing-train.md"
+owner = "rust/plangraph-cli/src/land"
+language = "rust"
+status = "live"
+entry_points = [
+  "cmd:plangraph land-train", "cmd:plangraph land-timeline", "cmd:plangraph landing",
+  "cmd:plangraph main-state", "cmd:plangraph lane-cleanup", "unit:deploy/systemd/pg-lane-cleanup.service",
+  "unit:deploy/systemd/pg-lane-cleanup.timer",
+]
+twins = ["tools/merge_gate.py"]
+retired = ["src/plangraph/prmgmt/decision.py"]
+
+[[capability]]
+name = "fast-checks"
+summary = "Run the seconds-fast pre-push checks and stamp a lane head receipt"
+doc = "docs/ci-parallel.md"
+owner = "rust/plangraph-cli/src/fast_checks.rs"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph fast-checks"]
+
+[[capability]]
+name = "batch-tools"
+summary = "Audit, size and merge-check batches; router batch plans and slice definitions"
+doc = "docs/BATCH.md"
+owner = "rust/plangraph-cli/src/router_batch.rs"
+language = "rust"
+status = "live"
+entry_points = [
+  "cmd:plangraph batch", "cmd:plangraph batch-size", "cmd:plangraph batch-merge-check",
+  "cmd:plangraph router", "cmd:plangraph slices",
+]
+
+[[capability]]
+name = "throughput"
+summary = "Record throughput telemetry per item and stage and the keeper baseline"
+doc = "docs/throughput-telemetry.md"
+owner = "rust/plangraph-cli/src/throughput.rs"
+language = "rust"
+status = "live"
+entry_points = [
+  "cmd:plangraph throughput", "cmd:plangraph baseline", "unit:deploy/systemd/pg-throughput.service",
+  "unit:deploy/systemd/pg-throughput.timer",
+]
+
+[[capability]]
+name = "state-shadow"
+summary = "Collect role-scoped keeper, spawner and GitHub state for waiting sessions"
+doc = "docs/state-shadow.md"
+owner = "rust/plangraph-cli/src/state_shadow"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph state", "unit:deploy/systemd/plangraph-state-shadow@.service"]
+
+[[capability]]
+name = "route-shadow"
+summary = "Read-only report comparing fixed-order and benchmark-ranked route picks"
+doc = "docs/routing.md"
+owner = "rust/plangraph-cli/src/route_shadow"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph route-shadow"]
+
+[[capability]]
+name = "oversight-report"
+summary = "Rust oversight digest of keeper state for the attended session"
+doc = "docs/governor.md"
+owner = "rust/plangraph-cli/src/oversight"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph oversight"]
+
+[[capability]]
+name = "fleet-msg-delivery"
+summary = "Acknowledge and report fleet bus messages (ack, status, unanswered)"
+doc = "docs/FLEET-BUS.md"
+owner = "rust/plangraph-cli/src/fleet_msg"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph fleet-msg"]
+
+[[capability]]
+name = "flow-snapshot"
+summary = "Write the fleet flow snapshot the flow watchdog reads"
+doc = "docs/flow-watchdog.md"
+owner = "rust/plangraph-cli/src/flow_snapshot"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph flow-snapshot"]
+
+[[capability]]
+name = "ci-runners"
+summary = "Plan, install and check self-hosted CI runners"
+doc = "docs/operations/ci-runners.md"
+owner = "rust/plangraph-cli/src/runner"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph runner"]
+
+[[capability]]
+name = "keeper-client"
+summary = "Keeper outbox, event pages and the checked keeper restart"
+doc = "docs/KEEPER.md"
+owner = "rust/plangraph-cli/src/keeper_outbox"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph keeper", "cmd:plangraph keeper-outbox", "cmd:plangraph keeper-restart"]
+
+[[capability]]
+name = "review-cli"
+summary = "Low-trust CLI review of a head and the missing-review report"
+doc = "docs/REVIEW-METHOD.md"
+owner = "rust/plangraph-cli/src/review.rs"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph review"]
+
+[[capability]]
+name = "evidence-index"
+summary = "Check and index evidence articles"
+doc = "skills/evidence-article/SKILL.md"
+owner = "rust/plangraph-cli/src/evidence.rs"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph evidence"]
+
+[[capability]]
+name = "wait-watchers"
+summary = "Wait on CI, files, pids and detached watcher jobs without polling in chat"
+doc = "docs/workstation-run-watch.md"
+owner = "rust/plangraph-cli/src/wait.rs"
+language = "rust"
+status = "live"
+entry_points = [
+  "cmd:plangraph wait", "cmd:plangraph wait-pid", "cmd:plangraph watcher-launch", "cmd:plangraph watcher-run",
+  "cmd:plangraph resume-digest", "bin:pg-run-watch", "cmd:pg-run-watch launch", "cmd:pg-run-watch check",
+]
+
+[[capability]]
+name = "host-link"
+summary = "Probe and deliver over the host link (Tailscale and SSH ticks)"
+doc = "docs/host-link.md"
+owner = "rust/worker-core/src/host_link.rs"
+language = "rust"
+status = "live"
+entry_points = [
+  "cmd:plangraph host-link-deliver", "bin:pg-host-link", "cmd:pg-host-link ssh-tick",
+  "cmd:pg-host-link ssh-status", "cmd:pg-host-link ssh-wait", "unit:deploy/systemd/pg-host-link.service",
+  "unit:deploy/systemd/pg-host-link.timer", "unit:deploy/systemd/pg-host-ssh-link@.service",
+  "unit:deploy/systemd/pg-host-ssh-link@.timer",
+]
+
+[[capability]]
+name = "router-liveness"
+summary = "Install and run the router liveness watchdog timer"
+doc = "docs/liveness-watchdog.md"
+owner = "tools/liveness_watchdog.py"
+language = "python"
+status = "live"
+entry_points = [
+  "cmd:plangraph install-router-liveness", "tool:tools/liveness_watchdog.py",
+  "unit:deploy/liveness/liveness-watchdog@.service", "unit:deploy/liveness/liveness-watchdog@.timer",
+]
+
+[[capability]]
+name = "codex-readiness"
+summary = "Check that a host can run native Codex writers"
+doc = "docs/native-codex-writer.md"
+owner = "rust/plangraph-cli/src/codex_readiness.rs"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph codex-host-readiness"]
+
+[[capability]]
+name = "base-fresh"
+summary = "Refuse a writer base that is behind origin/main"
+doc = "docs/SPAWNER.md"
+owner = "src/plangraph/spawner/base_fresh.py"
+language = "python"
+status = "live"
+entry_points = ["cmd:plangraph base-fresh"]
+twins = ["rust/plangraph-cli/src/base_fresh.rs"]
+
+[[capability]]
+name = "spawnd"
+summary = "Rust spawner daemon: placement, probes, MCP server, sessions, native writers, worker liveness"
+doc = "docs/SPAWNER.md"
+owner = "rust/pg-spawnd"
+language = "rust"
+status = "live"
+entry_points = [
+  "bin:pg-spawnd", "bin:ci-temporal", "mcp:pg-spawnd", "mcp-tool:pg-spawnd/plangraph_work_mode",
+  "mcp-tool:pg-spawnd/plangraph_agent_probe", "mcp-tool:pg-spawnd/plangraph_agent_spawn",
+  "mcp-tool:pg-spawnd/plangraph_agent_status", "mcp-tool:pg-spawnd/plangraph_agent_steer",
+  "mcp-tool:pg-spawnd/plangraph_agent_cancel", "mcp-tool:pg-spawnd/plangraph_agent_query_catalog",
+  "mcp-tool:pg-spawnd/plangraph_agent_health", "mcp-tool:pg-spawnd/plangraph_session_launch",
+  "mcp-tool:pg-spawnd/plangraph_session_stop", "mcp-tool:pg-spawnd/plangraph_session_relaunch",
+  "mcp-tool:pg-spawnd/plangraph_session_mark_ready", "mcp-tool:pg-spawnd/plangraph_session_list",
+  "mcp-tool:pg-spawnd/plangraph_agent_route", "mcp-tool:pg-spawnd/plangraph_agent_ps",
+  "mcp-tool:pg-spawnd/plangraph_agent_result", "cmd:pg-spawnd agents-view", "cmd:pg-spawnd batch-steps",
+  "cmd:pg-spawnd check-install", "cmd:pg-spawnd check-manage-key", "cmd:pg-spawnd doctor-sources",
+  "cmd:pg-spawnd fleet-snapshot", "cmd:pg-spawnd hand-run", "cmd:pg-spawnd health", "cmd:pg-spawnd host",
+  "cmd:pg-spawnd land-go", "cmd:pg-spawnd lane-admit", "cmd:pg-spawnd ledger-report",
+  "cmd:pg-spawnd native-writer", "cmd:pg-spawnd place", "cmd:pg-spawnd probe", "cmd:pg-spawnd resume",
+  "cmd:pg-spawnd resume-local", "cmd:pg-spawnd round-watch", "cmd:pg-spawnd serve", "cmd:pg-spawnd session",
+  "cmd:pg-spawnd settings-web", "cmd:pg-spawnd shim", "cmd:pg-spawnd steer-local", "cmd:pg-spawnd steps",
+  "cmd:pg-spawnd worker-liveness", "cmd:pg-spawnd worker-maintenance", "cmd:pg-spawnd writer-resume",
+  "cmd:pg-spawnd writer-stop", "unit:deploy/systemd/plangraph-agents-view.service",
+  "unit:deploy/systemd/plangraph-agents-view.timer", "unit:deploy/systemd/pg-worker-liveness.service",
+  "unit:deploy/systemd/pg-worker-liveness.timer", "unit:deploy/systemd/pg-wsl-cache-guard.service",
+  "unit:deploy/systemd/pg-wsl-cache-guard.timer",
+]
+twins = ["src/plangraph/spawner"]
+
+[[capability]]
+name = "spawner"
+summary = "Python spawner: card routing, run path, seats, watchdogs, host readiness and its MCP server"
+doc = "docs/SPAWNER.md"
+owner = "src/plangraph/spawner"
+language = "python"
+status = "live"
+entry_points = [
+  "mcp:plangraph-spawner", "mcp-tool:plangraph-spawner/plangraph_agent_probe",
+  "mcp-tool:plangraph-spawner/plangraph_agent_spawn", "mcp-tool:plangraph-spawner/plangraph_agent_status",
+  "mcp-tool:plangraph-spawner/plangraph_agent_steer", "mcp-tool:plangraph-spawner/plangraph_agent_cancel",
+  "mcp-tool:plangraph-spawner/plangraph_agent_query_catalog",
+  "mcp-tool:plangraph-spawner/plangraph_agent_health", "mcp-tool:plangraph-spawner/plangraph_session_launch",
+  "mcp-tool:plangraph-spawner/plangraph_session_stop",
+  "mcp-tool:plangraph-spawner/plangraph_session_relaunch",
+  "mcp-tool:plangraph-spawner/plangraph_session_mark_ready",
+  "mcp-tool:plangraph-spawner/plangraph_session_list", "mcp-tool:plangraph-spawner/plangraph_agent_route",
+  "mcp-tool:plangraph-spawner/plangraph_agent_ps", "mcp-tool:plangraph-spawner/plangraph_agent_result",
+  "unit:deploy/host-ready/host-ready.service", "unit:deploy/host-ready/host-ready.timer",
+  "unit:deploy/watchdog/watchdog.service", "unit:deploy/watchdog/watchdog.timer",
+  "unit:deploy/systemd/plangraph-review-probe.service", "unit:deploy/systemd/plangraph-review-probe.timer",
+  "tool:tools/plangraph-spawn", "tool:tools/plangraph-spawn.py",
+]
+twins = ["rust/pg-spawnd", "rust/worker-core"]
+
+[[capability]]
+name = "review-seat-run"
+summary = "Run review seats on CLI legs, retry on another family and record the verdict"
+doc = "docs/spawner-seats.md"
+owner = "rust/pg-spawnd/src/cli_review.rs"
+language = "rust"
+status = "ported-python-dead"
+retired = [
+  "src/plangraph/review/seat.py", "src/plangraph/review/opencode.py", "src/plangraph/review/qoder.py",
+]
+
+[[capability]]
+name = "worker-core-hosts"
+summary = "Host tools: disk hygiene, worktree sweep, readiness, placement rules, live probes, fleet foundation"
+doc = "rust/worker-core/README.md"
+owner = "rust/worker-core"
+language = "rust"
+status = "live"
+entry_points = [
+  "bin:pg-disk-hygiene", "bin:pg-worktree-sweep", "bin:pg-host-readiness", "bin:pg-placement-rules",
+  "bin:pg-live-probe", "bin:live_probe_child", "bin:pg-fleet-foundation", "bin:pg-package-host",
+  "bin:pg-process-cwds", "bin:host-idle-capacity", "cmd:pg-live-probe run", "cmd:pg-live-probe gate",
+  "unit:deploy/systemd/pg-disk-hygiene.service", "unit:deploy/systemd/pg-disk-hygiene.timer",
+  "unit:deploy/systemd/pg-worktree-sweep.service", "unit:deploy/systemd/pg-worktree-sweep.timer",
+  "unit:deploy/systemd/pg-live-probe.service", "unit:deploy/systemd/pg-live-probe.timer",
+  "unit:deploy/systemd/pg-live-probe-alert.service",
+]
+
+[[capability]]
+name = "flow-watchdog"
+summary = "Flag stuck writers, stale shells and quiet hosts from the flow snapshot"
+doc = "docs/flow-watchdog.md"
+owner = "rust/worker-core/src/bin/flow-watchdog.rs"
+language = "rust"
+status = "live"
+entry_points = [
+  "bin:flow-watchdog", "unit:deploy/watchdog/flow-watchdog.service",
+  "unit:deploy/watchdog/flow-watchdog.timer",
+]
+
+[[capability]]
+name = "turn-budget-hook"
+summary = "Claude hook that stops a turn over its token budget"
+doc = "docs/turn-budget-hook.md"
+owner = "rust/worker-core/src/bin/turn-budget-hook.rs"
+language = "rust"
+status = "live"
+entry_points = ["bin:turn-budget-hook"]
+
+[[capability]]
+name = "unit-breaker"
+summary = "Trip a systemd unit after repeated failures"
+doc = "docs/unit-breaker.md"
+owner = "rust/worker-core/src/bin/unit-breaker.rs"
+language = "rust"
+status = "live"
+entry_points = ["bin:unit-breaker", "cmd:unit-breaker status", "cmd:unit-breaker reset"]
+
+[[capability]]
+name = "temporal-worker"
+summary = "Temporal worker running keeper card workflows"
+doc = "docs/adr-exec-ownership.md"
+owner = "rust/worker"
+language = "rust"
+status = "live"
+entry_points = ["bin:pg-worker"]
+
+[[capability]]
+name = "temporal-spike"
+summary = "Excluded spike copy of the Temporal worker, replay test only"
+doc = "docs/adr-exec-ownership.md"
+owner = "rust/spikes/temporal-spike"
+language = "rust"
+status = "live"
+entry_points = ["bin:driver", "bin:worker"]
+
+[[capability]]
+name = "og-memory"
+summary = "Omnigraph memory client: remember and recall typed nodes, MCP server"
+doc = "docs/og-memory-contract.md"
+owner = "rust/og-memory"
+language = "rust"
+status = "live"
+entry_points = [
+  "bin:og-memory", "cmd:og-memory remember", "cmd:og-memory recall", "cmd:og-memory mcp",
+  "cmd:og-memory check-mcp-url", "mcp:og-memory", "mcp-tool:og-memory/memory_remember",
+  "mcp-tool:og-memory/memory_recall",
+]
+
+[[capability]]
+name = "omnigraph-mcp"
+summary = "External Omnigraph MCP server configured for this repository"
+doc = "skills/structured-memory/SKILL.md"
+owner = ".mcp.json"
+language = "config"
+status = "live"
+entry_points = ["mcp:omnigraph"]
+
+[[capability]]
+name = "repo-mirror-nav"
+summary = "Repository mirror and symbol navigation index"
+doc = "docs/repo-mirror.md"
+owner = "rust/pg-ctx"
+language = "rust"
+status = "live"
+entry_points = ["bin:pg-ctx", "cmd:pg-ctx nav", "cmd:pg-ctx nav-build"]
+
+[[capability]]
+name = "rust-hooks"
+summary = "Rust Claude hooks: commit-msg, checkpoint size, guard shadow, message routing and time"
+doc = "docs/rust-hooks.md"
+owner = "rust/pg-hook"
+language = "rust"
+status = "live"
+entry_points = [
+  "bin:pg-hook", "bin:commit-msg", "bin:checkpoint-size", "bin:guard-hook", "cmd:pg-hook shadow",
+  "cmd:pg-hook lesson-stop", "cmd:pg-hook message-route", "cmd:pg-hook message-time",
+  "cmd:pg-hook message-time-text",
+]
+
+[[capability]]
+name = "jail"
+summary = "Run a command in a bubblewrap jail for tests and writers"
+doc = "rust/pg-jail/README.md"
+owner = "rust/pg-jail"
+language = "rust"
+status = "live"
+entry_points = ["bin:pg-jail"]
+
+[[capability]]
+name = "keeper-backup"
+summary = "Dump, verify and retain keeper PostgreSQL backups"
+doc = "docs/keeper-backup.md"
+owner = "rust/pg-keeper-backup"
+language = "rust"
+status = "live"
+entry_points = [
+  "bin:pg-keeper-backup", "bin:fake-docker", "cmd:pg-keeper-backup dump", "cmd:pg-keeper-backup restore-test",
+  "unit:deploy/systemd/pg-keeper-backup.service", "unit:deploy/systemd/pg-keeper-backup.timer",
+]
+
+[[capability]]
+name = "main-fast-forward"
+summary = "Probe and fast-forward the live checkout to main"
+doc = "docs/keeper/main-fast-forward.md"
+owner = "rust/pg-mainff"
+language = "rust"
+status = "live"
+entry_points = ["bin:pg-mainff", "cmd:pg-mainff probe", "cmd:pg-mainff running"]
+
+[[capability]]
+name = "new-code-policy"
+summary = "Refuse new non-Rust source, check test sources and class-search ranges"
+doc = "docs/PY-TO-RUST-MIGRATION-PLAN.md"
+owner = "rust/pg-policy"
+language = "rust"
+status = "live"
+entry_points = ["bin:pg-policy", "tool:tools/check_new_code_lang.py"]
+
+[[capability]]
+name = "repo-report"
+summary = "Report repositories with nothing left to reap"
+doc = "docs/pg-reap.md"
+owner = "rust/pg-reap"
+language = "rust"
+status = "live"
+entry_points = ["bin:pg-reap", "cmd:pg-reap report"]
+
+[[capability]]
+name = "repo-sync"
+summary = "Check host git config and refresh lane PR refs"
+doc = "docs/fleet-sync.md"
+owner = "rust/pg-repo-sync"
+language = "rust"
+status = "live"
+entry_points = ["bin:pg-repo-sync"]
+
+[[capability]]
+name = "seat-evidence"
+summary = "Record review seat evidence with its served-model witness"
+doc = "docs/spawner-seats.md"
+owner = "rust/pg-seat-evidence"
+language = "rust"
+status = "live"
+entry_points = ["bin:pg-seat-evidence"]
+
+[[capability]]
+name = "session-resume"
+summary = "Resume, stop and reap fleet sessions on a timer"
+doc = "docs/SESSION-LIFECYCLE.md"
+owner = "rust/pg-session-resume"
+language = "rust"
+status = "live"
+entry_points = [
+  "bin:pg-session-resume", "cmd:pg-session-resume stop-done", "cmd:pg-session-resume reap",
+  "cmd:pg-session-resume tick", "cmd:pg-session-resume stop-hook",
+  "unit:deploy/systemd/pg-session-resume.service", "unit:deploy/systemd/pg-session-resume.timer",
+]
+
+[[capability]]
+name = "telemetry"
+summary = "Write keeper telemetry rows to PostgreSQL"
+doc = "docs/throughput-telemetry.md"
+owner = "rust/pg-telemetry"
+language = "rust"
+status = "live"
+entry_points = ["bin:pg-telemetry"]
+
+[[capability]]
+name = "usage"
+summary = "Claude usage accounting from transcripts and the API"
+doc = "docs/claude-census.md"
+owner = "rust/pg-usage"
+language = "rust"
+status = "live"
+entry_points = ["bin:pg-usage"]
+
+[[capability]]
+name = "claude-usage-tool"
+summary = "Python Claude usage summary read by the flow snapshot"
+doc = "docs/claude-census.md"
+owner = "tools/claude_usage.py"
+language = "python"
+status = "live"
+entry_points = ["tool:tools/claude_usage.py"]
+twins = ["rust/pg-usage"]
+
+[[capability]]
+name = "keeper"
+summary = "Plan keeper: HTTP API, store, CLI, MCP server, quota and critical-path alarms"
+doc = "docs/KEEPER.md"
+owner = "src/plangraph/keeper"
+language = "python"
+status = "live"
+entry_points = [
+  "mcp:plangraph-keeper", "mcp-tool:plangraph-keeper/requeue", "mcp-tool:plangraph-keeper/ready",
+  "mcp-tool:plangraph-keeper/show", "mcp-tool:plangraph-keeper/claim", "mcp-tool:plangraph-keeper/delegate",
+  "mcp-tool:plangraph-keeper/heartbeat", "mcp-tool:plangraph-keeper/release",
+  "mcp-tool:plangraph-keeper/evidence", "mcp-tool:plangraph-keeper/submit",
+  "mcp-tool:plangraph-keeper/verdict", "mcp-tool:plangraph-keeper/waive_second_family",
+  "mcp-tool:plangraph-keeper/close_merged", "mcp-tool:plangraph-keeper/withdraw_review",
+  "mcp-tool:plangraph-keeper/reopen", "mcp-tool:plangraph-keeper/set_kind",
+  "mcp-tool:plangraph-keeper/close_on_decision", "mcp-tool:plangraph-keeper/answer",
+  "mcp-tool:plangraph-keeper/set_legacy_state", "mcp-tool:plangraph-keeper/apply_ops",
+  "mcp-tool:plangraph-keeper/cancel", "mcp-tool:plangraph-keeper/priority",
+  "mcp-tool:plangraph-keeper/blocked", "mcp-tool:plangraph-keeper/waves",
+  "mcp-tool:plangraph-keeper/critical_path", "mcp-tool:plangraph-keeper/percent",
+  "mcp-tool:plangraph-keeper/needs_you", "mcp-tool:plangraph-keeper/answers",
+  "mcp-tool:plangraph-keeper/audit_meta", "mcp-tool:plangraph-keeper/alerts",
+  "mcp-tool:plangraph-keeper/digest", "mcp-tool:plangraph-keeper/whoami", "mcp-tool:plangraph-keeper/create",
+  "mcp-tool:plangraph-keeper/edit", "mcp-tool:plangraph-keeper/mint_run_token",
+  "mcp-tool:plangraph-keeper/record_run", "mcp-tool:plangraph-keeper/fleet_msg_send",
+  "mcp-tool:plangraph-keeper/fleet_msg_read", "unit:deploy/systemd/plangraph-keeper.service",
+  "unit:deploy/systemd/pg-snapshot-pull.service", "unit:deploy/systemd/pg-snapshot-pull.timer",
+  "unit:deploy/systemd/plangraph-oversight-check.service",
+  "unit:deploy/systemd/plangraph-oversight-check.timer", "unit:deploy/systemd/plangraph-quota-alarms.service",
+  "unit:deploy/systemd/plangraph-quota-alarms.timer", "unit:deploy/systemd/plangraph-crit-path-stall.service",
+  "unit:deploy/systemd/plangraph-crit-path-stall.timer", "tool:tools/devstack.sh",
+  "tool:tools/pg-drill-local.sh", "tool:tools/bench_keeper_snapshot.py", "tool:tools/brief_stats.py",
+  "tool:tools/fetch_keeper_repos.py",
+]
+twins = ["rust/pg-mcp"]
+retired = ["tools/crit_path_stall.py"]
+
+[[capability]]
+name = "projector"
+summary = "Project keeper events into the history store and reconcile it"
+doc = "docs/projector.md"
+owner = "src/plangraph/projector"
+language = "python"
+status = "python-only"
+entry_points = [
+  "unit:deploy/systemd/plangraph-projector.service",
+  "unit:deploy/systemd/plangraph-projector-reconcile.service",
+  "unit:deploy/systemd/plangraph-projector-reconcile.timer",
+]
+
+[[capability]]
+name = "planner"
+summary = "Routing, legs, seats, phases, readiness and JEV client used by keeper and spawner"
+doc = "docs/routing.md"
+owner = "src/plangraph/planner"
+language = "python"
+status = "live"
+twins = ["rust/plangraph-cli/src/route_shadow", "rust/pg-spawnd/src/leg_ref.rs"]
+
+[[capability]]
+name = "routing-support"
+summary = "Model catalog, resolver, clients, leg state and OpenCode overlay"
+doc = "docs/routing.md"
+owner = "src/plangraph/routing_support"
+language = "python"
+status = "python-only"
+
+[[capability]]
+name = "review-verdicts"
+summary = "Review family table, prompts, diff split, verdict parsing and actions"
+doc = "docs/REVIEW-METHOD.md"
+owner = "src/plangraph/review"
+language = "python"
+status = "live"
+twins = ["rust/worker-core/src/review_split.rs"]
+
+[[capability]]
+name = "governor"
+summary = "Phase governor policy and metrics"
+doc = "docs/governor.md"
+owner = "src/plangraph/governor"
+language = "python"
+status = "python-only"
+
+[[capability]]
+name = "inbox"
+summary = "Operator inbox HTTP routes inside the keeper"
+doc = "docs/KEEPER.md"
+owner = "src/plangraph/inbox"
+language = "python"
+status = "python-only"
+
+[[capability]]
+name = "mcp-supervise"
+summary = "Supervise MCP server processes and their ports"
+doc = "docs/mcp-supervise.md"
+owner = "src/plangraph/mcp_supervise"
+language = "python"
+status = "live"
+entry_points = ["tool:tools/mcp-supervise.ps1"]
+twins = ["rust/worker-core/src/run"]
+
+[[capability]]
+name = "session-reap"
+summary = "Mark and stop idle fleet sessions"
+doc = "docs/session-reap.md"
+owner = "src/plangraph/session_reap"
+language = "python"
+status = "python-only"
+
+[[capability]]
+name = "fleet-sync"
+summary = "Production checkout drift check, genconfig and release"
+doc = "docs/fleet-sync.md"
+owner = "src/plangraph/fleet_sync"
+language = "python"
+status = "live"
+entry_points = [
+  "unit:deploy/systemd/plangraph-prod-checkout.service", "unit:deploy/systemd/plangraph-prod-checkout.timer",
+]
+twins = ["rust/pg-repo-sync", "rust/plangraph-cli/src/host_sync.rs"]
+
+[[capability]]
+name = "fleet-bus"
+summary = "Fleet bus client (send, read, wake) and wire contract"
+doc = "docs/FLEET-BUS.md"
+owner = "src/plangraph/fleet_bus"
+language = "python"
+status = "live"
+entry_points = [
+  "tool:tools/fleet-msg", "tool:tools/fleet-msg.cmd", "tool:tools/fleet-msg.ps1",
+  "unit:deploy/systemd/fleet-wake.service.example",
+]
+twins = ["rust/plangraph-cli/src/fleet_msg"]
+
+[[capability]]
+name = "fleet-artifact"
+summary = "Publish and fetch fleet artifacts"
+doc = "docs/FLEET-BUS.md"
+owner = "src/plangraph/fleet_artifact.py"
+language = "python"
+status = "python-only"
+entry_points = ["tool:tools/fleet-artifact", "tool:tools/fleet-artifact.cmd", "tool:tools/fleet-artifact.ps1"]
+
+[[capability]]
+name = "render"
+summary = "Render the plan page and follow the live keeper export"
+doc = "docs/KNOWLEDGE-UI.md"
+owner = "src/plangraph/live_follow.py"
+language = "python"
+status = "python-only"
+entry_points = ["unit:deploy/systemd/plangraph-render.service", "unit:deploy/systemd/plangraph-render.timer"]
+
+[[capability]]
+name = "kg-export"
+summary = "Export and check the knowledge graph page"
+doc = "docs/KNOWLEDGE-UI.md"
+owner = "src/plangraph/kg_export.py"
+language = "python"
+status = "python-only"
+entry_points = [
+  "unit:deploy/systemd/plangraph-kg-check.service.example",
+  "unit:deploy/systemd/plangraph-kg-check.timer.example",
+]
+
+[[capability]]
+name = "fleet-snapshot"
+summary = "Fleet snapshot of hosts and runs"
+doc = "docs/fleet-snapshot.md"
+owner = "src/plangraph/fleet_snapshot.py"
+language = "python"
+status = "live"
+twins = ["rust/pg-spawnd/src/fleet_snapshot.rs"]
+
+[[capability]]
+name = "shared-python-core"
+summary = "Settings, routing errors, retired models, model admission, views and catalog data"
+doc = "docs/routing.md"
+owner = "src/plangraph/settings.py"
+language = "python"
+status = "python-only"
+
+[[capability]]
+name = "ci-select-gate"
+summary = "CI affected-suite selector, gate verdict and preflight"
+doc = "docs/ci-gate.md"
+owner = "tools/ci_select.py"
+language = "python"
+status = "live"
+entry_points = [
+  "tool:tools/ci_select.py", "tool:tools/affected_tests.py", "tool:tools/preflight.py",
+  "tool:tools/pgtest.py", "tool:tools/gate_wiring_check.py", "tool:tools/dell_ci_jobs.py",
+  "tool:tools/dell_ci_run.py", "tool:tools/measure-test-speed.sh", "tool:tools/smoke-run-exit-notify.sh",
+]
+twins = ["rust/plangraph-cli/src/fast_check_selector.rs"]
+
+[[capability]]
+name = "commit-gate"
+summary = "Writer, hand-edit, gate-edit and test-removal trailer gate"
+doc = "docs/ci-gate.md"
+owner = "tools/ci_commit_gate.py"
+language = "python"
+status = "live"
+entry_points = ["tool:tools/ci_commit_gate.py"]
+twins = ["rust/pg-hook/src/commit_msg.rs"]
+
+[[capability]]
+name = "file-size-gate"
+summary = "Tracked-file line cap with a shrinking baseline"
+doc = "CONTRIBUTING.md"
+owner = "tools/check_file_size.py"
+language = "python"
+status = "live"
+entry_points = ["tool:tools/check_file_size.py"]
+twins = ["rust/worker-core/src/writer_file_size.rs"]
+
+[[capability]]
+name = "changelog-docs-gate"
+summary = "Every change carries a changelog fragment and its mapped doc"
+doc = "CONTRIBUTING.md"
+owner = "tools/check_changelog_docs.py"
+language = "python"
+status = "live"
+entry_points = ["tool:tools/check_changelog_docs.py", "tool:tools/changelog_fold.py"]
+twins = ["rust/worker-core/src/writer_changelog.rs", "rust/plangraph-cli/src/land/docs_fold.rs"]
+
+[[capability]]
+name = "push-gate"
+summary = "Pre-push gate: public scrub, size, lane receipts and train manifests"
+doc = "CONTRIBUTING.md"
+owner = "tools/check_push_gate.py"
+language = "python"
+status = "live"
+entry_points = ["tool:tools/check_push_gate.py", "tool:tools/hooks/pre-push"]
+
+[[capability]]
+name = "public-scrub"
+summary = "Public-pattern scrub and the public repository split"
+doc = "docs/PUBLIC.md"
+owner = "tools/split/scrub_check.py"
+language = "python"
+status = "live"
+entry_points = [
+  "tool:tools/split/scrub_check.py", "tool:tools/split/make_public.py", "tool:tools/split/build_examples.py",
+  "tool:tools/preflight_private_scrub.py",
+]
+twins = ["rust/worker-core/tests/public_scrub.rs"]
+
+[[capability]]
+name = "python-hooks"
+summary = "Claude hooks in Python: bash guard, context guard, fleet inject and report, session title"
+doc = "docs/guard-hooks.md"
+owner = "tools/hooks"
+language = "python"
+status = "live"
+entry_points = [
+  "tool:tools/hooks/bash_guard.py", "tool:tools/hooks/bash_guard_rules.py",
+  "tool:tools/hooks/bash_guard_rules2.py", "tool:tools/hooks/bash_guard_tests_rule.py",
+  "tool:tools/hooks/context_compaction.py", "tool:tools/hooks/context_guard.py",
+  "tool:tools/hooks/ctx_guard_session.py", "tool:tools/hooks/fleet_inject.py",
+  "tool:tools/hooks/fleet_report.py", "tool:tools/hooks/hook_common.py", "tool:tools/hooks/install_hooks.sh",
+  "tool:tools/hooks/message_size_guard.py", "tool:tools/hooks/redact_common.py",
+  "tool:tools/hooks/session_title.py",
+]
+twins = ["rust/pg-hook"]
+
+[[capability]]
+name = "seat-verdict"
+summary = "Parse seat verdicts, record seats, backfill, judge briefs and the shadow merge decision"
+doc = "docs/spawner-seats.md"
+owner = "tools/seat_verdict.py"
+language = "python"
+status = "live"
+entry_points = [
+  "tool:tools/seat_verdict.py", "tool:tools/seat_record.py", "tool:tools/seat_backfill.py",
+  "tool:tools/judge_prompt.py", "tool:tools/merge_gate.py", "tool:tools/merge_gate_core.py",
+]
+twins = ["rust/pg-seat-evidence", "rust/worker-core/src/review_split.rs"]
+
+[[capability]]
+name = "merge-batch"
+summary = "Build, plan and land batch merges; apply keeper batches atomically"
+doc = "docs/BATCH.md"
+owner = "tools/merge_batch.py"
+language = "python"
+status = "live"
+entry_points = [
+  "tool:tools/merge_batch.py", "tool:tools/merge_batch_build.py", "tool:tools/merge_batch_land.py",
+  "tool:tools/merge_batch_plan.py", "tool:tools/merge_batch_util.py", "tool:tools/apply_batch.py",
+  "tool:tools/apply_batch_atomic.py", "tool:tools/apply_batch_transport.py", "tool:tools/stacked_pr_ci.py",
+]
+twins = ["rust/plangraph-cli/src/batch_merge.rs"]
+
+[[capability]]
+name = "md-sync"
+summary = "Sync plan markdown and decisions with the keeper"
+doc = "docs/PLAN-FORMAT.md"
+owner = "tools/md_sync.py"
+language = "python"
+status = "python-only"
+entry_points = [
+  "tool:tools/md_sync.py", "tool:tools/md_sync_archive.py", "tool:tools/md_sync_dclose.py",
+  "tool:tools/md_sync_gates.py", "tool:tools/md_sync_parse.py", "tool:tools/md_sync_plan.py",
+  "tool:tools/decisions_import.py", "tool:tools/decisions_render.py", "tool:tools/qa_backfill.py",
+  "tool:tools/names_backfill_dryrun.py", "tool:tools/plancheck.py", "tool:tools/operator_step.py",
+]
+
+[[capability]]
+name = "autoos-refs"
+summary = "Refuse references to the retired AutoOS tree"
+doc = "CONTRIBUTING.md"
+owner = "tools/autoos_refs_check.py"
+language = "python"
+status = "python-only"
+entry_points = [
+  "tool:tools/autoos_refs_check.py", "tool:tools/autoos_refs_core.py", "tool:tools/autoos_refs_roots.py",
+]
+
+[[capability]]
+name = "ops-tools"
+summary = "Operator tools: secret transfer, OpenCode lane wake, pilot preflight, mimo sweep, sensitivity, anchors"
+doc = "CONTRIBUTING.md"
+owner = "tools/secret_transfer.py"
+language = "python"
+status = "python-only"
+entry_points = [
+  "tool:tools/secret_transfer.py", "tool:tools/oc_lane_wake.py", "tool:tools/pilot_preflight.py",
+  "tool:tools/mimo_path_sweep.py", "tool:tools/spawner_sensitivity.py", "tool:tools/anchor_tag.py",
+  "tool:tools/skill-rules.py", "tool:tools/check_import.py", "tool:tools/bench_gate.py",
+  "tool:tools/probe_admission_policy_guard.py", "tool:tools/mirror_spawner_records.py",
+  "tool:tools/red_proof.py", "tool:tools/gen_ui_snapshot.py", "tool:tools/e2e_devstack.py",
+  "tool:tools/e2e_devstack_support.py",
+]
+
+[[capability]]
+name = "deploy-scripts"
+summary = "Host bootstrap, Omnigraph step, OmniRoute gateway apply scripts and keeper proxy certificates"
+doc = "deploy/README.md"
+owner = "deploy/bootstrap.sh"
+language = "shell"
+status = "live"
+entry_points = [
+  "script:deploy/bootstrap.sh", "script:deploy/bootstrap.ps1", "script:deploy/omnigraph_step.py",
+  "script:deploy/keeper-proxy/mint-certs.sh", "script:deploy/omniroute/apply.sh",
+  "script:deploy/omniroute/apply.ps1", "script:deploy/omniroute/apply-custom-models.sh",
+  "script:deploy/omniroute/apply-capability-overrides.ps1", "script:deploy/omniroute/export-combos.py",
+  "script:deploy/omniroute/patch-gateway-clamp.ps1", "script:deploy/omniroute/qwen-clamp-reapply.ps1",
+  "script:deploy/omniroute/reason-fix-reapply.ps1",
+]
+
+[[capability]]
+name = "anchor-daemon"
+summary = "Socket-activated anchor log writer"
+doc = "deploy/README.md"
+owner = "deploy/pganchor"
+language = "config"
+status = "live"
+entry_points = ["unit:deploy/pganchor/pganchor.socket", "unit:deploy/pganchor/pganchor@.service"]
+
+[[capability]]
+name = "ctx-watchdog"
+summary = "Router context watchdog timer (router data repository binary)"
+doc = "deploy/README.md"
+owner = "deploy/ctx-watchdog"
+language = "config"
+status = "live"
+entry_points = [
+  "unit:deploy/ctx-watchdog/ctx-watchdog.service.in", "unit:deploy/ctx-watchdog/ctx-watchdog.timer.in",
+]
+
+[[capability]]
+name = "claude-daemon"
+summary = "Claude Code daemon unit for fleet sessions"
+doc = "deploy/systemd/README.md"
+owner = "deploy/systemd/claude-daemon.service"
+language = "config"
+status = "live"
+entry_points = ["unit:deploy/systemd/claude-daemon.service"]

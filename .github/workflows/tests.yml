@@ -133,7 +133,7 @@ jobs:
     name: 'New code is Rust'
     if: *run-suites
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
@@ -141,6 +141,10 @@ jobs:
       - env:
           NEWCODE_BASE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event_name == 'pull_request' && 'origin/main' || 'HEAD~1' }}
         run: python3 tools/check_new_code_lang.py
+      # capabilities.toml: one live owner per capability, every entry point in the tree registered,
+      # every registered path present and every retired original absent.
+      - name: Capability map
+        run: cargo run --locked --quiet --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- capabilities check
 
   # D-653: every change -> CHANGELOG.md + docs (.docs-map)
   changelog-docs:
