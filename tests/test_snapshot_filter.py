@@ -32,9 +32,13 @@ def test_legacy_bytes_constant_queries(w):
     original = store.conn
     store.conn = counter = _Counting(original)
     try:
+        # Both counted reads start from an empty item cache, so both pay the same build.
+        store._item_cache.bump()
+        counter.n = 0
         store._snapshot(now)
         count = counter.n
         seed(w, [("C", []), ("D", [])], project="other")
+        store._item_cache.bump()
         counter.n = 0
         store._snapshot(now)
         assert counter.n == count
@@ -174,10 +178,13 @@ def test_filtered_constant_queries(w):
     try:
         for n, params in enumerate(({}, {"open": 1, "fields": "key"}, {"closed": 1},
                                     {"blocks": "progress,decision_text"})):
+            # Both counted reads start from an empty item cache, so both pay the same build.
+            w.store._item_cache.bump()
             counter.n = 0
             w.store._snapshot(w.clock(), **params)
             count = counter.n
             seed(w, [("X" + str(count), [])], project="p" + str(n))
+            w.store._item_cache.bump()
             counter.n = 0
             w.store._snapshot(w.clock(), **params)
             assert counter.n == count

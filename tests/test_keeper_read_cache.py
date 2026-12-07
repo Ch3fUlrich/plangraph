@@ -103,20 +103,40 @@ def test_a_rolled_back_write_leaves_committed_rows(w):
     assert title_of(w.store, "demo:A") != "gone"
 
 
-def test_six_thousand_items_smoke_bound_for_show_and_ready(tmp_path):
-    """A coarse smoke bound; the build-count tests above pin the cache itself."""
+def test_six_thousand_items_warm_show_and_ready_rebuild_nothing_and_query_constant(tmp_path, monkeypatch):
+    """On 6k items a warm show or ready builds no item list and runs as many statements as on 6.2k items."""
+    from test_keeper_snapshot_setbased import _Counting
     world = World(tmp_path)
+    reads = {"show": lambda: world.store.show(world.p("reader"), "demo:L0-1"),
+             "ready": lambda: world.store.ready(world.p("reader"))}
+
+    def warm_counts():
+        world.store.ready(world.p("reader"))      # the first read after a write builds the graph
+        calls = count_builds(monkeypatch)
+        original = world.store.conn
+        world.store.conn = counter = _Counting(original)
+        counts = {}
+        try:
+            for name, read in reads.items():
+                counter.n = 0
+                read()
+                counts[name] = counter.n
+        finally:
+            world.store.conn = original
+        assert calls == []
+        return counts
+
+    def add_layer(g):
+        ids = [f"L{g}-{i}" for i in range(200)]
+        world.store.create_items(world.p("router"), [defn(i) for i in ids]
+                                 + [defn(f"G{g}", ids, kind="goal")])
+
     try:
         for g in range(30):
-            ids = [f"L{g}-{i}" for i in range(200)]
-            world.store.create_items(world.p("router"), [defn(i) for i in ids]
-                                     + [defn(f"G{g}", ids, kind="goal")])
-        world.store.ready(world.p("reader"))      # the first read after a write builds the graph
-        for read in (lambda: world.store.show(world.p("reader"), "demo:L0-1"),
-                     lambda: world.store.ready(world.p("reader"))):
-            started = time.monotonic()
-            read()
-            assert time.monotonic() - started < 1.0
+            add_layer(g)
+        counts = warm_counts()
+        add_layer(30)
+        assert warm_counts() == counts
     finally:
         world.close()
 
