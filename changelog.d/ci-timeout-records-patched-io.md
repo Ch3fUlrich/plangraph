@@ -1,1 +1,2 @@
 The per-test timeout harness writes its armed records with os calls, so a test that patches Path.write_text or Path.open no longer breaks its own teardown under the push CI; disposable inner pytest runs drop the outer run's timeout and outcome records.
+The records use os.open/os.write/os.close bound when the harness loads, so a test that monkeypatches os.open (test_symlink_swap_at_open) no longer fails every later phase on its worker.
