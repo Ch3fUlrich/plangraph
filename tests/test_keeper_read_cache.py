@@ -172,7 +172,7 @@ def test_concurrent_reads_after_a_write_share_one_build(w, monkeypatch):
 
 
 def test_second_store_state_moves_with_equal_weight_are_seen_under_a_frozen_clock(w):
-    """Same-second transitions between states of equal weight moved no stamp component at 88d415367."""
+    """A same-second move between two states of equal weight (parked -> failed) moved no stamp component at 88d415367."""
     from plangraph.keeper import db
     from plangraph.keeper.store import Store
     other = Store(db.open_db(w.path, create=False, backend=None), clock=w.clock, verifiers=w.verifiers)
