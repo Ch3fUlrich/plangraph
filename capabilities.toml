@@ -136,7 +136,10 @@ doc = "docs/routing.md"
 owner = "rust/plangraph-cli/src/route_shadow"
 language = "rust"
 status = "live"
-entry_points = ["cmd:plangraph route-shadow"]
+entry_points = [
+  "cmd:plangraph route-shadow", "unit:deploy/systemd/pg-route-shadow.service",
+  "unit:deploy/systemd/pg-route-shadow.timer",
+]
 
 [[capability]]
 name = "oversight-report"
@@ -191,6 +194,24 @@ owner = "rust/plangraph-cli/src/review.rs"
 language = "rust"
 status = "live"
 entry_points = ["cmd:plangraph review"]
+
+[[capability]]
+name = "lesson-catalogue"
+summary = "Search the lesson catalogue and count recurrences to reopen keeper items"
+doc = "CONTRIBUTING.md"
+owner = "rust/plangraph-cli/src/lessons.rs"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph lessons"]
+
+[[capability]]
+name = "site-commands"
+summary = "Run host commands, keeper roles, site doctor checks and role resume digests from site.toml"
+doc = "docs/site-config.md"
+owner = "rust/plangraph-cli/src/site"
+language = "rust"
+status = "live"
+entry_points = ["cmd:plangraph host-run", "cmd:plangraph doctor"]
 
 [[capability]]
 name = "evidence-index"
@@ -400,7 +421,8 @@ status = "live"
 entry_points = [
   "bin:og-memory", "cmd:og-memory remember", "cmd:og-memory recall", "cmd:og-memory mcp",
   "cmd:og-memory check-mcp-url", "mcp:og-memory", "mcp-tool:og-memory/memory_remember",
-  "mcp-tool:og-memory/memory_recall",
+  "mcp-tool:og-memory/memory_recall", "unit:deploy/systemd/og-memory-sync.service",
+  "unit:deploy/systemd/og-memory-sync.timer",
 ]
 
 [[capability]]
