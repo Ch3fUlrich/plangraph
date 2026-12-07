@@ -33,6 +33,7 @@ JOB_DISPLAY = {
     "file-size": "File size limit (400 lines)",
     "new-code-lang": "New code is Rust",
     "changelog-docs": "Changelog fragment and docs",
+    "readme-clean": "Clean container: README 15-minute path",
     "browser": "UI tests in headless Chromium",
     "rust": "Rust workspace on Linux: fmt, clippy, tests",
     "rust-windows": "Rust spawner and worker core tests on Windows",

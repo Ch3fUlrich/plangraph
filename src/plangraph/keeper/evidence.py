@@ -37,6 +37,7 @@ from .evidence_types import (
 )
 __all__ = [
     "CommitCiVerifier",
+    "LocalVerifier",
     "RunRecordVerifier",
     "SemaphoreTaskVerifier",
     "DecisionVerifier",
@@ -712,6 +713,46 @@ class DeployVerifier:
         return Result(True, f"{unit} {want} on {host}", ref)
 
 
+class LocalVerifier:
+    """A local check command exit code (0) bound to an existing commit SHA."""
+
+    kind = "local"
+
+    @_guarded
+    def verify(self, item: dict, ref: dict, ctx: Any) -> Result:
+        """Verify local check command exit code 0 and an existing git commit SHA."""
+        ref = _ref(ref)
+        commit = ref.get("commit")
+        if not isinstance(commit, str) or not commit:
+            return _fail("local requires a 'commit' sha", ref)
+        if not valid_commit_ref(commit):
+            return _fail(
+                "local requires a full lowercase commit sha (40 or 64 hex)", ref
+            )
+        command = ref.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return _fail("local requires a non-empty 'command' string", ref)
+        exit_code = ref.get("exit_code")
+        if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+            return _fail("local requires an integer 'exit_code'", ref)
+        if exit_code != 0:
+            return _fail(f"local check failed (exit_code={exit_code})", ref)
+
+        project = repo_key(item or {}, ctx, commit)
+        try:
+            repo = ctx.git.repo_path(project) if ctx.git is not None else None
+        except Exception:  # noqa: BLE001 - adapter failure is a verification failure
+            repo = None
+        if not repo:
+            return _fail(f"no repo registered for project {project!r}", ref)
+        try:
+            if not ctx.git.commit_exists(repo, commit):
+                return _fail(f"commit {commit} does not exist", ref)
+        except Exception as exc:  # noqa: BLE001
+            return _fail(f"git error checking the commit ({type(exc).__name__})", ref)
+        return Result(True, f"local check passed for {commit}", ref)
+
+
 # registry and factory
 
 VERIFIERS: dict[str, Any] = {
@@ -719,6 +760,7 @@ VERIFIERS: dict[str, Any] = {
     for verifier in (
         CommitCiVerifier(),
         LegacyCommitVerifier(),
+        LocalVerifier(),
         RunRecordVerifier(),
         ClaudeSeatVerifier(),
         SemaphoreTaskVerifier(),

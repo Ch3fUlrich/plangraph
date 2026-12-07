@@ -365,3 +365,67 @@ def test_semaphore_gated_refusal_says_readable_is_attested():
     assert res.ok is False
     assert "readable" in res.detail
     assert "attested" in res.detail
+
+
+def test_local_evidence_requires_commit_command_and_zero_exit(tmp_path):
+    from types import SimpleNamespace
+    from plangraph.keeper import auth, db as kdb
+    from plangraph.keeper.cli import build_parser
+    from plangraph.keeper.cli_local import evidence_ref
+    from plangraph.keeper.store import Store
+
+    _git(tmp_path, "init", "-b", "main")
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    _git(tmp_path, "add", "app.py")
+    _git(tmp_path, "commit", "-m", "Local work")
+    sha = _git(tmp_path, "rev-parse", "HEAD").strip()
+
+    item = {"key": "demo:H-1", "project": "demo"}
+    ctx = ev.default_context({"repos": {"demo": {"path": str(tmp_path), "ref": "main"}}})
+    assert ev.verify("local", item, {"commit": sha, "command": "pytest -q", "exit_code": 0}, ctx).ok is True
+    for bad in (
+        {"commit": "abc123", "command": "pytest -q", "exit_code": 0},
+        {"commit": "0" * 40, "command": "pytest -q", "exit_code": 0},
+        {"commit": sha, "command": "   ", "exit_code": 0},
+        {"commit": sha, "command": "pytest -q", "exit_code": 1},
+        {"commit": sha, "command": "pytest -q", "exit_code": False},
+    ):
+        assert ev.verify("local", item, bad, ctx).ok is False, bad
+
+    parsed = build_parser().parse_args(
+        ["evidence", "demo:H-1", "--kind", "local", "--commit", sha, "--command", "pytest -q", "--exit-code", "0"]
+    )
+    assert parsed.command == "evidence"
+    assert evidence_ref(parsed) == {"commit": sha, "command": "pytest -q", "exit_code": 0}
+
+    conn = kdb.open_db(tmp_path / "keeper.db", create=True)
+    try:
+        router = auth.authenticate(conn, auth.add_principal(conn, "router", "router", [], family="human"))
+        worker = auth.authenticate(conn, auth.add_principal(conn, "w1", "worker", ["demo"], family="codex"))
+        reviewer = auth.authenticate(conn, auth.add_principal(conn, "r1", "reviewer", ["demo"], family="gemini"))
+        store = Store(conn, ctx=ctx)
+        store.create_items(router, [
+            {
+                "project": "demo", "id": "H-1", "title": "Local item",
+                "description": "Why: local check.\nHow: run tests.",
+                "done_criteria": "Tests pass locally.", "evidence_kinds": ["local"],
+                "note": "no deploy needed: test fixture", "review_tier": "standard",
+            },
+            {
+                "project": "demo", "id": "GOAL", "kind": "goal", "title": "Demo goal",
+                "description": "Why: close demo graph.\nHow: depend on H-1.",
+                "done_criteria": "Demo done.", "depends_on": ["demo:H-1"],
+                "evidence_kinds": ["local"], "review_tier": "standard",
+            },
+        ])
+        claim = store.claim(worker, "demo:H-1")
+        attached = store.add_evidence(
+            worker, "demo:H-1", claim["epoch"], "local",
+            {"commit": sha, "command": "pytest -q", "exit_code": 0},
+        )
+        assert attached["verified"] is True
+        store.submit(worker, "demo:H-1", claim["epoch"])
+        verdict = store.verdict(reviewer, "demo:H-1", True, "local proof verified")
+        assert verdict["state"] == "done"
+    finally:
+        conn.close()

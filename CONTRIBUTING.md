@@ -564,7 +564,8 @@ in addition to subprocess, network and verdict-post effects.
 ### Shadow merge decision slice 2: fail-closed boundaries
 
 `required_checks` must include `ci-gate`, `select`, the live `ci_select.ALWAYS`
-table and every suite selected by the existing pure `ci_select.select()` policy
+table (which includes `readme-clean`, mapped in `merge_batch_land.JOB_DISPLAY`
+to `"Clean container: README 15-minute path"`) and every suite selected by the existing pure `ci_select.select()` policy
 for `changed_paths`. The selector sees both literal and normalized paths so
 case normalization cannot silently remove a required suite. Empty, trivial or
 incomplete self-declared lists refuse `ci_pending`; each required check must

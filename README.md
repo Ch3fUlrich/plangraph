@@ -6,7 +6,7 @@ HTML page that shows the plan to a human.
 
 ![plangraph page: Projects tree in the sidebar, project/phase graph on the right](docs/screenshot-plan-graph.png)
 
-*The rendered page for the synthetic demo snapshot (4 projects x 5 tracks, 254 items). The
+*The rendered page for the synthetic demo snapshot (2 projects — lighthouse and orchard, 8 items). The
 sidebar is only the filter: a project > phase > task tree in project colours (planning, implementation
 and review have different symbols; a switch on each project/phase filters every page). The sidebar
 edge can be dragged to resize it. Pages sit in the header: Graph, Table, Decisions & Q&A, Needs You, Settings.*
@@ -31,20 +31,54 @@ Q&A page connects each decision/question to task, phase and project and lets you
 | `examples/` | fictional plans, a batch, `snapshot.json` |
 | `docs/` | proposal, spec, runbook, UI/UX reviews |
 
-## Setup
+## Setup (15-minute local quickstart)
 
-Requirements: Python 3.11+, `pytest` for the tests, Node.js for the viewport/layout tests. The page
-needs no build step. Cytoscape and dagre are vendored in `vendor/`; the page loads layout libraries
-from a CDN when rendered with `--cdn` (offline mode is not yet available for the new UI).
+Requirements: Python 3.11+ (`pyyaml`, `cryptography`, and `jsonschema` are installed via `pyproject.toml`), `git`, and optionally `pytest` for the tests. The rendered page needs no build step (`--cdn` loads Cytoscape/dagre/elkjs from CDN; vendored Cytoscape/dagre live in `vendor/`).
 
 ```bash
 git clone https://github.com/<owner>/plangraph.git
 cd plangraph
-pip install pytest
+pip install -e .
 PYTHONPATH=src python -m plangraph.render --snapshot examples/snapshot.json --out plan.html --cdn
 ```
 
 Open `plan.html` in a browser (or serve it: `python -m http.server --directory .`).
+
+To run a local keeper from a clean clone to one `done` item with `local` evidence:
+
+```bash
+mkdir -p .keeper-demo && chmod 700 .keeper-demo
+ROOT=$(git rev-parse --show-toplevel)
+printf '{"db":"keeper.db","snapshot":"plan.snapshot.json","repos":{"demo":"%s"}}\n' "$ROOT" > .keeper-demo/config.json
+chmod 600 .keeper-demo/config.json
+export PG_CONFIG="$ROOT/.keeper-demo/config.json"
+
+python -m plangraph.keeper.cli admin init --router router | awk -F': ' '/token/{print $NF}' > .keeper-demo/router.token
+chmod 600 .keeper-demo/router.token
+python -m plangraph.keeper.cli admin import examples/plans --as router
+python -m plangraph.keeper.cli admin add-principal worker --role worker --projects orchard,lighthouse,demo --family codex | awk -F': ' '/token/{print $NF}' > .keeper-demo/worker.token
+python -m plangraph.keeper.cli admin add-principal reviewer --role reviewer --projects orchard,lighthouse,demo --family gemini | awk -F': ' '/token/{print $NF}' > .keeper-demo/reviewer.token
+chmod 600 .keeper-demo/worker.token .keeper-demo/reviewer.token
+
+python -m plangraph.keeper.daemon --config "$PG_CONFIG" --host 127.0.0.1 --port 8765 --ready-file .keeper-demo/ready.json &
+DAEMON_PID=$!
+export PG_URL=http://127.0.0.1:8765
+
+cat > .keeper-demo/item.json <<'EOF'
+{"items":[{"project":"demo","id":"LOCAL-1","title":"Verify local check","description":"Why: exercise local keeper.\nHow: run a check and commit.","done_criteria":"Local check exits 0 on commit.","evidence_kinds":["local"],"note":"no deploy needed: local quickstart","review_tier":"standard"},{"project":"demo","id":"GOAL","kind":"goal","title":"Demo goal","description":"Why: reach a goal in local demo.\nHow: depend on LOCAL-1.","done_criteria":"Demo item complete.","depends_on":["demo:LOCAL-1"],"evidence_kinds":["local"],"note":"no deploy needed: local quickstart","review_tier":"standard"}]}
+EOF
+PG_TOKEN_FILE=.keeper-demo/router.token python -m plangraph.keeper.cli define --file .keeper-demo/item.json
+PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli claim demo:LOCAL-1
+
+# Make a local commit and run your check command (exit code 0):
+git commit --allow-empty -m "demo: local check"
+PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli evidence demo:LOCAL-1 \
+  --kind local --commit "$(git rev-parse HEAD)" --command "python3 -c 'print(1)'" --exit-code 0
+PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli submit demo:LOCAL-1
+PG_TOKEN_FILE=.keeper-demo/reviewer.token python -m plangraph.keeper.cli verdict demo:LOCAL-1 --pass
+PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli show demo:LOCAL-1
+kill "$DAEMON_PID"
+```
 
 Run the tests (the keeper tests need Linux/macOS or WSL):
 

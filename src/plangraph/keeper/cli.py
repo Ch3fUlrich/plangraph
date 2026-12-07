@@ -159,6 +159,8 @@ def _add_writes(sub):
     evidence.add_argument("key")
     evidence.add_argument("--kind", required=True)
     evidence.add_argument("--commit")
+    evidence.add_argument("--command", dest="evidence_command", help="check command run (local)")
+    evidence.add_argument("--exit-code", type=int, default=None, help="check command exit code (local)")
     evidence.add_argument("--run")
     evidence.add_argument("--host")
     evidence.add_argument("--writer")

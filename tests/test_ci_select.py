@@ -220,10 +220,7 @@ def test_gate_all_selected_success():
                 "browser": "true",
             },
         },
-        "scrub": {"result": "success"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
         "pytest": {"result": "success"},
         "pytest-postgres": {"result": "success"},
         "rust": {"result": "success"},
@@ -243,8 +240,7 @@ def test_gate_requires_every_rust_test_shard_when_rust_is_selected(shards, probl
     outputs = {"pytest": "false", "pytest-postgres": "false", "rust": "true", "rust-worker": "false",
                "browser": "false", "rust-spike": "false"}
     needs = {"select": {"result": "success", "outputs": outputs},
-             **{job: {"result": "success"} for job in ("scrub", "file-size", "new-code-lang", "changelog-docs",
-                                                       "rust", "rust-windows")}}
+             **{job: {"result": "success"} for job in (*ci_select.ALWAYS, "rust", "rust-windows")}}
     if shards:
         needs["rust-test"] = {"result": shards}
     assert gate(needs) == ([problem] if problem else [])
@@ -259,10 +255,8 @@ def test_gate_selected_suite_skipped():
             "result": "success",
             "outputs": {"pytest": "false", "pytest-postgres": "false", "rust": "false", "rust-worker": "false", "browser": "false", "rust-spike": "false"},
         },
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
         "scrub": {"result": "skipped"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
     }
     assert gate(needs) == ["scrub: skipped"]
 
@@ -273,10 +267,8 @@ def test_gate_selected_suite_failure():
             "result": "success",
             "outputs": {"pytest": "false", "pytest-postgres": "false", "rust": "false", "rust-worker": "false", "browser": "false", "rust-spike": "false"},
         },
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
         "scrub": {"result": "failure"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
     }
     assert gate(needs) == ["scrub: failure"]
 
@@ -293,10 +285,7 @@ def test_gate_unselected_suite_skipped():
                 "browser": "false", "rust-spike": "false",
             },
         },
-        "scrub": {"result": "success"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
         "pytest": {"result": "skipped"},
         "pytest-postgres": {"result": "skipped"},
     }
@@ -321,10 +310,7 @@ def test_gate_missing_output_value_counts_as_selected():
             "result": "success",
             "outputs": {},
         },
-        "scrub": {"result": "success"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
         "pytest": {"result": "failure"},
     }
     problems = gate(needs)
@@ -344,10 +330,7 @@ def test_gate_docs_only_selection_passes():
                 "browser": "false", "rust-spike": "false",
             },
         },
-        "scrub": {"result": "success"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
     }
     assert gate(needs) == []
 
@@ -392,9 +375,10 @@ def test_cli_gate_bad_json(capsys):
 
 
 def test_cli_gate_success(capsys):
+    always = ", ".join(f'"{j}": {{"result": "success"}}' for j in ci_select.ALWAYS)
     needs_json = (
         '{"select": {"result": "success", "outputs": {"pytest": "false", "pytest-postgres": "false", "rust": "false", "rust-worker": "false", "browser": "false", "rust-spike": "false"}}, '
-        '"scrub": {"result": "success"}, "file-size": {"result": "success"}, "new-code-lang": {"result": "success"}, "changelog-docs": {"result": "success"}}'
+        + always + '}'
     )
     ret = main(["gate", "--needs", needs_json])
     assert ret == 0
@@ -403,9 +387,10 @@ def test_cli_gate_success(capsys):
 
 
 def test_cli_gate_problems(capsys):
+    always = ", ".join(f'"{j}": {{"result": "{("failure" if j == "scrub" else "success")}"}}' for j in ci_select.ALWAYS)
     needs_json = (
         '{"select": {"result": "success", "outputs": {"pytest": "false", "pytest-postgres": "false", "rust": "false", "rust-worker": "false", "browser": "false", "rust-spike": "false"}}, '
-        '"scrub": {"result": "failure"}, "file-size": {"result": "success"}, "new-code-lang": {"result": "success"}, "changelog-docs": {"result": "success"}}'
+        + always + '}'
     )
     ret = main(["gate", "--needs", needs_json])
     assert ret == 1
