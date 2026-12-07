@@ -1,0 +1,1 @@
+- **TRAIN-CI-RUNS-THE-MAIN-PUSH-CONFIGURATION:** `tools/affected_tests.py --full` runs the full suite (or `--within` paths) through the same runner and timeout harness as a push run (refusing `--local` with exit 2), and `.github/workflows/tests.yml` jobs `pytest` and `pytest-postgres` invoke it on their full branches instead of plain `pytest`.
