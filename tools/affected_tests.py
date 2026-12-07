@@ -638,6 +638,9 @@ def build_parser():
 def _main(root=None):
     args = build_parser().parse_args()
     _RUN_MODE[:] = [args.run]
+    if args.full and args.local:
+        print("local preflight refuses the full suite; --full cannot be combined with --local", file=sys.stderr)
+        return 2
     if root is None:
         root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[1]
     else:
@@ -660,6 +663,8 @@ def _main(root=None):
         changed = batch[0] if batch else changed_files(root, args.base, args.head)
     plan = select_tests(root, changed, within=args.within, files_only=args.files_only, local=args.local,
                         base=args.base, head=args.head, keep_local_bound=args.keep_local_bound)
+    if args.full:
+        plan = {"tests": list(args.within) if args.within else ["tests"], "reason": "full run"}
     # Preflight's timeout diagnostics parse the first combined output line.
     print(json.dumps(plan), flush=True)
     if hook_selection:
