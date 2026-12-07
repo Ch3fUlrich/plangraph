@@ -45,6 +45,9 @@ pub mod git;
 pub mod go_verify;
 #[cfg(test)]
 mod go_verify_tests;
+mod join_check;
+#[cfg(test)]
+mod join_check_tests;
 pub mod lane_cleanup;
 mod lane_guard;
 mod lane_probe;
