@@ -19,6 +19,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train go-verify --evidence FILE\n\
   plangraph land-train merge-body --repo DIR --manifest FILE --seat-records DIR [--review-runs FILE] [--check BODYFILE]\n\
   plangraph land-train cut-check --repo DIR --base REV --head REV\n\
+  plangraph land-train join-check --repo DIR --train-head REV --batch-base REV --batch-head REV\n\
   plangraph land-train finish --pr N --previous-main SHA --data-repo DIR [--deploy host=H,unit=U]... [--apply]   (GO row, data PR, deploy evidence, close-merged; see land/finish.rs)\n\
 parts FILE: JSON array of {pr, head, parent: {pr, head} | null, receipt: {run_id, head}} in selection order (the registrar's READY entries)\n\
 resolution log FILE: {\"writers\": {build: writer}, \"log\": [[append, result], ...]}; adopted results come from its replay";
@@ -238,6 +239,9 @@ pub(super) fn run_inner(
     }
     if cmd == "cut-check" {
         return super::cut_gate::run_cli(&flags, python);
+    }
+    if cmd == "join-check" {
+        return super::join_check::run_cli(&flags, python);
     }
     if cmd == "check-chain" {
         super::chain::check_push(

@@ -6,7 +6,6 @@ use super::{logs, Result, Task};
 use crate::atomic;
 use crate::land::main_state::Answer;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -82,28 +81,22 @@ impl<G: Github, F: FnMut(&mut Task) -> Result<bool>, C: FnMut(&str) -> Result<()
         };
         self.gh.run_verb(run, verb)
     }
-    fn fix_task_key(&self, run: u64, episode: u32, diagnosis: &Diagnosis) -> String {
-        let test = diagnosis
-            .tests
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "<job-failure>".into());
-        // Each red episode of a run and test is its own task, and two runs never share one.
-        let digest =
-            Sha256::digest(format!("{}\0main\0{run}\0{test}\0{episode}", self.repo).as_bytes());
-        format!("plangraph:CI-FIX-{digest:x}")
+    fn fix_task_key(&self, _run: u64, episode: u32, diagnosis: &Diagnosis) -> String {
+        let test = super::fix_key::test_name(diagnosis);
+        let key = super::fix_key::fix_key(&self.repo, "main", &test);
+        if episode == 0 {
+            key
+        } else {
+            format!("{key}-e{episode}")
+        }
     }
     fn fix_task(&mut self, run: u64, episode: u32, diagnosis: &Diagnosis) -> Result<String> {
-        let test = diagnosis
-            .tests
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "<job-failure>".into());
+        let test = super::fix_key::test_name(diagnosis);
         let key = self.fix_task_key(run, episode, diagnosis);
         let task_path = self.dir.join("tasks.jsonl");
         let mut tasks = super::load_tasks(&task_path)?;
         let old = tasks.get(&key).cloned();
-        let task = Task {
+        let mut task = Task {
             key: key.clone(),
             head: "main".into(),
             pr: None,
@@ -115,10 +108,13 @@ impl<G: Github, F: FnMut(&mut Task) -> Result<bool>, C: FnMut(&str) -> Result<()
             keeper_defined: old
                 .as_ref()
                 .is_some_and(|t| t.keeper_defined && t.run_id == run),
-            keeper_key: old.and_then(|t| t.keeper_key),
+            keeper_key: old.as_ref().and_then(|t| t.keeper_key.clone()),
             sha: None,
+            sightings: vec![],
         };
+        super::fix_key::add_sighting(&mut task, old.as_ref());
         let mut output = Vec::new();
+        output.extend(super::fix_key::sighting_line(&task, old.as_ref()));
         let pending =
             super::store_task(&task_path, &mut tasks, task, &mut self.define, &mut output)?;
         output.into_iter().for_each(|l| println!("{l}"));

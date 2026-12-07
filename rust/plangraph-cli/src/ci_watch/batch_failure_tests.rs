@@ -16,6 +16,7 @@ fn task(pr: Option<u64>) -> Task {
         keeper_defined: false,
         keeper_key: None,
         sha: None,
+        sightings: vec![],
     }
 }
 
