@@ -15,6 +15,7 @@ against a strict character set before they reach a git argument.
 """
 from __future__ import annotations
 
+import collections
 import json
 import re
 import subprocess
@@ -76,14 +77,64 @@ def _repo_ref(git, project):
     return repo, ref
 
 
+_PURE_CACHE_CAP = 40000
+_PURE_CACHE_LOCK = threading.Lock()
+_HEX_ID = r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?"
+# A revision made only of full object ids is immutable; a ref name is not.
+_PURE_REV = re.compile(rf"\^?{_HEX_ID}(?:\^\d*)?(?:\.\.\.?{_HEX_ID}(?:\^\d*)?)?\Z")
+_PURE_COMMANDS = {"merge-base", "show", "rev-list"}
+_PURE_OPTIONS = {"--is-ancestor", "--end-of-options", "--parents", "--no-show-signature", "-s", "-n1",
+                 "--first-parent", "--merges", "--reverse", "--ancestry-path"}
+
+
+def _pure_answer(args):
+    """Whether git's answer for *args* can never change: only full object ids as revisions."""
+    if not args or args[0] not in _PURE_COMMANDS or (args[0] == "merge-base" and "--is-ancestor" not in args):
+        return False
+    revisions = 0
+    for arg in args[1:]:
+        if arg.startswith("--format=") or arg in _PURE_OPTIONS:
+            continue
+        if not _PURE_REV.match(arg):
+            return False
+        revisions += 1
+    return revisions > 0
+
+
+def _pure_cache(git):
+    """The adapter's bounded answer cache; ``None`` for an object that cannot hold one."""
+    try:
+        return git.__dict__.setdefault("_context_pure_git", collections.OrderedDict())
+    except AttributeError:
+        return None
+
+
 def _git(git, repo, args):
-    """``(returncode, stdout)``; ``(None, None)`` when git could not run."""
+    """``(returncode, stdout)``; ``(None, None)`` when git could not run.
+
+    Answers about full object ids are kept (a failure or timeout never is; a
+    ``--is-ancestor`` "no" is an answer, any other non-zero code is not).
+    """
+    key = (str(repo), tuple(args))
+    cache = _pure_cache(git) if _pure_answer(args) else None
+    if cache is not None:
+        with _PURE_CACHE_LOCK:
+            if key in cache:
+                cache.move_to_end(key)
+                return cache[key]
     try:
         proc = git._run(repo, args)
     except Exception:
         return None, None
     out = proc.stdout if isinstance(proc.stdout, str) else None
-    return proc.returncode, out
+    answer = proc.returncode, out
+    if cache is not None and out is not None and (
+            proc.returncode == 0 or (proc.returncode == 1 and args[0] == "merge-base")):
+        with _PURE_CACHE_LOCK:
+            cache[key] = answer
+            while len(cache) > _PURE_CACHE_CAP:
+                cache.popitem(last=False)
+    return answer
 
 
 def _ok(git, repo, args):
@@ -627,7 +678,9 @@ _REFS_TTL = 10.0
 
 
 def _refs(git, repo, fresh=False):
-    """``(branch names, remote names)`` of *repo*, reused for ``_REFS_TTL`` s.
+    """``(branch names, remote names, {name: sha}, {ref: sha})`` of *repo*, reused for ``_REFS_TTL`` s.
+
+    The id maps let callers ask git about shas, whose answers are cached, instead of ref names.
 
     One listing serves every row of a ``ready``.  ``None`` = unknown: git
     failed, or the listing hit ``_REF_COUNT`` and may be incomplete.
@@ -638,14 +691,16 @@ def _refs(git, repo, fresh=False):
         if not fresh and hit is not None and now - hit[0] < _REFS_TTL:
             return hit[1]
     out = _ok(git, repo, ["for-each-ref", f"--count={_REF_COUNT}",
-                          "--format=%(refname)", "refs/heads", "refs/remotes"])
+                          "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"])
     remotes = _ok(git, repo, ["remote"])
     if out is None or remotes is None:
         return None
-    names = out.split()
+    lines = [line.split() for line in out.splitlines() if line.strip()]
+    names = [line[0] for line in lines]
     if len(names) >= _REF_COUNT:
         return None
-    snapshot = (tuple(names), frozenset(remotes.split()))
+    shas = {line[0]: line[1] for line in lines if len(line) > 1 and valid_commit_ref(line[1]) and len(line[1]) >= 40}
+    snapshot = (tuple(names), frozenset(remotes.split()), shas, {})
     with _REFS_LOCK:
         _REFS[repo] = (time.monotonic(), snapshot)
     return snapshot
@@ -698,6 +753,15 @@ def _closed_lane_pr(git, repo, hosted, branch, head):
     return 0
 
 
+def _snapshot_sha(git, repo, ref, resolved):
+    """*ref* as a sha, resolved once per refs snapshot (the dict dies with it); ``None`` when unknown."""
+    if ref not in resolved:
+        out = _ok(git, repo, ["rev-parse", "--verify", "--end-of-options", ref])
+        sha = (out or "").strip()
+        resolved[ref] = sha if len(sha) >= 40 and valid_commit_ref(sha) else None
+    return resolved[ref]
+
+
 def open_lanes(git, project, key, fresh=False, *, closed=None, cache=None, frozen=False, head=None):
     """Branches whose name carries the item id and that are not on the ref.
 
@@ -712,8 +776,8 @@ def open_lanes(git, project, key, fresh=False, *, closed=None, cache=None, froze
     snapshot = _refs(git, repo, fresh)
     if snapshot is None:
         return None
-    names, remotes = snapshot
-    target = head or ref
+    names, remotes, shas, resolved = snapshot
+    target = head or _snapshot_sha(git, repo, ref, resolved) or ref
     slug = bare.lower()
     lanes, closed_prs = {}, set()
     verified = {} if cache is None else cache  # hosted-PR answers a caller keeps between calls
@@ -726,7 +790,7 @@ def open_lanes(git, project, key, fresh=False, *, closed=None, cache=None, froze
         head, _, rest = name.partition("/")
         short = rest if remote_ref and head in remotes and rest else name
         code, _ = _git(git, repo, ["merge-base", "--is-ancestor",
-                                   "--end-of-options", full, target])
+                                   "--end-of-options", shas.get(full, full), target])
         if code == 0:            # already on the ref: finished, not open
             continue
         if code != 1:            # git error: the whole answer is unknown
@@ -738,7 +802,7 @@ def open_lanes(git, project, key, fresh=False, *, closed=None, cache=None, froze
                     return None
             hosted = _github_repo(origin.strip())
             if hosted:
-                tip = _ok(git, repo, ["rev-parse", "--verify", "--end-of-options", full])
+                tip = shas.get(full) or _ok(git, repo, ["rev-parse", "--verify", "--end-of-options", full])
                 if tip is None or not valid_commit_ref(tip.strip()):
                     return None
                 identity = (repo, hosted, short, tip.strip())  # a cache is shared between checkouts and their origins
