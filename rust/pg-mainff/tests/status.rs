@@ -1,5 +1,7 @@
 #![cfg(unix)]
 mod common;
+#[path = "../../test_support/python.rs"]
+mod test_python;
 use common::{git, Fixture};
 use pg_mainff::{advance, process::System};
 use std::os::unix::fs::PermissionsExt;
@@ -8,7 +10,7 @@ fn drift(f: &Fixture, json: bool) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let registry = f._temp.path().join("hosts.json");
     fs::write(&registry,serde_json::json!({"hosts":[{"id":"fixture","transport":"local","repos":{"plangraph":{"live_dir":f.repo}}}]}).to_string()).unwrap();
-    let mut cmd = Command::new("python3");
+    let mut cmd = test_python::command();
     cmd.arg("-c").arg("from plangraph.fleet_sync.__main__ import main; from plangraph.fleet_sync import release; from pathlib import Path; import sys; release.release_path=lambda: Path(sys.argv[1]); sys.exit(main(sys.argv[2:]))")
         .arg(f._temp.path().join("missing-release.json")).args(["drift","--registry",registry.to_str().unwrap()]).env("PYTHONPATH",root.join("src"));
     if json {
@@ -94,7 +96,7 @@ fn hourly_template_includes_guard_and_rust_path() {
 #[test]
 fn malformed_local_repo_metadata_keeps_unknown_drift_row() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let result=Command::new("python3").arg("-c")
+    let result=test_python::command().arg("-c")
         .arg("from plangraph.fleet_sync.drift import rows; import json; print(json.dumps(rows({'hosts':[{'id':'fixture','transport':'local','repos':None}]}, 'unknown')))")
         .env("PYTHONPATH",root.join("src")).output().unwrap();
     assert!(

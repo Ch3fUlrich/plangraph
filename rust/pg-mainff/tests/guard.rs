@@ -1,5 +1,7 @@
 #![cfg(unix)]
 mod common;
+#[path = "../../test_support/python.rs"]
+mod test_python;
 use common::{git, write, Fixture, Host};
 use pg_mainff::{
     advance,
@@ -226,7 +228,7 @@ fn python_compatibility_command_uses_rust_guard() {
     let f = Fixture::new();
     f.target("src/plangraph/keeper/daemon.py", "VALUE = 2\n");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let result=Command::new("python3").arg("-c").arg("from plangraph.fleet_sync.__main__ import main; import sys; sys.exit(main(sys.argv[1:]))")
+    let result=test_python::command().arg("-c").arg("from plangraph.fleet_sync.__main__ import main; import sys; sys.exit(main(sys.argv[1:]))")
         .args(["main-ff","--repo",f.repo.to_str().unwrap(),"--keeper-state",f.state.to_str().unwrap(),"--no-fetch"])
         .env("PYTHONPATH",root.join("src")).output().unwrap();
     assert_eq!(
