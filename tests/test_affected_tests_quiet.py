@@ -690,3 +690,30 @@ def test_push_preflight_surfaces_an_affected_pytest_backstop(fx):
     assert 'AFFECTED rc=1 batches=1 failed=1' in output.splitlines()
     assert 'FAIL tests ' in output
     assert not alive(int(fx.marker.read_text()), None)
+
+
+PATCHED_PATH = '''
+import pytest
+from pathlib import Path
+
+@pytest.mark.parametrize('n', [1, 2])
+def test_patches_write_text(monkeypatch, n):
+    monkeypatch.setattr(Path, 'write_text', lambda *a, **k: pytest.fail('write'))
+
+def test_patches_open(monkeypatch):
+    monkeypatch.setattr(Path, 'open', lambda *a, **k: (_ for _ in ()).throw(PermissionError('PRIVATE')))
+
+def test_after(tmp_path):
+    (tmp_path / 'x').write_text('ok')
+'''
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='the deadline records are Linux-only')
+def test_a_test_that_patches_path_io_keeps_the_timeout_records_working(fx):
+    fx.write(PATCHED_PATH)
+    fx.commit()
+    fx.env['PYTEST_TEST_TIMEOUT'] = '30'
+    result = fx.run(timeout=120)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert '4 passed' in output and 'error' not in output.lower(), output
