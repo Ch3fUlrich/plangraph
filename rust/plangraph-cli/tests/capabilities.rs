@@ -145,7 +145,7 @@ fn status_and_language_must_agree() {
 fn a_path_outside_the_repository_is_refused() {
     let dir = tree(&["a.rs"]);
     let text = [
-        row("abs", "/etc/passwd", "python", "live", ""),
+        row("abs", "/srv/outside.py", "python", "live", ""),
         row("up", "../a.rs", "rust", "live", ""),
     ]
     .concat();
