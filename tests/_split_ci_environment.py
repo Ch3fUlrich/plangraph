@@ -438,6 +438,16 @@ def pytest_runtest_makereport(item, call):
     return report
 
 
+def _write_record(path, text):
+    """Write a timeout record with os calls: a test may patch Path.write_text or Path.open
+    for its own call phase, and the harness must still arm and disarm around it."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, text.encode('utf-8'))
+    finally:
+        os.close(fd)
+
+
 def _timeout_record(kind):
     directory = os.environ.get(TIMEOUT_DIR_ENV)
     return Path(directory, f'{kind}-{os.getpid()}') if directory else None
@@ -503,7 +513,7 @@ def _on_timeout(signum, frame):
 def _arm(seconds):
     _ARMED['deadline'] = _MONOTONIC() + seconds
     if armed := _timeout_record('armed'):
-        armed.write_text(_ARMED['nodeid'], encoding='utf-8')
+        _write_record(armed, _ARMED['nodeid'])
     grace = float(os.environ.get('PYTEST_TIMEOUT_BACKSTOP_GRACE', TIMEOUT_BACKSTOP_GRACE))
     stream = _backstop_stream()
     child = _ARMED.get('child')
@@ -543,7 +553,7 @@ def phase_timeout(item, when):
         _ARMED.clear()
         _cancel_backstop()
         if armed := _timeout_record('armed'):
-            armed.write_text('', encoding='utf-8')
+            _write_record(armed, '')
         if uses_signal:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, signal.SIG_DFL if previous is None else previous)
