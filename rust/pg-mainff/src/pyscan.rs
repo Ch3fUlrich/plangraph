@@ -218,30 +218,30 @@ fn call(t: &[Tok], i: usize, package: &str, names: &mut Vec<String>) {
     if t.get(i + 1) != Some(&Tok::Op('(')) {
         return;
     }
-    // The module is the first positional literal or the keyword `name="..."`.
-    let (name, mut j) = match (t.get(i + 2), t.get(i + 3), t.get(i + 4)) {
-        (Some(Tok::Str(Some(name))), _, _) => (name, i + 3),
-        (Some(Tok::Name(k)), Some(Tok::Op('=')), Some(Tok::Str(Some(name)))) if k == "name" => {
-            (name, i + 5)
+    // The module is the first positional literal or the keyword `name="..."` in any
+    // position; the package is the keyword `package="..."` or the second positional literal.
+    let end = (i + 2..t.len())
+        .find(|&j| matches!(t[j], Tok::Op(')') | Tok::Newline))
+        .unwrap_or(t.len());
+    let args = &t[i + 2..end];
+    let keyword = |key: &str| {
+        args.windows(3).find_map(|w| match w {
+            [Tok::Name(k), Tok::Op('='), Tok::Str(Some(v))] if k == key => Some(v.as_str()),
+            _ => None,
+        })
+    };
+    let (name, second) = match args {
+        [Tok::Str(Some(name)), Tok::Op(','), Tok::Str(Some(p)), ..] => {
+            (name.as_str(), Some(p.as_str()))
         }
-        _ => return,
+        [Tok::Str(Some(name)), ..] => (name.as_str(), None),
+        _ => match keyword("name") {
+            Some(name) => (name, None),
+            None => return,
+        },
     };
     let level = name.chars().take_while(|c| *c == '.').count();
-    let mut base = package;
-    let mut positional = 1;
-    while j < t.len() && !matches!(t[j], Tok::Op(')') | Tok::Newline) {
-        match (&t[j], t.get(j + 1), t.get(j + 2)) {
-            (Tok::Op(','), Some(Tok::Str(Some(p))), _) if positional == 1 => {
-                base = p;
-                positional += 1;
-            }
-            (Tok::Name(k), Some(Tok::Op('=')), Some(Tok::Str(Some(p)))) if k == "package" => {
-                base = p
-            }
-            _ => {}
-        }
-        j += 1;
-    }
+    let base = keyword("package").or(second).unwrap_or(package);
     names.push(relative(base, level, &name[level..]));
 }
 
@@ -287,6 +287,12 @@ def f():\n    import importlib\n    importlib.import_module('.n', package='p.q')
     #[test]
     fn keyword_name_calls_are_imports() {
         let src = "import importlib\ndef f():\n    importlib.import_module(name='.n', package='p.q')\n    __import__(name=\"m.k\")\n";
+        assert_eq!(scan(src, "p").unwrap(), ["importlib", "p.q.n", "m.k"]);
+    }
+
+    #[test]
+    fn keyword_name_after_other_arguments_is_an_import() {
+        let src = "import importlib\ndef f():\n    importlib.import_module(package='p.q', name='.n')\n    __import__(globals=None, name='m.k')\n";
         assert_eq!(scan(src, "p").unwrap(), ["importlib", "p.q.n", "m.k"]);
     }
 
