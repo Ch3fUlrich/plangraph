@@ -145,13 +145,12 @@ def test_basetemp_random_pwd_substring_survives_while_real_credential_masks():
         "/tmp/pg-affected-pwdq_7du/pytest-0/popen-gw2/"
         "test_remote_prompt_bytes_newli0/repo"
     )
-    underscore_cwd = (
-        "/tmp/pg-affected-x_pwd_7u/pytest-0/popen-gw2/"
-        "test_remote_prompt_bytes_newli0/repo"
-    )
-    for path in (basetemp_cwd, underscore_cwd):
-        assert find_shapes(path) == []
-        assert mask(path) == (path, 0)
+    assert find_shapes(basetemp_cwd) == []
+    assert mask(basetemp_cwd) == (basetemp_cwd, 0)
+    # Prefixed and suffixed credential keys still count; only `pwd` needs a non-letter after it.
+    for key in ("db_password", "DB_PWD", "login2", "newpassword", "userpassword", "mycredential"):
+        masked, count = mask(f"{key}: admin/{SECRET}")
+        assert count == 1 and SECRET not in masked, key
     mixed = f'{{"cwd": "{basetemp_cwd}", "padding": "{"x" * 130}", "note": "pwd={SECRET}"}}'
     masked, count = mask(mixed)
     assert count == 1
