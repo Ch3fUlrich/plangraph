@@ -614,3 +614,80 @@ def test_the_hang_watchdog_ignores_a_test_that_patches_time_monotonic(tmp_path):
     out = result.stdout + result.stderr
     assert 'HUNG' not in out and 'TEST-TIMEOUT' not in out, out
     assert result.returncode == 0 and '1 passed' in out, out
+
+
+def test_pytest_shard_split_tool_enforces_70_percent_bound(tmp_path, monkeypatch, shard_selector):
+    import json
+    from types import SimpleNamespace
+
+    timings = {'a': 6.0, 'b': 5.0, 'c': 5.0}
+    path = tmp_path / 'durations.json'
+    path.write_text(json.dumps(timings), encoding='utf-8')
+    monkeypatch.setenv('PYTEST_SHARD_DURATIONS_FILE', str(path))
+    items = [SimpleNamespace(nodeid=name, get_closest_marker=lambda _: None) for name in ('a', 'b', 'c')]
+
+    monkeypatch.setenv('CI_STEP_SECONDS', '15')
+    shards = [shard_selector(items, f'{index}/2') for index in range(2)]
+    assert [[item.nodeid for item in shard] for shard in shards] == [['a'], ['b', 'c']]
+
+    monkeypatch.setenv('CI_STEP_SECONDS', '14')
+    with pytest.raises(pytest.UsageError, match='70%'):
+        shard_selector(items, '0/2')
+
+    monkeypatch.setenv('PYTEST_SHARD_WORKERS', '2')
+    assert [item.nodeid for item in shard_selector(items, '1/2')] == ['b', 'c']
+
+    script = Path(__file__).resolve().with_name('_split_ci_environment.py')
+    ok = subprocess.run(
+        [sys.executable, str(script), '--split-check', '--shards', '2',
+         '--durations', str(path), '--bound', '15'],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    payload = json.loads(ok.stdout)
+    assert payload['estimates'] == [6.0, 10.0]
+    assert payload['limit_seconds'] == pytest.approx(10.5)
+
+    bad = subprocess.run(
+        [sys.executable, str(script), '--split-check', '--shards', '2',
+         '--durations', str(path), '--bound', '14'],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert bad.returncode == 1
+    assert '70%' in bad.stderr
+
+
+def test_pytest_records_slowest_tests_incrementally_for_timed_out_run(tmp_path):
+    import time
+    (tmp_path / 'test_slow_log.py').write_text(
+        'import time\n'
+        'def test_fast():\n    pass\n'
+        'def test_slow():\n    time.sleep(0.35)\n'
+        'def test_hang():\n    time.sleep(30)\n'
+    )
+    slowest = tmp_path / 'slowest.txt'
+    root = Path(__file__).resolve().parents[1]
+    run_env = dict(_nested_pytest_env(),
+                   PYTHONPATH=os.pathsep.join(str(root / part) for part in ('tests', 'src')),
+                   PYTEST_SHARD_SLOWEST_OUT=str(slowest),
+                   PYTEST_SHARD_SLOWEST_INTERVAL='0.05')
+    proc = subprocess.Popen(
+        [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+         '-p', '_split_ci_environment', 'test_slow_log.py'],
+        cwd=tmp_path, env=run_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            text = slowest.read_text(encoding='utf-8') if slowest.exists() else ''
+            if 'test_slow_log.py::test_slow' in text and 'test_slow_log.py::test_hang' in text:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail(f'slowest output never recorded completed + in-flight tests: {slowest.read_text() if slowest.exists() else "<missing>"}')
+    finally:
+        proc.kill()
+        proc.communicate(timeout=5)
+    recorded = slowest.read_text(encoding='utf-8')
+    assert 'test_slow_log.py::test_slow' in recorded
+    assert 'test_slow_log.py::test_hang' in recorded

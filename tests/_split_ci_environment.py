@@ -132,7 +132,83 @@ def config_guard():
 
 
 
-def shard_items(items, shard):
+SHARD_BOUND_MAX_FRACTION = 0.70
+
+
+class ShardBoundError(pytest.UsageError):
+    """Raised when a balanced shard's estimated runtime exceeds the step bound fraction."""
+
+
+def _parse_bound_seconds(raw):
+    """Parse a positive finite bound in seconds (optional trailing 's'), or None when unset."""
+    if raw is None or not str(raw).strip():
+        return None
+    text = str(raw).strip().removesuffix('s')
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = math.nan
+    if not 0 < seconds < math.inf:
+        raise pytest.UsageError(f'shard step bound {raw!r} is not a positive number of seconds')
+    return seconds
+
+
+def _shard_workers(workers=None):
+    """Return the positive worker count for shard duration estimation."""
+    if workers is None:
+        raw = os.environ.get('PYTEST_SHARD_WORKERS')
+        if not raw or not raw.strip():
+            return 1
+        try:
+            workers = int(raw)
+        except ValueError:
+            workers = 0
+    if type(workers) is not int or workers <= 0:
+        raise pytest.UsageError(f'PYTEST_SHARD_WORKERS must be a positive integer, got {workers!r}')
+    return workers
+
+
+def _load_durations_map(duration_file):
+    """Read and validate a JSON mapping of canonical test IDs to nonnegative seconds."""
+    try:
+        durations = json.loads(Path(duration_file).read_text(encoding='utf-8'))
+        if not isinstance(durations, dict) or any(
+            type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0
+            for seconds in durations.values()
+        ):
+            raise ValueError('expected a JSON object mapping test IDs to nonnegative seconds')
+    except (OSError, ValueError, OverflowError) as exc:
+        raise pytest.UsageError(f'PYTEST_SHARD_DURATIONS_FILE: {exc}') from exc
+    return durations
+
+
+def balance_shards(weights, count, *, bound_seconds=None, max_fraction=SHARD_BOUND_MAX_FRACTION, workers=1):
+    """Assign weighted groups to `count` shards by LPT and verify each stays within `max_fraction` of `bound_seconds`."""
+    if type(count) is not int or count <= 0:
+        raise pytest.UsageError(f'shard count must be a positive integer, got {count!r}')
+    loads = [0.0] * count
+    max_group = [0.0] * count
+    buckets = {}
+    for group in sorted(weights, key=lambda name: (-weights[name], name)):
+        bucket = min(range(count), key=loads.__getitem__)
+        buckets[group] = bucket
+        weight = weights[group]
+        loads[bucket] += weight
+        if weight > max_group[bucket]:
+            max_group[bucket] = weight
+    estimates = [max(loads[b] / max(workers, 1), max_group[b]) for b in range(count)]
+    if bound_seconds is not None:
+        limit = bound_seconds * max_fraction
+        for bucket, estimate in enumerate(estimates):
+            if estimate > limit:
+                raise ShardBoundError(
+                    f'shard {bucket}/{count} estimated duration {estimate:.2f}s exceeds '
+                    f'{max_fraction:.0%} of {bound_seconds:g}s bound ({limit:.2f}s)'
+                )
+    return buckets, loads, estimates
+
+
+def shard_items(items, shard, *, workers=None):
     try:
         index, count = map(int, shard.split('/'))
         if not 0 <= index < count:
@@ -146,7 +222,7 @@ def shard_items(items, shard):
     if duration_file := os.environ.get('PYTEST_SHARD_DURATIONS_FILE'):
         # Imported here so a conftest that copies only this function still resolves it.
         from _split_ci_environment import _weighted_shard
-        return _weighted_shard(items, key, index, count, duration_file)
+        return _weighted_shard(items, key, index, count, duration_file, workers=workers)
     return [item for item in items
             if int.from_bytes(hashlib.sha256(key(item).encode()).digest()[:8], 'big') % count == index]
 
@@ -157,27 +233,19 @@ def _ci_nodeid(nodeid):
     return nodeid[:suffix] if suffix > max(nodeid.rfind(']'), nodeid.rfind('::')) else nodeid
 
 
-def _weighted_shard(items, key, index, count, duration_file):
-    try:
-        durations = json.loads(Path(duration_file).read_text(encoding='utf-8'))
-        if not isinstance(durations, dict) or any(
-            type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0
-            for seconds in durations.values()
-        ):
-            raise ValueError('expected a JSON object mapping test IDs to nonnegative seconds')
-    except (OSError, ValueError, OverflowError) as exc:
-        raise pytest.UsageError(f'PYTEST_SHARD_DURATIONS_FILE: {exc}') from exc
-
+def _weighted_shard(items, key, index, count, duration_file, *, bound_seconds=None, workers=None):
+    durations = _load_durations_map(duration_file)
     weights = {}
     for item in items:
         group = key(item)
         weights[group] = weights.get(group, 0) + max(durations.get(_ci_nodeid(item.nodeid), 1), 0.001)
-    loads = [0] * count
-    buckets = {}
-    for group in sorted(weights, key=lambda group: (-weights[group], group)):
-        bucket = min(range(count), key=loads.__getitem__)
-        buckets[group] = bucket
-        loads[bucket] += weights[group]
+    if bound_seconds is None:
+        bound_seconds = _parse_bound_seconds(
+            os.environ.get('PYTEST_SHARD_BOUND_SECONDS') or os.environ.get('CI_STEP_SECONDS')
+        )
+    buckets, _, _ = balance_shards(
+        weights, count, bound_seconds=bound_seconds, workers=_shard_workers(workers)
+    )
     return [item for item in items if buckets[key(item)] == index]
 
 
@@ -227,6 +295,20 @@ def quarantine_items(items, ledger, mode, now):
     return selected, matched
 
 
+def _atomic_write_text(target, text):
+    """Atomically write UTF-8 text to `target`, creating its parent directory if needed."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=target.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(text)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def pytest_terminal_summary(terminalreporter, exitstatus):
     """Publish complete, canonical setup/call/teardown timings for this shard."""
     destination = os.environ.get('PYTEST_SHARD_DURATIONS_OUT')
@@ -238,16 +320,119 @@ def pytest_terminal_summary(terminalreporter, exitstatus):
             if isinstance(report, pytest.TestReport):
                 nodeid = _ci_nodeid(report.nodeid)
                 durations[nodeid] = durations.get(nodeid, 0) + report.duration
-    target = Path(destination)
-    fd, name = tempfile.mkstemp(dir=target.parent)
-    temporary = Path(name)
+    _atomic_write_text(destination, json.dumps(durations, sort_keys=True) + '\n')
+
+
+_SLOWEST_LOCK = threading.Lock()
+_SLOWEST_IS_WORKER = False
+_SLOWEST_IN_FLIGHT = {}
+_SLOWEST_DURATIONS = {}
+_SLOWEST_LAST_WRITE = 0.0
+_SLOWEST_TIMER = None
+_SLOWEST_DEFAULT_INTERVAL = 2.0
+_SLOWEST_LIMIT = 30
+
+
+def _slowest_interval():
+    raw = os.environ.get('PYTEST_SHARD_SLOWEST_INTERVAL')
+    if not raw:
+        return _SLOWEST_DEFAULT_INTERVAL
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(durations, stream, sort_keys=True)
-            stream.write('\n')
-        temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
+        value = float(raw)
+    except ValueError:
+        return _SLOWEST_DEFAULT_INTERVAL
+    return value if 0 < value < math.inf else _SLOWEST_DEFAULT_INTERVAL
+
+
+def _cancel_slowest_timer_locked():
+    global _SLOWEST_TIMER
+    if _SLOWEST_TIMER is not None:
+        _SLOWEST_TIMER.cancel()
+        _SLOWEST_TIMER = None
+
+
+def _schedule_slowest_flush_locked(interval):
+    global _SLOWEST_TIMER
+    if _SLOWEST_TIMER is not None or not os.environ.get('PYTEST_SHARD_SLOWEST_OUT'):
+        return
+    timer = threading.Timer(interval, lambda: _write_slowest_snapshot(force=True))
+    timer.daemon = True
+    _SLOWEST_TIMER = timer
+    timer.start()
+
+
+def _write_slowest_snapshot(*, force=False):
+    global _SLOWEST_LAST_WRITE, _SLOWEST_TIMER
+    destination = os.environ.get('PYTEST_SHARD_SLOWEST_OUT')
+    if _SLOWEST_IS_WORKER or not destination:
+        return
+    with _SLOWEST_LOCK:
+        if not (_SLOWEST_IN_FLIGHT or _SLOWEST_DURATIONS):
+            _SLOWEST_TIMER = None
+            return
+        now = _MONOTONIC()
+        interval = _slowest_interval()
+        if not force and now - _SLOWEST_LAST_WRITE < interval:
+            _schedule_slowest_flush_locked(max(0.01, interval - (now - _SLOWEST_LAST_WRITE)))
+            return
+        _cancel_slowest_timer_locked()
+        lines = []
+        if _SLOWEST_IN_FLIGHT:
+            lines.append('In-flight tests at snapshot:')
+            running = sorted(
+                ((now - started, nodeid) for nodeid, started in _SLOWEST_IN_FLIGHT.items()),
+                key=lambda row: (-row[0], row[1]),
+            )[:_SLOWEST_LIMIT]
+            lines.extend(f'  {elapsed:7.2f}s {nodeid}' for elapsed, nodeid in running)
+        if _SLOWEST_DURATIONS:
+            lines.append('Slowest completed tests:')
+            completed = sorted(
+                ((seconds, nodeid) for nodeid, seconds in _SLOWEST_DURATIONS.items()),
+                key=lambda row: (-row[0], row[1]),
+            )[:_SLOWEST_LIMIT]
+            lines.extend(f'  {seconds:7.2f}s {nodeid}' for seconds, nodeid in completed)
+        _SLOWEST_LAST_WRITE = now
+        payload = '\n'.join(lines) + '\n'
+    _atomic_write_text(destination, payload)
+
+
+@pytest.hookimpl(specname='pytest_configure')
+def pytest_slowest_configure(config):
+    global _SLOWEST_IS_WORKER, _SLOWEST_LAST_WRITE
+    with _SLOWEST_LOCK:
+        _cancel_slowest_timer_locked()
+        _SLOWEST_IS_WORKER = hasattr(config, 'workerinput')
+        _SLOWEST_IN_FLIGHT.clear()
+        _SLOWEST_DURATIONS.clear()
+        _SLOWEST_LAST_WRITE = 0.0
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_runtest_logstart(nodeid, location):
+    if _SLOWEST_IS_WORKER or not os.environ.get('PYTEST_SHARD_SLOWEST_OUT'):
+        return
+    with _SLOWEST_LOCK:
+        _SLOWEST_IN_FLIGHT[_ci_nodeid(nodeid)] = _MONOTONIC()
+    _write_slowest_snapshot()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_runtest_logreport(report):
+    if _SLOWEST_IS_WORKER or not os.environ.get('PYTEST_SHARD_SLOWEST_OUT'):
+        return
+    nodeid = _ci_nodeid(report.nodeid)
+    with _SLOWEST_LOCK:
+        _SLOWEST_DURATIONS[nodeid] = _SLOWEST_DURATIONS.get(nodeid, 0.0) + report.duration
+        if report.when == 'teardown' or (report.when == 'setup' and report.failed):
+            _SLOWEST_IN_FLIGHT.pop(nodeid, None)
+    _write_slowest_snapshot()
+
+
+@pytest.hookimpl(specname='pytest_sessionfinish')
+def pytest_slowest_sessionfinish(session, exitstatus):
+    with _SLOWEST_LOCK:
+        _cancel_slowest_timer_locked()
+    _write_slowest_snapshot(force=True)
 
 
 # Per-test timeout: a hang fails by test name instead of eating the CI job timeout.
@@ -603,5 +788,42 @@ def pytest_runtest_teardown(item):
         return (yield)
 
 
-if __name__ == '__main__' and sys.argv[1:2] == ['--deadline-watchdog']:
-    _deadline_watchdog(int(sys.argv[2]))
+def _split_check_main(argv):
+    import argparse
+
+    parser = argparse.ArgumentParser(description='Balance pytest shards by recorded durations and check the 70% bound.')
+    parser.add_argument('--split-check', action='store_true', required=True)
+    parser.add_argument('--shards', type=int, required=True)
+    parser.add_argument('--durations', required=True)
+    parser.add_argument('--bound', default=None, help='Step bound in seconds (default: CI_STEP_SECONDS)')
+    parser.add_argument('--workers', type=int, default=1)
+    args = parser.parse_args(argv)
+    try:
+        durations = _load_durations_map(args.durations)
+        bound = _parse_bound_seconds(args.bound if args.bound is not None else os.environ.get('CI_STEP_SECONDS'))
+        weights = {nodeid: max(seconds, 0.001) for nodeid, seconds in durations.items()}
+        buckets, loads, estimates = balance_shards(
+            weights, args.shards, bound_seconds=bound, workers=_shard_workers(args.workers)
+        )
+    except pytest.UsageError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    shards = [[] for _ in range(args.shards)]
+    for nodeid in sorted(buckets):
+        shards[buckets[nodeid]].append(nodeid)
+    payload = {
+        'shards': shards,
+        'loads': [round(value, 3) for value in loads],
+        'estimates': [round(value, 3) for value in estimates],
+        'bound_seconds': bound,
+        'limit_seconds': round(bound * SHARD_BOUND_MAX_FRACTION, 3) if bound is not None else None,
+    }
+    print(json.dumps(payload, sort_keys=True))
+    return 0
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['--deadline-watchdog']:
+        _deadline_watchdog(int(sys.argv[2]))
+    elif '--split-check' in sys.argv[1:]:
+        raise SystemExit(_split_check_main(sys.argv[1:]))

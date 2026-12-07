@@ -126,3 +126,49 @@ with tempfile.TemporaryDirectory() as tmp:
         script,
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn bounded_step_prints_slowest_tests_and_records_telemetry_on_timeout() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/actions/bounded-step/action.yml");
+    let source = std::fs::read_to_string(path).unwrap();
+    let docs = Yaml::load_from_str(&source).unwrap();
+    let step = &docs[0]
+        .as_mapping_get("runs")
+        .and_then(|runs| runs.as_mapping_get("steps"))
+        .and_then(Yaml::as_sequence)
+        .unwrap()[0];
+    let script = text(step.as_mapping_get("run"));
+    python(
+        r#"
+import json, os, pathlib, subprocess, tempfile
+script = os.environ['BOUNDED_STEP_SCRIPT']
+with tempfile.TemporaryDirectory() as tmp:
+    slowest = pathlib.Path(tmp, 'slowest.txt')
+    slowest.write_text('Slowest completed tests:\n  12.34s tests/test_slow.py::test_a\n', encoding='utf-8')
+    telemetry = pathlib.Path(tmp, 'telemetry.json')
+    env = dict(
+        os.environ,
+        RUNNER_TEMP=tmp,
+        CI_STEP_SECONDS='0.2s',
+        CI_STEP_COMMAND='trap "" TERM; while :; do :; done',
+        PYTEST_SHARD='1/3',
+        PYTEST_SHARD_SLOWEST_OUT=str(slowest),
+        PYTEST_SHARD_TELEMETRY_OUT=str(telemetry),
+    )
+    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', script],
+                            env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 137, result
+    assert '12.34s tests/test_slow.py::test_a' in result.stdout, result.stdout
+    assert 'SHARD_TELEMETRY ' in result.stdout, result.stdout
+    data = json.loads(telemetry.read_text(encoding='utf-8'))
+    assert data['shard'] == '1/3'
+    assert data['exit_status'] == 137
+    assert data['bound_seconds'] == 0.2
+    assert data['wall_seconds'] >= 0.1
+    assert data['bound_fraction'] >= 0.5
+"#,
+        script,
+    );
+}

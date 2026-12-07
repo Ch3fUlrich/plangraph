@@ -280,3 +280,21 @@ def test_empty_shard_still_succeeds(monkeypatch, request):
     session = SimpleNamespace(exitstatus=pytest.ExitCode.NO_TESTS_COLLECTED)
     conftest.pytest_sessionfinish(session, session.exitstatus)
     assert session.exitstatus == pytest.ExitCode.OK
+
+
+def test_sqlite_pytest_step_records_telemetry_and_slowest_tests_and_has_headroom():
+    workflow = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text())
+    job = workflow['jobs']['pytest']
+    assert job['timeout-minutes'] >= 30
+    step = next(s for s in job['steps'] if s.get('name') == 'pytest')
+    assert step['timeout-minutes'] >= 25
+    assert int(step['with']['seconds']) >= 1485
+    assert step['env']['PYTEST_SHARD_SLOWEST_OUT'] == '${{ runner.temp }}/pytest-slowest.txt'
+    assert step['env']['PYTEST_SHARD_TELEMETRY_OUT'] == '${{ runner.temp }}/pytest-shard-telemetry.json'
+    upload = next(
+        s for s in job['steps']
+        if str(s.get('uses', '')).startswith('actions/upload-artifact')
+        and s.get('with', {}).get('name') == 'pytest-shard-telemetry-${{ matrix.shard }}'
+    )
+    assert upload['if'] == 'always()'
+    assert upload['with']['path'] == '${{ runner.temp }}/pytest-shard-telemetry.json'

@@ -166,7 +166,7 @@ jobs:
     needs: select
     if: needs.select.outputs.pytest == 'true'
     runs-on: ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_LINUX_RUNNER_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 3
@@ -275,18 +275,29 @@ jobs:
             fi
             python -c 'import json, sys; plan = json.load(open(sys.argv[1])); print(json.dumps(plan), flush=True); sys.exit(0 if plan["tests"] else (print("Empty test selection", file=sys.stderr) or 5))' "$RUNNER_TEMP/plan.json"
       - name: pytest
-        timeout-minutes: 15
+        timeout-minutes: 25
         env:
           BASE_SHA: ${{ needs.select.outputs.base }}
+          PYTEST_SHARD_SLOWEST_OUT: ${{ runner.temp }}/pytest-slowest.txt
+          PYTEST_SHARD_TELEMETRY_OUT: ${{ runner.temp }}/pytest-shard-telemetry.json
         uses: ./.github/actions/bounded-step
         with:
-          seconds: 885
+          seconds: 1485
           command: |
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
               python tools/affected_tests.py --base "$BASE_SHA" --run -n auto --maxfail 10
             else
               python -m pytest -q -n auto --dist loadgroup --durations=30 tests
             fi
+      - name: Upload SQLite shard telemetry
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-shard-telemetry-${{ matrix.shard }}
+          path: ${{ runner.temp }}/pytest-shard-telemetry.json
+          if-no-files-found: ignore
+          retention-days: 7
 
     # UI-BROWSER-TESTS W1: headless Chromium only; CDN scripts are served from
     # committed local assets, so the job never needs network access to a CDN.

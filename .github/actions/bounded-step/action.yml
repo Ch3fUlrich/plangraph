@@ -17,8 +17,37 @@ runs:
       run: |
         log=$(mktemp "$RUNNER_TEMP/ci-step.XXXXXX.log")
         echo "CI step log: $log"
+        start_ns=$(date +%s%N 2>/dev/null || printf '%s000000000' "$(date +%s)")
         status=0
         timeout -k 1s "$CI_STEP_SECONDS" bash -euo pipefail -c "$CI_STEP_COMMAND" > "$log" 2>&1 || status=$?
+        end_ns=$(date +%s%N 2>/dev/null || printf '%s000000000' "$(date +%s)")
         cat "$log"
+        if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ -n "${PYTEST_SHARD_SLOWEST_OUT:-}" ] && [ -s "${PYTEST_SHARD_SLOWEST_OUT}" ]; then
+          echo "=== Slowest tests before step timeout ==="
+          cat "${PYTEST_SHARD_SLOWEST_OUT}"
+        fi
+        if [ -n "${PYTEST_SHARD_TELEMETRY_OUT:-}" ]; then
+          CI_STEP_START_NS="$start_ns" CI_STEP_END_NS="$end_ns" CI_STEP_STATUS="$status" python3 -c '
+        import json, os, pathlib
+        wall = max(0.0, (int(os.environ["CI_STEP_END_NS"]) - int(os.environ["CI_STEP_START_NS"])) / 1e9)
+        bound = float(os.environ["CI_STEP_SECONDS"].strip().removesuffix("s"))
+        fraction = round(wall / bound, 4) if bound > 0 else None
+        shard = os.environ.get("PYTEST_SHARD", "")
+        wall_s = round(wall, 3)
+        code = int(os.environ["CI_STEP_STATUS"])
+        record = {
+            "shard": shard,
+            "wall_seconds": wall_s,
+            "bound_seconds": bound,
+            "bound_fraction": fraction,
+            "exit_status": code,
+        }
+        out = pathlib.Path(os.environ["PYTEST_SHARD_TELEMETRY_OUT"])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+        pct = f"{fraction * 100:.1f}%" if fraction is not None else "n/a"
+        print(f"SHARD_TELEMETRY shard={shard} wall_seconds={wall_s} bound_seconds={bound} bound_pct={pct} exit_status={code}")
+        '
+        fi
         echo "CI step exit status: $status"
         exit "$status"
