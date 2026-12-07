@@ -140,7 +140,7 @@ pub trait Effects {
     fn diagnose(&mut self, run: u64, attempt: u32) -> Diagnosis;
     fn latest_conclusion(&mut self, run: u64) -> Option<String>;
     fn request(&mut self, run: u64, kind: Kind) -> Result<(), String>;
-    /// The key the fix task of this run, red episode and diagnosis has; known before it is created.
+    /// Stable signature key of this diagnosis (suffixed per closed red episode so a cancelled lane is not reused); known before it is created.
     fn fix_task_key(&self, run: u64, episode: u32, diagnosis: &Diagnosis) -> String;
     /// Creates (or finds) the fix task for the run; returns its key.
     fn fix_task(&mut self, run: u64, episode: u32, diagnosis: &Diagnosis)
@@ -356,6 +356,14 @@ pub fn step(
                     out.push(format!("closed fix task {key}"));
                 }
                 Err(e) => out.push(format!("close pending: {key}: {e}")),
+            }
+        }
+        if state.fix_tasks.is_empty() {
+            for b in state.budgets.values_mut() {
+                if b.fix_task {
+                    b.fix_task = false;
+                    b.episodes += 1;
+                }
             }
         }
         save(state)?;

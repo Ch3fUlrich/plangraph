@@ -26,7 +26,9 @@ title and description limits and credential guard. Keeper receives bounded,
 scrubbed copies; the full versions of test IDs and excerpts stay local.
 
 State is in `~/.local/state/plangraph/ci-watch/`: `tasks.jsonl` holds one record
-per repository/head/test, updated by later failures; `reruns.json` records rerun
+per repository/head/test, updated by later failures (each record keeps up to
+20 deduplicated `sightings` of matching failing runs, and a repeat failure on a
+new run logs `sighting: <key> run <id>` instead of repeating the task JSON); `reruns.json` records rerun
 reservations and newest completed selections (so an in-flight rerun cannot
 revive older completed failures); `recurrences.jsonl` records known flake sightings and keeper keys.
 Concurrent writers are refused by a file lock (a busy lock is retried for up to 2 s first, so a fork that briefly holds the fd does not flake it). State replacement is atomic.
