@@ -244,3 +244,15 @@ protected-main path. If main has advanced, use the normal train admission checks
 the new base. Settlement reports direct reference edits in the original train range. To
 repeat the query, run `plangraph land-train fold-docs --repo-dir DIR --measure BASE..MERGE`
 with the frozen base and the verified merge so the writeback itself is outside the range.
+
+## Rollout evidence, attribution and telemetry
+
+Each `plangraph land-train` rollout command (`deploy-plan`, `deploy-apply`, `deploy-host`,
+`deploy-train`, `finish`) and `plangraph landing verify-hosts` records one JSON telemetry
+line in `<state>/site-commands.jsonl` and enqueues a `train-deploy-failed` watchdog alert
+for routing when it returns an error. Binary release verification accepts both receipt
+schema 1 (`binaries.<name> = sha256`) and schema 2 (`binaries.<name>.sha256`), and
+`deploy-plan` / `deploy-apply` emit a `no-deploy <key>` line for every landed `Plan-Item`
+whose files do not ship in a deployed unit or binary. When `PG_LANDING_HOSTS` or
+`PG_LAND_DEPLOY_HOSTS` is unset, host registry lookup falls back to the site config's
+`paths.hosts` (`~/.config/plangraph/hosts.json` by default).

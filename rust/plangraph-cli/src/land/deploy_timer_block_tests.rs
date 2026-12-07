@@ -25,6 +25,7 @@ fn service_plan() -> DeployPlan {
         }],
         blockers: vec![refused_timer()],
         skipped: Default::default(),
+        ..Default::default()
     }
 }
 

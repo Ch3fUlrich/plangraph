@@ -200,3 +200,20 @@ pub fn expand(home: &Path, value: &str) -> PathBuf {
         _ => PathBuf::from(value),
     }
 }
+
+/// Resolve the landing hosts registry path from `PG_LANDING_HOSTS` or the site config.
+pub fn resolve_hosts_path(env_get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if let Some(p) = env_get("PG_LANDING_HOSTS").filter(|v| !v.trim().is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let home = env_get("HOME")
+        .or_else(|| env_get("USERPROFILE"))
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)?;
+    let cfg_path = env_get(ENV_VAR)
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(DEFAULT_PATH));
+    let cfg = SiteConfig::load_from(&cfg_path).ok()?;
+    Some(expand(&home, &cfg.paths.hosts))
+}

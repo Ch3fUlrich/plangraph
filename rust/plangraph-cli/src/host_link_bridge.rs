@@ -1,5 +1,7 @@
 //! Deliver host-link outbox events to the keeper message bus.
-use pg_worker_core::host_link::{DISK_HYGIENE_BELOW_ALARM, DISK_HYGIENE_ZERO_PROGRESS};
+use pg_worker_core::host_link::{
+    DISK_HYGIENE_BELOW_ALARM, DISK_HYGIENE_ZERO_PROGRESS, TRAIN_DEPLOY_FAILED,
+};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -115,6 +117,12 @@ fn deliver(event: &Value, rule: &str) -> Result<(), Box<dyn std::error::Error>> 
             }));
             format!("{host} {status} (outage since {since}, maintenance end {until}); runs to check {runs}")
         }
+        TRAIN_DEPLOY_FAILED => {
+            let step = text("step")?;
+            let head = text("head")?;
+            let reason = text("reason")?;
+            format!("train deploy {step} failed on {host} for {head} at {since}: {reason}")
+        }
         _ => unreachable!(),
     };
     let mut body = json!({ "text": summary });
@@ -227,5 +235,28 @@ mod tests {
         for status in [401, 403, 404, 409, 429, 500, 503] {
             assert_eq!(refusal_exit(status, true), 1);
         }
+    }
+
+    #[test]
+    fn delivers_train_deploy_failed_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        pg_worker_core::host_link::enqueue_train_deploy_failure(
+            state,
+            "keeper-host",
+            "deploy-apply",
+            "0123456789abcdef0123456789abcdef01234567",
+            "unit failed to start",
+            42,
+        )
+        .unwrap();
+        let files: Vec<_> = std::fs::read_dir(state.join("watchdog/outbox"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(files.len(), 1);
+        let event: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(files[0].path()).unwrap()).unwrap();
+        assert_eq!(event["rule"], super::TRAIN_DEPLOY_FAILED);
     }
 }

@@ -70,6 +70,36 @@ pub fn parse_show(text: &str) -> RunRead {
     }
 }
 
+/// Validate release receipt payload (schema 1 or 2) for `bin` and optional landed head.
+pub(super) fn parse_release_receipt(
+    receipt: &serde_json::Value,
+    bin: &str,
+    expected_head: Option<&str>,
+) -> bool {
+    let schema = receipt.get("schema").and_then(|s| s.as_u64());
+    if !schema.is_none_or(|s| s == 1 || s == 2) {
+        return false;
+    }
+    let head_ok = expected_head.is_none_or(|want| {
+        receipt
+            .get("build_head")
+            .or_else(|| receipt.get("head"))
+            .and_then(|v| v.as_str())
+            .is_none_or(|got| got == want)
+    });
+    head_ok
+        && receipt["binaries"].as_object().is_some_and(|bins| {
+            bins.iter().any(|(k, v)| {
+                k.trim_end_matches(".exe") == bin
+                    && ((schema != Some(2) && v.as_str().is_some_and(|s| !s.is_empty()))
+                        || (schema != Some(1)
+                            && v.get("sha256")
+                                .and_then(|s| s.as_str())
+                                .is_some_and(|s| !s.is_empty())))
+            })
+        })
+}
+
 impl Step<'_> {
     fn manifest(&self) -> Result<Manifest, String> {
         Manifest::load_from_repo(&self.repo)
@@ -208,9 +238,7 @@ impl Step<'_> {
                     let (ok, out) = self.sys.run(&argv)?;
                     let receipt: serde_json::Value =
                         serde_json::from_str(out.trim()).unwrap_or_default();
-                    ok && receipt["binaries"]
-                        .as_object()
-                        .is_some_and(|b| b.keys().any(|k| k.trim_end_matches(".exe") == bin))
+                    ok && parse_release_receipt(&receipt, bin, Some(&head))
                 }
                 Err(_) => false,
             };

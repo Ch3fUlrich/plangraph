@@ -256,3 +256,110 @@ fn host_agent_refuses_stamp_without_the_train_cli_and_wrong_path_digest() {
         "build stamp lists no plangraph train CLI",
     );
 }
+
+#[test]
+fn verify_hosts_uses_default_site_config_when_pg_landing_hosts_is_unset() {
+    let checkout = Checkout::new();
+    let home = checkout.directory.path().join("home");
+    let config_dir = home.join(".config/plangraph");
+    fs::create_dir_all(&config_dir).unwrap();
+    let env_file = config_dir.join("plangraph.env");
+    fs::write(&env_file, "").unwrap();
+
+    // Parse the example registry so every required HostRegistry field is valid, then populate
+    // three hosts pointing at our local fixture checkout and stamp.
+    let mut registry: Value = serde_json::from_str(include_str!(
+        "../../../docs/schemas/examples/hosts.example.json"
+    ))
+    .unwrap();
+    let base_repo = registry["hosts"][0]["repos"]["plangraph"].clone();
+    let template = registry["hosts"][0].clone();
+    registry["self"] = json!("code");
+    registry["hosts"] = Value::Array(
+        ["code", "workstation", "compact"]
+            .iter()
+            .map(|id| {
+                let mut host = template.clone();
+                host["id"] = json!(id);
+                host["aliases"] = json!([]);
+                host["transport"] = json!("ssh");
+                host["ssh_target"] = json!(format!("{id}.example.invalid"));
+                host["wsl_distro"] = Value::Null;
+                host["env"] = json!({
+                    "PATH": checkout.worker_path,
+                    "PG_LANDING_BUILD_STAMP": checkout.stamp,
+                });
+                let mut repos = serde_json::Map::new();
+                let mut entry = base_repo.clone();
+                entry["root"] = json!(checkout.root);
+                entry["remote"] = json!("git@placeholder.invalid:fleet/plangraph.git");
+                repos.insert("plangraph".into(), entry);
+                host["repos"] = Value::Object(repos);
+                host
+            })
+            .collect(),
+    );
+    fs::write(config_dir.join("hosts.json"), registry.to_string()).unwrap();
+
+    let fake_bin = checkout.directory.path().join("ssh-bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    pg_worker_core::executable_test_support::write_private_executable(
+        &fake_bin.join("ssh"),
+        &format!(
+            "#!/bin/sh\nexec {:?} landing host-agent\n",
+            env!("CARGO_BIN_EXE_plangraph")
+        ),
+    );
+    let path_env = format!("{}:/usr/bin:/bin", fake_bin.display());
+
+    // Without PG_LANDING_HOSTS, verify-hosts reads ~/.config/plangraph/hosts.json via site config.
+    let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["landing", "verify-hosts", "fleet/plangraph", &checkout.head])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", &path_env)
+        .env("PLANGRAPH_ENV_FILE", &env_file)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("PG_LANDING_HOSTS required"),
+        "verify-hosts refused default site config path: {stderr}"
+    );
+    assert!(
+        output.status.success(),
+        "verify-hosts failed with default hosts.json: {stderr}"
+    );
+
+    // PLANGRAPH_SITE_CONFIG can override paths.hosts to another file.
+    let custom_hosts = checkout.directory.path().join("custom-hosts.json");
+    fs::write(&custom_hosts, registry.to_string()).unwrap();
+    fs::remove_file(config_dir.join("hosts.json")).unwrap();
+    let site_toml = checkout.directory.path().join("site.toml");
+    fs::write(
+        &site_toml,
+        format!(
+            "[paths]\nhosts = {:?}\n",
+            custom_hosts.display().to_string()
+        ),
+    )
+    .unwrap();
+    let custom = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["landing", "verify-hosts", "fleet/plangraph", &checkout.head])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", &path_env)
+        .env("PLANGRAPH_ENV_FILE", &env_file)
+        .env("PLANGRAPH_SITE_CONFIG", &site_toml)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(
+        custom.status.success(),
+        "verify-hosts failed with PLANGRAPH_SITE_CONFIG: {}",
+        String::from_utf8_lossy(&custom.stderr)
+    );
+}

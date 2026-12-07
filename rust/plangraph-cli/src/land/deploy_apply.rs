@@ -282,6 +282,10 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => PostState::default(),
         Err(e) => return Err(format!("{state_path}: {e}")),
     };
+    let no_deploy = plan
+        .no_deploy_items
+        .iter()
+        .map(|k| format!("no-deploy {k}"));
     match flags.get("mode").map_or("dry-run", String::as_str) {
         "dry-run" => {
             let mut lines = vec![format!("deploy plan sha256 {}", plan.sha256()?)];
@@ -292,6 +296,7 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
                 &refused,
                 &oneshots()?,
             )?);
+            lines.extend(no_deploy);
             return Ok(lines);
         }
         "apply" => require_protected_deploy_approval(&rev)?,
@@ -330,10 +335,11 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
         crate::atomic::write(state_file, &bytes).map_err(|e| format!("{state_path}: {e}"))
     };
     let report = apply(&targets, &gate, &hosts, &rows, &mut state, &mut save)?;
-    let lines = report.lines();
+    let mut lines = report.lines();
     if report.failed.is_some() || !report.blocked.is_empty() {
         Err(lines.join("\n"))
     } else {
+        lines.extend(no_deploy);
         Ok(lines)
     }
 }

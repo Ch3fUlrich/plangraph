@@ -154,9 +154,38 @@ fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
         .map_err(|e| format!("{path}: {e}"))
 }
 
+fn flag_value(args: &[String], names: &[&str]) -> String {
+    args.windows(2)
+        .find_map(|w| names.contains(&w[0].as_str()).then(|| w[1].clone()))
+        .unwrap_or_default()
+}
+
 pub fn run(home: &Path, args: &[String]) -> i32 {
     let python = || crate::base_fresh::python_command(None);
-    match run_inner(home, args, &python) {
+    let started = std::time::Instant::now();
+    let result = run_inner(home, args, &python);
+    if let Some(cmd) = args.first().map(String::as_str).filter(|c| {
+        matches!(
+            *c,
+            "deploy-plan" | "deploy-apply" | "deploy-host" | "deploy-train" | "finish"
+        )
+    }) {
+        let host = Some(flag_value(args, &["--host"]))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "train".to_owned());
+        let head = flag_value(args, &["--landed-head", "--head", "--rev"]);
+        super::deploy_telemetry::record_and_notify(
+            home,
+            &format!("land-train-{cmd}"),
+            cmd,
+            &host,
+            &head,
+            started,
+            &result,
+            |lines| Some(lines.len()),
+        );
+    }
+    match result {
         Ok(lines) => {
             lines.iter().for_each(|l| println!("{l}"));
             // The host install dry run exits 1 when it found something missing.

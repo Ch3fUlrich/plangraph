@@ -70,7 +70,12 @@ pub fn step_flags(
         ("repo".to_owned(), repo),
         ("mode".to_owned(), mode.to_owned()),
     ]);
-    if let Some(hosts) = env("PG_LAND_DEPLOY_HOSTS") {
+    let hosts = env("PG_LAND_DEPLOY_HOSTS").or_else(|| {
+        crate::site::config::resolve_hosts_path(&env)
+            .filter(|p| p.is_file())
+            .map(|p| p.display().to_string())
+    });
+    if let Some(hosts) = hosts {
         plan.insert("hosts".into(), hosts.clone());
         run.insert("hosts".into(), hosts);
     }

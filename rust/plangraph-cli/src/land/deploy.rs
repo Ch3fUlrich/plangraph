@@ -78,6 +78,9 @@ pub struct DeployPlan {
     /// Families left to the operator, with the reason.
     #[serde(default)]
     pub skipped: BTreeMap<String, String>,
+    /// Plan-Items in the train range with no deploy unit (`no-deploy`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub no_deploy_items: BTreeSet<String>,
 }
 
 impl DeployPlan {
@@ -198,10 +201,12 @@ pub fn derive(repo: &Path, manifest: &Manifest) -> Result<Vec<PartDeploy>, Strin
 /// `Deploy:` hosts, and the families its paths ship train-wide.
 pub fn derive_landed(repo: &Path, base: &str, head: &str) -> Result<Vec<PartDeploy>, String> {
     let derived = derive_range(repo, base, head)?;
-    Ok(derived
+    let mut covered = BTreeSet::new();
+    let mut parts: Vec<PartDeploy> = derived
         .touches
         .iter()
         .map(|touch| {
+            covered.extend(touch.items.iter().cloned());
             let mut pd = PartDeploy {
                 items: touch.items.clone(),
                 trailer_hosts: touch.hosts.clone(),
@@ -216,7 +221,15 @@ pub fn derive_landed(repo: &Path, base: &str, head: &str) -> Result<Vec<PartDepl
             }
             pd
         })
-        .collect())
+        .collect();
+    let uncovered: BTreeSet<String> = derived.items.difference(&covered).cloned().collect();
+    if !uncovered.is_empty() {
+        parts.push(PartDeploy {
+            items: uncovered,
+            ..PartDeploy::default()
+        });
+    }
+    Ok(parts)
 }
 
 /// The manifest roles each host holds.
@@ -275,14 +288,19 @@ pub fn plan_with_roles(
     let mut ok: BTreeMap<(String, String), (Vec<u64>, BTreeSet<String>)> = BTreeMap::new();
     let mut bad: BTreeMap<BlockerKey, (Vec<u64>, Vec<String>)> = BTreeMap::new();
     let mut skipped = BTreeMap::new();
-    let mut refuse = |family: &str, host: Option<&str>, pr: u64, why: String| {
-        let e = bad
-            .entry((family.to_owned(), host.map(str::to_owned)))
-            .or_default();
-        e.0.push(pr);
-        e.1.push(why);
-    };
+    let mut all_items = BTreeSet::new();
+    let mut blocked_items = BTreeSet::new();
+    let mut refuse =
+        |family: &str, host: Option<&str>, pr: u64, items: &BTreeSet<String>, why: String| {
+            blocked_items.extend(items.iter().cloned());
+            let e = bad
+                .entry((family.to_owned(), host.map(str::to_owned)))
+                .or_default();
+            e.0.push(pr);
+            e.1.push(why);
+        };
     for part in parts {
+        all_items.extend(part.items.iter().cloned());
         skipped.extend(part.skipped.clone());
         for family in &part.families {
             let (allowed, denied) = hosts_of(part, family, declared, authorized, role_hosts);
@@ -291,6 +309,7 @@ pub fn plan_with_roles(
                     family,
                     Some(host),
                     part.pr,
+                    &part.items,
                     format!("host {host} is not authorized"),
                 );
             }
@@ -299,6 +318,7 @@ pub fn plan_with_roles(
                     family,
                     None,
                     part.pr,
+                    &part.items,
                     "no Deploy-Hosts, Deploy trailer or host role names a host".into(),
                 );
             }
@@ -314,25 +334,34 @@ pub fn plan_with_roles(
                             .iter()
                             .map(|f| format!("missing {} {}", f.kind, f.name))
                             .collect();
-                        refuse(family, Some(host), part.pr, why.join(", "));
+                        refuse(family, Some(host), part.pr, &part.items, why.join(", "));
                     }
                 }
             }
         }
     }
+    let targets: Vec<Target> = ok
+        .into_iter()
+        .map(|((family, host), (mut parts, items))| {
+            parts.dedup();
+            Target {
+                family,
+                host,
+                parts,
+                items,
+            }
+        })
+        .collect();
+    let target_items: BTreeSet<String> = targets
+        .iter()
+        .flat_map(|t| t.items.iter().cloned())
+        .collect();
+    let no_deploy_items = all_items
+        .into_iter()
+        .filter(|k| !target_items.contains(k) && !blocked_items.contains(k))
+        .collect();
     DeployPlan {
-        targets: ok
-            .into_iter()
-            .map(|((family, host), (mut parts, items))| {
-                parts.dedup();
-                Target {
-                    family,
-                    host,
-                    parts,
-                    items,
-                }
-            })
-            .collect(),
+        targets,
         blockers: bad
             .into_iter()
             .map(|((family, host), (mut parts, mut reasons))| {
@@ -348,6 +377,7 @@ pub fn plan_with_roles(
             })
             .collect(),
         skipped,
+        no_deploy_items,
     }
 }
 
