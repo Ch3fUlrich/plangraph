@@ -742,7 +742,7 @@ def test_a_disposable_run_writes_no_record_into_the_outer_runs_timeout_dir(tmp_p
     assert not (tmp_path / 'outer-outcomes.json').exists()
 
 
-def test_full_runs_the_whole_suite_through_the_timeout_harness(tmp_path, monkeypatch):
+def _run_full_with_stub(tmp_path, monkeypatch, base_args):
     from contextlib import contextmanager
 
     fx = Fixture(tmp_path, monkeypatch)
@@ -762,14 +762,24 @@ def test_full_runs_the_whole_suite_through_the_timeout_harness(tmp_path, monkeyp
         yield str(scratch), run_pytest
 
     monkeypatch.setattr(tool, 'affected_pytest', stub_affected_pytest)
+    monkeypatch.setattr(tool, 'select_tests', lambda *a, **k: pytest.fail('select_tests must not run for --full'))
     for key, value in fx.env.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv('PYTEST_TIMEOUT_DIR', raising=False)
     monkeypatch.chdir(fx.tree)
-    monkeypatch.setattr(sys, 'argv', [str(TOOL), '--base', 'HEAD', '--root', str(fx.tree), '--full', '--run'])
+    monkeypatch.setattr(sys, 'argv', [str(TOOL), *base_args, '--root', str(fx.tree), '--full', '--run'])
     assert tool.main() == 0
     assert len(recorded) == 1
     cmd, env = recorded[0]
     assert cmd[-1] == 'tests'
     assert env.get('PYTEST_TIMEOUT_DIR')
     assert env.get('AFFECTED_OUTCOMES')
+
+
+def test_full_runs_the_whole_suite_through_the_timeout_harness(tmp_path, monkeypatch):
+    _run_full_with_stub(tmp_path, monkeypatch, ['--base', 'HEAD'])
+
+
+@pytest.mark.parametrize('base_args', [['--base', ''], []], ids=['empty-base', 'absent-base'])
+def test_full_runs_with_empty_or_absent_base(tmp_path, monkeypatch, base_args):
+    _run_full_with_stub(tmp_path, monkeypatch, base_args)

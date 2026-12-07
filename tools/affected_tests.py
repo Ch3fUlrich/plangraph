@@ -636,11 +636,14 @@ def build_parser():
 
 
 def _main(root=None):
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
     _RUN_MODE[:] = [args.run]
     if args.full and args.local:
         print("local preflight refuses the full suite; --full cannot be combined with --local", file=sys.stderr)
         return 2
+    if not args.full and not args.base:
+        parser.error("--base is required unless --full is set")
     if root is None:
         root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[1]
     else:
@@ -651,20 +654,24 @@ def _main(root=None):
             if not (root / w).exists():
                 print(f"unknown --within path: {w}", file=sys.stderr)
                 return 2
-    changed = args.changed
-    batch = None
-    pushed_range = os.environ.get("PLANGRAPH_PUSH_RANGE", "").split(":")
-    hook_selection = args.files_only and args.local and args.head and args.changed is None
-    if hook_selection and args.parts_union and "PLANGRAPH_PUSH_RANGE" not in os.environ:
-        batch = pushed_parts_files(root, args.base, args.head, union=True, standalone=True)
-    elif hook_selection and len(pushed_range) == 2 and pushed_range[1] == args.head:
-        batch = pushed_parts_files(root, pushed_range[0], args.head, union=args.parts_union)
-    if changed is None:
-        changed = batch[0] if batch else changed_files(root, args.base, args.head)
-    plan = select_tests(root, changed, within=args.within, files_only=args.files_only, local=args.local,
-                        base=args.base, head=args.head, keep_local_bound=args.keep_local_bound)
     if args.full:
+        changed = []
+        batch = None
+        hook_selection = False
         plan = {"tests": list(args.within) if args.within else ["tests"], "reason": "full run"}
+    else:
+        changed = args.changed
+        batch = None
+        pushed_range = os.environ.get("PLANGRAPH_PUSH_RANGE", "").split(":")
+        hook_selection = args.files_only and args.local and args.head and args.changed is None
+        if hook_selection and args.parts_union and "PLANGRAPH_PUSH_RANGE" not in os.environ:
+            batch = pushed_parts_files(root, args.base, args.head, union=True, standalone=True)
+        elif hook_selection and len(pushed_range) == 2 and pushed_range[1] == args.head:
+            batch = pushed_parts_files(root, pushed_range[0], args.head, union=args.parts_union)
+        if changed is None:
+            changed = batch[0] if batch else changed_files(root, args.base, args.head)
+        plan = select_tests(root, changed, within=args.within, files_only=args.files_only, local=args.local,
+                            base=args.base, head=args.head, keep_local_bound=args.keep_local_bound)
     # Preflight's timeout diagnostics parse the first combined output line.
     print(json.dumps(plan), flush=True)
     if hook_selection:
