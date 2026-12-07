@@ -213,13 +213,12 @@ line is stored privately as `plangraph-main-ff.status` in the checkout's Git dir
 Existing `drift` text output includes that line for local hosts; `drift --json`
 adds `main_ff` when a status is present. No status file preserves earlier output.
 
-`deploy/systemd/plangraph-main-ff.{service,timer}` are uninstalled hourly templates.
-Adapt their paths and supply `main-ff.env` with PLANGRAPH_MAIN_TREE and
+`deploy/systemd/plangraph-main-ff.{service,timer}` are the hourly units; `deploy/manifest.toml`
+deploys them to the keeper and worker hosts. Each host supplies `main-ff.env` with PLANGRAPH_MAIN_TREE and
 PLANGRAPH_KEEPER_STATE (the DB filename plus `.loaded.json`; see the
 [keeper state contract](keeper/main-fast-forward.md)). Restart the keeper from
 known code to publish its state before activating the guarded job. Stop/replace
-any prior unguarded updater rather than running both. No live config or unit is
-installed by this package. The named earlier main-ff script/routerctl sources
+any prior unguarded updater rather than running both. The named earlier main-ff script/routerctl sources
 were absent from this checkout; this command and the existing fleet drift
 surface provide the in-repository implementation and status integration.
 
