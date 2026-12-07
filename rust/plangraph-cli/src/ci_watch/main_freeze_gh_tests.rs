@@ -193,6 +193,7 @@ fn a_train_failure_reaches_its_recorded_writer_and_defines_no_fix_lane() {
         keeper_defined: false,
         keeper_key: None,
         sha: None,
+        sightings: vec![],
     };
     let mut keeper_called = false;
     let handled = route_or_define(dir.path(), &mut task, 100, |_| {
@@ -224,7 +225,7 @@ fn a_train_failure_reaches_its_recorded_writer_and_defines_no_fix_lane() {
 }
 
 #[test]
-fn two_blocking_runs_with_the_same_diagnosis_have_distinct_fix_task_keys() {
+fn two_blocking_runs_with_the_same_diagnosis_share_one_fix_task_key() {
     let dir = tempfile::tempdir().unwrap();
     let mut gh = Recorded {
         verbs: vec![],
@@ -242,11 +243,11 @@ fn two_blocking_runs_with_the_same_diagnosis_have_distinct_fix_task_keys() {
         incomplete: false,
     };
     let (a, b) = (fx.fix_task_key(5, 0, &d), fx.fix_task_key(6, 0, &d));
-    assert_ne!(a, b);
-    assert_ne!(
+    assert_eq!(a, b);
+    assert_eq!(
         a,
         fx.fix_task_key(5, 1, &d),
-        "another episode of the same run is another task"
+        "another episode of the same run shares the task"
     );
     assert_eq!(
         a,
@@ -286,6 +287,7 @@ fn two_passes_never_send_the_same_record_twice() {
         keeper_defined: false,
         keeper_key: None,
         sha: None,
+        sightings: vec![],
     };
     update_failures(dir.path(), |records| {
         Ok(super::batch_failure::record_failure(

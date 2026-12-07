@@ -4,6 +4,9 @@ mod batch_delivery_tests;
 pub mod batch_failure;
 #[cfg(test)]
 mod batch_failure_tests;
+mod fix_key;
+#[cfg(test)]
+mod fix_key_tests;
 mod flake_artifact;
 pub(crate) mod github;
 pub(crate) mod keeper;
@@ -40,6 +43,14 @@ use std::fs;
 use std::path::Path;
 
 type Result<T> = std::result::Result<T, String>;
+/// One failing run that matched an existing fix task.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Sighting {
+    pub run_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Task {
     pub key: String,
@@ -57,6 +68,8 @@ pub struct Task {
     /// The head commit of the failing run; the sweep cancels the item once the pull request moves on.
     #[serde(default)]
     pub sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sightings: Vec<Sighting>,
 }
 #[derive(Deserialize)]
 struct Flakes {

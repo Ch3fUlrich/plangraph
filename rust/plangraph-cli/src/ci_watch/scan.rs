@@ -1,6 +1,5 @@
 use super::*;
 use crate::wait_ci::verified_non_test_run;
-use sha2::{Digest, Sha256};
 
 /// An open pull request's head commit, and what a run needs to be matched to it.
 struct Head {
@@ -291,8 +290,7 @@ fn scan_with_owner(
                 if !attempted && !rerun_failed && flakes.contains_key(&test) {
                     continue;
                 }
-                let digest = Sha256::digest(format!("{repo}\0{head}\0{test}").as_bytes());
-                let key = format!("plangraph:CI-FIX-{digest:x}");
+                let key = fix_key::fix_key(repo, &head, &test);
                 if owner_only {
                     let mut task = Task {
                         key: key.clone(),
@@ -306,6 +304,7 @@ fn scan_with_owner(
                         keeper_defined: false,
                         keeper_key: None,
                         sha: Some(sha.to_owned()),
+                        sightings: vec![],
                     };
                     if dry {
                         output.push(format!("would route train failure: {key}"));
@@ -338,11 +337,8 @@ fn scan_with_owner(
                         continue;
                     }
                 }
-                let old_defined = tasks
-                    .get(&key)
-                    .is_some_and(|t| t.keeper_defined && t.run_id == run_id);
-                let keeper_key = tasks.get(&key).and_then(|t| t.keeper_key.clone());
-                let task = Task {
+                let old = tasks.get(&key);
+                let mut task = Task {
                     key: key.clone(),
                     head: head.clone(),
                     pr,
@@ -351,15 +347,13 @@ fn scan_with_owner(
                     test,
                     excerpt,
                     priority: 10,
-                    keeper_defined: old_defined,
-                    keeper_key,
+                    keeper_defined: old.is_some_and(|t| t.keeper_defined && t.run_id == run_id),
+                    keeper_key: old.and_then(|t| t.keeper_key.clone()),
                     sha: Some(sha.to_owned()),
+                    sightings: vec![],
                 };
-                output.push(format!(
-                    "{}task: {}",
-                    if dry { "would upsert " } else { "" },
-                    serde_json::to_string(&task).map_err(|e| e.to_string())?
-                ));
+                fix_key::add_sighting(&mut task, old);
+                output.push(fix_key::task_output(&task, old, dry)?);
                 if !dry {
                     store_task(&task_path, &mut tasks, task, &mut define, &mut output)?;
                 }

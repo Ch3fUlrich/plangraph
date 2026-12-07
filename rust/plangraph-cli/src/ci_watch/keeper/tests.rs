@@ -59,6 +59,7 @@ fn task() -> Task {
         keeper_defined: false,
         keeper_key: None,
         sha: None,
+        sightings: vec![],
     }
 }
 #[test]

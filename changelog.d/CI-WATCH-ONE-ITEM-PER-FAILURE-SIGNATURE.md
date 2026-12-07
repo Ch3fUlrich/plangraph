@@ -1,0 +1,1 @@
+- **CI-WATCH-ONE-ITEM-PER-FAILURE-SIGNATURE:** Key `ci-watch` main-freeze fix tasks by `(repo, "main", test)` via shared `fix_key`, record bounded `sightings` across repeated red runs instead of filing duplicate items, and log `sighting: <key> run <id>` when a new run hits an open key.
