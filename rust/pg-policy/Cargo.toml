@@ -8,6 +8,8 @@ publish = false
 regex = "1"
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
+tree-sitter = "0.26"
+tree-sitter-python = "0.25"
 
 [dev-dependencies]
 pg-worker-core = { path = "../worker-core", features = ["test-support"] }

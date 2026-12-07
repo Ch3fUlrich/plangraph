@@ -25,7 +25,10 @@ pub struct ReviewArgs {
     pub repo: PathBuf,
     pub head: String,
     pub base: String,
+    /// The primary item: the first `--item`, kept as the card's compatibility `item`.
     pub item: Option<String>,
+    /// Every `--item` of a landed part, validated and deduplicated in input order.
+    pub items: Vec<String>,
     pub focus: Option<PathBuf>,
     pub approval: Option<PathBuf>,
     pub state: Option<PathBuf>,
@@ -53,7 +56,7 @@ pub struct SeatOutcome {
 }
 
 pub fn usage() -> &'static str {
-    "usage: plangraph review --repo <path> --head <sha> [--base origin/main] [--item <key>] [--focus <file>] [--approval <path>] [--state <path>] [--wait <secs>] [--no-fetch] [--dry-run] [--seats]"
+    "usage: plangraph review --repo <path> --head <sha> [--base origin/main] [--item <key>]... [--focus <file>] [--approval <path>] [--state <path>] [--wait <secs>] [--no-fetch] [--dry-run] [--seats]"
 }
 
 pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
@@ -63,7 +66,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
     let mut repo: Option<PathBuf> = None;
     let mut head: Option<String> = None;
     let mut base = "origin/main".to_owned();
-    let mut item: Option<String> = None;
+    let mut items: Vec<String> = Vec::new();
     let mut focus: Option<PathBuf> = None;
     let mut approval: Option<PathBuf> = None;
     let mut state: Option<PathBuf> = None;
@@ -85,7 +88,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
             "--repo" => repo = Some(PathBuf::from(next_val(&mut i, flag)?)),
             "--head" => head = Some(next_val(&mut i, flag)?),
             "--base" => base = next_val(&mut i, flag)?,
-            "--item" => item = Some(next_val(&mut i, flag)?),
+            "--item" => items.push(next_val(&mut i, flag)?),
             "--focus" => focus = Some(PathBuf::from(next_val(&mut i, flag)?)),
             "--approval" => approval = Some(PathBuf::from(next_val(&mut i, flag)?)),
             "--state" => state = Some(PathBuf::from(next_val(&mut i, flag)?)),
@@ -105,11 +108,13 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
 
     let head = head.ok_or_else(|| format!("--head is required\n{}", usage()))?;
     let repo = repo.unwrap_or_else(|| PathBuf::from("."));
+    let items = part_items(items)?;
     Ok(Some(ReviewArgs {
         repo,
         head,
         base,
-        item,
+        item: items.first().cloned(),
+        items,
         focus,
         approval,
         state,
@@ -118,6 +123,28 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
         dry_run,
         seats,
     }))
+}
+
+/// The items of one landed part: the whole list is refused before any route or spawn when it
+/// holds more than the batch maximum or one malformed key, so a seat never names part of a part.
+fn part_items(items: Vec<String>) -> Result<Vec<String>, String> {
+    use pg_worker_core::run::record::{valid_item_key, MAX_ITEM_KEYS};
+    if items.len() > MAX_ITEM_KEYS {
+        return Err(format!(
+            "refused: {} --item values exceed the maximum of {MAX_ITEM_KEYS}",
+            items.len()
+        ));
+    }
+    if let Some(bad) = items.iter().find(|key| !valid_item_key(key)) {
+        return Err(format!("refused: invalid --item key {bad:?}"));
+    }
+    let mut members: Vec<String> = Vec::with_capacity(items.len());
+    for key in items {
+        if !members.contains(&key) {
+            members.push(key);
+        }
+    }
+    Ok(members)
 }
 
 fn spawner_command(repo_root: &Path) -> Command {
@@ -160,9 +187,10 @@ fn make_card(
     repo_root: &Path,
     base_sha: &str,
     head_sha: &str,
-    item: Option<&str>,
+    items: &[String],
     paths: Option<&[String]>,
 ) -> Value {
+    let item = items.first().map(String::as_str);
     let short_head = &head_sha[..head_sha.len().min(8)];
     let mut diff_ref = json!({
         "repo": repo_root.display().to_string(),
@@ -181,6 +209,10 @@ fn make_card(
     if let Some(key) = item {
         card["item"] = json!(key);
     }
+    // A part with several items names all of them, so its seat counts for every landed key.
+    if items.len() > 1 {
+        card["item_keys"] = json!(items);
+    }
     card
 }
 
@@ -196,7 +228,7 @@ fn place_on_worker_host(card: &mut Value) {
 fn build_base_prompt(
     base_sha: &str,
     head_sha: &str,
-    item: Option<&str>,
+    items: &[String],
     focus_text: Option<&str>,
     group: Option<&WriterGroup>,
 ) -> String {
@@ -210,8 +242,10 @@ fn build_base_prompt(
             group.commits.join(" ")
         ));
     }
-    if let Some(key) = item {
-        lines.push(format!("Plan item: {key}"));
+    match items {
+        [] => {}
+        [key] => lines.push(format!("Plan item: {key}")),
+        keys => lines.push(format!("Plan items: {}", keys.join(" "))),
     }
     if let Some(focus) = focus_text {
         let trimmed = focus.trim();
@@ -424,7 +458,7 @@ fn review_group(
         &resolved.repo_root,
         &resolved.base_sha,
         &resolved.head_sha,
-        args.item.as_deref(),
+        &args.items,
         None,
     );
     let route_card_path = work.join("route-card.json");
@@ -450,7 +484,7 @@ fn review_group(
     let base_prompt = build_base_prompt(
         &resolved.base_sha,
         &resolved.head_sha,
-        args.item.as_deref(),
+        &args.items,
         focus_text,
         group,
     );
@@ -478,7 +512,7 @@ fn review_group(
                         &resolved.repo_root,
                         &resolved.base_sha,
                         &resolved.head_sha,
-                        args.item.as_deref(),
+                        &args.items,
                         Some(group_paths),
                     ),
                     format!("{}{}", group_banner(slot, total, group_paths), base_prompt),
@@ -723,12 +757,12 @@ mod tests {
             families: vec!["google".into()],
             commits: vec!["c1".into(), "c2".into()],
         };
-        let named = build_base_prompt("base", "head", None, None, Some(&group));
+        let named = build_base_prompt("base", "head", &[], None, Some(&group));
         assert!(
             named.contains("commits written by google: c1 c2"),
             "{named}"
         );
-        let plain = build_base_prompt("base", "head", None, None, None);
+        let plain = build_base_prompt("base", "head", &[], None, None);
         assert!(!plain.contains("commits written by"), "{plain}");
     }
 }

@@ -44,6 +44,38 @@ def test_cited_witnessed_review_runs_backfill_and_close(unseated_w, tmp_path):
     assert w.store.verify_integrity() == []
 
 
+def _part_roster(root, roster):
+    """Make both cited runs the seats of a landed part whose primary item is another key."""
+    for run in ("run-one", "run-two"):
+        path = root / "fixture" / run / "record.json"
+        record = json.loads(path.read_text())
+        record.update(item_key=KEY, item_keys=roster)
+        path.write_text(json.dumps(record))
+
+
+def test_a_two_key_part_seat_closes_its_secondary_item_without_seats_missing(unseated_w, tmp_path):
+    w = unseated_w
+    _part_roster(mirrored_reviews(w, tmp_path), [KEY, "demo:H"])
+    result = w.store.close_merged(w.p("router"), "demo:H", "D-5504", None)
+    assert result["state"] == "done"
+    assert "seats_missing" not in result.get("flags", {})
+    rows = w.conn.execute("SELECT payload FROM events WHERE key='demo:H' "
+                          "AND type='review_verdict'").fetchall()
+    assert {json.loads(r[0])["family"] for r in rows} == {"google", "deepseek"}
+
+
+@pytest.mark.parametrize("roster", [[KEY, "demo:OTHER"], [KEY, "demo:H", "not a key"],
+                                    [KEY, "demo:H", 7], "demo:H"])
+def test_a_part_roster_without_the_valid_item_stays_in_review(unseated_w, tmp_path, roster):
+    w = unseated_w
+    _part_roster(mirrored_reviews(w, tmp_path), roster)
+    before = w.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    with pytest.raises(Refused, match="NO-WITNESS"):
+        w.store.close_merged(w.p("router"), "demo:H", "D-5504", None)
+    assert w.store._item("demo:H")["state"] == "in_review"
+    assert w.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == before
+
+
 @pytest.mark.parametrize("fault", ["missing", "unwitnessed", "wrong-head", "wrong-item",
                                   "failed", "pinned", "fix", "ambiguous", "conflicting",
                                   "after-verdict", "gaming-yes", "override"])
