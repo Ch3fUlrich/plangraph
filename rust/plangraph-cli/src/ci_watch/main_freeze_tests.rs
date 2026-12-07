@@ -591,25 +591,84 @@ fn a_fix_task_the_keeper_did_not_confirm_keeps_its_budget_and_is_retried() {
     assert!(state.budgets[&7].fix_task);
 }
 
+struct GhStub;
+
+impl super::github::Github for GhStub {
+    fn pages(&mut self, _: &str, _: Option<&str>) -> Result<Vec<serde_json::Value>, String> {
+        Ok(vec![
+            serde_json::json!({"id": 11, "name": "rust", "conclusion": "failure"}),
+        ])
+    }
+    fn page(&mut self, _: &str, _: Option<&str>) -> Result<Vec<serde_json::Value>, String> {
+        Err("unused".into())
+    }
+    fn log(&mut self, _: u64) -> Result<String, String> {
+        Ok("running 1 test\ntest real::bug ... FAILED\n".into())
+    }
+    fn rerun(&mut self, _: u64) -> Result<(), String> {
+        Err("unused".into())
+    }
+    fn value(&mut self, _: &str) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({"run_attempt": 1, "status": "completed", "conclusion": "failure"}))
+    }
+}
+
 #[test]
 fn each_red_episode_of_a_run_gets_its_own_fix_task_identity() {
-    let mut fx = Fake::default();
-    fx.diagnosis.insert(
-        7,
-        Diagnosis {
-            tests: vec!["real::bug".into()],
-            incomplete: false,
+    let dir = tempfile::tempdir().unwrap();
+    let mut gh = GhStub;
+    let mut created = Vec::new();
+    let mut closed = Vec::new();
+    let mut fx = super::main_freeze_gh::GhEffects {
+        gh: &mut gh,
+        repo: "o/r".into(),
+        dir: dir.path(),
+        define: |t: &mut super::Task| {
+            created.push(t.key.clone());
+            Ok(true)
         },
-    );
+        close: |k: &str| {
+            closed.push(k.to_owned());
+            Ok(())
+        },
+    };
     let mut state = FreezeState::default();
     let red7 = |at| red(vec![blocking(7, 1, vec![suite(&["real::bug"])], false)], at);
-    run_step(&mut state, &red7(100), &mut fx);
-    run_step(&mut state, &answer(State::Green, 200), &mut fx);
-    run_step(&mut state, &red7(300), &mut fx);
+    step(
+        &mut state,
+        &red7(100),
+        &flakes(),
+        &mut fx,
+        false,
+        |_| Ok(()),
+    )
+    .unwrap();
+    step(
+        &mut state,
+        &answer(State::Green, 200),
+        &flakes(),
+        &mut fx,
+        false,
+        |_| Ok(()),
+    )
+    .unwrap();
+    step(
+        &mut state,
+        &red7(300),
+        &flakes(),
+        &mut fx,
+        false,
+        |_| Ok(()),
+    )
+    .unwrap();
+    let base = super::fix_key::fix_key("o/r", "main", "real::bug");
+    let e1 = format!("{base}-e1");
+    assert_eq!(closed, vec![base.clone()]);
+    assert_eq!(created, vec![base, e1.clone()]);
     let keys: Vec<&String> = state.fix_tasks.keys().collect();
     assert_eq!(
         keys,
-        vec!["plangraph:CI-FIX-7-e1"],
+        vec![&e1],
         "the cancelled task of episode 0 is not reused"
     );
 }
@@ -680,28 +739,63 @@ fn a_fix_task_whose_creation_reply_was_lost_is_still_closed_when_main_turns_gree
 
 #[test]
 fn a_lost_first_creation_reply_still_advances_the_episode_so_the_next_red_gets_a_fresh_task() {
-    let mut fx = Fake {
-        fix_fails: true,
-        ..Fake::default()
-    };
-    fx.diagnosis.insert(
-        7,
-        Diagnosis {
-            tests: vec!["real::bug".into()],
-            incomplete: false,
+    let dir = tempfile::tempdir().unwrap();
+    let mut gh = GhStub;
+    let fail = std::cell::Cell::new(true);
+    let mut closed = Vec::new();
+    let mut fx = super::main_freeze_gh::GhEffects {
+        gh: &mut gh,
+        repo: "o/r".into(),
+        dir: dir.path(),
+        define: |_: &mut super::Task| {
+            if fail.get() {
+                Err("keeper reply lost".into())
+            } else {
+                Ok(true)
+            }
         },
-    );
+        close: |k: &str| {
+            closed.push(k.to_owned());
+            Ok(())
+        },
+    };
     let mut state = FreezeState::default();
     let red7 = |at| red(vec![blocking(7, 1, vec![suite(&["real::bug"])], false)], at);
-    run_step(&mut state, &red7(100), &mut fx);
-    run_step(&mut state, &answer(State::Green, 200), &mut fx);
-    assert_eq!(fx.closed, vec!["plangraph:CI-FIX-7".to_owned()]);
-    fx.fix_fails = false;
-    run_step(&mut state, &red7(300), &mut fx);
+    step(
+        &mut state,
+        &red7(100),
+        &flakes(),
+        &mut fx,
+        false,
+        |_| Ok(()),
+    )
+    .unwrap();
+    step(
+        &mut state,
+        &answer(State::Green, 200),
+        &flakes(),
+        &mut fx,
+        false,
+        |_| Ok(()),
+    )
+    .unwrap();
+    fail.set(false);
+    step(
+        &mut state,
+        &red7(300),
+        &flakes(),
+        &mut fx,
+        false,
+        |_| Ok(()),
+    )
+    .unwrap();
+    let base = super::fix_key::fix_key("o/r", "main", "real::bug");
+    let e1 = format!("{base}-e1");
+    assert_eq!(closed, vec![base]);
     let keys: Vec<&String> = state.fix_tasks.keys().collect();
     assert_eq!(
         keys,
-        vec!["plangraph:CI-FIX-7-e1"],
+        vec![&e1],
         "the cancelled task is not reused by the second episode"
     );
 }

@@ -486,3 +486,30 @@ fn a_verified_draft_gate_does_not_advance_the_failure_watch_cursor() {
     let reruns: Reruns = read(&temp.path().join("reruns.json")).unwrap();
     assert!(reruns.newest.values().all(|id| *id != 901));
 }
+
+#[test]
+fn main_rescan_with_new_run_appends_sighting_and_logs_sighting_line() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut gh = Fixture::new();
+    gh.prs.clear();
+    gh.runs.truncate(1);
+    gh.runs[0]["head_branch"] = json!("main");
+    gh.runs[0]["event"] = json!("push");
+    let first = scan(&mut gh, "o/r", temp.path(), &BTreeMap::new(), false, |_| {
+        Ok(true)
+    })
+    .unwrap();
+    assert!(first[0].starts_with("task: "));
+    gh.runs[0]["id"] = json!(901);
+    let second = scan(&mut gh, "o/r", temp.path(), &BTreeMap::new(), false, |_| {
+        Ok(true)
+    })
+    .unwrap();
+    let key = fix_key::fix_key("o/r", "main", "seat_pool::tests::broken");
+    assert_eq!(second, vec![format!("sighting: {key} run 901")]);
+    let records = tasks(temp.path());
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].run_id, 901);
+    let ids: Vec<u64> = records[0].sightings.iter().map(|s| s.run_id).collect();
+    assert_eq!(ids, vec![900, 901]);
+}

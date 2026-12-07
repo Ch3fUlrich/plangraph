@@ -81,9 +81,14 @@ impl<G: Github, F: FnMut(&mut Task) -> Result<bool>, C: FnMut(&str) -> Result<()
         };
         self.gh.run_verb(run, verb)
     }
-    fn fix_task_key(&self, _run: u64, _episode: u32, diagnosis: &Diagnosis) -> String {
+    fn fix_task_key(&self, _run: u64, episode: u32, diagnosis: &Diagnosis) -> String {
         let test = super::fix_key::test_name(diagnosis);
-        super::fix_key::fix_key(&self.repo, "main", &test)
+        let key = super::fix_key::fix_key(&self.repo, "main", &test);
+        if episode == 0 {
+            key
+        } else {
+            format!("{key}-e{episode}")
+        }
     }
     fn fix_task(&mut self, run: u64, episode: u32, diagnosis: &Diagnosis) -> Result<String> {
         let test = super::fix_key::test_name(diagnosis);

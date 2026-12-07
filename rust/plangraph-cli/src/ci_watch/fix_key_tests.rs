@@ -1,4 +1,4 @@
-use super::fix_key::fix_key;
+use super::fix_key::{fix_key, task_output};
 use super::github::Github;
 use super::main_freeze::{Diagnosis, Effects};
 use super::main_freeze_gh::GhEffects;
@@ -41,13 +41,14 @@ fn diagnosis(test: &str) -> Diagnosis {
 }
 
 #[test]
-fn main_fix_task_key_ignores_run_and_episode() {
+fn main_fix_task_key_ignores_run_and_separates_closed_episodes() {
     let dir = tempfile::tempdir().unwrap();
     let mut gh = Recorded;
     let fx = effects(&mut gh, dir.path());
     let d = diagnosis("same::test");
-    assert_eq!(fx.fix_task_key(5, 0, &d), fx.fix_task_key(6, 0, &d));
-    assert_eq!(fx.fix_task_key(5, 0, &d), fx.fix_task_key(5, 1, &d));
+    let first = fx.fix_task_key(5, 0, &d);
+    assert_eq!(first, fx.fix_task_key(6, 0, &d));
+    assert_eq!(fx.fix_task_key(5, 1, &d), format!("{first}-e1"));
 }
 
 #[test]
@@ -109,4 +110,55 @@ fn a_row_without_sightings_still_loads() {
     let task: Task = serde_json::from_str(line).unwrap();
     assert!(task.sightings.is_empty());
     assert_eq!(task.run_id, 5);
+}
+
+#[test]
+fn sightings_keep_only_the_newest_twenty_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut gh = Recorded;
+    let mut fx = effects(&mut gh, dir.path());
+    let d = diagnosis("t::broken");
+    let mut key = String::new();
+    for run in 1..=25 {
+        key = fx.fix_task(run, 0, &d).unwrap();
+    }
+    let tasks = load_tasks(&dir.path().join("tasks.jsonl")).unwrap();
+    let row = &tasks[&key];
+    let ids: Vec<u64> = row.sightings.iter().map(|s| s.run_id).collect();
+    assert_eq!(ids, (6..=25).collect::<Vec<u64>>());
+    assert_eq!(row.run_id, 25);
+}
+
+#[test]
+fn task_output_reports_sighting_only_for_a_new_run_on_an_existing_key() {
+    let make = |run_id| Task {
+        key: "plangraph:CI-FIX-1".into(),
+        head: "main".into(),
+        pr: None,
+        run_id,
+        job: "main".into(),
+        test: "t::broken".into(),
+        excerpt: "x".into(),
+        priority: 10,
+        keeper_defined: false,
+        keeper_key: None,
+        sha: None,
+        sightings: vec![],
+    };
+    let old = make(5);
+    let same = make(5);
+    let next = make(6);
+    assert!(task_output(&same, None, false)
+        .unwrap()
+        .starts_with("task: "));
+    assert!(task_output(&same, None, true)
+        .unwrap()
+        .starts_with("would upsert task: "));
+    assert!(task_output(&same, Some(&old), false)
+        .unwrap()
+        .starts_with("task: "));
+    assert_eq!(
+        task_output(&next, Some(&old), false).unwrap(),
+        "sighting: plangraph:CI-FIX-1 run 6"
+    );
 }

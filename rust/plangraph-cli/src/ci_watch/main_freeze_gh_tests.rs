@@ -245,9 +245,9 @@ fn two_blocking_runs_with_the_same_diagnosis_share_one_fix_task_key() {
     let (a, b) = (fx.fix_task_key(5, 0, &d), fx.fix_task_key(6, 0, &d));
     assert_eq!(a, b);
     assert_eq!(
-        a,
         fx.fix_task_key(5, 1, &d),
-        "another episode of the same run shares the task"
+        format!("{a}-e1"),
+        "a later red episode of the same run gets a new task key"
     );
     assert_eq!(
         a,
@@ -314,4 +314,65 @@ fn two_passes_never_send_the_same_record_twice() {
     );
     let r = &load_failures(dir.path()).unwrap()[0];
     assert!(r.claim.is_none() && r.delivered_to.as_deref() == Some("w1"));
+}
+
+#[test]
+fn green_then_red_of_the_same_run_creates_a_new_keeper_item() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut gh = Recorded {
+        verbs: vec![],
+        latest: 1,
+    };
+    let items = Rc::new(RefCell::new(BTreeMap::<String, (bool, String)>::new()));
+    let created: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let cancelled: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let items_d = items.clone();
+    let created_d = created.clone();
+    let items_c = items.clone();
+    let cancelled_c = cancelled.clone();
+    let mut fx = GhEffects {
+        gh: &mut gh,
+        repo: "o/r".into(),
+        dir: dir.path(),
+        define: move |task: &mut Task| {
+            let key = task.keeper_key.clone().unwrap_or_else(|| task.key.clone());
+            let marker = format!("[ci-watch-run:{}]", task.run_id);
+            let mut store = items_d.borrow_mut();
+            if let Some((terminal, desc)) = store.get(&key) {
+                if !*terminal || desc.contains(&marker) {
+                    task.keeper_key = Some(key);
+                    return Ok(true);
+                }
+            }
+            store.insert(key.clone(), (false, marker));
+            task.keeper_key = Some(key.clone());
+            created_d.borrow_mut().push(key);
+            Ok(true)
+        },
+        close: move |key: &str| {
+            if let Some(entry) = items_c.borrow_mut().get_mut(key) {
+                entry.0 = true;
+            }
+            cancelled_c.borrow_mut().push(key.to_owned());
+            Ok(())
+        },
+    };
+    let no_flakes = BTreeMap::new();
+    let green = Answer {
+        tip: "tip".into(),
+        state: State::Green,
+        runs: vec![],
+        bound_t: 1800,
+        at: 200,
+    };
+    pass(dir.path(), &red(100), &no_flakes, &mut fx, 100).unwrap();
+    pass(dir.path(), &green, &no_flakes, &mut fx, 200).unwrap();
+    pass(dir.path(), &red(300), &no_flakes, &mut fx, 300).unwrap();
+    let base = super::fix_key::fix_key("o/r", "main", "flaky::test");
+    let e1 = format!("{base}-e1");
+    assert_eq!(*cancelled.borrow(), vec![base.clone()]);
+    assert_eq!(*created.borrow(), vec![base, e1]);
 }
