@@ -424,6 +424,8 @@ def test_wait_releases_lock_and_rereads_without_notify(srv, http_srv, monkeypatc
     assert all((args[0].conn is http_srv.store.conn) == legacy for args, _ in reads.call_args_list)
     lines = capsys.readouterr().err.splitlines()
     assert sum("request_timing" in line and "verb=messages" in line for line in lines) == 1
+    assert all(line.endswith(" principal=router") for line in lines
+               if "request_timing" in line and "verb=messages" in line)
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
