@@ -397,3 +397,49 @@ def test_contract_keeper_fetch_is_hermetic(data_repos, tmp_path, monkeypatch, ca
         assert guards == [("0", "file")]
     finally:
         keeper.stop()
+
+
+def _origin_adapter(monkeypatch, texts):
+    """Origin adapter whose reads pop from ``texts``; an Exception item is raised."""
+    from plangraph.keeper import evidence_decisions as ed
+
+    ed._BOOKS.clear()
+    reads = []
+
+    def read(path):
+        reads.append(path)
+        item = texts[0] if len(texts) == 1 else texts.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(ed, "read_decisions_origin", read)
+    builds = []
+    real = ed._build_book
+    monkeypatch.setattr(ed, "_build_book", lambda rows: builds.append(rows) or real(rows))
+    return evidence.DecisionsAdapter("/x/DECISIONS.md", from_origin=True), builds, reads
+
+
+ROW_A = "| D-1 | 2026-01-01 | alpha | ok |\n"
+ROW_B = ROW_A + "| D-2 | 2026-01-02 | beta | ok |\n"
+
+
+def test_origin_book_is_built_once_for_same_content_and_rebuilt_on_change(monkeypatch):
+    from plangraph.keeper.evidence_decisions import decision_book
+
+    adapter, builds, reads = _origin_adapter(monkeypatch, [ROW_A, ROW_A, ROW_B])
+    assert set(decision_book(adapter)["rows"]) == {"D-1"}
+    assert set(decision_book(adapter)["rows"]) == {"D-1"}
+    assert len(builds) == 1 and len(reads) == 2   # one read per call, one build
+    assert set(decision_book(adapter)["rows"]) == {"D-1", "D-2"}
+    assert len(builds) == 2
+
+
+def test_origin_read_failure_is_an_uncached_empty_book_then_recovers(monkeypatch):
+    from plangraph.keeper.evidence_decisions import decision_book
+
+    adapter, builds, _ = _origin_adapter(monkeypatch, [OSError("boom"), ROW_A, ROW_A])
+    assert decision_book(adapter)["rows"] == {}
+    assert set(decision_book(adapter)["rows"]) == {"D-1"}
+    assert set(decision_book(adapter)["rows"]) == {"D-1"}
+    assert len(builds) == 2   # the empty book, then one good build

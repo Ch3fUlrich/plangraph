@@ -138,6 +138,7 @@ read (edge and item counts, max `updated_at` and lease, sums of epoch, round and
 A store inside its own open write transaction reads uncommitted rows without the cache, and callers receive copies.
 `show` does not read the whole plan; its cost was the decision clock, rebuilt from every definition event on each committed-read
 view. The clock is now shared by the store and its read views (keyed by its own event stamp).
+The decisions book is cached per document content in origin mode as well (keyed by a hash of the text read once from the origin).
 Each `request_timing` log line ends with `principal=<name>` (whitespace in the name becomes `_`).
 
 ## Verbs (Store) — role rules, state machine, errors

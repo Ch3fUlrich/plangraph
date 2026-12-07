@@ -29,6 +29,7 @@ label. A middle dot can introduce another entry after an explanation.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import threading
 import os
 import re
@@ -308,6 +309,16 @@ def _prose_lines(text: str):
         yield line
 
 
+def parse_rows(text) -> dict[str, list[str]]:
+    """Normalised prose decision rows of one document text, keyed ``D-<int>``."""
+    rows: dict[str, list[str]] = {}
+    for line in _prose_lines(text):
+        match = DECISION_LINE_RE.match(line)
+        if match:
+            rows.setdefault(f"D-{int(match.group(1))}", []).append(line)
+    return rows
+
+
 class DecisionsAdapter:
     """Read-only view of one decisions document, injected via ``ctx.decisions``."""
 
@@ -416,11 +427,7 @@ class DecisionsAdapter:
         snap = getattr(self._local, "snapshot", None)
         if snap is not None and "rows" in snap and snap["rows"][0] is text:
             return snap["rows"][1]
-        rows: dict[str, list[str]] = {}
-        for line in _prose_lines(text):
-            match = DECISION_LINE_RE.match(line)
-            if match:
-                rows.setdefault(f"D-{int(match.group(1))}", []).append(line)
+        rows = parse_rows(text)
         if snap is not None:
             snap["rows"] = (text, rows)
         return rows
@@ -525,7 +532,8 @@ def decision_book(decisions, *, fresh=False):
     and ``index`` maps key-like tokens in decision cells to their D-ids.
     ``premise_index`` omits key tokens in operational lists and confirmations.
     ``retired_items`` maps exact item keys to their newest active Supersedes decision.
-    Built once per file version (path, inode, mtime, size; up to three files kept).
+    Built once per file version (path, inode, mtime, size) or, for an origin-backed
+    adapter, per document content; up to three documents kept.
     An unreadable source is an empty book.
     ``fresh`` bypasses the cache for enforcement without replacing read books.
     """
@@ -537,20 +545,31 @@ def decision_book(decisions, *, fresh=False):
         except (OSError, UnicodeDecodeError):
             raise DecisionsUnreadable from None
         return _build_book({did: tuple(lines) for did, lines in rows.items()})
-    # Origin-backed rows change independently of the working-tree file's stat.
-    path = None if getattr(decisions, "_from_origin", False) else getattr(decisions, "_path", None)
-    try:
-        stat = os.stat(path) if path is not None else None
-    except OSError:
-        stat = None
-    if stat is None:             # no file identity: parse, but do not cache
-        return _build_book(_read_rows(decisions))
-    stamp = (str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    rows = None
+    if getattr(decisions, "_from_origin", False):
+        # Origin rows change independently of the working-tree file's stat, so the
+        # document content is the identity; one read serves stamp and rows.
+        try:
+            text = decisions._document()
+        except Exception:  # noqa: BLE001
+            return _build_book({})      # unreadable origin: empty, never cached
+        stamp = ("origin:" + str(decisions._path), hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest())
+        rows = text
+    else:
+        path = getattr(decisions, "_path", None)
+        try:
+            stat = os.stat(path) if path is not None else None
+        except OSError:
+            stat = None
+        if stat is None:             # no file identity: parse, but do not cache
+            return _build_book(_read_rows(decisions))
+        stamp = (str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size)
     with _BOOK_LOCK:
         book = _BOOKS.get(stamp)
     if book is not None:
         return book
-    book = _build_book(_read_rows(decisions))
+    book = _build_book(_read_rows(decisions) if rows is None else {
+        did: tuple(lines) for did, lines in parse_rows(rows).items()})
     with _BOOK_LOCK:
         for old in [k for k in _BOOKS if k[0] == stamp[0]]:
             del _BOOKS[old]
