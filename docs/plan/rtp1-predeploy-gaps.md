@@ -129,6 +129,8 @@ Inbox: 8 rows -> 4 MET (I1, I4, I7, I8), 4 partial/gap-local (I2, I3, I5-resume,
 
 ## REVIEW
 # gap matrix RT-P1-REVIEW (+REVIEW-CODE), base e70eb56
+Since B9c, `review/seat.py`, `review/qoder.py` and `review/opencode.py` are deleted: the Rust
+`pg-spawnd` CLI review (`rust/pg-spawnd/src/cli_review.rs`) runs review seats. The rows below are history.
 Facts: src/plangraph/review/{family,gateway,prompt,qoder,seat,verdict}.py + tail.md exist. tools/seat_verdict.py EXISTS (tests/test_seat_verdict.py). Review module imported by NOTHING outside itself (no keeper/planner/rust caller). rust/worker/src activities = attempt,tick,probe,merge,report,park plus gate (added on lane/rt-p1-review-gate); no reviewer activity. Plan-item text RT-P1-REVIEW not in repo docs. Phase-end rule (auth/secrets/live=2 non-Claude) not in docs; only keeper-pg-cutover.rehearsal-log "2 seats incl. non-Claude" + PLANNER-KIT.md:90 risk tags.
 
 | # | criterion | status | evidence / gap |
