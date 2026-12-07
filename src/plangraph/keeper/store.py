@@ -48,7 +48,7 @@ from .store_rehome import RehomeMixin
 from .store_reap import ReapMixin
 from .store_review import ReviewMixin
 from .store_runs import RunsMixin
-from .store_support import SupportMixin, iso, parse_iso
+from .store_support import ItemCache, SupportMixin, iso, parse_iso
 from .store_tokens import TokensMixin
 from .store_verbs import VerbsMixin
 from .store_waiver import WaiverMixin
@@ -110,6 +110,9 @@ class Store(SupportMixin, InputMixin, CreateMixin, VerbsMixin, ReviewMixin,
         self.batch_roots = [str(r) for r in (batch_roots or [])]
         # B1: the OpBatch of an ``apply_ops`` in flight (``None`` otherwise).
         self._batch = None
+        self._writing = 0       # open _write blocks: the cached item graph is bypassed meanwhile
+        self._read_gen = None   # set on committed-read views: the cache generation read before the snapshot
+        self._item_cache = ItemCache()
         self.default_lease = DEFAULT_LEASE_S
         self.review_overdue_s = REVIEW_OVERDUE_S
         self.lease_warn_s = LEASE_WARN_S
@@ -119,6 +122,7 @@ class Store(SupportMixin, InputMixin, CreateMixin, VerbsMixin, ReviewMixin,
         # Forge records of landings, kept for good: a merge-index scan works on a shallow copy of the
         # store, so the dict has to exist before the copy for the scan's answers to reach the server.
         self._landings = {}
+        self._ctx_clock_box = {}   # decision clock by stamp; shared so a read view does not rebuild it per request
         self._review_missing_counts = {}  # shared by committed read copies and the alert digest
         self._named_landings = {}   # (key, default commit) -> the named merge's landed sha, read by the scan
 
@@ -146,6 +150,7 @@ class Store(SupportMixin, InputMixin, CreateMixin, VerbsMixin, ReviewMixin,
             yield
             return
         self.conn.execute("BEGIN IMMEDIATE")
+        self._writing += 1
         try:
             receipt = _http_write.get()
             if receipt is not None:
@@ -162,6 +167,9 @@ class Store(SupportMixin, InputMixin, CreateMixin, VerbsMixin, ReviewMixin,
             except BaseException:
                 self.conn.execute("ROLLBACK")
                 raise
+        finally:
+            self._writing -= 1
+            self._item_cache.bump()
 
     def retry_http_write(self, principal, credential, request_key, action, route, body, call):
         """Replay a committed response for this credential and request key."""

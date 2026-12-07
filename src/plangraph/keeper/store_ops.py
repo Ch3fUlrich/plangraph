@@ -456,6 +456,7 @@ class OpsMixin:
         results = []
         self.conn.execute("BEGIN IMMEDIATE")
         self._batch = batch
+        self._writing += 1
         try:
             if base_seq is not None:
                 self._check_base_seq(ops, base_seq)
@@ -496,6 +497,8 @@ class OpsMixin:
             raise
         finally:
             self._batch = None
+            self._writing -= 1
+            self._item_cache.bump()
         return {"applied": len(results), "results": results}
 
     def _oversight_gate(self, principal, ops, items=None):

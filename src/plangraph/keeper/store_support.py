@@ -9,6 +9,7 @@ transaction/authorisation core.
 from __future__ import annotations
 
 import json
+import threading
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -58,6 +59,30 @@ def _json_dict(value):
     except (ValueError, TypeError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+class ItemCache:
+    """The hydrated item list and dependency map, shared by a store and its read views.
+
+    A held graph is valid for one key: the in-process ``generation`` (bumped after every write
+    this process commits or rolls back) plus the database stamp read at the start of the read
+    (``SupportMixin._item_stamp``), which also moves when another process (the projector)
+    commits through its own store.  ``build_lock`` makes one reader build per key while the
+    others wait for its result.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.build_lock = threading.Lock()
+        self.generation = 0
+        self.key = None
+        self.items = None
+        self.deps = None
+
+    def bump(self):
+        with self.lock:
+            self.generation += 1
+            self.key = self.items = self.deps = None
 
 
 class SupportMixin:
@@ -432,21 +457,88 @@ class SupportMixin:
         item["operator"] = bool(item.get("operator"))
         return item
 
+    def _item_cache_usable(self):
+        """The cached graph is valid for committed reads only, never inside a write transaction.
+
+        A committed-read view carries the generation read before its snapshot opened
+        (``_read_gen``); the writing store has no such stamp and bypasses the cache while
+        one of its own transactions is open, because that transaction sees uncommitted rows.
+        """
+        if getattr(self, "_read_gen", None) is not None:
+            return True
+        return not self._writing and self._batch is None and not self.conn.in_transaction
+
+    def _item_cache_gen(self):
+        stamp = getattr(self, "_read_gen", None)
+        return self._item_cache.generation if stamp is None else stamp
+
     def _dep_map(self):
+        if self._item_cache_usable():
+            return {k: list(v) for k, v in self._cached_graph()[1].items()}
+        return self._build_dep_map()
+
+    def _build_dep_map(self):
         deps = {}
         for row in self.conn.execute("SELECT src,dst FROM edges"):
             deps.setdefault(row["src"], []).append(row["dst"])
         return {k: sorted(v) for k, v in deps.items()}
 
-    def _all_items(self):
-        """Every item in the views/SPEC item shape (with deps resolved)."""
-        deps = self._dep_map()
+    def _build_items(self, deps):
         out = []
         for row in self.conn.execute("SELECT * FROM items ORDER BY key"):
             item = self._hydrate(dict(row))
             item["depends_on"] = deps.get(item["key"], [])
             out.append(item)
         return out
+
+    # One statement (the snapshot query-count bound counts statements): the first row holds the
+    # table totals, the others one row per state with its item count and key-length sum.
+    _STAMP_SQL = (
+        "SELECT '' AS tag, (SELECT COUNT(*) FROM edges) AS a, COUNT(*) AS b,"
+        " COALESCE(MAX(updated_at), '') AS c, COALESCE(MAX(lease_until), '') AS d,"
+        " COALESCE(SUM(epoch), 0) AS e, COALESCE(SUM(round), 0) AS f,"
+        " COALESCE(SUM(priority), 0) AS g FROM items"
+        " UNION ALL SELECT state, COUNT(*), SUM(LENGTH(key)), '', '', 0, 0, 0 FROM items GROUP BY state"
+        " ORDER BY 1")
+
+    def _item_stamp(self):
+        """Cheap change marker over the two tables the cache holds, read per request on the reader's own snapshot.
+
+        Every verb that changes an item sets ``updated_at`` (second resolution) or moves ``epoch``/``round``/
+        ``priority``/the lease/the state (exact per-state counts, so a state change inside one second counts), and a new or removed item or edge moves a count, so a commit by any process (the
+        projector writes through its own Store) moves at least one component.  Only items and edges
+        are read, so a read verb that touches no other table still touches no other table.
+        """
+        return tuple(tuple(row) for row in self.conn.execute(self._STAMP_SQL))
+
+    def _cached_graph(self):
+        """(items, deps) built once per key; callers copy before use."""
+        cache = self._item_cache
+        generation = self._item_cache_gen()
+        key = (generation, self._item_stamp())
+        with cache.lock:
+            if cache.key == key and cache.items is not None:
+                return cache.items, cache.deps
+        with cache.build_lock:          # single flight: late arrivals take the builder's result
+            with cache.lock:
+                if cache.key == key and cache.items is not None:
+                    return cache.items, cache.deps
+            deps = self._build_dep_map()
+            items = self._build_items(deps)
+            with cache.lock:
+                # A write that committed meanwhile makes this build stale: use it once, keep nothing.
+                if generation == cache.generation:
+                    cache.key, cache.items, cache.deps = key, items, deps
+        return items, deps
+
+    def _all_items(self):
+        """Every item in the views/SPEC item shape (with deps resolved)."""
+        if not self._item_cache_usable():
+            return self._build_items(self._build_dep_map())
+        # Callers may edit what they get, so each call hands out its own copies.
+        return [dict(item, evidence_kinds=list(item["evidence_kinds"]),
+                     depends_on=list(item["depends_on"]))
+                for item in self._cached_graph()[0]]
 
     @staticmethod
     def _evidence_record(row):
