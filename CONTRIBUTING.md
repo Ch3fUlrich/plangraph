@@ -442,7 +442,7 @@ not call and the retired originals. Read it before writing a function; extend th
 second copy. `plangraph capabilities check [--root DIR]` (a step of the CI job `new-code-lang`)
 refuses an entry point in the tree that no row registers (Cargo binaries under `rust/`, the
 top-level commands of `plangraph`, `pyproject.toml` console scripts, scripts under `tools/` and
-`deploy/`, systemd units and timers under `deploy/`, MCP servers from `.mcp.json` and from
+`deploy/` (Python, shell, PowerShell, batch, JavaScript, TypeScript or any `#!` file), systemd units and timers under `deploy/`, MCP servers from `.mcp.json` and from
 source, and each server's tools from its `[mcp_tools]` source), a registered entry point that is
 gone or registered twice, two rows for one capability, a missing owner, twin or doc path and a
 retired original that still exists. Commands of binaries other than `plangraph` are checked only

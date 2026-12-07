@@ -877,7 +877,7 @@ entry_points = [
 
 [[capability]]
 name = "deploy-scripts"
-summary = "Host bootstrap, Omnigraph step, OmniRoute gateway apply scripts and keeper proxy certificates"
+summary = "Host bootstrap, Omnigraph step, OmniRoute gateway apply and clamp-verify scripts and keeper proxy certificates"
 doc = "deploy/README.md"
 owner = "deploy/bootstrap.sh"
 language = "shell"
@@ -888,7 +888,7 @@ entry_points = [
   "script:deploy/omniroute/apply.ps1", "script:deploy/omniroute/apply-custom-models.sh",
   "script:deploy/omniroute/apply-capability-overrides.ps1", "script:deploy/omniroute/export-combos.py",
   "script:deploy/omniroute/patch-gateway-clamp.ps1", "script:deploy/omniroute/qwen-clamp-reapply.ps1",
-  "script:deploy/omniroute/reason-fix-reapply.ps1",
+  "script:deploy/omniroute/reason-fix-reapply.ps1", "script:deploy/omniroute/verify-clamp.mjs",
 ]
 
 [[capability]]
