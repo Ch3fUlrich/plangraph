@@ -80,9 +80,9 @@ first_run = "systemctl --user start pg-feeder.service exits 0; journalctl --user
 [[unit]]
 name = "plangraph-main-ff"
 files = ["plangraph-main-ff.service", "plangraph-main-ff.timer"]
-hosts = ["all"]
+hosts = ["keeper", "worker"]
 env_files = ["main-ff.env"]
-first_run = "systemctl --user start plangraph-main-ff.service exits 0 (a HELD move also exits 0 and writes the status file); journalctl --user -u plangraph-main-ff shows the pass"
+first_run = "systemctl --user start plangraph-main-ff.service runs one pass; journalctl --user -u plangraph-main-ff shows its result line and the status file is written"
 
 [[unit]]
 name = "pg-throughput"
