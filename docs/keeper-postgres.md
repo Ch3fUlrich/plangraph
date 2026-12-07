@@ -34,7 +34,7 @@ Dialect differences are handled in exactly these places:
 | JSON columns | stay TEXT holding the same canonical JSON, so event hashes are backend independent |
 | triggers | plpgsql functions + row triggers, same names and same `key is locked` / append-only messages, `ERRCODE 23000` |
 | authorizer (DDL deny) | adapter statement guard refuses DDL on a keeper connection; real enforcement is a runtime DB role without DDL rights |
-| `lock_keeper` flock | session advisory lock on a dedicated connection (one writer across hosts) |
+| `lock_keeper` flock | session advisory lock on a dedicated connection with TCP keepalives (one writer across hosts; pre-boot same-host holder terminated once on lock refusal) |
 
 ## Locking
 

@@ -826,3 +826,18 @@ def test_s2_daemon_exits_75_within_10s(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+@needs_pg
+def test_lock_pg_queries_live_pg_locks_and_keeps_postboot_holder(tmp_path):
+    from plangraph.keeper.errors import KeeperLocked
+
+    schema = "keeper"  # verifies negative/unsigned hashtext(schema) matching in pg_locks
+    first = db_pg.lock_pg(tmp_path / "k.db", dsn=DSN, schema=schema)
+    try:
+        with pytest.raises(KeeperLocked, match="postgres schema keeper"):
+            db_pg.lock_pg(tmp_path / "k.db", dsn=DSN, schema=schema)
+    finally:
+        first.release()
+    second = db_pg.lock_pg(tmp_path / "k.db", dsn=DSN, schema=schema)
+    second.release()
