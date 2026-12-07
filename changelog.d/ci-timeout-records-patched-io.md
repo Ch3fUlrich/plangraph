@@ -1,0 +1,1 @@
+The per-test timeout harness writes its armed records with os calls, so a test that patches Path.write_text or Path.open no longer breaks its own teardown under the push CI; disposable inner pytest runs drop the outer run's timeout and outcome records.

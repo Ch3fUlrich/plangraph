@@ -54,6 +54,9 @@ class Fixture:
             part for part in (str(TOOL.parents[1] / "tests"), str(TOOL.parents[1] / "src"),
                               self.env.get("PYTHONPATH")) if part)
         self.env.pop("PYTEST_XDIST_WORKER", None)
+        # The disposable run keeps its own timeout and outcome records, never the outer run's.
+        self.env.pop("PYTEST_TIMEOUT_DIR", None)
+        self.env.pop("AFFECTED_OUTCOMES", None)
         (self.tree / "tests").mkdir()
         (self.tree / "conftest.py").write_text(CONFTEST)
         (self.tree / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n")
