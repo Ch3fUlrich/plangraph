@@ -29,7 +29,7 @@ JOBS = {
     # Materialized from the comparison base at run time; the checkout is data.
     "file-size": ("trusted-base-checker --head HEAD", 600),
     "changelog-docs": ("CHANGELOG_BASE=origin/main python3 tools/check_changelog_docs.py", 600),
-    "pytest": ("PG_DELL_CI_HOST=1 python3 -m pytest -q -n auto --dist loadgroup --durations=30 tests", 1200),
+    "pytest": ("PG_DELL_CI_HOST=1 python3 tools/affected_tests.py --full --run -n auto --maxfail 10", 1200),
     "pytest-postgres": ("service", 2400),
     "rust": ("service", 2700),
     "rust-worker": ("service", 2700),

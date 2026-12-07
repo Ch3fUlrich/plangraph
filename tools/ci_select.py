@@ -587,7 +587,9 @@ def postgres_command(plan: dict, base: str, head: str, root) -> list[str]:
     within = _load_tool("merge_batch_plan").postgres_tests(root or ".", head)
     backend = ["env", "PG_KEEPER_BACKEND=postgres", sys.executable]
     if plan.get("fallback"):
-        return [*backend, "-m", "pytest", "-q", *within]
+        return [*backend, str(TOOLS_DIR / "affected_tests.py"),
+                *(["--root", str(root)] if root else []), "--full",
+                *(["--within", *within] if within else []), "--run"]
     return [*backend, str(TOOLS_DIR / "affected_tests.py"), "--base", base, "--head", head,
             *(["--root", str(root)] if root else []), "--within", *within, "--run"]
 
@@ -605,7 +607,8 @@ def entry_commands(plan: dict, base: str = "origin/main", head: str = "HEAD", ro
     commands: list[list[str]] = []
     if suite not in ("rust", "rust-worker", "rust-spike"):
         if plan.get("fallback"):
-            commands.append([sys.executable, "-m", "pytest", "tests", "-q"])   # unknown input: the full suite
+            commands.append([sys.executable, str(TOOLS_DIR / "affected_tests.py"),
+                             *(["--root", str(root)] if root else []), "--full", "--run"])   # unknown input: the full suite
         elif plan.get("python_tests"):
             commands.append([sys.executable, str(TOOLS_DIR / "affected_tests.py"), "--base", base, "--head", head,
                              *(["--root", str(root)] if root else []), "--local", "--run"])

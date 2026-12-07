@@ -107,7 +107,15 @@ def test_the_postgres_class_runs_the_postgres_job_set_on_the_postgres_backend(tm
     within = command[command.index("--within") + 1:-1]
     assert within == ["tests/contract", "tests/test_door.py", "tests/test_keeper_pg_unit.py"]
     full = ci_select.entry_commands(dict(plan, fallback=True), base, head, root, suite="pytest-postgres")
-    assert full == [["env", "PG_KEEPER_BACKEND=postgres", sys.executable, "-m", "pytest", "-q", *within]]
+    assert full == [["env", "PG_KEEPER_BACKEND=postgres", sys.executable, str(TOOLS / "affected_tests.py"),
+                     "--root", str(root), "--full", "--within", *within, "--run"]]
+
+
+def test_fallback_entry_commands_use_affected_tests_full():
+    plan = {"python_tests": ["tests"], "rust_packages": [], "fallback": True}
+    commands = ci_select.entry_commands(plan, suite="pytest")
+    assert commands == [[sys.executable, str(TOOLS / "affected_tests.py"), "--full", "--run"]]
+    assert "--local" not in commands[0]
 
 
 def test_the_postgres_class_refuses_without_a_database(tmp_path, monkeypatch, capsys):
