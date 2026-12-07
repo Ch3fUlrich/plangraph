@@ -62,6 +62,13 @@ def test_show_of_a_sha_is_cached(tmp_path):
     assert git.count("show") == 1
 
 
+def test_rev_list_of_a_sha_range_is_cached(tmp_path):
+    git = FakeGit(tmp_path)
+    for _ in range(2):
+        src._ok(git, git.repo, ["rev-list", "--first-parent", "--merges", "--end-of-options", f"{A}..{B}"])
+    assert git.count("rev-list") == 1
+
+
 @pytest.mark.parametrize("args", [
     ["merge-base", "--is-ancestor", "--end-of-options", A, "origin/main"],
     ["merge-base", "--is-ancestor", "--end-of-options", "refs/heads/x", A],
