@@ -417,7 +417,7 @@ def affected_parser(description):
     import argparse
 
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--base", required=True)
+    parser.add_argument("--base", default="")
     parser.add_argument("--head", help="committed comparison endpoint; exclude local changes")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--full", action="store_true", help="run the whole suite (or the --within paths, unfiltered by selection) through the same runner as an affected run")
