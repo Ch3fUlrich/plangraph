@@ -212,3 +212,8 @@ It scans the committed Python source (a dependency-free tokenizer, no checkout c
 relative imports and literal `import_module`/`__import__` calls; unterminated strings or
 unbalanced brackets hold the update. Cargo and the repository's pinned
 Rust toolchain must be installed for the Python compatibility command.
+
+Absent or stale loaded state now requires conclusive absence from both unit scopes
+and the process probe. A live keeper, unreadable unit, or failed process query holds
+updates; the guard rechecks state immediately before a fast-forward. Existing
+catalog SQL, route-policy data, and provider configuration are watched too.
