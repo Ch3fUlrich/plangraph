@@ -720,3 +720,20 @@ def test_a_test_that_patches_path_io_keeps_the_timeout_records_working(fx):
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert '4 passed' in output and 'error' not in output.lower(), output
+
+
+def test_a_disposable_run_writes_no_record_into_the_outer_runs_timeout_dir(tmp_path, monkeypatch):
+    outer = tmp_path / 'outer-timeouts'
+    outer.mkdir()
+    monkeypatch.setenv('PYTEST_TIMEOUT_DIR', str(outer))
+    monkeypatch.setenv('AFFECTED_OUTCOMES', str(tmp_path / 'outer-outcomes.json'))
+    (tmp_path / 'inner').mkdir()
+    fx = Fixture(tmp_path / 'inner', monkeypatch)
+    fx.write('def test_ok():\n    pass\n')
+    fx.commit()
+    fx.env['PYTEST_TEST_TIMEOUT'] = '30'
+    result = subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests'], cwd=fx.tree, env=fx.env,
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert list(outer.iterdir()) == []
+    assert not (tmp_path / 'outer-outcomes.json').exists()
