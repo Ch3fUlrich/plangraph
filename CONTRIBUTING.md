@@ -433,6 +433,21 @@ public file (`<host>`, `<user-path>`, `<private>` placeholders); the keeper item
 Both find the catalogue by walking up from the working directory, or take `--catalogue PATH`.
 `rust/plangraph-cli/tests/lessons_catalogue.rs` fails CI when a line misses a required field.
 
+## Capability map (`capabilities.toml`)
+
+`capabilities.toml` at the repository root is the one reference for "what does this and where is
+it documented": one row per capability with its one-line purpose, doc page, owner path, language,
+status (`live`, `ported-python-dead`, `python-only`), every entry point, the twins production does
+not call and the retired originals. Read it before writing a function; extend the owner, never add a
+second copy. `plangraph capabilities check [--root DIR]` (a step of the CI job `new-code-lang`)
+refuses an entry point in the tree that no row registers (Cargo binaries under `rust/`, the
+top-level commands of `plangraph`, `pyproject.toml` console scripts, scripts under `tools/` and
+`deploy/`, systemd units and timers under `deploy/`, MCP servers from `.mcp.json` and from
+source, and each server's tools from its `[mcp_tools]` source), a registered entry point that is
+gone or registered twice, two rows for one capability, a missing owner, twin or doc path and a
+retired original that still exists. Commands of binaries other than `plangraph` are checked only
+for presence: their crate must quote the command word.
+
 ## AutoOS references
 
 `python3 tools/autoos_refs_check.py --only opencode` scans the OpenCode config root alone for AutoOS paths in `instructions` entries and skill links.
