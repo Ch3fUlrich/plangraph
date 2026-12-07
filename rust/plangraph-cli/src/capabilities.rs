@@ -170,7 +170,9 @@ fn present_ids(
     for (server, files) in &found.mcp_servers {
         let tools = match map.mcp_tools.get(server) {
             None => {
-                problems.push(format!("mcp:{server}: no [mcp_tools] entry names its tools"));
+                problems.push(format!(
+                    "mcp:{server}: no [mcp_tools] entry names its tools"
+                ));
                 continue;
             }
             Some(list) => tool_names(root, server, list, files, problems),
@@ -225,7 +227,10 @@ fn tool_names(
 /// A `cmd:BIN WORD` for a binary without a command table exists when its crate's source quotes
 /// `"WORD"`; only the `plangraph` commands are discovered.
 fn other_command_exists(id: &str, found: &Discovered) -> bool {
-    let Some((bin, word)) = id.strip_prefix("cmd:").and_then(|rest| rest.split_once(' ')) else {
+    let Some((bin, word)) = id
+        .strip_prefix("cmd:")
+        .and_then(|rest| rest.split_once(' '))
+    else {
         return false;
     };
     if bin == "plangraph" {
@@ -259,7 +264,10 @@ fn status_problem(cap: &Capability) -> Option<String> {
         _ => None,
     };
     if by_extension.is_some_and(|language| language != cap.language) {
-        return Some(format!("owner {} is not {:?} code", cap.owner, cap.language));
+        return Some(format!(
+            "owner {} is not {:?} code",
+            cap.owner, cap.language
+        ));
     }
     match cap.status {
         Status::PythonOnly if cap.language != Language::Python => {
@@ -308,7 +316,9 @@ pub fn run(args: &[String]) -> i32 {
             2
         }
         Ok((count, problems)) if problems.is_empty() => {
-            println!("{MAP}: {count} capabilities, one live owner each, every entry point registered");
+            println!(
+                "{MAP}: {count} capabilities, one live owner each, every entry point registered"
+            );
             0
         }
         Ok((_, problems)) => {

@@ -46,12 +46,20 @@ pub fn discover(root: &Path) -> Result<Discovered, String> {
         }
         if name == ".mcp.json" {
             for server in mcp_json_servers(file)? {
-                found.mcp_servers.entry(server).or_default().push(file.clone());
+                found
+                    .mcp_servers
+                    .entry(server)
+                    .or_default()
+                    .push(file.clone());
             }
         }
         if is_source(&rel) {
             for server in source_servers(file) {
-                found.mcp_servers.entry(server).or_default().push(file.clone());
+                found
+                    .mcp_servers
+                    .entry(server)
+                    .or_default()
+                    .push(file.clone());
             }
         }
     }
@@ -135,9 +143,17 @@ fn cargo_bins(manifest: &Path) -> Result<Vec<String>, String> {
     let crate_dir = manifest.parent().unwrap();
     let package_name = package.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let mut explicit: Vec<(String, Option<PathBuf>)> = Vec::new();
-    for bin in value.get("bin").and_then(|b| b.as_array()).into_iter().flatten() {
+    for bin in value
+        .get("bin")
+        .and_then(|b| b.as_array())
+        .into_iter()
+        .flatten()
+    {
         if let Some(name) = bin.get("name").and_then(|n| n.as_str()) {
-            let path = bin.get("path").and_then(|p| p.as_str()).map(|p| crate_dir.join(p));
+            let path = bin
+                .get("path")
+                .and_then(|p| p.as_str())
+                .map(|p| crate_dir.join(p));
             explicit.push((name.to_string(), path));
         }
     }
@@ -152,7 +168,11 @@ fn cargo_bins(manifest: &Path) -> Result<Vec<String>, String> {
         if let Ok(entries) = fs::read_dir(crate_dir.join("src/bin")) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
                 if path.extension().is_some_and(|e| e == "rs") {
                     inferred.push((stem, path));
                 } else if path.join("main.rs").is_file() {
@@ -182,7 +202,10 @@ fn console_scripts(pyproject: &Path) -> Result<Vec<String>, String> {
         .get("project")
         .and_then(|p| p.get("scripts"))
         .and_then(|s| s.as_table());
-    Ok(scripts.into_iter().flat_map(|t| t.keys().cloned()).collect())
+    Ok(scripts
+        .into_iter()
+        .flat_map(|t| t.keys().cloned())
+        .collect())
 }
 
 fn mcp_json_servers(path: &Path) -> Result<Vec<String>, String> {
@@ -190,7 +213,10 @@ fn mcp_json_servers(path: &Path) -> Result<Vec<String>, String> {
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let servers = value.get("mcpServers").and_then(|s| s.as_object());
-    Ok(servers.into_iter().flat_map(|s| s.keys().cloned()).collect())
+    Ok(servers
+        .into_iter()
+        .flat_map(|s| s.keys().cloned())
+        .collect())
 }
 
 /// Server names a source file gives itself in an MCP `initialize` reply.

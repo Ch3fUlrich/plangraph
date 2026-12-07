@@ -215,12 +215,21 @@ fn every_entry_point_in_the_tree_must_be_registered_once() {
 
     let mut extra = all.to_vec();
     extra.push("tool:tools/gone.py");
-    let found = problems(dir.path(), &row("a", "rust/pg-a", "rust", "live", &list(&extra)));
+    let found = problems(
+        dir.path(),
+        &row("a", "rust/pg-a", "rust", "live", &list(&extra)),
+    );
     assert_eq!(found, ["a: entry point tool:tools/gone.py does not exist"]);
 
     let twice = [
         row("a", "rust/pg-a", "rust", "live", &list(&all)),
-        row("b", "tools/run.py", "python", "live", &list(&["tool:tools/run.py"])),
+        row(
+            "b",
+            "tools/run.py",
+            "python",
+            "live",
+            &list(&["tool:tools/run.py"]),
+        ),
     ]
     .concat();
     let found = problems(dir.path(), &twice);
@@ -255,7 +264,9 @@ fn mcp_servers_and_their_tools_are_entry_points() {
     let unknown_tool = text.replace("[\"one\", \"two\"]\n", "[\"one\", \"two\", \"three\"]\n");
     let found = problems(dir.path(), &unknown_tool);
     assert!(
-        found.iter().any(|p| p.contains("tool three is not in its source")),
+        found
+            .iter()
+            .any(|p| p.contains("tool three is not in its source")),
         "{found:?}"
     );
 }
@@ -289,7 +300,13 @@ fn every_plangraph_command_must_be_registered() {
     ]);
     let found = problems(
         dir.path(),
-        &row("cli", "rust/plangraph-cli", "rust", "live", "entry_points = [\"bin:plangraph\"]"),
+        &row(
+            "cli",
+            "rust/plangraph-cli",
+            "rust",
+            "live",
+            "entry_points = [\"bin:plangraph\"]",
+        ),
     );
     assert!(
         found.contains(
