@@ -217,6 +217,20 @@ edit while a conflict resolved by keeping one parent is. The pinned gate then ru
 `--grants` and `--gate-edits` are refused with `grants are not accepted yet: LAND-CUT-GRANT-RECORD-PRODUCER`: a router-issued
 grant record is a separate slice, and until it lands an operator cuts a gate-path or `Gate-Edit` range by hand.
 
+## Checking a batch on the train head
+
+`plangraph land-train join-check --repo DIR --train-head REV --batch-base REV --batch-head REV`
+(`rust/plangraph-cli/src/land/join_check.rs`) is read-only: it resolves all three revisions, rejects empty ranges and
+merge commits, and cherry-picks the linear batch without `-x` onto the train head in a private shared scratch
+checkout (`git::Checkout::new`, never adopted and removed on return so the caller's refs, index and working tree
+stay untouched). Picks whose patch makes no change against the train head (already applied upstream or initially empty)
+are dropped with `cherry-pick --skip`; a conflict aborts the pick and refuses naming the sorted unmerged files.
+
+When the replay succeeds, `tools/ci_select.py entry-set --base <train head> --head <joined head> --root <checkout> --run`
+runs from a separate scratch checkout of the train-head object (never from the batch) under isolated Python (`-I -B`)
+and `cut_gate::pin_env`. On success it prints `join ok` noting that the scratch head is not retained; on failure it
+refuses with the last 40 lines of combined output.
+
 ## Documentation writeback
 
 After verifying the landed train, settlement prepares its documentation writeback on

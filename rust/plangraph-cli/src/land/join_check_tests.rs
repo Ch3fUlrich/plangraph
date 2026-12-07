@@ -4,10 +4,11 @@ use super::build_tests::g;
 use super::join_check::{join, run_cli, Checks, EntrySet};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 struct CheckCall {
+    checkout_dir: PathBuf,
     base: String,
     head: String,
     tree_files: Vec<String>,
@@ -37,6 +38,7 @@ impl FakeChecks {
 
 impl Checks for FakeChecks {
     fn run(&self, checkout: &Path, base: &str, head: &str) -> Result<(), String> {
+        assert!(checkout.exists());
         let tree_files = g(checkout, &["ls-tree", "-r", "--name-only", head])
             .lines()
             .map(str::to_owned)
@@ -46,6 +48,7 @@ impl Checks for FakeChecks {
             &["log", "--format=%B", &format!("{base}..{head}")],
         );
         self.calls.borrow_mut().push(CheckCall {
+            checkout_dir: checkout.to_path_buf(),
             base: base.to_owned(),
             head: head.to_owned(),
             tree_files,
@@ -69,10 +72,7 @@ impl Fx {
         g(p, &["init", "-q", "-b", "main"]);
         g(p, &["commit", "-q", "--allow-empty", "-m", "base"]);
         let base = g(p, &["rev-parse", "HEAD"]);
-        std::fs::write(p.join("a.txt"), "train\n").unwrap();
-        g(p, &["add", "-A"]);
-        g(p, &["commit", "-q", "-m", "train: add a.txt"]);
-        let train = g(p, &["rev-parse", "HEAD"]);
+        let train = commit_file(p, "a.txt", "train\n", "train: add a.txt");
         let c1 = commit_detached(p, &base, "b.txt", "one\n", "batch c1: add b.txt");
         let batch_head = commit_detached(p, &c1, "b.txt", "two\n", "batch c2: edit b.txt");
         g(p, &["checkout", "-q", "main"]);
@@ -96,8 +96,7 @@ impl Fx {
     }
 }
 
-fn commit_detached(dir: &Path, parent: &str, file: &str, content: &str, msg: &str) -> String {
-    g(dir, &["checkout", "-q", "--detach", parent]);
+fn commit_file(dir: &Path, file: &str, content: &str, msg: &str) -> String {
     let path = dir.join(file);
     if let Some(parent_dir) = path.parent() {
         std::fs::create_dir_all(parent_dir).unwrap();
@@ -105,7 +104,12 @@ fn commit_detached(dir: &Path, parent: &str, file: &str, content: &str, msg: &st
     std::fs::write(path, content).unwrap();
     g(dir, &["add", "-A"]);
     g(dir, &["commit", "-q", "-m", msg]);
-    let sha = g(dir, &["rev-parse", "HEAD"]);
+    g(dir, &["rev-parse", "HEAD"])
+}
+
+fn commit_detached(dir: &Path, parent: &str, file: &str, content: &str, msg: &str) -> String {
+    g(dir, &["checkout", "-q", "--detach", parent]);
+    let sha = commit_file(dir, file, content, msg);
     g(dir, &["checkout", "-q", "main"]);
     sha
 }
@@ -202,45 +206,183 @@ fn the_scratch_checkout_is_removed() {
     let fx = Fx::new();
     let remotes_before = g(fx.p(), &["remote"]);
     let checks = FakeChecks::ok();
-    join(fx.p(), &fx.train, &fx.base, &fx.batch_head, &checks).unwrap();
-    assert!(!fx.p().join(".git/worktrees").exists());
+    let joined = join(fx.p(), &fx.train, &fx.base, &fx.batch_head, &checks).unwrap();
+    let calls = checks.calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].head, joined);
+    assert_ne!(calls[0].checkout_dir, fx.p());
+    assert!(!calls[0].checkout_dir.exists());
     assert_eq!(g(fx.p(), &["remote"]), remotes_before);
     assert_eq!(g(fx.p(), &["branch", "--show-current"]), "main");
     assert!(g(fx.p(), &["status", "--porcelain"]).is_empty());
 }
 
 #[test]
-fn run_cli_requires_every_flag() {
-    let python = || Command::new("false");
-    let all = [
-        ("repo", "/tmp/repo"),
-        ("train-head", "HEAD"),
-        ("batch-base", "HEAD~1"),
-        ("batch-head", "HEAD"),
-    ];
-    for omit in ["repo", "train-head", "batch-base", "batch-head"] {
-        let flags: BTreeMap<String, String> = all
-            .iter()
-            .filter(|(k, _)| *k != omit)
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
-        let err = run_cli(&flags, &python).unwrap_err();
-        assert_eq!(err, format!("join-check: missing --{omit}"));
-    }
-    let cli_args: Vec<String> = [
-        "join-check",
-        "--repo",
-        "/tmp/repo",
-        "--batch-base",
-        "HEAD~1",
-        "--batch-head",
-        "HEAD",
+fn an_already_applied_and_empty_commit_are_dropped() {
+    let fx = Fx::new();
+    let train = commit_file(fx.p(), "dup.txt", "dup\n", "train: add dup.txt");
+    let c1 = commit_detached(fx.p(), &fx.base, "dup.txt", "dup\n", "batch: dup");
+    g(fx.p(), &["checkout", "-q", "--detach", &c1]);
+    g(
+        fx.p(),
+        &["commit", "-q", "--allow-empty", "-m", "batch: empty"],
+    );
+    let c2 = g(fx.p(), &["rev-parse", "HEAD"]);
+    g(fx.p(), &["checkout", "-q", "main"]);
+    let c3 = commit_detached(fx.p(), &c2, "b.txt", "two\n", "batch: add b.txt");
+    let before = fx.refs_snapshot();
+    let checks = FakeChecks::ok();
+    let joined = join(fx.p(), &train, &fx.base, &c3, &checks).unwrap();
+    assert_ne!(joined, train);
+    let all_empty = join(fx.p(), &train, &fx.base, &c2, &checks).unwrap();
+    assert_eq!(all_empty, train);
+    assert_eq!(fx.refs_snapshot(), before);
+    let calls = checks.calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].tree_files, ["a.txt", "b.txt", "dup.txt"]);
+    assert!(calls[0].log_body.contains("batch: add b.txt"));
+    assert!(!calls[0].log_body.contains("batch: dup"));
+    assert!(!calls[0].log_body.contains("batch: empty"));
+}
+
+fn cli_flags(repo: &Path, th: &str, bb: &str, bh: &str) -> BTreeMap<String, String> {
+    [
+        ("repo", repo.to_str().unwrap()),
+        ("train-head", th),
+        ("batch-base", bb),
+        ("batch-head", bh),
     ]
     .into_iter()
-    .map(str::to_owned)
-    .collect();
-    let err = super::cli::run_inner(Path::new("."), &cli_args, &python).unwrap_err();
-    assert_eq!(err, "join-check: missing --train-head");
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect()
+}
+
+#[test]
+fn run_cli_requires_every_flag() {
+    let python = || Command::new("false");
+    let all = cli_flags(Path::new("/tmp/repo"), "HEAD", "HEAD~1", "HEAD");
+    for omit in ["repo", "train-head", "batch-base", "batch-head"] {
+        let mut flags = all.clone();
+        flags.remove(omit);
+        assert_eq!(
+            run_cli(&flags, &python).unwrap_err(),
+            format!("join-check: missing --{omit}")
+        );
+    }
+    let bad_args: Vec<String> = "join-check --repo /tmp/repo --batch-base HEAD~1 --batch-head HEAD"
+        .split(' ')
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        super::cli::run_inner(Path::new("."), &bad_args, &python).unwrap_err(),
+        "join-check: missing --train-head"
+    );
+    let fx = Fx::new();
+    let bad = cli_flags(fx.p(), "nonexistent-ref", &fx.base, &fx.batch_head);
+    let err = run_cli(&bad, &python).unwrap_err();
+    assert!(
+        err.starts_with("join-check:") && !err.contains("cut-check:"),
+        "{err}"
+    );
+}
+
+#[test]
+fn run_cli_uses_train_head_script_pins_env_and_propagates_failure() {
+    let fx = Fx::new();
+    let ok_script = concat!(
+        "import json, os, sys\n",
+        "log = {\n",
+        " 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'script': os.path.abspath(__file__),\n",
+        " 'same_cwd': os.path.samefile(os.getcwd(), sys.argv[sys.argv.index('--root') + 1]),\n",
+        " 'env': {k: os.environ.get(k) for k in [\n",
+        "  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM',\n",
+        "  'GIT_ATTR_NOSYSTEM', 'GIT_NO_REPLACE_OBJECTS', 'GIT_DIR', 'GITHUB_EVENT_PATH']},\n",
+        "}\n",
+        "open(os.environ['JOIN_CHECK_TEST_LOG'], 'w').write(json.dumps(log))\n",
+    );
+    let train_ok = commit_file(fx.p(), "tools/ci_select.py", ok_script, "train: ci_select");
+    let c1 = commit_detached(
+        fx.p(),
+        &train_ok,
+        "tools/ci_select.py",
+        "import sys; print('BATCH-SCRIPT-RAN'); sys.exit(9)\n",
+        "batch: tamper ci_select",
+    );
+    let c2 = commit_detached(fx.p(), &c1, "c.txt", "three\n", "batch: add c.txt");
+    let log_dir = tempfile::tempdir().unwrap();
+    let log_path = log_dir.path().join("entry.json");
+    let python = || {
+        let mut cmd = crate::base_fresh::python_command(None);
+        cmd.env("JOIN_CHECK_TEST_LOG", &log_path)
+            .env("GIT_DIR", "/bogus-git-dir")
+            .env("GITHUB_EVENT_PATH", "/bogus-event");
+        cmd
+    };
+    let out = run_cli(&cli_flags(fx.p(), &train_ok, &train_ok, &c2), &python).unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(
+        out[0].starts_with(&format!(
+            "join ok: 2 commits checked on {}, ",
+            &train_ok[..12]
+        )) && out[0].contains("not retained"),
+        "{}",
+        out[0]
+    );
+    let rec: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&log_path).unwrap()).unwrap();
+    let argv: Vec<&str> = rec["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(argv[..4], ["entry-set", "--base", &train_ok, "--head"]);
+    assert_ne!(argv[4], train_ok);
+    assert_eq!(
+        (argv[5], argv[7], rec["same_cwd"].as_bool()),
+        ("--root", "--run", Some(true))
+    );
+    for (k, v) in [
+        ("GIT_CONFIG_GLOBAL", Some("/dev/null")),
+        ("GIT_CONFIG_SYSTEM", Some("/dev/null")),
+        ("GIT_CONFIG_NOSYSTEM", Some("1")),
+        ("GIT_ATTR_NOSYSTEM", Some("1")),
+        ("GIT_NO_REPLACE_OBJECTS", Some("1")),
+        ("GIT_DIR", None),
+        ("GITHUB_EVENT_PATH", None),
+    ] {
+        assert_eq!(rec["env"][k].as_str(), v, "{k}");
+    }
+    let checkout_dir = PathBuf::from(rec["cwd"].as_str().unwrap());
+    let script_root = Path::new(rec["script"].as_str().unwrap())
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    assert!(!checkout_dir.exists() && !script_root.exists());
+    assert!(checkout_dir.as_path() != fx.p() && script_root != fx.p());
+    let fail_script = concat!(
+        "import sys\n",
+        "for i in range(1, 46): print(f'out-{i:02d}')\n",
+        "print('err-last', file=sys.stderr)\n",
+        "sys.exit(1)\n",
+    );
+    let train_fail = commit_file(fx.p(), "tools/ci_select.py", fail_script, "train: fail");
+    let c_fail = commit_detached(fx.p(), &train_fail, "d.txt", "four\n", "batch: add d.txt");
+    let err = run_cli(
+        &cli_flags(fx.p(), &train_fail, &train_fail, &c_fail),
+        &python,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("checks failed")
+            && err.contains("err-last")
+            && err.contains("out-45")
+            && err.contains("out-07")
+            && !err.contains("out-01"),
+        "{err}"
+    );
+    let err = run_cli(&cli_flags(fx.p(), &fx.base, &fx.base, &c1), &python).unwrap_err();
+    assert!(err.contains("tools/ci_select.py not found"), "{err}");
 }
 
 #[test]
@@ -251,20 +393,8 @@ fn entry_set_builds_expected_argv() {
         python: &python,
     };
     let argv = entry.argv(Path::new("/tmp/checkout"), "train123", "joined456");
-    assert_eq!(
-        argv,
-        [
-            "-I",
-            "-B",
-            "/tmp/tools/ci_select.py",
-            "entry-set",
-            "--base",
-            "train123",
-            "--head",
-            "joined456",
-            "--root",
-            "/tmp/checkout",
-            "--run",
-        ]
-    );
+    let want: Vec<&str> = "-I -B /tmp/tools/ci_select.py entry-set --base train123 --head joined456 --root /tmp/checkout --run"
+        .split(' ')
+        .collect();
+    assert_eq!(argv, want);
 }

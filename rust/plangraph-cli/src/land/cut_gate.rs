@@ -63,21 +63,21 @@ pub(super) fn is_picked_line(line: &str) -> bool {
 }
 
 /// The full id of the commit `rev` names; a revision that starts with `-` is never passed to git.
-pub(super) fn resolve(repo: &Path, rev: &str) -> Result<String, String> {
+pub(super) fn resolve(cmd: &str, repo: &Path, rev: &str) -> Result<String, String> {
     if rev.is_empty() || rev.starts_with('-') {
-        return Err(format!("cut-check: {rev:?} is not a commit"));
+        return Err(format!("{cmd}: {rev:?} is not a commit"));
     }
     git::out(
         repo,
         &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
     )
-    .map_err(|e| format!("cut-check: {rev} is not a commit: {e}"))
+    .map_err(|e| format!("{cmd}: {rev} is not a commit: {e}"))
 }
 
 /// The environment of a Python run of the pinned gate: no `GIT_*` variable of the caller or of the command
 /// (no repository override, no replacement refs), no user or system configuration, no host attributes
 /// (the checkout's tracked ones stay), and no CI event file for the gate to read.
-fn pin_env(cmd: &mut Command) {
+pub(super) fn pin_env(cmd: &mut Command) {
     let mut keys: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
     keys.extend(cmd.get_envs().map(|(k, _)| k.to_owned()));
     for k in keys {
@@ -254,7 +254,10 @@ pub fn check(
     head: &str,
     python: &dyn Fn() -> Command,
 ) -> Result<(), String> {
-    let (base, head) = (resolve(repo, base)?, resolve(repo, head)?);
+    let (base, head) = (
+        resolve("cut-check", repo, base)?,
+        resolve("cut-check", repo, head)?,
+    );
     let checkout = git::Checkout::new(repo, &head)?;
     // The gate script is the base object's own, written outside the checkout.
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;

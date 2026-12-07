@@ -1,11 +1,12 @@
 //! `land-train join-check`: replay a linear batch onto the train head in a private scratch checkout and
 //! run the entry-set checks on the combined tree, leaving the caller's repository untouched.
-use super::cut_gate::resolve;
+use super::cut_gate::{pin_env, resolve};
 use super::git;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+const CMD: &str = "join-check";
 
 /// Maximum number of combined output lines returned when entry-set checks fail.
 const TAIL_LINES: usize = 40;
@@ -41,23 +42,10 @@ impl EntrySet<'_> {
     }
 }
 
-/// Strips caller `GIT_*` overrides so `ci_select.py` operates strictly on the scratch checkout.
-fn isolate_git_env(cmd: &mut Command) {
-    let mut keys: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
-    keys.extend(cmd.get_envs().map(|(k, _)| k.to_owned()));
-    for k in keys {
-        if k.to_string_lossy().starts_with("GIT_") {
-            cmd.env_remove(k);
-        }
-    }
-    cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("GIT_TERMINAL_PROMPT", "0");
-}
-
 impl Checks for EntrySet<'_> {
     fn run(&self, checkout: &Path, base: &str, head: &str) -> Result<(), String> {
         let mut cmd = (self.python)();
-        isolate_git_env(&mut cmd);
+        pin_env(&mut cmd);
         let out = cmd
             .args(self.argv(checkout, base, head))
             .current_dir(checkout)
@@ -89,9 +77,9 @@ pub(super) fn join(
     batch_head: &str,
     checks: &dyn Checks,
 ) -> Result<String, String> {
-    let train_head = resolve(repo, train_head)?;
-    let batch_base = resolve(repo, batch_base)?;
-    let batch_head = resolve(repo, batch_head)?;
+    let train_head = resolve(CMD, repo, train_head)?;
+    let batch_base = resolve(CMD, repo, batch_base)?;
+    let batch_head = resolve(CMD, repo, batch_head)?;
     let range = format!("{batch_base}..{batch_head}");
     let commits = git::commits(repo, &range)?;
     if commits.is_empty() {
@@ -107,6 +95,13 @@ pub(super) fn join(
     for sha in &commits {
         let out = git::run(checkout.path(), None, &["cherry-pick", sha])?;
         if !out.status.success() {
+            if is_empty_cherry_pick(checkout.path())? {
+                let skip = git::run(checkout.path(), None, &["cherry-pick", "--skip"])?;
+                if !skip.status.success() {
+                    return Err(cherry_pick_failure(checkout.path(), sha, &skip.stderr));
+                }
+                continue;
+            }
             return Err(cherry_pick_failure(checkout.path(), sha, &out.stderr));
         }
     }
@@ -119,20 +114,28 @@ pub(super) fn join(
     Ok(joined_head)
 }
 
+/// Returns true when a failed cherry-pick stopped only because the commit changed nothing against HEAD
+/// (its patch is already on the train head, or it was initially empty), so `--skip` can drop it.
+fn is_empty_cherry_pick(checkout: &Path) -> Result<bool, String> {
+    let has_pick = git::run(
+        checkout,
+        None,
+        &["rev-parse", "--verify", "--quiet", "CHERRY_PICK_HEAD"],
+    )?
+    .status
+    .success();
+    if !has_pick {
+        return Ok(false);
+    }
+    Ok(git::out(checkout, &["status", "--porcelain", "--untracked-files=no"])?.is_empty())
+}
+
 /// Collects sorted conflicting paths (or the first stderr line when none are unmerged) and aborts the pick.
 fn cherry_pick_failure(checkout: &Path, sha: &str, stderr: &[u8]) -> String {
-    let unmerged = git::out(
-        checkout,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--name-only",
-            "--diff-filter=U",
-        ],
-    )
-    .unwrap_or_default();
-    let mut files: Vec<&str> = unmerged.lines().filter(|l| !l.is_empty()).collect();
+    let unmerged =
+        git::bytes(checkout, &["diff", "--name-only", "-z", "--diff-filter=U"]).unwrap_or_default();
+    let text = String::from_utf8_lossy(&unmerged);
+    let mut files: Vec<&str> = text.split('\0').filter(|l| !l.is_empty()).collect();
     files.sort_unstable();
     files.dedup();
     let _ = git::run(checkout, None, &["cherry-pick", "--abort"]);
@@ -162,7 +165,6 @@ pub fn run_cli(
     flags: &BTreeMap<String, String>,
     python: &dyn Fn() -> Command,
 ) -> Result<Vec<String>, String> {
-    const CMD: &str = "join-check";
     let need = |k: &str| {
         flags
             .get(k)
@@ -173,9 +175,9 @@ pub fn run_cli(
     let train_rev = need("train-head")?;
     let batch_base_rev = need("batch-base")?;
     let batch_head_rev = need("batch-head")?;
-    let train_head = resolve(&repo, &train_rev)?;
-    let batch_base = resolve(&repo, &batch_base_rev)?;
-    let batch_head = resolve(&repo, &batch_head_rev)?;
+    let train_head = resolve(CMD, &repo, &train_rev)?;
+    let batch_base = resolve(CMD, &repo, &batch_base_rev)?;
+    let batch_head = resolve(CMD, &repo, &batch_head_rev)?;
     let count = git::commits(&repo, &format!("{batch_base}..{batch_head}"))?.len();
     let train_scripts = git::Checkout::new(&repo, &train_head)?;
     let script = train_scripts.path().join("tools/ci_select.py");
@@ -188,10 +190,9 @@ pub fn run_cli(
         script: &script,
         python,
     };
-    let joined = join(&repo, &train_head, &batch_base, &batch_head, &checks)?;
+    let _joined = join(&repo, &train_head, &batch_base, &batch_head, &checks)?;
     Ok(vec![format!(
-        "join ok: {count} commits applied on {}, joined head {}, checks passed",
+        "join ok: {count} commits checked on {}, checks passed (scratch head not retained)",
         short(&train_head),
-        short(&joined),
     )])
 }
