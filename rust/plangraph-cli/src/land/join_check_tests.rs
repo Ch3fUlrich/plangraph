@@ -41,7 +41,10 @@ impl Checks for FakeChecks {
             .lines()
             .map(str::to_owned)
             .collect();
-        let log_body = g(checkout, &["log", "--format=%B", &format!("{base}..{head}")]);
+        let log_body = g(
+            checkout,
+            &["log", "--format=%B", &format!("{base}..{head}")],
+        );
         self.calls.borrow_mut().push(CheckCall {
             base: base.to_owned(),
             head: head.to_owned(),
