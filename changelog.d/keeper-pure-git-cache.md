@@ -1,0 +1,1 @@
+Keeper context: git answers about full object ids (`merge-base --is-ancestor`, `show -s`, `rev-list`) are cached per adapter in a bounded LRU; open-lane checks ask about shas from the refs snapshot instead of ref names, so a warm `ready` no longer re-runs them. Answers naming a ref, failures and timeouts are never cached.
