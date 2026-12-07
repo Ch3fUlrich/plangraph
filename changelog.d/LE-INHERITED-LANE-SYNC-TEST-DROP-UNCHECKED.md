@@ -1,0 +1,1 @@
+- `pg-spawnd test-inventory` reads one Rust source on stdin and prints the sorted module-qualified names of its test functions (`#[test]`, `#[tokio::test]`), matching the cargo harness listing; the commit gate's lane-only test report will read Rust names through it.

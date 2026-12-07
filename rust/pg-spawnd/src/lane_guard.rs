@@ -15,7 +15,7 @@ use std::{
 };
 
 /// The most keys one launch holds: the run record keeps a batch of at most this many.
-pub const MAX_KEYS: usize = 50;
+pub const MAX_KEYS: usize = pg_worker_core::run::record::MAX_ITEM_KEYS;
 
 /// A lane that holds item keys: a live spawner run, or state that cannot be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,24 +62,8 @@ impl Refusal {
     }
 }
 
-/// Whether `value` is an item key as run records and cards accept it: a project of
-/// alphanumerics and `._-`, a colon, and an id of at most 180 characters of alphanumerics and
-/// `._:-` (the id may hold further colons); at most 200 characters in all.
-pub fn valid_key(value: &str) -> bool {
-    let Some((project, id)) = value.split_once(':') else {
-        return false;
-    };
-    value.len() <= 200
-        && !project.is_empty()
-        && !id.is_empty()
-        && id.len() <= 180
-        && project
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
-}
+/// The item-key grammar of run records and cards; worker-core holds the one definition.
+pub use pg_worker_core::run::record::valid_item_key as valid_key;
 
 /// The key a record or card holds: validated by the key grammar alone, as the spawner stores it.
 fn record_key(value: &str) -> Option<String> {

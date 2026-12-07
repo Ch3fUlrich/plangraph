@@ -3,6 +3,9 @@ use regex::Regex;
 use std::{collections::HashMap, fs, path::Path};
 use syn::{visit::Visit, Expr, Lit, Pat};
 
+#[path = "build_probe_test_sources.rs"]
+mod build_probe;
+
 fn literal(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Lit(value) => match &value.lit {
@@ -158,6 +161,9 @@ fn scan(path: &Path, relative: &Path, errors: &mut Vec<String>) -> Result<(), St
                 line + 1
             ));
         }
+    }
+    if path.extension().is_some_and(|s| s == "py") {
+        errors.extend(build_probe::check(&name, &source)?);
     }
     if rust {
         let tree = syn::parse_file(&source).map_err(|e| format!("{name}: {e}"))?;

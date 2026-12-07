@@ -438,14 +438,18 @@ def pytest_runtest_makereport(item, call):
     return report
 
 
+# Bound at import: a test may patch Path.write_text, Path.open or os.open for its own
+# phases, and its monkeypatch is undone only after the harness arms the teardown phase.
+_OS_OPEN, _OS_WRITE, _OS_CLOSE = os.open, os.write, os.close
+
+
 def _write_record(path, text):
-    """Write a timeout record with os calls: a test may patch Path.write_text or Path.open
-    for its own call phase, and the harness must still arm and disarm around it."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    """Write a timeout record with the os calls bound at import, whatever the test patched."""
+    fd = _OS_OPEN(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, text.encode('utf-8'))
+        _OS_WRITE(fd, text.encode('utf-8'))
     finally:
-        os.close(fd)
+        _OS_CLOSE(fd)
 
 
 def _timeout_record(kind):

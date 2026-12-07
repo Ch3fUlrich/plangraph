@@ -108,7 +108,7 @@ except OSError as exc:
         pass
 
 
-def test_shared_readers_and_ancestor_aliases_use_one_lock(tmp_path, monkeypatch):
+def test_shared_readers_and_ancestor_aliases_use_one_lock(tmp_path, monkeypatch, build_probe_argv):
     real = tmp_path / 'real'
     real.mkdir()
     alias = tmp_path / 'alias'
@@ -122,6 +122,8 @@ def test_shared_readers_and_ancestor_aliases_use_one_lock(tmp_path, monkeypatch)
     configured = alias / 'target'
     monkeypatch.setenv('PLANGRAPH_CARGO_TARGET_DIR', str(configured))
     assert h.cargo_child_env({})['CARGO_TARGET_DIR'] == str(h.shared_cargo_target()) == str(configured)
+    # Both readers asked the build-target probe; the fixed placement answered each.
+    assert [argv[1:3] for argv in build_probe_argv] == [('host', 'build-target')] * 2
     with h._cargo_lease_for(target), h.cargo_lease():
         with pytest.raises(OSError) as blocked:
             h._cargo_lease_for(target, exclusive=True)

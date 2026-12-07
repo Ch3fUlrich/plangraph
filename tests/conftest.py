@@ -520,15 +520,22 @@ def fixed_build_placement(request, monkeypatch, tmp_path_factory):
     their own calls.
 
     Autouse, so no test answers it from the host's installed binary; a test that exercises the real
-    probe carries the `real_build_probe` marker."""
+    probe carries the `real_build_probe` marker. Every answered command is appended to the list this
+    fixture returns (`build_probe_argv`); an unmarked call the fixed placement cannot answer
+    (`--inventory`) fails before the binary runs."""
     if request.node.get_closest_marker('real_build_probe') is not None:
-        return
+        return None
     import json, types
     from plangraph.spawner import host_ready_source as source
     default_target = str(tmp_path_factory.mktemp('probe') / 'cargo-target')
     real_run = subprocess.run
+    recorded = []
     def run(argv, *args, **kwargs):
-        if list(argv[1:3]) == ['host', 'build-target'] and '--inventory' not in argv:
+        if list(argv[1:3]) == ['host', 'build-target'] and '--inventory' in argv:
+            pytest.fail('Build target binary requires @pytest.mark.real_build_probe: '
+                        f'the fixed placement does not answer {" ".join(map(str, argv[1:]))}', pytrace=False)
+        if list(argv[1:3]) == ['host', 'build-target']:
+            recorded.append(tuple(argv))
             # Like the probe, an explicit PLANGRAPH_CARGO_TARGET_DIR names the primary target.
             primary = (kwargs.get('env') or os.environ).get('PLANGRAPH_CARGO_TARGET_DIR') or default_target
             reply = json.dumps({'schema': 1, 'primary': primary, 'skipped': [], 'mount': None, 'device': 1,
@@ -546,3 +553,12 @@ def fixed_build_placement(request, monkeypatch, tmp_path_factory):
         except (OSError, RuntimeError):
             return 'pg-spawnd'
     monkeypatch.setattr(source, 'build_target_binary', binary)
+    return recorded
+
+
+@pytest.fixture
+def build_probe_argv(fixed_build_placement):
+    """The build-target commands the fixed placement answered in this test, oldest first."""
+    if fixed_build_placement is None:
+        pytest.fail('build_probe_argv records the fixed placement; a real_build_probe test has none')
+    return fixed_build_placement

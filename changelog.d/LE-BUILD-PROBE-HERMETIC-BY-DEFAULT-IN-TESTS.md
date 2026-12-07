@@ -1,0 +1,1 @@
+- Tests get the fixed build placement by default and record each answered build-target command in `build_probe_argv`; an unmarked `--inventory` probe fails before the binary runs, and `pg-policy --test-sources` refuses a Python test that asserts a probe-derived value without `real_build_probe` or a recorded-command assertion.

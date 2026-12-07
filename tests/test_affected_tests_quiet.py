@@ -706,6 +706,9 @@ def test_patches_write_text(monkeypatch, n):
 def test_patches_open(monkeypatch):
     monkeypatch.setattr(Path, 'open', lambda *a, **k: (_ for _ in ()).throw(PermissionError('PRIVATE')))
 
+def test_patches_os_open(monkeypatch):
+    monkeypatch.setattr('os.open', lambda path, flags: (_ for _ in ()).throw(OSError('raced')))
+
 def test_after(tmp_path):
     (tmp_path / 'x').write_text('ok')
 '''
@@ -719,7 +722,7 @@ def test_a_test_that_patches_path_io_keeps_the_timeout_records_working(fx):
     result = fx.run(timeout=120)
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert '4 passed' in output and 'error' not in output.lower(), output
+    assert '5 passed' in output and 'error' not in output.lower(), output
 
 
 def test_a_disposable_run_writes_no_record_into_the_outer_runs_timeout_dir(tmp_path, monkeypatch):

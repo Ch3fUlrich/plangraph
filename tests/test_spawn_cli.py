@@ -424,7 +424,7 @@ def _which(binary, plangraph='/opt/tools/plangraph'):
     return lambda name, *args, **kwargs: {'pg-spawnd': str(binary), 'plangraph': plangraph}.get(name)
 
 
-def test_check_role_needs_no_model_leg_and_saves_the_result(tmp_path, monkeypatch):
+def test_check_role_needs_no_model_leg_and_saves_the_result(tmp_path, monkeypatch, build_probe_argv):
     from plangraph.spawner import overflow
     head = 'a' * 40
     repo = tmp_path / 'repo'
@@ -448,6 +448,7 @@ def test_check_role_needs_no_model_leg_and_saves_the_result(tmp_path, monkeypatc
                             '--plangraph', '/opt/tools/plangraph']
     from plangraph.spawner.host_ready import shared_cargo_target
     assert seen['target'] == str(shared_cargo_target())   # the host's shared build, not a fresh one
+    assert build_probe_argv and all(argv[1:3] == ('host', 'build-target') for argv in build_probe_argv)
 
 
 def test_check_role_refuses_before_any_command_when_the_preflight_fails(tmp_path, monkeypatch):

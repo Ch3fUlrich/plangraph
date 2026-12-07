@@ -8,6 +8,7 @@ import stat
 from contextlib import ExitStack
 from pathlib import Path
 
+from ..card_paths import batch_members
 from .errors import Refused
 from .evidence_runs import RUN_ID_RE, RunRecordAdapter
 from .evidence_types import Result
@@ -161,7 +162,8 @@ class SpawnerRecordAdapter:
                 raise ValueError(f"{run_id}: missing or ambiguous record")
             host, record = records[0]
             if (record.get("run_id") != run_id or record.get("host") != host
-                    or record.get("item_key") != item["key"]):
+                    or (record.get("item_key") != item["key"]
+                        and item["key"] not in batch_members(record))):
                 raise ValueError(f"{run_id}: record identity mismatch")
             if require_diff_head and record.get("head_sha") != head:
                 raise ValueError(f"{run_id}: review diff head mismatch")
