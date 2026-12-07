@@ -1,3 +1,6 @@
+//! Shared fixtures for the pg-mainff integration tests; each test binary uses a subset.
+#![allow(dead_code)]
+
 use pg_mainff::{
     advance,
     process::{Error, Output, Runner, System},
