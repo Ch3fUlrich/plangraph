@@ -1,6 +1,7 @@
 ## Critical-path stall alerts
 
-`python3 tools/crit_path_stall.py --config CONFIG` reads the keeper snapshot
+`python3 -m plangraph.keeper.crit_path_stall --config CONFIG` (the command of
+`plangraph-crit-path-stall.service`) reads the keeper snapshot
 and last activity of open transitive dependencies of `plangraph:RT-P1-E2E`
 (`--target` overrides it). Only `claimed` and `in_review` items alert: idle time
 must strictly exceed 12h or 24h (override with `--thresholds FIRST SECOND`,
