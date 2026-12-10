@@ -166,13 +166,94 @@ pub(crate) fn read_record(state: &Path, run_id: &Value) -> Result<Value, ToolErr
         .ok_or_else(|| ToolError::Value("unknown run id".into()))?;
     let path = run_dir(state, id).map_err(|_| ToolError::Value("unknown run id".into()))?;
     let record = read_record_file(&path.join("record.json"))?;
-    if record["run_kind"] == "native-codex"
+    if (record["run_kind"] == "native-codex" || record["placed_checkout"].is_string())
         && record["overflow_remote"] == true
         && (record["status"] == "running" || record["ended"].is_null())
     {
-        return crate::placement::native_control(state, &record, "result");
+        return crate::placement::owner_control(state, &record, "result");
     }
     Ok(record)
+}
+
+/// Render an MCP receipt without including the route plan or model output.
+fn mcp_receipt(record: &Value, state: &Path) -> Value {
+    let mut receipt = serde_json::Map::new();
+    let fields = [
+        ("run_id", &record["run_id"]),
+        ("job_id", &record["job_id"]),
+        ("status", &record["status"]),
+        ("host", &record["host"]),
+        ("leg", &record["chosen_leg"]["id"]),
+        ("head_sha", &record["final_head"]),
+        ("reason", &record["reason"]),
+        ("fetch_cmd", &record["fetch_cmd"]),
+        ("seat_group", &record["seat_group"]),
+    ];
+    for (key, value) in fields.into_iter().chain([
+        ("leg", &record["completion"]["leg"]),
+        ("leg", &record["plan"]["first_leg"]["id"]),
+        ("head_sha", &record["completion"]["head_sha"]),
+        ("head_sha", &record["head_sha"]),
+        ("head_sha", &record["run_worktree"]["base_sha"]),
+        ("head_sha", &record["base_sha"]),
+        ("reason", &record["error"]),
+        ("reason", &record["placement"]["reason"]),
+    ]) {
+        if let Some(value) = value.as_str().filter(|value| !value.is_empty()) {
+            receipt
+                .entry(key)
+                .or_insert_with(|| Value::String(value.chars().take(2048).collect()));
+        }
+    }
+    if let Some(id) = record["run_id"].as_str().filter(|id| valid_run_id(id)) {
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        receipt.insert(
+            "wait_cmd".into(),
+            serde_json::json!(format!(
+                "plangraph-spawn --state {} wait {id}",
+                quote(&state.to_string_lossy())
+            )),
+        );
+        receipt.insert(
+            "record_path".into(),
+            serde_json::json!(state.join("runs").join(id).join("record.json")),
+        );
+    }
+    if let Some(seats) = record["seats"]
+        .as_array()
+        .or_else(|| record["writers"].as_array())
+    {
+        let ids: Vec<_> = seats
+            .iter()
+            .filter_map(|row| row["run_id"].as_str())
+            .collect();
+        receipt.insert("run_ids".into(), serde_json::json!(ids));
+    }
+    if let Some(jobs) = record["jobs"].as_array() {
+        receipt.insert(
+            "jobs".into(),
+            serde_json::json!(jobs
+                .iter()
+                .map(|row| mcp_receipt(row, state))
+                .collect::<Vec<_>>()),
+        );
+    }
+    Value::Object(receipt)
+}
+
+/// Encode full records on request, with a 40-line ceiling for compact receipts.
+pub(crate) fn mcp_run_text(payload: Value, state: &Path, verbose: bool) -> String {
+    let record = if verbose {
+        payload
+    } else {
+        mcp_receipt(&payload, state)
+    };
+    let pretty = serde_json::to_string_pretty(&record).expect("JSON value");
+    if !verbose && pretty.lines().count() > 40 {
+        record.to_string()
+    } else {
+        pretty
+    }
 }
 
 pub(crate) fn list_runs(state: &Path) -> Vec<Value> {

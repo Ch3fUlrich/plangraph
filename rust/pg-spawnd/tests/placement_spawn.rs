@@ -183,7 +183,10 @@ fn queue_full_and_nonblocking_wait() {
 fn dry_command_text() {
     for stdin in [Value::Null, json!("payload")] {
         let mut f = Fixture::new("echo hi", stdin.clone(), &[]);
-        let r = payload(f.call("spawn", json!({"prompt":"p","card":{"x":1},"dry_run":true})));
+        let r = payload(f.call(
+            "spawn",
+            json!({"prompt":"p","card":{"x":1},"dry_run":true,"verbose":true}),
+        ));
         let suffix = if stdin.is_null() {
             " [stdin: 14 bytes]"
         } else {
@@ -231,7 +234,7 @@ fn oversized_prompt_records_named_reason() {
     assert_eq!(row["status"], "failed");
     assert_eq!(row["reason"], "prompt_too_large");
     assert_eq!(row["exit_code"], 2);
-    let saved = payload(f.call("result", json!({"run_id":row["run_id"]})));
+    let saved = payload(f.call("result", json!({"run_id":row["run_id"],"verbose":true})));
     assert_eq!(saved["exit_code"], 2);
     assert_eq!(saved["reason"], "prompt_too_large");
     assert_eq!(saved["plan"]["first_leg"]["id"], "leg");
@@ -253,7 +256,7 @@ fn malformed_prompt_transport_records_named_reason() {
     assert_eq!(row["status"], "failed");
     assert_eq!(row["reason"], "stdin_prompt_flag_missing");
     assert_eq!(row["exit_code"], 2);
-    let saved = payload(f.call("result", json!({"run_id":row["run_id"]})));
+    let saved = payload(f.call("result", json!({"run_id":row["run_id"],"verbose":true})));
     assert_eq!(saved["reason"], "stdin_prompt_flag_missing");
     assert_eq!(saved["plan"]["first_leg"]["id"], "leg");
     assert_eq!(saved["attempts"][0]["status"], "failed");
@@ -390,7 +393,8 @@ fn registered_mimo_diff(routed: u64, prepared: Option<u64>, fits: bool) {
                 "role": "review",
                 "prompt": "review",
                 "card": {"diff_ref": {"repo_id": "demo", "base_sha": base, "head_sha": head}},
-                "wait_seconds": 2
+                "wait_seconds": 2,
+                "verbose": true
             }
         }),
     );
@@ -420,7 +424,7 @@ fn completed_review_persists_classification() {
     let run = payload(fixture.call(
         "spawn",
         json!({"card":{"x":1},"role":"review",
-        "writer_families":["gpt"],"prompt":"review","wait_seconds":5}),
+        "writer_families":["gpt"],"prompt":"review","wait_seconds":5,"verbose":true}),
     ));
     assert_eq!(run["status"], "completed");
     assert_eq!(run["review_result"], "missing_verdict");

@@ -393,7 +393,12 @@ def header(harness: str | None, role: str, leg_id: str | None = None, tool_mode:
 
 
 def is_batch_brief(brief: str) -> bool:
-    return '\n# Items\n' in brief and '\n# Run values' in brief
+    """Recognize the leading batch skill or the sections of a generated batch brief."""
+    prefix = brief.splitlines()[:12]
+    if any(a.strip() == '---' and b.strip() == 'name: batch-writer'
+           for a, b in zip(prefix, prefix[1:])):
+        return True
+    return any(line == '# Items' for line in brief.splitlines()) and '\n# Run values' in brief
 
 
 def skill_name(role: str, brief: str) -> str | None:

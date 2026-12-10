@@ -16,13 +16,16 @@ impl Runs {
     fn cancel_run(&self, state: &Path, id: &Value) -> Result<Value, ToolError> {
         let record = crate::records::read_record(state, id)?;
         if record["run_kind"] == "native-codex" {
-            return crate::placement::native_control(state, &record, "cancel");
+            return crate::placement::owner_control(state, &record, "cancel");
         }
         if crate::runs::terminal(&record) {
             return Ok(record);
         }
         let id = id.as_str().ok_or_else(|| ToolError::Key("run_id".into()))?;
         if !self.supervisor.is_owned(id) {
+            if record["placed_checkout"].is_string() || record["supervisor_pid"].is_number() {
+                return crate::placement::owner_control(state, &record, "cancel");
+            }
             return Err(ToolError::Refused {
                 kind: crate::errors::RefusalKind::Spawn,
                 message: "run is not owned by this daemon; cancel it with the Python spawner"

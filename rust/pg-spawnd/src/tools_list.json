@@ -54,6 +54,10 @@
     },
     "card": {
      "properties": {
+    "verbose": {
+     "description": "Return the full run record",
+     "type": "boolean"
+    },
       "cwd": {
        "description": "absolute path to an existing git checkout",
        "type": "string"
@@ -172,6 +176,10 @@
   "description": "Check the status of spawned agent jobs",
   "inputSchema": {
    "properties": {
+    "verbose": {
+     "description": "Return the full run record",
+     "type": "boolean"
+    },
     "job_id": {
      "description": "Specific job ID to query (omit for all jobs)",
      "type": "string"
@@ -215,6 +223,10 @@
   "description": "Cancel an active running job",
   "inputSchema": {
    "properties": {
+    "verbose": {
+     "description": "Return the full run record",
+     "type": "boolean"
+    },
     "job_id": {
      "description": "Target job ID to cancel",
      "type": "string"
@@ -475,6 +487,10 @@
   "description": "Card-based agent result",
   "inputSchema": {
    "properties": {
+    "verbose": {
+     "description": "Return the full run record",
+     "type": "boolean"
+    },
     "card": {
      "type": "object"
     },

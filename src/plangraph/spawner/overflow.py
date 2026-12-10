@@ -487,6 +487,22 @@ def card_commit(repo, card):
     return _git_output(repo, 'rev-parse', '--verify', '--end-of-options', revision)
 
 
+def clean_checkout_head(repo):
+    """Pin the current commit only when the checkout has no edits to leave behind."""
+    from plangraph.routing_errors import SpawnRefused
+    try:
+        head = card_commit(str(repo), {})
+        status = _git_output(repo, '-c', 'core.fsmonitor=false', 'status', '--porcelain',
+                             '--untracked-files=all', '--ignore-submodules=none')
+    except (OSError, subprocess.SubprocessError):
+        head, status = None, None
+    if not head or status is None:
+        raise SpawnRefused('cannot verify the explicit cwd for placement')
+    if status:
+        raise SpawnRefused('explicit cwd is dirty: commit the changes or use a native-codex card')
+    return head
+
+
 def _origin_serves(repo, ref, sha, excludes):
     """Whether a worker can take branch ``ref`` from origin: origin's same branch contains ``sha``.
 
@@ -580,7 +596,7 @@ def stage_review_diff(diff, directory):
     return [bundle]
 
 
-def remote_spawn(name, host, card, prompt, options, *, automatic=False):
+def remote_spawn(name, host, card, prompt, options, *, automatic=False, checkout_head=None):
     """Use private staging, quote every remote argument, never echo SSH stderr."""
     from plangraph.planner.route_policy import refuse_card_sandbox
     refuse_card_sandbox(card)   # a wider card never leaves this host
@@ -619,7 +635,7 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
             rewritten = json.loads(json.dumps(card))
             rewritten.pop('cargo_build', None)
             source_repo = (card.get('diff_ref') or {}).get('repo') or card.get('repo')
-            if rewritten.get('run_kind') == 'native-codex':
+            if checkout_head or rewritten.get('run_kind') == 'native-codex':
                 rewritten['repo'] = checkout
             diff = rewritten.get('diff_ref')
             declared = 'review_bundle' in rewritten
@@ -639,13 +655,19 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
                         raise RemoteRefusal('could not verify review bundle and prompt' if declared else
                                             'could not prepare exact review commits') from None
                 diff['repo'] = checkout
-            elif rewritten.get('run_kind') == 'native-codex':
+            elif checkout_head or rewritten.get('run_kind') == 'native-codex':
                 try:
-                    placement = native_placement(source_repo, rewritten, Path(local))
+                    placement = native_placement(
+                        source_repo, dict(base_ref=checkout_head) if checkout_head else rewritten, Path(local))
                 except (OSError, ValueError, subprocess.SubprocessError):
                     raise RemoteRefusal('could not prepare the checkout commits') from None
                 if placement:
                     rewritten['base_ref'] = placement['ref']
+                if checkout_head:
+                    # A continuation must still begin from the supplied checkout's pinned HEAD.
+                    rewritten.pop('continuation', None)
+                    if '--run-worktree' not in options:
+                        options.append('--run-worktree')
             elif '--run-worktree' not in options:
                 # Such a run starts from the worker checkout as it is.
                 start_sha = card_commit(source_repo, rewritten)
@@ -700,6 +722,8 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
         env = dict(PLANGRAPH_HOST_NAME=name, PLANGRAPH_HOST=name,
                    PLANGRAPH_PLACED_HOST=name, PYTHONPATH=host['spawner_src'],
                    PLANGRAPH_PLACEMENT_REASON=host.get('placement_reason') or 'registry placement')
+        if checkout_head:
+            env['PLANGRAPH_PLACED_BASE'] = placement['ref']
         if bundle_proof:
             env['PLANGRAPH_REVIEW_BUNDLE_INPUT'] = json.dumps(dict(
                 bundle_proof, directory=directory, repo=checkout,
@@ -741,6 +765,9 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
                             host=name, acknowledged_unknown=True, reason='remote_review_group_unverified')
         if (isinstance(receipt, dict) and isinstance(receipt.get('run_id'), str)
                 and receipt['run_id'].strip()):
+            if checkout_head:
+                from .remote_ps import placed_checkout_receipt
+                receipt = placed_checkout_receipt(dict(receipt, placed_checkout=checkout), host)
             if bundle_proof and receipt.get('head_sha') == diff['head']:
                 receipt['review_input'] = dict(bundle_proof, base=diff['base'], head=diff['head'])
             return receipt

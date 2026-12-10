@@ -167,7 +167,8 @@ impl ReviewFixture {
                     "role": "review",
                     "prompt": "review",
                     "card": {"diff_ref": diff_ref},
-                    "wait_seconds": 5
+                    "wait_seconds": 5,
+                    "verbose": true
                 }
             }),
         )

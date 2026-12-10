@@ -77,6 +77,8 @@ allow = ["uv", "uvx", "gitleaks", "shellcheck", "protoc"]   # third-party tools 
 | `plangraph resume-digest --role ROLE [--card F] [--tree D]... [--since T] [--job D]` | `paths.keeper_snapshot`, `resume.*` | Keeper and Git sections of the router `resume-digest` |
 | `plangraph doctor site [--limit N]` | `paths.checkout`, `site_check.*` | nothing: the gate that keeps site directories script-free |
 
+Inside a Codex workspace-write sandbox, `host-run` exits before SSH. Use the orchestrator or a worker-placed run.
+
 `host-run` ships HEAD as a git bundle of `base..HEAD` when HEAD is not on `base`, checks
 it out in a disposable worktree beside the host's main checkout, runs each command from
 the worktree root, prints its last `tail_lines` lines and `== rc=N`, removes the worktree

@@ -32,3 +32,4 @@ tests/fixtures/operator_turns/** -> docs/operator-turns-v1.md
 rust/plangraph-cli/src/lessons.rs -> CONTRIBUTING.md
 rust/plangraph-cli/src/lessons/** -> CONTRIBUTING.md
 rust/plangraph-cli/src/site/** -> docs/site-config.md
+rust/pg-spawnd/tests/mcp_run_receipts.rs -> docs/SPAWNER.md

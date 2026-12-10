@@ -275,6 +275,12 @@ pub(crate) fn spawn(
     {
         return placement::native_spawn(state, args);
     }
+    if args.get("role").is_none_or(|role| role == "implement")
+        && (args.get("card").and_then(|card| card.get("cwd")).is_some()
+            || args.get("cwd").is_some_and(|cwd| !cwd.is_null()))
+    {
+        return placement::checkout_spawn(state, args);
+    }
     let role = args.get("role").cloned().unwrap_or(json!("implement"));
     let admitted = crate::card_sandbox::check(args)
         .and_then(|()| crate::leg_ref::admit(&crate::leg_ref::AdapterCatalog::new(state), args))

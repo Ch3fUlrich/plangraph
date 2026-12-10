@@ -197,6 +197,9 @@ mod e2e {
                 .env("XDG_STATE_HOME", p.join("xdg-state"))
                 .env("PLANGRAPH_SITE_CONFIG", p.join("site.toml"))
                 .env("PATH", path)
+                .env_remove("CODEX_SANDBOX")
+                .env_remove("CODEX_THREAD_ID")
+                .env_remove("CODEX_SESSION_ID")
                 .output()
                 .unwrap()
         }
@@ -392,4 +395,21 @@ mod e2e {
         assert!(String::from_utf8_lossy(&out.stderr)
             .contains("host nowhere is not in the host registry"));
     }
+}
+
+#[test]
+fn sandbox_refuses_host_run_before_loading_site_configuration() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["host-run", "--host", "worker", "/checkout", "true"])
+        .env("CODEX_SANDBOX", "seatbelt")
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "host-run: inside the Codex sandbox. Use the orchestrator or a worker-placed run.\n"
+    );
 }

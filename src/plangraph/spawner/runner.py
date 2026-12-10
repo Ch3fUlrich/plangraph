@@ -867,6 +867,8 @@ def spawn_service(*args, **kwargs):
             terminal = record.get('ended') is not None and record.get('status') not in ('running', 'stalled_no_leg')
             record.setdefault('wait_cmd', spawn_command('wait', record['run_id']))
             if not retry and not self._path(record['run_id']).exists(): annotate_parent(record)   # the creating caller only
+            if terminal and record.get('placed_checkout') and not record.get('overflow_remote') and 'completion' not in record:
+                record['completion'] = completion_event(record, record['cwd'])
             if not retry and super()._save(record) is False:
                 return
             if terminal and 'completion' not in record:
