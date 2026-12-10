@@ -265,7 +265,10 @@ pub(crate) fn admit_review_route(
         if tags.iter().any(|tag| tag == "smart_review_weak_pair") {
             return Ok(ReviewRoute::WeakPair);
         }
-        if tags.iter().any(|tag| tag == "smart_review_seat") {
+        if tags
+            .iter()
+            .any(|tag| tag == "smart_review_seat" || tag == "smart_review_muse_seat")
+        {
             return match reserve_now(state, &plan["first_leg"], &plan["seat_admission"]) {
                 Ok(slot) => Ok(ReviewRoute::Single(plan, slot)),
                 Err(error) if is_queue_refusal(&error) => Ok(ReviewRoute::WeakPair),

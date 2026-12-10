@@ -117,11 +117,17 @@ fn a_timeout_or_other_refusal_is_told_apart() {
 
 #[test]
 fn ordinary_unpinned_route_uses_the_pair_without_waiting_for_a_busy_smart_seat() {
+    for reason in ["smart_review_seat", "smart_review_muse_seat"] {
+        ordinary_unpinned_route_with_reason(reason);
+    }
+}
+
+fn ordinary_unpinned_route_with_reason(reason: &str) {
     use crate::seat_admission::{admit_review_route, reserve_now, ReviewRoute};
     let state = tempfile::tempdir().unwrap();
     let args = Args::new();
     let mut plan = route(&[HYDROGEN, LEGS[0], LEGS[1]]);
-    plan["reasons"] = json!(["smart_review_seat"]);
+    plan["reasons"] = json!([reason]);
     assert!(matches!(
         admit_review_route(state.path(), &args, plan.clone()),
         Ok(ReviewRoute::Single(_, Some(_)))

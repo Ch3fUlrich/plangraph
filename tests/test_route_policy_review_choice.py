@@ -377,12 +377,15 @@ def test_f10_native_workspace_uses_the_weak_pair_after_a_bounded_stop(
 
 def test_f10_group_launch_uses_smart_alternates_then_the_other_required_seat(tmp_path, monkeypatch):
     import asyncio
+    import json
 
+    from plangraph.spawner.cli import _wait_runs, spawn_exit_code
     from plangraph.spawner.runner import spawn_service
     from plangraph.spawner.service import SpawnService
     from registry_route_util import _Runner
 
     hydrogen = "agy-gemini-4-hydrogen-high"
+    muse_model = "opencode-go/muse-ember-1.1-free"
 
     class Runner(_Runner):
         def __init__(self, no_verdict):
@@ -400,19 +403,46 @@ def test_f10_group_launch_uses_smart_alternates_then_the_other_required_seat(tmp
             return job
 
     monkeypatch.setattr(SpawnService, "_leg_prompt", lambda *args, **kwargs: "review")
-    for no_verdict in (False, True):
+    # D-7192: with a Muse leg routed the smart seat and the Muse seat run as one group; with both Muse legs
+    # out the smart seat stands alone and no weak pair can complete.
+    for muse, no_verdict, wait in ((True, False, None), (True, True, None), (True, False, 0), (True, True, 0),
+                                   (False, False, None), (False, False, 0)):
         runner = Runner(no_verdict)
-        service = spawn_service(runner, state=tmp_path / str(no_verdict),
-                                leg_reader=lambda *_args, **_kwargs: {"state": "available", "evidence": None})
-        group = asyncio.run(service.spawn(card={"estimate_tokens": 1000}, prompt="review this change",
-                                          role="review", writer_families=["claude"], seats=True,
-                                          wait_seconds=None, benchmark={}))
-        chosen = [record["chosen_leg"]["id"] for record in group["seats"] if record.get("chosen_leg")]
-        if not no_verdict:
+        service = spawn_service(
+            runner, state=tmp_path / f"{muse}-{no_verdict}-{wait}",
+            leg_reader=lambda model, *_a, _m=muse, **_k: {
+                "state": "available" if _m or model != muse_model else "limited", "evidence": None})
+
+        async def run():
+            group = await service.spawn(card={"estimate_tokens": 1000}, prompt="review this change",
+                                        role="review", writer_families=["claude"], seats=True,
+                                        wait_seconds=wait, benchmark={})
+            if wait == 0:
+                assert all(row["status"] == "running" for row in group["seats"])
+                # The parent only sees the serialized handshake, while the
+                # supervisor settles its own in-memory group independently.
+                handshake = json.loads(json.dumps(group))
+                await asyncio.to_thread(_wait_runs, service, handshake, 10)
+                for row in group["seats"]:
+                    if row["run_id"] in service.tasks:
+                        await service.tasks[row["run_id"]]
+                assert handshake["seat_group"] == group["seat_group"]
+                assert "replaced_run" not in handshake and "pending_replacement" not in handshake
+                assert spawn_exit_code(handshake) == 0
+                assert handshake["seat_coverage"] == group["seat_coverage"]
+                assert handshake["reasons"] == group["reasons"]
+                return handshake
+            return group
+
+        answer = asyncio.run(run())
+        chosen = [record["chosen_leg"]["id"] for record in answer["seats"] if record.get("chosen_leg")]
+        if not muse:
+            assert chosen == [hydrogen] and len(runner.calls) == 1
+        elif not no_verdict:
             assert chosen == [hydrogen, "opencode-go-muse-ember"] and len(runner.calls) == 2
         else:
-            # D-7192: Hydrogen and its smart alternates give no verdict; the seat falls to the weak pair's
-            # other required seat while the Muse seat answers beside it.
-            assert set(chosen) == set(REVIEW_REQUIRED) and len(group["seats"]) == 2
+            # Hydrogen and its smart alternates give no verdict; the seat falls to the weak pair's other
+            # required seat while the Muse seat answers beside it.
+            assert set(chosen) == set(REVIEW_REQUIRED) and len(answer["seats"]) == 2
             tried = [call["model_or_combo"] for call in runner.calls]
             assert any("hydrogen" in model for model in tried) and any("argon" in model for model in tried)
