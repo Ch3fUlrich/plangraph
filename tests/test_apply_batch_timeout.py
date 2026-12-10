@@ -250,3 +250,71 @@ def test_per_op_partial_success(fake):
     assert "ok 1 cancel demo:A" in out
     assert "unknown outcome" in out and "index 2" in out
     assert "resume with" not in out and "summary:" not in out
+
+
+def test_empty_proxy_error_preserves_status(fake, monkeypatch):
+    """An unstructured proxy error still identifies the HTTP failure."""
+    keeper = fake[0]
+    original = keeper.open
+
+    def proxy(req, timeout):
+        if req.method == "POST":
+            raise urllib.error.HTTPError(req.full_url, 504, "", {}, io.BytesIO(b""))
+        return original(req, timeout)
+
+    monkeypatch.setattr(keeper, "open", proxy)
+    rc, out, _ = invoke(fake)
+    assert rc != 0
+    assert "HTTP 504" in out and "unknown outcome" in out
+
+
+@pytest.mark.parametrize("field,value,detail", [
+    ("description", "Require review by gpt-6.2-sol.", "names"),
+    ("note", "password demo/" + "example123", "credential"),
+    ("done_criteria", "Two seats pass.", "review_tier is 'none'"),
+    ("review_tier", "invalid fixture tier", "review_tier must be one of"),
+])
+def test_offline_dry_run_checks_definition_text(fake, field, value, detail):
+    """Offline validation uses the same refusals for definition text."""
+    from test_apply_batch import LANE_B
+
+    batch = write_batch(fake[1].parent, name="text-guard",
+                        ops=[{"op": "create", "item": dict(LANE_B, **{field: value})}])
+    rc, out, _ = invoke((fake[0], batch, fake[2]), ["--dry-run"])
+    assert rc == 1 and detail in out
+    assert fake[0].calls == []
+
+
+def test_large_atomic_batch_warns_about_dependency_closed_splits(fake):
+    """The warning describes the submitted slice and a usable target size."""
+    batch = write_batch(fake[1].parent, name="large",
+                        ops=[{"op": "cancel", "key": f"demo:A{i}"} for i in range(101)])
+    rc, out, _ = invoke((fake[0], batch, fake[2]), ["--dry-run"])
+    assert rc == 0
+    assert "101 operations" in out and "dependency-closed" in out and "100" in out
+
+
+def test_standalone_dry_run_loads_guards_from_this_checkout(tmp_path, fake):
+    """The documented tool invocation works without an editable Keeper install."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    from test_apply_batch import LANE_B
+
+    shadow = tmp_path / "shadow" / "plangraph"
+    shadow.mkdir(parents=True)
+    (shadow / "__init__.py").write_text("raise ImportError('unrelated installed package')\n")
+    batch = write_batch(tmp_path, name="standalone",
+                        ops=[{"op": "create", "item": dict(LANE_B)}])
+    tool = Path(apply_batch.__file__).resolve()
+    result = subprocess.run(
+        [sys.executable, str(tool), str(batch),
+         "--url", "http://127.0.0.1", "--token-file", fake[2], "--dry-run"],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([
+            str(shadow.parent), str(tool.parents[1] / "src")])},
+        cwd=tmp_path, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "no calls made" in result.stdout

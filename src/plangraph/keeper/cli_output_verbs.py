@@ -124,6 +124,7 @@ def cmd_grant_apply(args, session):
 
 
 def cmd_define(args, session):
+    """Create one validated batch, translating file parents to Keeper attachments."""
     from .cli_verbs import _refuse, write
     path = Path(args.file)
     payload = json.loads(path.read_text(encoding="utf-8"))
@@ -131,6 +132,17 @@ def cmd_define(args, session):
         fields = payload.get("fields", payload) if isinstance(payload, dict) else payload
         return write(session, "edit_definition", {"key": args.key, "fields": fields})
     items = payload.get("items") if isinstance(payload, dict) else payload
+    default_parent = payload.get("parent") if isinstance(payload, dict) else None
+    if isinstance(items, list):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if "parent" in item:
+                if "under" in item and item["under"] != item["parent"]:
+                    return _refuse("validation: parent and under disagree")
+                item["under"] = item.pop("parent")
+            elif default_parent is not None:
+                item.setdefault("under", default_parent)
     if path.name == "slices.json" and isinstance(items, list):
         for item in items:
             if isinstance(item, dict) and item.get("slice_parent") is None:
