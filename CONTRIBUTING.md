@@ -606,8 +606,9 @@ The Python `tools/hooks/context_guard.py` carries the AutoOS compaction scan in
 `context_compaction.py` and `ready <handoff-path> [--reason cap|router|operator|planned]`.
 Ready requires a sibling `<stem>.card.md` validated by PATH's `handoff-check`
 (or executable `AUTOOS_HANDOFF_CHECK`; waits at most `HANDOFF_CHECK_TIMEOUT_S`, 60 s, and names a
-timeout), records v2 hashes, and best-effort kicks
-the watchdog unless `AUTOOS_READY_KICK=0`. Once `<state_dir>/<session_id>.ready.json`
+timeout), copies the pair to `<stem>.ready-snapshot.md` files, records v2 hashes and snapshot paths, starts the
+successor with `pg-spawnd session-lifecycle successor <marker>` (`AUTOOS_READY_SUCCESSOR_CMD`, `0` disables) and,
+when no launcher starts, kicks the watchdog unless `AUTOOS_READY_KICK=0`. Once `<state_dir>/<session_id>.ready.json`
 exists as a v2 marker for the calling `session_id`, `context_guard.py` (and
 `ctx_guard_session.py`) registered on `PreToolUse` (matcher for all tools, `"*"`)
 denies further tool calls—including subagent calls carrying `agent_id`—with

@@ -5,8 +5,8 @@ the last usable assistant usage record in a bounded tail; non-numeric records
 are stepped past. context_compaction incrementally scans transcript identity
 and compaction boundaries. Fleet compaction requires handoff even below cap.
 Stdlib-only and portable; hook mode fails silently, while ready reports errors.
-Ready v2 validates a handoff/card pair and persists their hashes before kicking
-the watchdog. fill_from_usage and resolve_thresholds are public shared helpers.
+Ready v2 validates a handoff/card pair, copies it to `<stem>.ready-snapshot.md` files and persists their
+hashes (the snapshot hashes, equal to the original's at ready) before starting the successor. fill_from_usage and resolve_thresholds are public shared helpers.
 
 Thresholds come from the environment: `AUTOOS_CTX_HANDOFF` (default 270000) and
 `AUTOOS_CTX_HARD` (default 300000); a non-integer or empty value falls back,
@@ -608,8 +608,15 @@ def cmd_ready(args) -> int:
         print("context_guard: ready validation failed: %s" % exc, file=sys.stderr)
         return 2
     try:
+        # The pair as it was at ready, next to the originals: a recycle starts from these verified copies, so a
+        # later edit of the handoff cannot stop it (the watchdog writes that edit to the late-note sidecar).
+        snap_handoff = handoff.with_name(handoff.stem + ".ready-snapshot.md")
+        snap_card = card.with_name(card.stem + ".ready-snapshot.md")
+        snap_handoff.write_bytes(raw_handoff)
+        snap_card.write_bytes(raw_card)
         marker = {"v": 2, "session_id": session_id, "handoff": args[0],
-                  "card": str(card), "handoff_sha256": hashlib.sha256(raw_handoff).hexdigest(),
+                  "card": str(card), "handoff_snapshot": str(snap_handoff), "card_snapshot": str(snap_card),
+                  "handoff_sha256": hashlib.sha256(raw_handoff).hexdigest(),
                   "card_sha256": hashlib.sha256(raw_card).hexdigest(),
                   "session_name": None, "role": None, "launched_at": None,
                   "ctx_tokens": None, "reason": reason, "agents": None,

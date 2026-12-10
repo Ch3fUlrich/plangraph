@@ -49,6 +49,8 @@ def test_complete_marker_and_status(ready):
     m = json.loads(marker.read_text())
     assert m == dict(v=2, session_id=SID, session_name=None, role=None, launched_at=None,
                      handoff=str(handoff), card=str(card), ctx_tokens=None, reason="cap", agents=None,
+                     handoff_snapshot=str(handoff.with_name("handoff.ready-snapshot.md")),
+                     card_snapshot=str(card.with_name("handoff.card.ready-snapshot.md")),
                      handoff_sha256=hashlib.sha256(handoff.read_bytes()).hexdigest(),
                      card_sha256=hashlib.sha256(card.read_bytes()).hexdigest(),
                      cwd=str(handoff.parent), ts=m["ts"])
@@ -554,3 +556,20 @@ def test_ready_successor_can_be_disabled(ready):
     guard = load_module("context_guard")
     with patch.dict(os.environ, env, clear=True):
         assert guard._successor_command() is None
+
+
+def test_ready_snapshots_the_pair_and_hashes_the_snapshots(ready):
+    handoff, card, _, _, marker, run = ready
+    original = (handoff.read_bytes(), card.read_bytes())
+    assert run("ready", str(handoff)).returncode == 0
+    m = json.loads(marker.read_text())
+    snap_handoff, snap_card = Path(m["handoff_snapshot"]), Path(m["card_snapshot"])
+    assert (snap_handoff.name, snap_card.name) == ("handoff.ready-snapshot.md", "handoff.card.ready-snapshot.md")
+    assert (snap_handoff.read_bytes(), snap_card.read_bytes()) == original
+    assert m["handoff_sha256"] == hashlib.sha256(snap_handoff.read_bytes()).hexdigest()
+    assert m["card_sha256"] == hashlib.sha256(snap_card.read_bytes()).hexdigest()
+    # An edit of the original after ready leaves the verified snapshot, and so the recycle source, untouched.
+    handoff.write_bytes(original[0] + b"## Update\n- late finding\n")
+    assert snap_handoff.read_bytes() == original[0]
+    assert m["handoff_sha256"] == hashlib.sha256(snap_handoff.read_bytes()).hexdigest()
+    assert m["handoff_sha256"] != hashlib.sha256(handoff.read_bytes()).hexdigest()
