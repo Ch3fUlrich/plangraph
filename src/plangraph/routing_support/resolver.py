@@ -350,20 +350,11 @@ def detect_model_family(model_id: str) -> str:
         return "gemini"
     if any(tok in mid for tok in ("luna", "astra", "sol", "gpt", "openai", "codex")):
         return "gpt"
-    if "mimo" in mid:
-        return "mimo"
-    if "qwen" in mid:
-        return "qwen"
-    if "deepseek" in mid:
-        return "deepseek"
-    if "muse" in mid:
-        return "muse"
-    if "glm" in mid:
-        return "glm"
+    for fam in ("mimo", "qwen", "deepseek", "muse", "glm", "subq"):
+        if fam in mid:
+            return fam
     if any(tok in mid for tok in ("kimi", "moonshot")):
         return "kimi"
-    if "subq" in mid:
-        return "subq"
     if "/" in mid:
         return mid.split("/", 1)[0]
     return mid
