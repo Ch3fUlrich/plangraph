@@ -164,9 +164,7 @@ impl Placement {
     }
 
     pub fn local(&self, host: &Host) -> bool {
-        host.name() == self.local
-            || (host.name() == ["coding", "vm"].join(".")
-                && matches!(self.local.split('.').next(), Some("coding" | "code")))
+        name_is_local(&self.local, host.name())
     }
 
     pub fn saved_local(&self, name: &str, selected: &Host) -> bool {
@@ -357,6 +355,14 @@ fn run_probe(command: &mut Command, seconds: u64) -> Option<String> {
         .success()
         .then(|| String::from_utf8(stdout).ok())
         .flatten()
+}
+
+/// Whether the policy host `name` is the machine called `local`; the shared coding host is
+/// known under its policy name and under the kernel names `coding` and `code`.
+pub(super) fn name_is_local(local: &str, name: &str) -> bool {
+    name == local
+        || (name == ["coding", "vm"].join(".")
+            && matches!(local.split('.').next(), Some("coding" | "code")))
 }
 
 pub(super) fn fs_hostname() -> String {

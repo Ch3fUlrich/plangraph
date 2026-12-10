@@ -1,4 +1,10 @@
 mod card;
+pub mod cli;
+pub mod lifecycle;
+#[cfg(test)]
+mod lifecycle_tests;
+pub mod shutdown;
+pub mod successor;
 
 use super::{
     paths::{io_text, Paths},

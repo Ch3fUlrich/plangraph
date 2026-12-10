@@ -11,6 +11,7 @@ mod process;
 mod remote;
 mod request;
 mod restart;
+pub use restart::cli as lifecycle_cli;
 pub mod round_cli;
 #[cfg(test)]
 mod round_cli_tests;
