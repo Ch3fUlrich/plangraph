@@ -362,4 +362,34 @@ fn verify_hosts_uses_default_site_config_when_pg_landing_hosts_is_unset() {
         "verify-hosts failed with PLANGRAPH_SITE_CONFIG: {}",
         String::from_utf8_lossy(&custom.stderr)
     );
+    let telemetry =
+        fs::read_to_string(home.join(".local/state/plangraph/site-commands.jsonl")).unwrap();
+    assert!(telemetry.contains("\"command\":\"landing-verify-hosts\""));
+    assert!(telemetry.contains("\"outcome\":\"ok\""));
+
+    // A verify-hosts failure records an error telemetry line and enqueues a train-deploy-failed alert.
+    let failed = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["landing", "verify-hosts", "fleet/plangraph", &checkout.head])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", &path_env)
+        .env("PLANGRAPH_ENV_FILE", &env_file)
+        .env(
+            "PG_LANDING_HOSTS",
+            checkout.directory.path().join("absent-hosts.json"),
+        )
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let telemetry_after =
+        fs::read_to_string(home.join(".local/state/plangraph/site-commands.jsonl")).unwrap();
+    assert!(telemetry_after.contains("\"outcome\":\"error\""));
+    let outbox: Vec<_> = fs::read_dir(home.join(".local/state/plangraph/watchdog/outbox"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(outbox.len(), 1);
+    let alert: Value = serde_json::from_slice(&fs::read(outbox[0].path()).unwrap()).unwrap();
+    assert_eq!(alert["rule"], "train-deploy-failed");
+    assert_eq!(alert["step"], "verify-hosts");
 }

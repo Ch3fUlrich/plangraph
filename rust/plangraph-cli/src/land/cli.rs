@@ -173,7 +173,18 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
         let host = Some(flag_value(args, &["--host"]))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "train".to_owned());
-        let head = flag_value(args, &["--landed-head", "--head", "--rev"]);
+        let head = flag_value(
+            args,
+            &[
+                "--landed-head",
+                "--head",
+                "--merge",
+                "--train-head",
+                "--rev",
+                "--previous-main",
+                "--pr",
+            ],
+        );
         super::deploy_telemetry::record_and_notify(
             home,
             &format!("land-train-{cmd}"),
