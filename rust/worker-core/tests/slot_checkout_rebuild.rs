@@ -10,6 +10,9 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> String {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env_remove("CARGO_BUILD_BUILD_DIR")
+        // The test reads cargo's plain status lines; CI may ask for coloured or quiet output.
+        .env("CARGO_TERM_COLOR", "never")
+        .env("CARGO_TERM_QUIET", "false")
         .output()
         .unwrap();
     assert!(out.status.success(), "{program} {args:?}: {out:?}");
