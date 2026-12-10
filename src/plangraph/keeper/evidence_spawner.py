@@ -37,9 +37,9 @@ def _passing_review(text, *, require_explicit_accept=False):
 
 def _required_seat(record):
     """D-6652 (rule 3.66 (f)): a record of one of the two required OpenCode seats must name files it read."""
-    from ..planner.legs import REVIEW_REQUIRED
+    from ..planner.legs import REVIEW_SEAT_LEGS
     leg = record.get("chosen_leg")
-    return isinstance(leg, dict) and leg.get("id") in REVIEW_REQUIRED
+    return isinstance(leg, dict) and leg.get("id") in REVIEW_SEAT_LEGS
 
 
 def _smart_verdict_leg(record, serving, binding, text):

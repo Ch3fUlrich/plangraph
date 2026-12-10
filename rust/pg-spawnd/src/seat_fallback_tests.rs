@@ -392,3 +392,19 @@ fn the_meta_muse_leg_stands_in_for_an_absent_go_muse_leg() {
         .collect();
     assert_eq!(firsts, ["opencode-meta-muse-ember", LEGS[1]]);
 }
+
+#[test]
+fn deepseek_stands_in_for_an_absent_subq_leg() {
+    let plans = seat_plans(&route(&[
+        HYDROGEN,
+        LEGS[0],
+        "opencode-go-deepseek-v4-flash",
+    ]))
+    .ok()
+    .unwrap();
+    let firsts: Vec<_> = plans
+        .iter()
+        .map(|p| p["first_leg"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(firsts, [LEGS[0], "opencode-go-deepseek-v4-flash"]);
+}

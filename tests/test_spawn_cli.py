@@ -275,7 +275,7 @@ def test_transport_only_fallthrough(tmp_path, provider_stop, monkeypatch):
         runner.process_factory = factory
         service = SpawnService(runner, tmp_path, store)
         record = await service.spawn(card={'estimate_tokens': 1000}, prompt='task', wait_seconds=None)
-        assert len(record["attempts"]) == 17
+        assert len(record["attempts"]) == 19
         launched = [a for a in record['attempts'] if a['status'] != 'skipped']
         assert (len(launched), len(runner.jobs)) == ((2, 2) if provider_stop else (1, 1))
         spares = [a for a in record['attempts'] if a['status'] == 'skipped' and a['skip_reason'] != 'low_risk_only']

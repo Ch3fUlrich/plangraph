@@ -425,7 +425,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     native_review = role == "review" and legs is DEFAULT_LEGS
     native_implement = role == "implement" and legs is DEFAULT_LEGS
     from .legs import (CLIENT_MISSING, LOW_RISK_ONLY_LEGS, REVIEW_AGY_SONNET, REVIEW_ARGON,
-                       REVIEW_ARGON_LOW, REVIEW_GPT, REVIEW_HYDROGEN, REVIEW_MIMO_PRO, REVIEW_ORDER, REVIEW_REQUIRED, REVIEW_SONNET,
+                       REVIEW_ARGON_LOW, REVIEW_GPT, REVIEW_HYDROGEN, REVIEW_MIMO_PRO, REVIEW_ORDER, REVIEW_SEAT_LEGS, REVIEW_SONNET,
                        review_route_pool)
     if native_review:
         legs = review_route_pool(legs)
@@ -614,7 +614,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
             for key in (writer_model, LEAD_WRITER, REVIEW_GPT))
     # D-6652: the Claude review seat only when both required OpenCode seats are out of the route.
     required_seats_out = native_review and not any(
-        leg.id in REVIEW_REQUIRED and leg.id not in blocked and leg.family not in excluded
+        leg.id in REVIEW_SEAT_LEGS and leg.id not in blocked and leg.family not in excluded
         and not policy.skip_reason(leg, role) for leg in candidates)
     review_sonnet = REVIEW_AGY_SONNET
     if native_review and (quota_limited(sonnet_status) or any(

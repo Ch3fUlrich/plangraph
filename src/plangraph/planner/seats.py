@@ -19,15 +19,13 @@ def smart_review_legs():
 
 
 def complete_weak_review_pair(legs):
-    """Return both admitted OpenCode legs (with Meta Muse fallback if Go Muse is absent), or no pair."""
-    from .legs import REVIEW_MUSE, REVIEW_MUSE_META, REVIEW_REQUIRED
+    """Return both required seats, each from its slot leg or substitute (D-7192), or no pair."""
+    from .legs import REVIEW_REQUIRED, REVIEW_SEAT_SUBSTITUTES
 
     by_id = {leg.id: leg for leg in legs}
     pair = []
     for leg_id in REVIEW_REQUIRED:
-        chosen = by_id.get(leg_id)
-        if chosen is None and leg_id == REVIEW_MUSE:
-            chosen = by_id.get(REVIEW_MUSE_META)
+        chosen = next((by_id[i] for i in (leg_id, *REVIEW_SEAT_SUBSTITUTES[leg_id]) if i in by_id), None)
         if chosen is None:
             return ()
         pair.append(chosen)

@@ -35,16 +35,19 @@ pub struct Part {
 
 /// Seats every part needs (D-6652, rule 3.66 (f)).
 const REQUIRED_SEATS: usize = 2;
-/// The two required OpenCode review legs with their model family (`REVIEW_REQUIRED` in
-/// `plangraph.planner.legs`). Both must be among a part's seats, except a leg whose family wrote
-/// part of the diff (a writer never reviews its own work; other seats then fill its slot).
-/// A muse seat served by the Go leg or its Meta fallback leg fills the muse slot.
-const REQUIRED_LEGS: [(&[&str], &str); 2] = [
+/// The two required review slots (`REVIEW_REQUIRED` and `REVIEW_SEAT_SUBSTITUTES` in
+/// `plangraph.planner.legs`, D-7192): a part is covered by one seat of family muse (Go leg or its
+/// Meta fallback) plus one seat of family subq or deepseek. A slot is waived only when the writer
+/// family is every family it accepts (a writer never reviews its own work).
+const REQUIRED_LEGS: [(&[&str], &[&str]); 2] = [
     (
         &["opencode-go-muse-ember", "opencode-meta-muse-ember"],
-        "muse",
+        &["muse"],
     ),
-    (&["opencode-go-deepseek-v4-flash"], "deepseek"),
+    (
+        &["opencode-go-subq-savant", "opencode-go-deepseek-v4-flash"],
+        &["subq", "deepseek"],
+    ),
 ];
 
 #[derive(Debug, Deserialize)]
@@ -178,14 +181,16 @@ pub fn go_row(
                 .any(|b| a.review_file == b.review_file)
         }) {
             Some("review seats share a review file")
-        } else if REQUIRED_LEGS.iter().any(|(leg, model_family)| {
-            family(model_family) != family(&part.writer_family)
+        } else if REQUIRED_LEGS.iter().any(|(leg, families)| {
+            !families
+                .iter()
+                .all(|name| family(name) == family(&part.writer_family))
                 && !part
                     .seats
                     .iter()
                     .any(|seat| leg.contains(&seat.leg.as_str()))
         }) {
-            Some("required review seat missing (opencode-go deepseek and muse)")
+            Some("required review seat missing (muse, and subq or deepseek)")
         } else {
             None
         };
@@ -297,7 +302,7 @@ fn keeper_family_table(
 ) -> Result<std::collections::HashMap<String, String>, String> {
     let mut names: Vec<String> = REQUIRED_LEGS
         .iter()
-        .map(|(_, family)| family.to_string())
+        .flat_map(|(_, families)| families.iter().map(|name| name.to_string()))
         .chain(input.parts.iter().flat_map(|p| {
             std::iter::once(p.writer_family.clone())
                 .chain(p.seats.iter().map(|s| s.reviewer_family.clone()))

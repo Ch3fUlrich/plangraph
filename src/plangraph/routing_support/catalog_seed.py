@@ -32,7 +32,7 @@ OPERATOR_ROUTE_ORDERS = {
     'planning': ('claude-fable-5.2-high',),
 }
 OPERATOR_REVIEW_CHEAP_LEGS = (
-    'opencode-go-muse-ember', 'opencode-deepseek-v4.1-flash-free',
+    'opencode-go-muse-ember', 'opencode-go-subq-savant', 'opencode-deepseek-v4.1-flash-free',
     'opencode-go-deepseek-v4-flash',
 )
 IMPLEMENT_SONNET_REFUSAL = 'D-5712: claude_code_subscription_forbidden_for_implement'
@@ -867,47 +867,47 @@ SEED_ROUTE_LEGS: list[dict[str, Any]] = [
     },
     {
         "route_id": "l1-orchestrator",
-        "position": 3,
+        "position": 2,
         "model_id": "agy/claude-sonnet-5-5-xhigh",
         "min_risk_band": "low",
     },
     {
         "route_id": "l1-orchestrator",
-        "position": 4,
+        "position": 3,
         "model_id": "agy/claude-sonnet-5-5-high",
         "min_risk_band": "low",
     },
     {
         "route_id": "l1-orchestrator",
-        "position": 5,
+        "position": 4,
         "model_id": "mimo/mimo-v2.6-pro",
         "min_risk_band": "low",
     },
     {
         "route_id": "l1-orchestrator",
-        "position": 6,
+        "position": 5,
         "model_id": "opencode-go/qwen3.8-max",
         "min_risk_band": "low",
     },
     {
         "route_id": "l1-orchestrator",
-        "position": 7,
+        "position": 6,
         "model_id": "agy/claude-sonnet-5-5-medium",
         "min_risk_band": "low",
     },
     {
         "route_id": "l1-orchestrator",
-        "position": 8,
+        "position": 7,
         "model_id": "cxa/gpt-6-luna-high",
         "min_risk_band": "low",
     },
     {
         "route_id": "l1-orchestrator",
-        "position": 9,
+        "position": 8,
         "model_id": "mimo/mimo-v2.6-flash",
         "min_risk_band": "low",
     },
-    {"route_id": "l1-orchestrator", "position": 10, "model_id": "opencode-go/muse-ember-1.1-free", "min_risk_band": "low"},
+    {"route_id": "l1-orchestrator", "position": 9, "model_id": "opencode-go/muse-ember-1.1-free", "min_risk_band": "low"},
     # l2-worker legs:
     # Free legs, then subscription legs (mimo-v2.6-pro precedes qwen3.8-max, cxa luna active),
     # then paid legs last (deepseek/deepseek-v4-flash-max LAST)
@@ -917,12 +917,12 @@ SEED_ROUTE_LEGS: list[dict[str, Any]] = [
     {"route_id": "l2-worker", "position": 4, "model_id": "agy/claude-sonnet-5-5-high", "min_risk_band": "low"},
     {"route_id": "l2-worker", "position": 5, "model_id": "opencode-go/deepseek-v4.1-flash", "min_risk_band": "low"},
     {"route_id": "l2-worker", "position": 6, "model_id": "opencode-go/qwen3.8-max", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 8, "model_id": "opencode-go/muse-ember-1.1-free", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 9, "model_id": "opencode-go/muse-spark-1.3-contributor", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 10, "model_id": "claude/claude-haiku-4-5", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 11, "model_id": "cxa/gpt-6-luna-high", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 12, "model_id": "mimo/mimo-v2.6-flash", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 13, "model_id": "deepseek/deepseek-v4-flash-max", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 7, "model_id": "opencode-go/muse-ember-1.1-free", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 8, "model_id": "opencode-go/muse-spark-1.3-contributor", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 9, "model_id": "claude/claude-haiku-4-5", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 10, "model_id": "cxa/gpt-6-luna-high", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 11, "model_id": "mimo/mimo-v2.6-flash", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 12, "model_id": "deepseek/deepseek-v4-flash-max", "min_risk_band": "low"},
     # l2-reviewer legs:
     # cxa/gpt-6-luna-high active, high code/review fidelity
     {"route_id": "l2-reviewer", "position": 1, "model_id": "agy/claude-sonnet-5-5-xhigh", "min_risk_band": "low"},

@@ -1,2 +1,3 @@
 Add `opencode-go-muse-ember` (`opencode-go/muse-ember-1.1-free`) and its Meta API fallback `opencode-meta-muse-ember` (`meta/muse-ember-1.1`), promote Muse into `REVIEW_REQUIRED` ahead of `opencode-go-deepseek-v4-flash`, and skip `opencode-meta-muse-ember` with `missing_key: META_API_KEY` while the key is absent (D-7190).
 Seat fallback and the GO verifier accept the Meta Muse leg for the Muse slot, and a routed spawn picks its leg before it reads the leg stall bounds (D-7190 fix round 1).
+D-7192: the required pair is Muse (Go leg or Meta substitute) plus SubQ, with deepseek flash as SubQ's substitute; the GO verifier accepts muse plus subq or deepseek.

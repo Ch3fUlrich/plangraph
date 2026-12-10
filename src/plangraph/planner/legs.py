@@ -256,8 +256,14 @@ REVIEW_SONNET = "claude-sonnet-5-5-high"
 REVIEW_GPT = "gpt-6.2-sol-medium"
 # D-6652 / D-7190 (rule 3.66 (f)): every head needs these two OpenCode seats with file access, each
 # outside every writer family of the diff; both must ACCEPT with FILES READ.  They lead the route.
-REVIEW_REQUIRED = (REVIEW_MUSE, "opencode-go-deepseek-v4-flash")
-REVIEW_ORDER = (*REVIEW_REQUIRED, REVIEW_MUSE_META, REVIEW_HYDROGEN, REVIEW_GPT, REVIEW_MIMO_PRO,
+REVIEW_SUBQ, REVIEW_DEEPSEEK_GO = "opencode-go-subq-savant", "opencode-go-deepseek-v4-flash"
+#: D-7192: seat 1 is Muse, seat 2 is SubQ (free, owner wants its review data); each slot has substitutes.
+REVIEW_REQUIRED = (REVIEW_MUSE, REVIEW_SUBQ)
+REVIEW_SEAT_SUBSTITUTES = {REVIEW_MUSE: (REVIEW_MUSE_META,), REVIEW_SUBQ: (REVIEW_DEEPSEEK_GO,)}
+#: Every leg that can fill a required seat slot.
+REVIEW_SEAT_LEGS = tuple(dict.fromkeys(
+    leg for slot in REVIEW_REQUIRED for leg in (slot, *REVIEW_SEAT_SUBSTITUTES[slot])))
+REVIEW_ORDER = (REVIEW_MUSE, REVIEW_MUSE_META, REVIEW_SUBQ, REVIEW_DEEPSEEK_GO, REVIEW_HYDROGEN, REVIEW_GPT, REVIEW_MIMO_PRO,
                 REVIEW_DEEPSEEK, REVIEW_NEON, REVIEW_AGY_SONNET, REVIEW_SONNET, REVIEW_MIMO_FLASH,
                 REVIEW_ARGON_LOW, REVIEW_ARGON)
 LOW_RISK_ONLY_LEGS = frozenset({"opencode-flint-40b-free", "opencode-big-pickle", "opencode-go-beam-free"})

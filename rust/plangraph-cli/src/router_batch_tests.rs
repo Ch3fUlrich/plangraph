@@ -5,6 +5,7 @@ const G: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
 const DEEPSEEK: &str = "opencode-go-deepseek-v4-flash";
 const MUSE: &str = "opencode-go-muse-ember";
+const SUBQ: &str = "opencode-go-subq-savant";
 
 fn seat(name: &str, n: u8, leg: &str, reviewer: &str) -> Seat {
     Seat {
@@ -246,7 +247,7 @@ fn both_required_opencode_legs_must_be_among_the_seats() {
     gemini_muse.seats[0].leg = "agy-gemini-4-hydrogen-high".into();
     assert_eq!(
         go_row_ok(&go(vec![gemini_muse])).unwrap_err(),
-        "part alpha: required review seat missing (opencode-go deepseek and muse)"
+        "part alpha: required review seat missing (muse, and subq or deepseek)"
     );
     // Both required legs plus a credential-diff Sonnet seat pass.
     let mut with_sonnet = part("alpha", H, "gpt", "deepseek");
@@ -258,9 +259,9 @@ fn both_required_opencode_legs_must_be_among_the_seats() {
         row.contains("leg claude-sonnet-5-5-high reviewer claude"),
         "{row}"
     );
-    // A deepseek-written part cannot seat the deepseek leg: muse plus another seat passes.
+    // A deepseek-written part cannot seat the deepseek leg: muse plus the subq seat passes.
     let mut writer_deepseek = part("alpha", H, "deepseek", "gemini");
-    writer_deepseek.seats[0].leg = "agy-gemini-4-hydrogen-high".into();
+    writer_deepseek.seats[0].leg = SUBQ.into();
     assert!(go_row_ok(&go(vec![writer_deepseek])).is_ok());
     // But the muse leg cannot be dropped for it.
     let mut no_muse = part("alpha", H, "deepseek", "gemini");
@@ -392,4 +393,20 @@ fn a_muse_seat_served_by_the_meta_fallback_leg_fills_the_muse_slot() {
     let mut meta = part("alpha", H, "claude", "gemini");
     meta.seats[1] = seat("alpha", 2, "opencode-meta-muse-ember", "muse");
     assert!(go_row_ok(&go(vec![meta])).is_ok());
+}
+
+#[test]
+fn the_second_required_seat_is_subq_or_deepseek_and_muse_cannot_be_dropped() {
+    let mut muse_subq = part("alpha", H, "claude", "subq");
+    muse_subq.seats[0].leg = SUBQ.into();
+    assert!(go_row_ok(&go(vec![muse_subq])).is_ok());
+    assert!(go_row_ok(&go(vec![part("alpha", H, "claude", "deepseek")])).is_ok());
+    let mut no_muse = part("alpha", H, "claude", "subq");
+    no_muse.seats[0].leg = SUBQ.into();
+    no_muse.seats[1].leg = DEEPSEEK.into();
+    no_muse.seats[1].reviewer_family = "deepseek".into();
+    assert_eq!(
+        go_row_ok(&go(vec![no_muse])).unwrap_err(),
+        "part alpha: required review seat missing (muse, and subq or deepseek)"
+    );
 }
