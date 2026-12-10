@@ -330,7 +330,8 @@ _SLOWEST_CLOSED = False
 _SLOWEST_IN_FLIGHT = {}
 _SLOWEST_DURATIONS = {}
 _SLOWEST_LAST_WRITE = 0.0
-_SLOWEST_TIMER = None
+_SLOWEST_THREAD = None
+_SLOWEST_STOP = None
 _SLOWEST_DEFAULT_INTERVAL = 2.0
 _SLOWEST_LIMIT = 30
 
@@ -346,39 +347,46 @@ def _slowest_interval():
     return value if 0 < value < math.inf else _SLOWEST_DEFAULT_INTERVAL
 
 
-def _cancel_slowest_timer_locked():
-    global _SLOWEST_TIMER
-    if _SLOWEST_TIMER is not None:
-        _SLOWEST_TIMER.cancel()
-        _SLOWEST_TIMER = None
+def _slowest_flush_loop(stop):
+    """Rewrite the snapshot until the session ends, so a hang still leaves a fresh file."""
+    while not stop.wait(_slowest_interval()):
+        _write_slowest_snapshot(force=True)
 
 
-def _schedule_slowest_flush_locked(interval):
-    global _SLOWEST_TIMER
-    if _SLOWEST_TIMER is not None or not os.environ.get('PYTEST_SHARD_SLOWEST_OUT'):
+def _start_slowest_flusher():
+    """One flusher thread for the session, started at configure time so no test scope owns it."""
+    global _SLOWEST_THREAD, _SLOWEST_STOP
+    _stop_slowest_flusher()
+    if _SLOWEST_IS_WORKER or not os.environ.get('PYTEST_SHARD_SLOWEST_OUT'):
         return
-    timer = threading.Timer(interval, lambda: _write_slowest_snapshot(force=True))
-    timer.daemon = True
-    _SLOWEST_TIMER = timer
-    timer.start()
+    _SLOWEST_STOP = threading.Event()
+    _SLOWEST_THREAD = threading.Thread(
+        target=_slowest_flush_loop, args=(_SLOWEST_STOP,), name='pytest-slowest-flush', daemon=True)
+    _SLOWEST_THREAD.start()
+
+
+def _stop_slowest_flusher():
+    global _SLOWEST_THREAD, _SLOWEST_STOP
+    thread, stop = _SLOWEST_THREAD, _SLOWEST_STOP
+    _SLOWEST_THREAD = _SLOWEST_STOP = None
+    if stop is not None:
+        stop.set()
+    if thread is not None:
+        thread.join(timeout=5)
 
 
 def _write_slowest_snapshot(*, force=False, final=False):
-    global _SLOWEST_LAST_WRITE, _SLOWEST_TIMER
+    global _SLOWEST_LAST_WRITE
     destination = os.environ.get('PYTEST_SHARD_SLOWEST_OUT')
     if _SLOWEST_IS_WORKER or not destination:
         return
     with _SLOWEST_LOCK:
         if not (_SLOWEST_IN_FLIGHT or _SLOWEST_DURATIONS):
-            _SLOWEST_TIMER = None
             return
         now = _MONOTONIC()
         interval = _slowest_interval()
         if not force and now - _SLOWEST_LAST_WRITE < interval:
-            if not _SLOWEST_CLOSED:
-                _schedule_slowest_flush_locked(max(0.01, interval - (now - _SLOWEST_LAST_WRITE)))
             return
-        _cancel_slowest_timer_locked()
         lines = []
         if _SLOWEST_IN_FLIGHT:
             lines.append('In-flight tests at snapshot:')
@@ -395,8 +403,6 @@ def _write_slowest_snapshot(*, force=False, final=False):
             )[:_SLOWEST_LIMIT]
             lines.extend(f'  {seconds:7.2f}s {nodeid}' for seconds, nodeid in completed)
         _SLOWEST_LAST_WRITE = now
-        if not final and not _SLOWEST_CLOSED and _SLOWEST_IN_FLIGHT:
-            _schedule_slowest_flush_locked(interval)
         payload = '\n'.join(lines) + '\n'
     _atomic_write_text(destination, payload)
 
@@ -404,13 +410,14 @@ def _write_slowest_snapshot(*, force=False, final=False):
 @pytest.hookimpl(specname='pytest_configure')
 def pytest_slowest_configure(config):
     global _SLOWEST_IS_WORKER, _SLOWEST_CLOSED, _SLOWEST_LAST_WRITE
+    _stop_slowest_flusher()
     with _SLOWEST_LOCK:
-        _cancel_slowest_timer_locked()
         _SLOWEST_IS_WORKER = hasattr(config, 'workerinput')
         _SLOWEST_CLOSED = False
         _SLOWEST_IN_FLIGHT.clear()
         _SLOWEST_DURATIONS.clear()
         _SLOWEST_LAST_WRITE = 0.0
+    _start_slowest_flusher()
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -439,7 +446,7 @@ def pytest_slowest_sessionfinish(session, exitstatus):
     global _SLOWEST_CLOSED
     with _SLOWEST_LOCK:
         _SLOWEST_CLOSED = True
-        _cancel_slowest_timer_locked()
+    _stop_slowest_flusher()
     _write_slowest_snapshot(force=True, final=True)
 
 

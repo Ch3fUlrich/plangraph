@@ -693,6 +693,28 @@ def test_pytest_records_slowest_tests_incrementally_for_timed_out_run(tmp_path):
     assert 'test_slow_log.py::test_hang' in recorded
 
 
+def test_slowest_flusher_is_one_thread_started_at_configure_and_stopped_at_finish(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    import _split_ci_environment as env
+
+    monkeypatch.setenv('PYTEST_SHARD_SLOWEST_OUT', str(tmp_path / 'slow.txt'))
+    monkeypatch.setenv('PYTEST_SHARD_SLOWEST_INTERVAL', '0.01')
+    config = SimpleNamespace()
+    env.pytest_slowest_configure(config)
+    try:
+        flushers = [t for t in threading.enumerate() if t.name == 'pytest-slowest-flush']
+        assert len(flushers) == 1
+        before = set(threading.enumerate())
+        # Events inside a test must never start threads: a test-scope thread guard would call them leaks.
+        env.pytest_runtest_logstart('t.py::test_a', None)
+        env.pytest_runtest_logreport(SimpleNamespace(nodeid='t.py::test_a', duration=0.2, when='call', failed=False))
+        assert set(threading.enumerate()) <= before
+    finally:
+        env.pytest_slowest_sessionfinish(None, 0)
+    assert not [t for t in threading.enumerate() if t.name == 'pytest-slowest-flush']
+
+
 @pytest.mark.parametrize('xdist_args, extra_env, expect_ok', [
     (['-n', '2'], {}, True),
     (['-n', 'auto'], {'PYTEST_XDIST_AUTO_NUM_WORKERS': '2'}, True),
