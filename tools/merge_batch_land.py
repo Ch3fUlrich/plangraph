@@ -633,7 +633,7 @@ def land_with_lease(args, lease, st, mode):
             raise MergeBatchError(decision["reason"])
         if decision["decision"] == "discard":
             gh("pr", "close", str(number), "--repo", repo, "--comment", decision["reason"], ok=None)
-            discard_batch(st)
+            discard_batch(st, lease=lease)
             raise MergeBatchError(decision["reason"])
         accepted_pred_merge = decision["merge_commit"]
         if pr.get("baseRefName") != st["base"]:
@@ -681,6 +681,8 @@ def land_with_lease(args, lease, st, mode):
             record_stage(repo, batch_key, "merge", st["head"], started)
     elif pr["state"] not in ("MERGED", "OPEN"):
         raise MergeBatchError(f"batch PR #{number} is {pr['state']}")
+    elif st.get("predecessor") and mode != TESTED_FF and pr.get("baseRefName") != "main":
+        raise MergeBatchError(f"batch PR #{number} was merged into {pr.get('baseRefName')}, not main: its tree never reached main; rebuild on main")
     if mode == TESTED_FF:
         if not in_history(st, st["head"], main_tip(st)):  # a MERGED pull request proves nothing: read the branch
             raise MergeBatchError(f"batch PR #{number} is {pr['state']} but its head {short(st['head'])} is not in {st['base']}: it was merged another way, so this is no tested-ff landing")

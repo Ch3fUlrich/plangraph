@@ -934,3 +934,38 @@ def test_speculative_tested_ff_refuses_when_predecessor_landed_via_merge_commit(
     refused = land(env, a2, name="t2", number="101")
     assert refused.returncode == 1 and "base_moved" in refused.stderr, refused.stderr
     assert not [c for c in env.calls("pr", "merge") if c[2] == "101"]
+
+
+def test_speculative_candidate_merged_into_predecessor_branch_is_not_settled_as_landed(env, train_cli):
+    t1, _t2, a1, a2 = _speculative_pair(env, train_cli)
+    assert land(env, a1, name="t1", number="100").returncode == 0
+    env.load()
+    env.state["prs"]["101"].update(state="MERGED", mergeCommit={"oid": t1["head"]})  # merged into batch/t1, never main
+    env.save()
+
+    refused = land(env, a2, name="t2", number="101")
+    assert refused.returncode == 1 and "not main" in refused.stderr, refused.stderr
+    assert env.state_file("t2").exists()
+
+
+def test_speculative_discard_reuses_the_held_landing_lease(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import merge_batch_build as mbb
+
+    calls = []
+    monkeypatch.setattr(mbb, "keeper_landing_configured", lambda: True)
+
+    def journal(repo, verb, **kw):
+        calls.append(verb)
+        if verb == "acquire":
+            raise AssertionError("discard must reuse the held lease, not acquire a second owner")
+        return {"train": {"merge": None}} if verb == "show" else {}
+
+    monkeypatch.setattr(mbb, "landing_journal", journal)
+    monkeypatch.setattr(mbb, "state_dir", lambda: Path("/nonexistent/state"))
+    monkeypatch.setattr(mbb, "worktrees", lambda: [])
+    monkeypatch.setattr(mbb, "git", lambda *a, **k: None)
+    monkeypatch.setattr(mbb, "drop_state", lambda st: None)
+    st = {"repo": "o/p", "pr": 5, "branch": "batch/x", "worktree": ""}
+    mbb.discard_batch(st, chdir=lambda p: None, lease={"owner": "o", "token": "t"})
+    assert calls == ["show", "abandon"]

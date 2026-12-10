@@ -395,13 +395,22 @@ def speculative_base(repo, on_train, train_name=None):
         ) from None
 
 
-def discard_batch(st, *, chdir=os.chdir):
-    """Remove a batch's keeper journal entry (if open), worktree, local branch and state."""
+def _abandon_open_train(st, lease):
+    train = landing_journal(st["repo"], "show", pr=st["pr"])["train"]
+    if train is not None and not train["merge"]:
+        landing_journal(st["repo"], "abandon", pr=st["pr"], **lease)
+
+
+def discard_batch(st, *, chdir=os.chdir, lease=None):
+    """Remove a batch's keeper journal entry (if open), worktree, local branch and state.
+
+    A caller that already holds the landing lease passes it: the keeper refuses a second owner."""
     if st.get("pr") and keeper_landing_configured():
-        with landing_lease(st["repo"]) as lease:
-            train = landing_journal(st["repo"], "show", pr=st["pr"])["train"]
-            if train is not None and not train["merge"]:
-                landing_journal(st["repo"], "abandon", pr=st["pr"], **lease)
+        if lease is not None:
+            _abandon_open_train(st, lease)
+        else:
+            with landing_lease(st["repo"]) as acquired:
+                _abandon_open_train(st, acquired)
     chdir(state_dir().parent)  # the git dir: the cwd may be the worktree that is about to go
     registered = dict(worktrees())
     paths = {path for path, branch in registered.items() if branch == st["branch"]}
