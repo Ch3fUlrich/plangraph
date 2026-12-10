@@ -114,10 +114,7 @@ fn push_command() -> Option<Vec<String>> {
 
 /// The first `alert_cmd` of a router.toml text, top level or under its `[[targets]]`: a string or an array of strings.
 fn parse_alert_cmd(text: &str) -> Option<Vec<String>> {
-    let top = text
-        .lines()
-        .take_while(|l| !l.trim_start().starts_with('['));
-    let value = top.into_iter().find_map(|line| {
+    let value = text.lines().find_map(|line| {
         line.trim()
             .strip_prefix("alert_cmd")?
             .trim_start()
@@ -230,7 +227,7 @@ mod tests {
     use super::parse_alert_cmd;
 
     #[test]
-    fn alert_cmd_is_read_as_an_array_or_a_string_before_the_first_table() {
+    fn alert_cmd_is_read_as_an_array_or_a_string_anywhere_in_the_file() {
         let array = "alert_cmd = [\"sh\", \"-c\", \"echo $1\", \"liveness\"]\n[[targets]]\nalert_cmd = [\"no\"]\n";
         assert_eq!(
             parse_alert_cmd(array).unwrap(),
