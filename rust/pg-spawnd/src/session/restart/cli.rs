@@ -85,15 +85,9 @@ impl Host for Machine {
         if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
             let _ = io::Write::write_all(&mut file, entry.as_bytes());
         }
-        if let Some(push) = push_command() {
-            let mut words = push
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            if !words.is_empty() {
-                words.push(line.to_owned());
-                let _ = self.run(&words);
-            }
+        if let Some(mut argv) = push_command() {
+            argv.push(line.to_owned());
+            let _ = self.run(&argv);
         }
     }
 
@@ -108,22 +102,38 @@ impl Host for Machine {
     }
 }
 
-/// The alert push command: `ROUTER_LIVENESS_PUSH_CMD`, else `alert_cmd` of the liveness
-/// router.toml (a line `alert_cmd = "<command>"`).
-fn push_command() -> Option<String> {
+/// The alert push command as argv: `ROUTER_LIVENESS_PUSH_CMD` split on spaces, else the
+/// top-level `alert_cmd` of the liveness router.toml (a string or an array of strings).
+fn push_command() -> Option<Vec<String>> {
     if let Some(command) = var("ROUTER_LIVENESS_PUSH_CMD") {
-        return Some(command);
+        return Some(command.split_whitespace().map(str::to_owned).collect());
     }
     let config = std::env::home_dir()?.join(".config/plangraph/liveness/router.toml");
-    let text = fs::read_to_string(config).ok()?;
-    text.lines().find_map(|line| {
-        let value = line
-            .trim()
+    parse_alert_cmd(&fs::read_to_string(config).ok()?)
+}
+
+/// The top-level `alert_cmd` of a router.toml text: a string or an array of strings.
+fn parse_alert_cmd(text: &str) -> Option<Vec<String>> {
+    let top = text
+        .lines()
+        .take_while(|l| !l.trim_start().starts_with('['));
+    let value = top.into_iter().find_map(|line| {
+        line.trim()
             .strip_prefix("alert_cmd")?
             .trim_start()
-            .strip_prefix('=')?;
-        Some(value.trim().trim_matches('"').to_owned()).filter(|v| !v.is_empty())
-    })
+            .strip_prefix('=')
+            .map(|v| v.trim().to_owned())
+    })?;
+    let argv: Vec<String> = if value.starts_with('[') {
+        serde_json::from_str(&value).ok()?
+    } else {
+        value
+            .trim_matches('"')
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    };
+    (!argv.is_empty()).then_some(argv)
 }
 
 /// The required roles; an unreadable or malformed list is an error, never an empty one.
@@ -148,7 +158,9 @@ pub fn main(args: &[String], ops: &Path) -> i32 {
     let config = var("CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), PathBuf::from);
     let exe = std::env::current_exe()
         .map_or_else(|_| "pg-spawnd".to_owned(), |p| p.display().to_string());
+    let local = var("FLEET_LOCAL_HOST").unwrap_or_else(crate::session::local_hostname);
     let ctx = Ctx {
+        host: local,
         state: state.clone(),
         launcher: vec![exe, "session".to_owned()],
         confirm_s: CONFIRM_S,
@@ -210,5 +222,25 @@ pub fn main(args: &[String], ops: &Path) -> i32 {
             eprintln!("{USAGE}");
             2
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_alert_cmd;
+
+    #[test]
+    fn alert_cmd_is_read_as_an_array_or_a_string_before_the_first_table() {
+        let array = "alert_cmd = [\"sh\", \"-c\", \"echo $1\", \"liveness\"]\n[[targets]]\nalert_cmd = [\"no\"]\n";
+        assert_eq!(
+            parse_alert_cmd(array).unwrap(),
+            ["sh", "-c", "echo $1", "liveness"]
+        );
+        assert_eq!(
+            parse_alert_cmd("alert_cmd = \"push now\"\n").unwrap(),
+            ["push", "now"]
+        );
+        assert_eq!(parse_alert_cmd("[[targets]]\nalert_cmd = [\"x\"]\n"), None);
+        assert_eq!(parse_alert_cmd("alert_cmd = []\n"), None);
     }
 }

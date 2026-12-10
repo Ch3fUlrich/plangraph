@@ -5,7 +5,7 @@
 
 use super::lifecycle::{
     claim_stamp, in_role, launch_spec, lock_role, other_live, read_json, role_stopped, session_id,
-    start_role, started_at, write_json, Ctx, Host,
+    spec_host_is_local, start_role, started_at, write_json, Ctx, Host, LockError,
 };
 use chrono::DateTime;
 use serde_json::{json, Value};
@@ -171,6 +171,9 @@ pub fn boot_resume(host: &dyn Host, ctx: &Ctx, role: &str, boot_id: &str) -> Res
     if role_stopped(&ctx.state, role) {
         return Resume::Skipped("role deliberately stopped".to_owned());
     }
+    if launch_spec(&ctx.state, role).is_some_and(|spec| !spec_host_is_local(&spec, &ctx.host)) {
+        return Resume::Skipped("role is placed on another host".to_owned());
+    }
     let rows = match host.roster() {
         Ok(rows) => rows,
         // The roster is unknown, so nothing is recorded: the next boot step retries.
@@ -221,8 +224,14 @@ pub fn boot_resume(host: &dyn Host, ctx: &Ctx, role: &str, boot_id: &str) -> Res
             format!("no readable handoff to resume {role} from"),
         ));
     };
-    let Some(_lock) = lock_role(&ctx.state, role) else {
-        return Resume::Skipped("another launcher holds the role lock".to_owned());
+    let _lock = match lock_role(&ctx.state, role) {
+        Ok(lock) => lock,
+        Err(LockError::Busy) => {
+            return Resume::Skipped("another launcher holds the role lock".to_owned())
+        }
+        Err(LockError::Io(e)) => {
+            return Resume::Failed(alert(host, role, format!("role lock unusable: {e}")))
+        }
     };
     // Under the lock the boot record and the roster are read again: a launcher that held the
     // lock before may have started the role.

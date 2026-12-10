@@ -3,8 +3,8 @@
 //! alerts once when it cannot. The watchdog stays the safety net behind it.
 
 use super::lifecycle::{
-    claim_stamp, launch_spec, lock_role, other_live, read_json, role_stopped, row_role, session_id,
-    sha256_of, start_role, stop, Ctx, Host,
+    claim_stamp, launch_spec, lock_role, other_live, own_role, read_json, role_stopped, session_id,
+    sha256_of, start_role, stop, Ctx, Host, LockError,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -66,7 +66,7 @@ pub fn run(host: &dyn Host, ctx: &Ctx, marker_path: &Path) -> Outcome {
     let Some(own) = rows.iter().find(|r| session_id(r) == sid) else {
         return Outcome::Skipped(format!("session {sid} is not in the agents roster"));
     };
-    let role = row_role(own).to_owned();
+    let role = own_role(&ctx.state, own);
     // Another live session of the role (older or newer, interactive or resumed) already owns it.
     if let Some(other) = other_live(host, &rows, &ctx.state, &role, sid) {
         return Outcome::Skipped(format!("live session {} of {role}", session_id(other)));
@@ -91,8 +91,12 @@ pub fn run(host: &dyn Host, ctx: &Ctx, marker_path: &Path) -> Outcome {
             ),
         );
     };
-    let Some(_lock) = lock_role(&ctx.state, &role) else {
-        return Outcome::Skipped("another launcher holds the role lock".to_owned());
+    let _lock = match lock_role(&ctx.state, &role) {
+        Ok(lock) => lock,
+        Err(LockError::Busy) => {
+            return Outcome::Skipped("another launcher holds the role lock".to_owned())
+        }
+        Err(LockError::Io(e)) => return fail(host, &role, format!("role lock unusable: {e}")),
     };
     // An operator stop that raced this ready keeps the role down.
     if role_stopped(&ctx.state, &role) {

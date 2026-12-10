@@ -15,6 +15,7 @@ struct Fake {
     rows: RefCell<Vec<Value>>,
     starts: RefCell<Vec<&'static str>>,
     silent: Vec<&'static str>,
+    mute: bool,
     turns: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
     alerts: RefCell<Vec<String>>,
@@ -31,6 +32,7 @@ impl Fake {
             rows: RefCell::new(rows),
             starts: RefCell::new(starts),
             silent,
+            mute: false,
             turns: RefCell::new(turns),
             calls: RefCell::default(),
             alerts: RefCell::default(),
@@ -70,6 +72,9 @@ impl Host for Fake {
             );
             if !self.silent.contains(&id) {
                 self.turns.borrow_mut().push(id.to_owned());
+            }
+            if self.mute {
+                return Ok((0, "fleet-launch: started-unknown routing\n".to_owned()));
             }
             return Ok((0, format!("fleet-launch: started {id}\n")));
         }
@@ -116,6 +121,7 @@ fn ctx(dir: &Path) -> Ctx {
         launcher: vec!["launcher".into(), "session".into()],
         confirm_s: 30.0,
         step_s: 5.0,
+        host: "box".into(),
     }
 }
 
@@ -722,4 +728,100 @@ fn the_shutdown_card_points_its_declared_handoff_at_the_fresh_handoff() {
         "{text}"
     );
     assert!(!text.contains("h.md\n"), "{text}");
+}
+
+#[test]
+fn a_launch_without_an_id_that_left_a_live_session_is_never_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = setup(dir.path());
+    let mut host = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 1)],
+        vec![NEW1, NEW2],
+        vec![],
+    );
+    host.mute = true;
+    // The ready session counts as the one being replaced; the unparsed launch started NEW1.
+    let out = successor::run(&host, &ctx(dir.path()), &marker);
+    assert!(
+        matches!(&out, Outcome::Failed(why) if why.contains("no retry")),
+        "{out:?}"
+    );
+    assert_eq!((host.launches(), host.alerts.borrow().len()), (1, 1));
+}
+
+#[test]
+fn a_resumed_ready_session_finds_its_role_by_the_counter_prefix_and_by_the_launch_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = setup(dir.path());
+    let host = Fake::new(
+        vec![row(OLD, "routing-0001 (resumed)", Some("working"), 1)],
+        vec![NEW1],
+        vec![],
+    );
+    assert_eq!(
+        successor::run(&host, &ctx(dir.path()), &marker),
+        Outcome::Started(NEW1.to_owned())
+    );
+    // A title-hook rename keeps no prefix: the launch record names the session.
+    let dir = tempfile::tempdir().unwrap();
+    let marker = setup(dir.path());
+    let launch = dir.path().join("state/launch/routing.json");
+    let mut spec: Value = serde_json::from_slice(&fs::read(&launch).unwrap()).unwrap();
+    spec["session_id"] = json!(OLD);
+    fs::write(&launch, spec.to_string()).unwrap();
+    let host = Fake::new(
+        vec![row(OLD, "fix the planner", Some("working"), 1)],
+        vec![NEW2],
+        vec![],
+    );
+    assert_eq!(
+        successor::run(&host, &ctx(dir.path()), &marker),
+        Outcome::Started(NEW2.to_owned())
+    );
+}
+
+#[test]
+fn a_role_placed_on_another_host_is_not_resumed_here() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    let launch = dir.path().join("state/launch/routing.json");
+    let mut spec: Value = serde_json::from_slice(&fs::read(&launch).unwrap()).unwrap();
+    spec["host"] = json!("elsewhere.example");
+    fs::write(&launch, spec.to_string()).unwrap();
+    let host = Fake::new(
+        vec![row(OLD, "routing-0001", Some("stopped"), 1)],
+        vec![NEW1],
+        vec![],
+    );
+    let out = boot_resume(&host, &ctx(dir.path()), "routing", "b");
+    assert!(
+        matches!(&out, Resume::Skipped(why) if why.contains("another host")),
+        "{out:?}"
+    );
+    assert_eq!(host.launches(), 0);
+    // The same machine under its fully qualified name is local.
+    spec["host"] = json!("box.lan");
+    fs::write(&launch, spec.to_string()).unwrap();
+    assert_eq!(
+        boot_resume(&host, &ctx(dir.path()), "routing", "b"),
+        Resume::Started(NEW1.to_owned())
+    );
+}
+
+#[test]
+fn a_held_role_lock_is_busy_and_an_unusable_lock_directory_is_an_io_error() {
+    use super::lifecycle::{lock_role, LockError};
+    let dir = tempfile::tempdir().unwrap();
+    let held = lock_role(dir.path(), "routing").unwrap();
+    assert!(matches!(
+        lock_role(dir.path(), "routing"),
+        Err(LockError::Busy)
+    ));
+    drop(held);
+    assert!(lock_role(dir.path(), "routing").is_ok());
+    fs::write(dir.path().join("blocked"), "").unwrap();
+    assert!(matches!(
+        lock_role(&dir.path().join("blocked"), "routing"),
+        Err(LockError::Io(_))
+    ));
 }

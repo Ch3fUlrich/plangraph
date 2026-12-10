@@ -34,6 +34,17 @@ pub struct Ctx {
     /// Longest wait for a started session to show a turn and a live row.
     pub confirm_s: f64,
     pub step_s: f64,
+    /// This machine's fleet host name; a role placed on another host is not ours to start.
+    pub host: String,
+}
+
+/// Whether a launch spec places the role on `local`: no host, the same name, or the same first label.
+pub fn spec_host_is_local(spec: &Value, local: &str) -> bool {
+    let Some(name) = spec["host"].as_str().filter(|h| !h.is_empty()) else {
+        return true;
+    };
+    let label = |h: &str| h.split('.').next().unwrap_or_default().to_owned();
+    name == local || label(name) == label(local)
 }
 
 /// A launch confirmation that fails after this many seconds triggers the one retry.
@@ -108,6 +119,29 @@ pub fn started_at(row: &Value) -> f64 {
     row["startedAt"].as_f64().unwrap_or(0.0)
 }
 
+/// The role of a roster row: the name before its `-NNNN` counter (a resumed or renamed
+/// session keeps it as a prefix), else the role whose launch record names the session.
+pub fn own_role(state: &Path, row: &Value) -> String {
+    static COUNTED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(.+?)-\d{4,}(?:\s|$)").unwrap());
+    let name = row["name"].as_str().unwrap_or_default();
+    if let Some(m) = COUNTED.captures(name) {
+        return m[1].to_owned();
+    }
+    let sid = session_id(row);
+    let named = fs::read_dir(state.join("launch")).ok().and_then(|dir| {
+        dir.flatten().find_map(|entry| {
+            let path = entry.path();
+            let file = path.file_name()?.to_str()?;
+            let stem = file
+                .strip_suffix(".json")
+                .filter(|s| !s.ends_with(".pending"))?;
+            (!sid.is_empty() && read_json(&path)?["session_id"] == sid).then(|| stem.to_owned())
+        })
+    });
+    named.unwrap_or_else(|| row_role(row).to_owned())
+}
+
 pub fn row_role(row: &Value) -> &str {
     role_of(row["name"].as_str().unwrap_or_default())
 }
@@ -154,25 +188,46 @@ pub fn role_stopped(state: &Path, role: &str) -> bool {
 /// Holds the role lock the watchdog uses, so only one launcher acts on a role at a time.
 pub struct RoleLock(#[allow(dead_code)] fs::File);
 
-pub fn lock_role(state: &Path, role: &str) -> Option<RoleLock> {
+#[derive(Debug)]
+pub enum LockError {
+    /// Another launcher holds the lock.
+    Busy,
+    /// The lock file could not be opened or locked.
+    Io(String),
+}
+
+/// Takes the role lock. A lock held by another launcher is retried for a short while first:
+/// a forked child of this process can carry a just-released lock a moment longer.
+pub fn lock_role(state: &Path, role: &str) -> Result<RoleLock, LockError> {
+    let io = |e: io::Error| LockError::Io(e.to_string());
     let dir = state.join("role-locks");
-    fs::create_dir_all(&dir).ok()?;
+    fs::create_dir_all(&dir).map_err(io)?;
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(dir.join(format!("{role}.lock")))
-        .ok()?;
+        .map_err(io)?;
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
-        // SAFETY: the descriptor is owned by `file` for the whole call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return None;
+        for attempt in 0..20 {
+            // SAFETY: the descriptor is owned by `file` for the whole call.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::WouldBlock {
+                return Err(io(error));
+            }
+            if attempt == 19 {
+                return Err(LockError::Busy);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
-    Some(RoleLock(file))
+    Ok(RoleLock(file))
 }
 
 /// Claims the role's launch stamp (the watchdog's `<role>.last.json`): None when this
@@ -286,7 +341,7 @@ pub fn start_role(
     handoff: &Path,
 ) -> Result<String, String> {
     let mut last = String::new();
-    for _ in 0..2 {
+    for attempt in 0..2 {
         match launch(host, ctx, role, spec, handoff) {
             Ok(id) if confirm(host, ctx, &id) => return Ok(id),
             Ok(id) => {
@@ -298,6 +353,21 @@ pub fn start_role(
                 stop(host, &id);
             }
             Err(error) => last = error,
+        }
+        // A launch that failed may still have started a session (a timed-out launcher, an
+        // output without an id): retry only when the roster shows none of the role live.
+        if attempt == 0 {
+            match host.roster() {
+                Ok(rows) if other_live(host, &rows, &ctx.state, role, "").is_none() => {}
+                Ok(_) => {
+                    last = format!("{last}; a session of {role} is still live, no retry");
+                    break;
+                }
+                Err(e) => {
+                    last = format!("{last}; roster unreadable ({e}), no retry");
+                    break;
+                }
+            }
         }
     }
     // A failed start is not a launch: the next launcher must not meet the quiet window.
