@@ -122,13 +122,8 @@ impl Held {
     }
 
     fn inherited_from(primary: &Path, named: &Path, parent: u32) -> Result<Self> {
-        let slots = cargo_pool::existing_pool_slots(primary);
-        let holders = cargo_pool::slot_holders(primary, slots.len()).map_err(|e| e.to_string())?;
-        let found = slots
-            .iter()
-            .zip(holders)
-            .find(|(slot, _)| slot.as_path() == named);
-        let Some((slot, (_, Some(record)))) = found else {
+        let held = cargo_pool::slot_lease(primary, named).map_err(|e| e.to_string())?;
+        let Some((slot_index, record)) = held else {
             return Err(format!("{LEASED_SLOT_ENV} names no leased slot"));
         };
         if record.pid != parent {
@@ -136,9 +131,8 @@ impl Held {
                 "{LEASED_SLOT_ENV} slot is not held by the parent process"
             ));
         }
-        let slot_index = slots.iter().position(|s| s == slot).unwrap_or(0);
         Ok(Self {
-            path: slot.clone(),
+            path: named.to_path_buf(),
             slot_index,
             run_id: record.run_id,
             _lease: None,
@@ -818,21 +812,31 @@ fn executable_fixture_retries_when_its_write_descriptor_is_open() {
 fn a_child_borrows_only_the_slot_its_parent_holds() {
     let tmp = tempfile::tempdir().unwrap();
     let primary = tmp.path().join("cache/cargo-target");
-    let count = cargo_pool::configured_slot_count(&primary).max(2);
-    let lease = cargo_pool::acquire_slot(&primary, count, "parent-run", None).unwrap();
     let me = std::process::id();
-    let held = Held::inherited_from(&primary, &lease.path, me).unwrap();
-    assert_eq!(
-        (held.path.as_path(), held.run_id()),
-        (lease.path.as_path(), "parent-run")
-    );
-    assert_eq!(held.slot_index(), lease.slot_index);
-    let stranger = Held::inherited_from(&primary, &lease.path, me + 1).unwrap_err();
+    // Twelve slots: slot-10 and slot-11 sort before slot-2 as text, yet each is found by its name.
+    let leases: Vec<_> = (0..12)
+        .map(|i| cargo_pool::acquire_slot(&primary, 12, &format!("run-{i}"), None).unwrap())
+        .collect();
+    for lease in &leases {
+        let held = Held::inherited_from(&primary, &lease.path, me).unwrap();
+        assert_eq!(
+            (held.path.as_path(), held.run_id(), held.slot_index()),
+            (
+                lease.path.as_path(),
+                lease.run_id.as_str(),
+                lease.slot_index
+            )
+        );
+    }
+    let stranger = Held::inherited_from(&primary, &leases[10].path, me + 1).unwrap_err();
     assert!(stranger.contains("not held by the parent"), "{stranger}");
-    let idle = cargo_pool::pool_slots(&primary, count)
-        .unwrap()
-        .pop()
-        .unwrap();
-    let unleased = Held::inherited_from(&primary, &idle, me).unwrap_err();
-    assert!(unleased.contains("names no leased slot"), "{unleased}");
+    let pool = cargo_pool::pool_root(&primary).unwrap();
+    for other in [
+        pool.join("slot-12"),
+        pool.join("slot-1.src"),
+        tmp.path().join("elsewhere"),
+    ] {
+        let unleased = Held::inherited_from(&primary, &other, me).unwrap_err();
+        assert!(unleased.contains("names no leased slot"), "{unleased}");
+    }
 }

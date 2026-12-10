@@ -378,6 +378,23 @@ fn read_slot_record(path: &Path) -> Option<SlotLeaseRecord> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
+/// The lease record of one slot of the pool at `primary`, and the slot's number (0 is the
+/// primary). `None` when `slot` is not a slot of that pool or nobody holds it.
+pub fn slot_lease(primary: &Path, slot: &Path) -> io::Result<Option<(usize, SlotLeaseRecord)>> {
+    let index = if slot == primary {
+        0
+    } else if slot.parent() == Some(pool_root(primary)?.as_path()) {
+        let name = slot.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        match name.strip_prefix("slot-").map(str::parse::<usize>) {
+            Some(Ok(n)) if n > 0 && !name.contains('.') => n,
+            _ => return Ok(None),
+        }
+    } else {
+        return Ok(None);
+    };
+    Ok(read_slot_record(&lease_file_path(slot)?).map(|record| (index, record)))
+}
+
 /// Read each pool slot's lease record in slot order, with missing or unreadable records as None.
 pub fn slot_holders(
     primary: &Path,

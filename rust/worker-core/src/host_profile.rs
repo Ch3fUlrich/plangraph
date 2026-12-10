@@ -138,10 +138,31 @@ fn valid_host(id: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// A path with no quoting or substitution characters; `$HOME/` may lead it and is the only `$`.
 fn plain_path(value: &str) -> bool {
-    !value.is_empty()
-        && !value.contains(['\n', '\r', '\0', '"', '`', '\\'])
-        && !value.contains("$(")
+    let rest = value.strip_prefix("$HOME/").unwrap_or(value);
+    !value.is_empty() && !rest.contains(['\n', '\r', '\0', '"', '`', '\\', '$'])
+}
+
+/// `~/x` as `$HOME/x`, the one home form a host's shell expands inside double quotes.
+pub fn home_form(value: &str) -> String {
+    match value.strip_prefix("~/") {
+        Some(rest) => format!("$HOME/{rest}"),
+        None => value.to_owned(),
+    }
+}
+
+/// `$HOME/` and `~/` replaced by `home` at the start of every `:`-separated entry.
+fn expand_home(value: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    value
+        .split(':')
+        .map(|entry| match home_form(entry).strip_prefix("$HOME/") {
+            Some(rest) => format!("{home}/{rest}"),
+            None => entry.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 impl HostProfile {
@@ -305,10 +326,11 @@ impl HostProfile {
             .collect()
     }
 
-    /// The environment the host's units run with, from the profile. Drive paths keep `$HOME`
-    /// unexpanded for the unit's own shell; the picks use `free_gb` and `cursor` as in [`pick`].
+    /// The environment the host's units run with, from the profile, `home` substituted for `$HOME`
+    /// and `~`. For a round-robin role the picks use `free_gb` and `cursor` as in [`pick`].
     pub fn env(
         &self,
+        home: &str,
         cursor: u64,
         free_gb: &dyn Fn(&Drive) -> Option<u64>,
     ) -> BTreeMap<String, String> {
@@ -326,10 +348,6 @@ impl HostProfile {
             let mounts = list(role);
             if !mounts.is_empty() {
                 env.insert(key.into(), mounts.join(":"));
-                env.insert(
-                    key.replace("_MOUNTS", "_SELECTION"),
-                    self.rule(role).name().into(),
-                );
             }
         }
         let root = |role, tail: &str| {
@@ -354,12 +372,20 @@ impl HostProfile {
                 format!("{}/bin/python", python.trim_end_matches('/')),
             );
         }
+        env.values_mut()
+            .for_each(|value| *value = expand_home(value, home));
         env
     }
 
-    /// `KEY="value"` lines for a systemd `EnvironmentFile=`, sorted by key.
-    pub fn env_file(&self, cursor: u64, free_gb: &dyn Fn(&Drive) -> Option<u64>) -> String {
-        self.env(cursor, free_gb)
+    /// `KEY="value"` lines for a systemd `EnvironmentFile=` (whose values are literal, so `home`
+    /// is substituted), sorted by key.
+    pub fn env_file(
+        &self,
+        home: &str,
+        cursor: u64,
+        free_gb: &dyn Fn(&Drive) -> Option<u64>,
+    ) -> String {
+        self.env(home, cursor, free_gb)
             .iter()
             .map(|(key, value)| format!("{key}=\"{}\"\n", value.replace('"', "\\\"")))
             .collect()

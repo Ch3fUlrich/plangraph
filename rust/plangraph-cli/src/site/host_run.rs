@@ -7,6 +7,10 @@
 //! `[host_run]` table of the site config.
 use super::config::{expand, HostRun, SiteConfig};
 use pg_worker_core::host_command;
+use pg_worker_core::host_profile::{
+    home_form, Drive,
+    DriveRole::{Build, Worktree},
+};
 use pg_worker_core::hosts::{HostEntry, HostRegistry, Transport};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -198,6 +202,40 @@ fn feed(mut command: Command, input: &[u8]) -> Result<i32, String> {
     Ok(status.code().unwrap_or(1))
 }
 
+/// GiB free on `path` of the host, measured there; `None` when the path is absent or unreadable.
+fn remote_free_gb(prefix: &[String], path: &str) -> Option<u64> {
+    let script = format!(
+        "df -Pk -- \"{}\" 2>/dev/null | tail -n 1\n",
+        home_form(path)
+    );
+    let mut child = command(prefix, &["bash", "-s"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(script.as_bytes()).ok()?;
+    let out = child.wait_with_output().ok()?;
+    let line = String::from_utf8_lossy(&out.stdout);
+    let kib: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+    Some(kib >> 20)
+}
+
+/// The running pick count of a host's role, kept in the state directory so round-robin rotates
+/// across runs; it is advanced by this call.
+fn next_cursor(home: &Path, host: &str, role: &str) -> u64 {
+    let dir = crate::paths::state(home).join("host-profile-cursor");
+    let file = dir.join(format!("{host}-{role}"));
+    let current = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0);
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(&file, (current + 1).to_string());
+    }
+    current
+}
+
 pub struct Outcome {
     pub host: String,
     pub head: String,
@@ -241,23 +279,34 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
             .root
             .clone(),
     };
+    let prefix = route(host)?;
+    let root = home_form(&root);
     let mut effective = cfg.host_run.clone();
     if let Some(profile) = &profile {
         if let Some(bin) = profile.python_bin() {
-            effective.path_prepend.insert(0, bin);
+            effective.path_prepend.insert(0, home_form(&bin));
         }
-        use pg_worker_core::host_profile::DriveRole::{Build, Worktree};
-        if let Some(drive) = profile.drives_for(Build).first() {
-            effective.target_dir = format!(
-                "{}/plangraph/cargo-target",
-                drive.path.trim_end_matches('/')
-            );
-        }
-        if let Some(drive) = profile.drives_for(Worktree).first() {
-            effective.work_dir = format!("{}/plangraph", drive.path.trim_end_matches('/'));
+        // Each role takes the profile's rule over the drives as they measure on that host now.
+        let free = |drive: &Drive| remote_free_gb(&prefix, &drive.path);
+        for (role, tail) in [(Build, "plangraph/cargo-target"), (Worktree, "plangraph")] {
+            if profile.drives_for(role).is_empty() {
+                continue;
+            }
+            let cursor = next_cursor(home, &host.id, role.name());
+            let drive = profile.pick(role, cursor, &free).ok_or_else(|| {
+                format!(
+                    "host profile: no {} drive with room on {}",
+                    role.name(),
+                    host.id
+                )
+            })?;
+            let dir = format!("{}/{tail}", home_form(drive.path.trim_end_matches('/')));
+            match role {
+                Build => effective.target_dir = dir,
+                _ => effective.work_dir = dir,
+            }
         }
     }
-    let prefix = route(host)?;
     let head = git(&req.checkout, &["rev-parse", "HEAD"])?;
     if !head.status.success() {
         return Err("checkout has no HEAD commit".into());

@@ -127,10 +127,9 @@ fn a_missing_or_full_drive_is_drift() {
 fn the_generated_env_carries_the_profile_paths() {
     let p = profile("ordered");
     let table = [("/mnt/a", 500), ("/mnt/b/", 500), ("/mnt/c", 5)];
-    let env = p.env(0, &free(&table));
+    let env = p.env("/srv/h", 0, &free(&table));
     let get = |key: &str| env.get(key).map(String::as_str);
     assert_eq!(get("PLANGRAPH_BUILD_MOUNTS"), Some("/mnt/a:/mnt/b"));
-    assert_eq!(get("PLANGRAPH_BUILD_SELECTION"), Some("ordered"));
     assert_eq!(get("PLANGRAPH_WORKTREE_MOUNTS"), Some("/mnt/a"));
     assert_eq!(
         get("PLANGRAPH_CARGO_TARGET_DIR"),
@@ -141,9 +140,9 @@ fn the_generated_env_carries_the_profile_paths() {
     assert_eq!(get("PLANGRAPH_POOL_SLOTS"), Some("4"));
     assert_eq!(
         get("PREFLIGHT_PYTHON"),
-        Some("$HOME/code/plangraph/.venv/bin/python")
+        Some("/srv/h/code/plangraph/.venv/bin/python")
     );
-    let file = p.env_file(0, &free(&table));
+    let file = p.env_file("/srv/h", 0, &free(&table));
     assert!(file.contains("TMPDIR=\"/mnt/b/plangraph/tmp\"\n"), "{file}");
     assert_eq!(
         p.python_bin().as_deref(),

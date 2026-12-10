@@ -55,7 +55,7 @@ pub fn run(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, String
             Ok(0)
         }
         ("env", []) => {
-            print!("{}", profile.env_file(0, &free));
+            print!("{}", profile.env_file(&home.to_string_lossy(), 0, &free));
             Ok(0)
         }
         ("drift", []) => {

@@ -352,7 +352,8 @@ def admit(service, options, *, card=None, preview=False):
     for family in options.get('writer_families', ()):
         flags.extend(('--exclude-family', family))
     for key in ('seats', 'no_fallthrough', 'require_bench', 'run_worktree'):
-        if options.get(key):
+        # The remote has no benchmark rows to satisfy a strict bench routing the controller already did.
+        if options.get(key) and not (key == 'require_bench' and options.get('benchmark') is not None):
             flags.append('--' + key.replace('_', '-'))
     try:
         while True:

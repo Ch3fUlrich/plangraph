@@ -45,6 +45,17 @@ def test_benchmark_bearing_spawn_still_places_on_a_ready_remote(orchestration):
     remote.assert_called_once()
 
 
+def test_forwarded_benchmark_spawn_drops_the_strict_bench_flag(orchestration):
+    # The remote reads no benchmark database; the controller's strict routing already decided.
+    service, _, remote, _, _ = orchestration
+    service.admit_spawn({'benchmark': object(), 'require_bench': True, 'seats': True,
+                         'role': 'implement', 'prompt': 'task'})
+    flags = remote.call_args.args[-1]
+    assert '--seats' in flags and '--require-bench' not in flags
+    service.admit_spawn({'require_bench': True, 'role': 'implement', 'prompt': 'task'})
+    assert '--require-bench' in remote.call_args.args[-1]
+
+
 def test_fallback_refusal_preserves_original_and_placement(orchestration, monkeypatch):
     service, rows, _, _, _ = orchestration
     rows['host-b']['ok'] = False
