@@ -56,9 +56,9 @@ def test_mimo_verdict_seat_passes_review_role_to_thresholds(
         None: 1500, '': 5400, '7': 7}[timeout]
     threshold_calls = []
 
-    def observed_thresholds(card=None, *, role=None):
-        threshold_calls.append((card, role))
-        return thresholds(card, role=role)
+    def observed_thresholds(card=None, *, role=None, leg=None):
+        threshold_calls.append((card, role, getattr(leg, 'id', leg)))
+        return thresholds(card, role=role, leg=leg)
 
     class CappedRunner(_Runner):
         async def spawn(self, **kwargs):
@@ -97,7 +97,9 @@ def test_mimo_verdict_seat_passes_review_role_to_thresholds(
     monkeypatch.setattr(service, '_route', lambda *args, **kwargs: plan)
     result = asyncio.run(service.spawn(card=card, prompt='Review this change', role='review',
                                       writer_families=('claude',), seats=True, wait_seconds=None))
-    assert threshold_calls == [(card, 'review')]
+    # One run-level read, then the chosen leg's own bounds before each launch (D-7192 leg-specific limits).
+    assert threshold_calls and all(call[0] == card and call[1] == 'review' for call in threshold_calls)
+    assert chosen.id in {call[2] for call in threshold_calls} <= {None, chosen.id}
     assert len(runner.calls) == 1
     assert runner.calls[0]['model_or_combo'] == chosen.model
     from plangraph.planner.legs import REVIEW_TOOLS_LEGS

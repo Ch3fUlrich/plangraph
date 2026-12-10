@@ -8,6 +8,8 @@ from pathlib import Path
 ORDINARY_REVIEW_MAX_SECONDS = 90 * 60
 LEG_LIMIT_OVERRIDES = {
     'opencode-go-subq-savant': {'stall_min': 60, 'max_min': 90},
+    'opencode-go-muse-ember': {'stall_min': 60, 'max_min': 90},
+    'opencode-meta-muse-ember': {'stall_min': 60, 'max_min': 90},
 }
 
 

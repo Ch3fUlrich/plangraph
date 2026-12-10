@@ -810,7 +810,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     groups = split_findings(card.get('findings', ()), limit=threshold) if role == 'implement' else ()
     return SpawnPlan(tuple(ordered), tuple(skipped), source, tuple(seats), tuple(reasons), error, gaps,
                      tuple(candidate_details), groups, coverage, placement, quota_states, effort, route.first_leg.id,
-                     tuple(leg.id for leg in ordered if leg.id in smart_review_legs()) if seat_policy == "smart_review_seat" else (),
+                     tuple(leg.id for leg in ordered if leg.id in smart_review_legs()) if seat_policy in ("smart_review_seat", "smart_review_muse_seat") else (),
                      catalog_seed_sha=seed_sha)
 
 

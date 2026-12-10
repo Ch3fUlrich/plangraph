@@ -376,8 +376,8 @@ def test_writer_order_d2683_unavailable_skipped():
 def test_writer_order_d2683_review_order_unchanged():
     c = {"estimate_tokens": 20000, "risk_tags": [], "witness_required": True}   # pins the D-6652 order; the default is in test_route_order_d6652 test_f10_*
     plan = plan_spawn(c, role="review", writer_families=("claude",))
-    assert [leg.id for leg in plan.legs[:4]] == ["opencode-go-muse-ember", "opencode-go-deepseek-v4-flash",
-                                                 "agy-gemini-4-hydrogen-high", "gpt-6.2-sol-medium"]
+    assert [leg.id for leg in plan.legs[:4]] == ["opencode-go-muse-ember", "opencode-go-subq-savant",
+                                                 "opencode-go-deepseek-v4-flash", "agy-gemini-4-hydrogen-high"]
 
 
 def test_writer_order_d2683_writer_family_exclusion():

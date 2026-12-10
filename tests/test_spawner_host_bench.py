@@ -105,7 +105,8 @@ def test_review_route_uses_benchmark_p(tmp_path, capsys, monkeypatch):
     assert bare["p_source"] == "operator-order"
     assert all(c["u_core"] is None and c["p_source"] == "prior" for c in bare["candidates"])
     from plangraph.planner.legs import REVIEW_ORDER
-    smart = ("agy-gemini-4-hydrogen-high", "agy-gemini-4-argon-medium", "agy-gemini-4-argon-low")
+    smart = ("agy-gemini-4-hydrogen-high", "opencode-go-muse-ember", "agy-gemini-4-argon-medium",
+             "agy-gemini-4-argon-low")  # D-7192: the Muse seat joins the smart seat
     assert [leg["id"] for leg in bare["legs"]] == [
         *smart,   # rule 3.66 (f10): the independent smart seat and its smart alternates lead a claude-written head
         *[id for id in REVIEW_ORDER if id not in ("claude-sonnet-5-5-high", "agy-claude-sonnet-5-5-high",

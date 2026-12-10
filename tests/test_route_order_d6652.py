@@ -1,7 +1,7 @@
 """D-6652 (rule 3.66 (f)): Codex writes while it serves, Sonnet only while it is limited; two OpenCode seats review every head."""
 import pytest
 
-from plangraph.planner.legs import (DEFAULT_LEGS, REVIEW_ORDER, REVIEW_REQUIRED, SONNET_WRITER,
+from plangraph.planner.legs import (DEFAULT_LEGS, REVIEW_ORDER, REVIEW_REQUIRED, REVIEW_SEAT_LEGS, SONNET_WRITER,
                                     SONNET_WRITER_HARD, SONNET_WRITERS, explicit_only_skips)
 from plangraph.planner.route_policy import RoutePolicy
 from plangraph.planner.routing import plan_spawn
@@ -10,6 +10,9 @@ from plangraph.routing_support.leg_state import LegStateStore
 pytestmark = pytest.mark.usefixtures("fixed_catalog_rows")
 BY_ID = {leg.id: leg for leg in DEFAULT_LEGS}
 REQUIRED_MODELS = {BY_ID[leg_id].model for leg_id in REVIEW_REQUIRED}
+SEAT_MODELS = {BY_ID[leg_id].model for leg_id in REVIEW_SEAT_LEGS}
+MUSE, META, SUBQ, DEEPSEEK_GO = ("opencode-go-muse-ember", "opencode-meta-muse-ember",
+                                 "opencode-go-subq-savant", "opencode-go-deepseek-v4-flash")
 AGY_SONNET = "agy-claude-sonnet-5-5-high"
 SUBSCRIPTION_SONNET = "claude-sonnet-5-5-high"
 
@@ -106,7 +109,8 @@ def test_review_route_returns_the_two_required_opencode_seats_with_tools():
     plan = review({"repository_review_required": True})
     assert [leg.id for leg in plan.review_seats] == list(REVIEW_REQUIRED)
     assert all(leg.harness == "opencode" and leg.tool_mode == "tools" for leg in plan.review_seats)
-    assert [leg.id for leg in plan.legs[:2]] == list(REVIEW_REQUIRED) == list(REVIEW_ORDER[:2])
+    assert [leg.id for leg in plan.legs[:2]] == list(REVIEW_REQUIRED) == [MUSE, SUBQ]
+    assert list(REVIEW_ORDER[:4]) == [MUSE, META, SUBQ, DEEPSEEK_GO]  # D-7192 slots with their substitutes
     assert not any(leg.claude_family for leg in plan.legs)
 
 
@@ -176,40 +180,41 @@ def test_a_credential_tagged_diff_gets_the_claude_seat():
 
 
 def test_a_credential_diff_keeps_both_required_seats_and_adds_sonnet():
-    for card in ({"risk_tags": ["secrets"]}, {"paths": ["src/auth/session.rs"]}):
+    # SubQ trains on data (prompts retained): a secrets-tagged head gives its slot to the deepseek substitute.
+    for card, second in (({"risk_tags": ["secrets"]}, DEEPSEEK_GO), ({"paths": ["src/auth/session.rs"]}, SUBQ)):
         plan = review(card)
         ids = [leg.id for leg in plan.review_seats]
-        assert ids[0] == AGY_SONNET and set(REVIEW_REQUIRED) <= set(ids), (card, ids)
-        assert len(ids) == 3 and plan.error is None
+        assert ids == [AGY_SONNET, MUSE, second] and plan.error is None, (card, ids)
     # A deepseek-written credential diff fences that required seat; the other stays beside Sonnet.
     plan = review({"risk_tags": ["secrets"]}, writers=("deepseek",))
     ids = [leg.id for leg in plan.review_seats]
-    assert ids[0] == AGY_SONNET and REVIEW_REQUIRED[0] in ids and REVIEW_REQUIRED[1] not in ids
+    assert ids[0] == AGY_SONNET and MUSE in ids and SUBQ not in ids and DEEPSEEK_GO not in ids
     plan_muse = review({"risk_tags": ["secrets"]}, writers=("muse",))
     ids_muse = [leg.id for leg in plan_muse.review_seats]
-    assert ids_muse[0] == AGY_SONNET and REVIEW_REQUIRED[1] in ids_muse and REVIEW_REQUIRED[0] not in ids_muse
+    assert ids_muse == [AGY_SONNET, DEEPSEEK_GO]
     # Without a credential tag the seats stay the two required ones.
     assert [leg.id for leg in review().review_seats] == list(REVIEW_REQUIRED)
 
 
-def test_the_claude_seat_serves_only_when_both_required_seats_are_out():
-    assert not any(leg.claude_family for leg in review(down=REQUIRED_MODELS - {BY_ID[REVIEW_REQUIRED[0]].model}).legs)
-    assert [leg.id for leg in review(down=REQUIRED_MODELS).legs if leg.claude_family] == [AGY_SONNET]
+def test_the_claude_seat_serves_only_when_both_required_seats_and_their_substitutes_are_out():
+    assert not any(leg.claude_family for leg in review(down=REQUIRED_MODELS).legs)  # substitutes still serve
+    assert not any(leg.claude_family for leg in review(down=SEAT_MODELS - {BY_ID[DEEPSEEK_GO].model}).legs)
+    assert [leg.id for leg in review(down=SEAT_MODELS).legs if leg.claude_family] == [AGY_SONNET]
     # A witness-required deepseek-written diff fences one required seat; its older route stays in force.
     plan = review({"witness_required": True}, writers=("deepseek",))
-    assert plan.legs[0].id == REVIEW_REQUIRED[0]
+    assert plan.legs[0].id == MUSE
     assert not any(leg.claude_family for leg in plan.legs)
     # A claude-written diff never gets the Claude seat, even with both required seats out.
     assert not any(leg.claude_family for leg in review(writers=("claude",), down=REQUIRED_MODELS).legs)
 
 
-def test_f10_routes_one_independent_smart_seat_on_ordinary_heads():
+def test_f10_routes_one_independent_smart_seat_joined_by_muse_on_ordinary_heads():
     for writer, expected in (("claude", "agy-gemini-4-hydrogen-high"),
                              ("gemini", SUBSCRIPTION_SONNET),
                              ("deepseek", SUBSCRIPTION_SONNET)):
         plan = review(writers=(writer,))
         assert plan.error is None
-        assert [leg.id for leg in plan.review_seats] == [expected]
+        assert [leg.id for leg in plan.review_seats] == [expected, MUSE]  # D-7192: Muse joins, never replaces
         assert plan.first_leg.id == expected
         assert plan.seat_coverage[0]["covers"]
         assert all(leg.family != writer for leg in plan.legs)
@@ -228,11 +233,11 @@ def test_muse_ember_required_seat_and_order():
     assert "opencode-meta-muse-ember" in by_id
     assert by_id["opencode-go-muse-ember"].model == "opencode-go/muse-ember-1.1-free"
     assert by_id["opencode-meta-muse-ember"].model == "meta/muse-ember-1.1"
-    assert set(REVIEW_REQUIRED) == {"opencode-go-muse-ember", "opencode-go-deepseek-v4-flash"}
-    # opencode-go-muse-ember precedes both deepseek flash legs; meta fallback sits right after the pair.
+    assert set(REVIEW_REQUIRED) == {MUSE, SUBQ}  # D-7192: Meta Muse and deepseek flash are the slot substitutes
+    # opencode-go-muse-ember precedes both deepseek flash legs; meta fallback sits right after it.
     assert REVIEW_ORDER.index("opencode-go-muse-ember") < REVIEW_ORDER.index("opencode-go-deepseek-v4-flash")
     assert REVIEW_ORDER.index("opencode-go-muse-ember") < REVIEW_ORDER.index("opencode-deepseek-v4.1-flash-free")
-    assert REVIEW_ORDER.index("opencode-meta-muse-ember") == len(REVIEW_REQUIRED)
+    assert REVIEW_ORDER.index("opencode-meta-muse-ember") == REVIEW_ORDER.index(MUSE) + 1
     assert REVIEW_ORDER.index("opencode-meta-muse-ember") < REVIEW_ORDER.index("opencode-deepseek-v4.1-flash-free")
 
     # Non-meta writer gets a muse seat; meta/muse writers get none.
@@ -266,7 +271,7 @@ def test_meta_muse_ember_fallback_requires_key_and_skips_cleanly_without_it(tmp_
     assert fallback.error is None
     assert "opencode-meta-muse-ember" in [leg.id for leg in fallback.legs]
     assert "opencode-meta-muse-ember" in [leg.id for leg in fallback.review_seats]
-    assert fallback.first_leg.id == "opencode-go-deepseek-v4-flash"
+    assert fallback.first_leg.id == "opencode-meta-muse-ember"
 
 
 def test_glm_53_flash_retired_from_all_routes(tmp_path):
@@ -361,7 +366,7 @@ def test_subq_savant_large_context_research_and_audit_leg(tmp_path):
     assert subq.roles == ("research", "review")
     assert subq.benchmark_optional is True
     assert subq.max_request_tokens == 4194304
-    assert subq.id not in REVIEW_REQUIRED
+    assert subq.id in REVIEW_REQUIRED  # D-7192: SubQ holds the second required review slot
     assert subq.id not in WRITER_ORDER
 
     # Long stall bound compared to ordinary review legs.

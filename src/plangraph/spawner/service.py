@@ -707,9 +707,9 @@ class SpawnService(SeatSpawnMixin):
                             raise
                     self._save(record)
                     review_launch['cwd'] = str(checkout)
-                from .run_watchdog import leg_limits, prepare_run, terminal_record, watchdog_reason
-                from .run_watchdog_limits import review_seat_limits, thresholds
-                limits, live_log = prepare_run(self, record, card)
+                from .run_watchdog import leg_limits, prepare_run, terminal_record, thresholds, watchdog_reason
+                from .run_watchdog_limits import review_seat_limits
+                _, live_log = prepare_run(self, record, card)
                 bounded_seat = disposable and not no_fallthrough and not dry_run and any(
                     slot.get('seat_group') for slot in plan.seat_coverage or ())
                 spent = set()
@@ -751,6 +751,7 @@ class SpawnService(SeatSpawnMixin):
                                            '. Use the archived tests for this review without rebuilding the candidate.\n')
                     if bounded_seat:
                         watchdog = review_seat_limits(watchdog, time.time())
+                    record['launching_leg'] = chosen.id  # the leg in flight, for the stall probe
                     job = await self._launch_leg(record, chosen, prompt=leg_prompt, model_or_combo=chosen.model,
                         role=role, dry_run=dry_run, client=chosen.harness, watchdog=watchdog, live_log=live_log, extra_env=writer_env, **worktree,
                         **({'missing_review_diff': True} if missing_diff else {}),

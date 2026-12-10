@@ -988,7 +988,6 @@ def spawn_service(*args, **kwargs):
                 current = plan
                 job = None
                 try:
-                    limits = thresholds(card, role=role)
                     live_log = str(self._path(run_id).parent / 'live.log')
                     record['live_log'] = live_log
                     cancel_marker = self._path(run_id).with_name('cancelled')

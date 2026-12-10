@@ -67,7 +67,8 @@ def test_seats_and_impossible_fence():
     assert all(l.claude_family for l in p.legs if l.family == "claude")
     qwen = plan_spawn(CARD, role="review", writer_families=("qwen",))
     assert qwen.first_leg.id == "claude-sonnet-5-5-high"
-    assert [seat.id for seat in qwen.review_seats] == [qwen.first_leg.id]
+    # D-7192: the Muse seat joins the smart (Sonnet) seat.
+    assert [seat.id for seat in qwen.review_seats] == [qwen.first_leg.id, "opencode-go-muse-ember"]
     # With all other automatic families fenced, only Claude remains.
     p = plan_spawn(CARD, role="review",
                    writer_families=("qwen", "deepseek", "glm", "gpt", "gemini", "mimo", "muse", "subq"),

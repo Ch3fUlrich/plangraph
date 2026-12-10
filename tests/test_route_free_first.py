@@ -173,9 +173,10 @@ def test_route_and_refusal(tmp_path, capsys):
 
 def test_review_order_rule_350_mimo_pro_then_flash_then_326():
     assert REVIEW_ORDER == (
-        "opencode-go-muse-ember",          # D-7190 required seats lead
-        "opencode-go-deepseek-v4-flash",
+        "opencode-go-muse-ember",          # D-7192 required slots lead, each followed by its substitute
         "opencode-meta-muse-ember",
+        "opencode-go-subq-savant",
+        "opencode-go-deepseek-v4-flash",
         REVIEW_HYDROGEN,
         "gpt-6.2-sol-medium",
         "mimo-v2.6-pro",
@@ -202,6 +203,7 @@ def test_review_order_rule_350_mimo_pro_then_flash_then_326():
     assert [leg.id for leg in gem_plan.legs] == [
         SONNET,
         "opencode-go-muse-ember",
+        "opencode-go-subq-savant",
         "opencode-go-deepseek-v4-flash",
         "gpt-6.2-sol-medium",
         "mimo-v2.6-pro",
@@ -216,7 +218,7 @@ def test_review_mimo_first():
     plan = plan_spawn(CARD, role="review", writer_families=("claude",))
     ids = [leg.id for leg in plan.legs]
     argon = ["agy-gemini-4-argon-low", "agy-gemini-4-argon-medium"]
-    smart = [REVIEW_HYDROGEN, *reversed(argon)]
+    smart = [REVIEW_HYDROGEN, "opencode-go-muse-ember", *reversed(argon)]  # D-7192: Muse joins the smart seat
     assert ids == [*smart, *[id for id in REVIEW_ORDER
                              if id not in (*smart, "opencode-meta-muse-ember", REVIEW_NEON, REVIEW_AGY_SONNET, SONNET)],
                    "cx-gpt-6-luna", "agy-gpt-oss-120b"]
@@ -237,8 +239,8 @@ def test_policy_banned_free_legs_stay_skipped(tmp_path, monkeypatch):
     assert reasons[FREE[1]].startswith("disabled: D-6310")
     assert reasons["omniroute-deepseek-flash"] == "banned_family"
     assert [leg.id for leg in rev.legs] == [
-        REVIEW_HYDROGEN, "agy-gemini-4-argon-medium", "agy-gemini-4-argon-low",
-        "opencode-go-muse-ember", "gpt-6.2-sol-medium", REVIEW_MIMO_PRO, REVIEW_MIMO_FLASH,
+        REVIEW_HYDROGEN, "opencode-go-muse-ember", "agy-gemini-4-argon-medium", "agy-gemini-4-argon-low",
+        "opencode-go-subq-savant", "gpt-6.2-sol-medium", REVIEW_MIMO_PRO, REVIEW_MIMO_FLASH,
         "cx-gpt-6-luna", "agy-gpt-oss-120b"]
     assert reasons[FREE[0]] == "banned_family"
     assert reasons["opencode-go-deepseek-v4-flash"] == "banned_family"
@@ -274,7 +276,7 @@ def test_cli_route_review_mimo_first(tmp_path, capsys, monkeypatch):
                 "cx-gpt-6-luna", "agy-gpt-oss-120b", *argon]
     assert len(ids) == len(expected) and set(ids) == set(expected)
     assert DISABLED_FREE.isdisjoint(ids)
-    assert ids[:5] == [REVIEW_HYDROGEN, *reversed(argon), *REVIEW_REQUIRED]
+    assert ids[:5] == [REVIEW_HYDROGEN, "opencode-go-muse-ember", *reversed(argon), "opencode-go-subq-savant"]
 
 
 def test_route_sol_unavailable_keeps_tier_writer_order():
@@ -511,7 +513,8 @@ def test_d6310_route_orders_low_risk_and_families():
 
     rev = plan_spawn(CARD, role='review', writer_families=('gpt',))
     assert [(l.id, l.effort) for l in rev.legs] == [
-        ('opencode-go-muse-ember', None),   # D-7190 required seats lead
+        ('opencode-go-muse-ember', None),   # D-7192 required slots lead
+        ('opencode-go-subq-savant', None),
         ('opencode-go-deepseek-v4-flash', None),
         (REVIEW_HYDROGEN, 'high'),
         ('mimo-v2.6-pro', None),
@@ -524,6 +527,7 @@ def test_d6310_route_orders_low_risk_and_families():
     assert [(l.id, l.effort) for l in rev_diff.legs] == [
         (SONNET, 'high'),
         ('opencode-go-muse-ember', None),
+        ('opencode-go-subq-savant', None),
         ('opencode-go-deepseek-v4-flash', None),
         ('gpt-6.2-sol-medium', 'medium'),
         ('mimo-v2.6-pro', None),
