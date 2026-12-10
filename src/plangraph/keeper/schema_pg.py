@@ -402,93 +402,143 @@ _NOT_COLUMNS = frozenset({"PRIMARY", "CHECK", "UNIQUE", "CONSTRAINT", "FOREIGN"}
 def registry_version(source):
     """The latest version of the top-level ``MIGRATIONS`` registry in *source* (the text of this file at some
     revision), read by AST and never executed. One reader for the batch land gate, ``pg go-row check`` and
-    the Rust train gate (``plangraph land-train keeper-schema``, which embeds this function). ``ValueError``
-    when the registry is missing, repeated, not a tuple of ``Migration(N, ...)`` calls numbered 1..n, written
-    by anything but the one top-level assignment (``+=``, an annotated assignment, an import, a def,
-    ``global``, a loop target, a ``match`` capture), when the module rebinds names dynamically (``exec``,
-    ``globals``, ``setattr``, a star import, ...) or redefines ``Migration``, or when the source does not
-    parse."""
+    the Rust train gate (``plangraph land-train keeper-schema``, which embeds this function).
+
+    It is an allowlist: every top-level statement must be one of the forms this file really uses (the
+    docstring, ``import ast``/``import re``, ``from __future__ import annotations``, ``from dataclasses import
+    dataclass``, relative imports of plain names, a ``NAME = <plain expression>`` assignment, a function
+    definition without decorators, ``@dataclass(frozen=True) class Migration`` with exactly the fields
+    ``version: int, name: str, sql: str``, and the one ``MIGRATIONS = (Migration(N, ...), ...)`` tuple), and
+    each name is bound once. Anything else (a second binding, an attribute store, a decorator, a loop, a
+    star import, a dunder name, an unlisted call) raises ``ValueError``, so no statement can rebind the
+    registry unseen. ``ValueError`` also when the registry is missing, not a tuple of ``Migration(N, ...)``
+    calls numbered 1..n, or the source does not parse."""
     # Self-contained: the Rust train gate runs only this function, so its helpers live inside it.
-    dynamic_names = frozenset({"exec", "eval", "compile", "globals", "locals", "vars", "setattr", "delattr",
-                               "getattr", "__import__", "__builtins__", "__dict__", "modules", "import_module"})
-    allowed_imports = frozenset({"__future__", "ast", "re", "dataclasses"})  # absolute imports; the rest is opaque
-    def binding_writes(tree, name):
-        """How many places in *tree* bind *name* (assignment, loop, import, def, global, capture)."""
-        writes = 0
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load):
-                writes += 1
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
-                writes += node.name == name
-            elif isinstance(node, ast.alias):
-                writes += (node.asname or node.name.split(".")[0]) == name
-            elif isinstance(node, (ast.Global, ast.Nonlocal)):
-                writes += name in node.names
-            elif type(node).__name__ in ("MatchAs", "MatchStar"):  # pattern captures (3.10+)
-                writes += node.name == name
-            elif type(node).__name__ == "MatchMapping":
-                writes += node.rest == name
-        return writes
+    reserved = frozenset({"Migration", "MIGRATIONS", "dataclass", "ast", "re"})
+    plain_calls = frozenset({"Migration", "frozenset", "_in"})
+    methods = frozenset({"replace", "join", "compile", "format"})
+    in_helper = ast.dump(ast.parse("def _in(values):\n    return \",\".join(f\"'{v}'\" for v in values)\n").body[0])
+    fields = [("version", "int"), ("name", "str"), ("sql", "str")]
+
+    def refuse(why):
+        raise ValueError(why)
+
+    def dunder(name):
+        return name.startswith("__") and name.endswith("__")
+
+    def plain(node):
+        """Whether *node* is a side-effect-free expression of the forms this file's DDL text uses."""
+        if isinstance(node, ast.Constant):
+            return True
+        if isinstance(node, ast.Name):
+            return isinstance(node.ctx, ast.Load) and not dunder(node.id)
+        if isinstance(node, ast.JoinedStr):
+            return all(plain(value) for value in node.values)
+        if isinstance(node, ast.FormattedValue):
+            return plain(node.value) and (node.format_spec is None or plain(node.format_spec))
+        if isinstance(node, ast.BinOp):
+            return isinstance(node.op, (ast.Add, ast.Mod)) and plain(node.left) and plain(node.right)
+        if isinstance(node, ast.UnaryOp):
+            return isinstance(node.op, ast.USub) and plain(node.operand)
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return all(plain(element) for element in node.elts)
+        if isinstance(node, ast.Subscript):
+            return plain(node.value) and plain(node.slice)
+        if isinstance(node, ast.GeneratorExp):     # comprehension variables are local to it
+            return (plain(node.elt) and len(node.generators) == 1 and not node.generators[0].ifs
+                    and not node.generators[0].is_async and plain(node.generators[0].iter)
+                    and all(isinstance(t, ast.Name) for t in ast.walk(node.generators[0].target)
+                            if not isinstance(t, (ast.Tuple, ast.Store))))
+        if isinstance(node, ast.Attribute):
+            return not dunder(node.attr) and plain(node.value)
+        if isinstance(node, ast.Call):
+            callee = node.func
+            named = isinstance(callee, ast.Name) and callee.id in plain_calls
+            method = isinstance(callee, ast.Attribute) and callee.attr in methods and plain(callee.value)
+            return ((named or method) and all(plain(arg) for arg in node.args)
+                    and all(keyword.arg is not None and plain(keyword.value) for keyword in node.keywords))
+        return False
+
+    bound = set()
+
+    def bind(name):
+        if name in bound:
+            refuse(f"{name} is bound more than once")
+        bound.add(name)
 
     try:
         tree = ast.parse(source)
-        registry, = [node.value for node in tree.body if isinstance(node, ast.Assign)
-                     and any(isinstance(target, ast.Name) and target.id == "MIGRATIONS"
-                             for target in node.targets)]
-        writes = binding_writes(tree, "MIGRATIONS")
-        # bare names, attribute forms (builtins.exec, sys.modules), aliases and reflective module imports
-        dynamic = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
-                          and node.id in dynamic_names}
-                         | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
-                            and node.attr in dynamic_names - {"compile"}}  # re.compile
-                         | {alias.name.split(".")[-1] for node in ast.walk(tree)
-                            if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names
-                            if alias.name.split(".")[-1] in dynamic_names}
-                         | {name.split(".")[0] for node in ast.walk(tree)
-                            for name in ([a.name for a in node.names] if isinstance(node, ast.Import)
-                                         else [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level
-                                         else [])
-                            if name.split(".")[0] not in allowed_imports})
-        # every dunder attribute (__globals__, __setattr__, __dict__, ...) and dunder name but __all__ and __name__ reaches
-        # module state reflectively
-        dynamic = sorted(set(dynamic) | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
-                                         and node.attr.startswith("__") and node.attr.endswith("__") and node.attr != "__name__"}
-                         | {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
-                            and node.id.startswith("__") and node.id.endswith("__") and node.id not in ("__all__", "__name__")})
-        if dynamic:
-            raise ValueError("the module rebinds names dynamically (" + ", ".join(dynamic) + ")")
-        if any(isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) for node in ast.walk(tree)):
-            raise ValueError("an attribute is assigned or deleted")
+        registry = None
         for node in tree.body:
-            if isinstance(node, ast.ClassDef) and node.name == "Migration":
-                frozen = [d for d in node.decorator_list if isinstance(d, ast.Call)
-                          and isinstance(d.func, ast.Name) and d.func.id == "dataclass"
-                          and [(k.arg, k.value.value) for k in d.keywords
-                               if isinstance(k.value, ast.Constant)] == [("frozen", True)]
-                          and len(d.keywords) == 1
-                          and not d.args]
-                if (len(node.decorator_list) != 1 or not frozen or node.bases or node.keywords
-                        or any(not isinstance(item, ast.AnnAssign) and not (
-                            isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant))
-                            for item in node.body)):
-                    raise ValueError("Migration must be a plain frozen dataclass of annotated fields")
-        if binding_writes(tree, "Migration") > (1 if any(isinstance(node, ast.ClassDef) and node.name == "Migration"
-                                                         for node in tree.body) else 0):
-            raise ValueError("Migration must be bound at most once, and only by a top-level class")
-        if any(isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)
-               for node in ast.walk(tree)):
-            raise ValueError("a star import can rebind MIGRATIONS")
-        if writes != 1:
-            raise ValueError("MIGRATIONS is written other than by its one top-level assignment")
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                continue
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname or alias.name not in ("ast", "re"):
+                        refuse("only plain `import ast` and `import re` are allowed")
+                    bind(alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                names = [(alias.name, alias.asname) for alias in node.names]
+                if node.level == 0:
+                    if (node.module, names) not in (("__future__", [("annotations", None)]),
+                                                    ("dataclasses", [("dataclass", None)])):
+                        refuse(f"import from {node.module} is not allowed")
+                    if node.module == "dataclasses":
+                        bind("dataclass")
+                else:
+                    if node.module is None or any(name == "*" for name, _ in names):
+                        refuse("a relative import must name its module and its names")
+                    for name, alias in names:
+                        target = alias or name
+                        if target in reserved or dunder(target):
+                            refuse(f"an import binds {target}")
+                        bind(target)
+            elif isinstance(node, ast.Assign):
+                if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
+                    refuse("only `NAME = value` assignments are allowed")
+                name = node.targets[0].id
+                if dunder(name) and name != "__all__":
+                    refuse(f"assignment to {name}")
+                bind(name)
+                if name == "MIGRATIONS":
+                    registry = node.value
+                elif name in reserved or not plain(node.value):
+                    refuse(f"the value of {name} is not a plain expression")
+            elif isinstance(node, ast.FunctionDef):
+                if node.decorator_list or node.name in reserved or dunder(node.name):
+                    refuse(f"function {node.name} is not allowed")
+                if not all(plain(default) for default in node.args.defaults + [d for d in node.args.kw_defaults if d]):
+                    refuse(f"function {node.name} has a non-plain default")
+                if node.name == "_in" and ast.dump(node) != in_helper:
+                    refuse("_in is not the known helper")
+                bind(node.name)
+            elif isinstance(node, ast.ClassDef):
+                body = [item for item in node.body if not (isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant))]
+                decorator = node.decorator_list[0] if len(node.decorator_list) == 1 else None
+                if (node.name != "Migration" or node.bases or node.keywords
+                        or not (isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Name)
+                                and decorator.func.id == "dataclass" and not decorator.args
+                                and [(k.arg, ast.dump(k.value)) for k in decorator.keywords]
+                                == [("frozen", ast.dump(ast.Constant(True)))])
+                        or [(item.target.id, item.annotation.id) for item in body
+                            if isinstance(item, ast.AnnAssign) and item.value is None
+                            and isinstance(item.target, ast.Name) and isinstance(item.annotation, ast.Name)] != fields
+                        or len(body) != len(fields)):
+                    refuse("Migration must be a plain frozen dataclass with version: int, name: str, sql: str")
+                bind("Migration")
+            else:
+                refuse(f"a {type(node).__name__} statement is not an allowed top-level form")
         if not isinstance(registry, ast.Tuple):
-            raise ValueError("the registry must be a tuple, which nothing can append to")
-        versions = [entry.args[0].value for entry in registry.elts
-                    if isinstance(entry, ast.Call) and isinstance(entry.func, ast.Name)
-                    and entry.func.id == "Migration"]
-        if (not versions or len(versions) != len(registry.elts)
-                or any(type(version) is not int for version in versions)
-                or versions != list(range(1, len(versions) + 1))):
-            raise ValueError("migration versions must be consecutive from 1")
+            refuse("the registry must be one top-level tuple, which nothing can append to")
+        versions = []
+        for entry in registry.elts:
+            if not (isinstance(entry, ast.Call) and isinstance(entry.func, ast.Name) and entry.func.id == "Migration"
+                    and entry.args and not entry.keywords and plain(entry)
+                    and isinstance(entry.args[0], ast.Constant) and type(entry.args[0].value) is int):
+                refuse("every registry entry must be Migration(N, ...)")
+            versions.append(entry.args[0].value)
+        if not versions or versions != list(range(1, len(versions) + 1)):
+            refuse("migration versions must be consecutive from 1")
         return versions[-1]
     except (SyntaxError, AttributeError, IndexError, ValueError) as exc:
         raise ValueError(f"the MIGRATIONS registry is unreadable: {exc}") from None

@@ -71,6 +71,19 @@ def test_real_schema_pg_matches_runtime_latest():
     REAL + "Migration.version = property(lambda self: 99)\n",
     REAL + "MIGRATIONS[-1].version = 99\n",
     REAL + "import pickle\npickle.loads(b'')\n",
+    REAL + "from . import _evil\n",
+    REAL + "from ._evil import *\n",
+    CLS.replace("version: int\n    name: str", "name: str\n    version: int") + REAL,
+    CLS.replace("import dataclass", "import dataclass as d") + REAL,
+    "from dataclasses import dataclass\ndataclass = lambda **kw: (lambda c: property(lambda self: 99))\n" + CLS + REAL,
+    CLS.replace("@dataclass(frozen=True)", "@dataclass(frozen=True)\n@other") + REAL,
+    CLS.replace("class Migration:", "class Migration(tuple):") + REAL,
+    REAL + "if True:\n    pass\n",
+    REAL + "X = [].append(1)\n",
+    REAL + "X = evil()\n",
+    REAL + "MIGRATIONS += (Migration(3, 'c', Z),)\n",
+    REAL + "for MIGRATIONS in ():\n    pass\n",
+    REAL + "@decorate\ndef f():\n    pass\n",
     REAL + "import marshal\n",
     CLS.replace("@dataclass(frozen=True)", "@dataclass") + REAL,
     CLS.replace("sql: str", "sql: str\n    def __post_init__(self):\n        pass") + REAL,
@@ -91,3 +104,7 @@ def test_the_exec_rebinding_really_changes_the_runtime_version():
     """Why the refusal above matters: runtime LATEST is higher than the literal registry."""
     source = REAL + "exec(\"MIGRATIONS = (Migration(1,'a',X), Migration(2,'b',Y), Migration(3,'c',Z))\")\n"
     assert _runtime_latest(source) == 3
+
+
+def test_the_plain_frozen_dataclass_shape_is_accepted():
+    assert schema_pg.registry_version(CLS + REAL) == 2

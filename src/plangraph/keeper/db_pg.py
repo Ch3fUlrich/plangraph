@@ -449,37 +449,44 @@ def _read_id(*paths):
 
 
 def _host_tag():
-    """A stable per-host identity (survives reboots) that goes into ``application_name``; ``None`` when
-    the host cannot name itself."""
-    parts = [_read_id("/etc/machine-id", "/var/lib/dbus/machine-id")]
-    with suppress(OSError, ValueError):
-        parts.append(socket.gethostname())
-    if not any(parts):
+    """A stable per-host identity (survives reboots) that goes into ``application_name``; ``None`` unless the
+    host has a readable machine id (the hostname alone is not unique)."""
+    machine = _read_id("/etc/machine-id", "/var/lib/dbus/machine-id")
+    if not machine:
         return None
-    return "pgk-" + hashlib.sha256("|".join(p or "" for p in parts).encode("utf-8")).hexdigest()[:12]
+    name = ""
+    with suppress(OSError, ValueError):
+        name = socket.gethostname()
+    return "pgk-" + hashlib.sha256(f"{machine}|{name}".encode("utf-8")).hexdigest()[:12]
 
 
 def _boot_tag(boot_path="/proc/sys/kernel/random/boot_id"):
-    """Identity of this boot (changes at every reboot, a kernel counter-free random id), or ``None``."""
+    """Identity of this boot (changes at every reboot), or ``None``."""
     boot = _read_id(boot_path)
     return hashlib.sha256(boot.encode("utf-8")).hexdigest()[:12] if boot else None
 
 
+_TAG = re.compile(r"pgk-[0-9a-f]{12}\.[0-9a-f]{12}")
+
+
 def _application_name():
-    """``PGAPPNAME`` (if set) plus ``<host tag>.<boot tag>``: how a holder is known to be from this host and
-    from which boot. Without a boot id only the host tag is set, and such a holder is never terminated."""
+    """``<host tag>.<boot tag>`` first, then ``PGAPPNAME`` (if set): the tag leads so PostgreSQL's 63-byte
+    cut can never truncate it. Without a machine id or boot id no tag is set, and such a holder is never
+    terminated."""
     host, boot, base = _host_tag(), _boot_tag(), os.environ.get("PGAPPNAME", "").strip()
-    tag = None if host is None else (f"{host}.{boot}" if boot else host)
-    return (f"{base} {tag}" if base else tag) if tag else (base or None)
+    tag = f"{host}.{boot}" if host and boot else None
+    return (f"{tag} {base}" if base else tag) if tag else (base or None)
 
 
 def _holder_from_previous_boot(app, host, boot):
-    """True when *app* ends with this host's tag carrying a boot tag that is not this boot's."""
+    """True when *app* starts with a full-length tag of this host and a boot tag that is not this boot's."""
     if not host or not boot or not app:
         return False
-    last = str(app).split(" ")[-1]
-    held_host, dot, held_boot = last.partition(".")
-    return bool(dot) and held_host == host and bool(held_boot) and held_boot != boot
+    first = str(app).split(" ", 1)[0]
+    if not _TAG.fullmatch(first):
+        return False
+    held_host, _, held_boot = first.partition(".")
+    return held_host == host and held_boot != boot
 
 
 def _parse_ip(value):

@@ -483,8 +483,8 @@ def test_an_undecodable_machine_id_fails_closed_instead_of_raising(tmp_path, mon
     assert db_pg._read_id(bad) is None
     real = db_pg.Path
     monkeypatch.setattr(db_pg, "Path", lambda p: real(bad) if str(p).endswith("machine-id") else real(p))
-    monkeypatch.setattr(db_pg.socket, "gethostname", lambda: "")
-    assert db_pg._host_tag() is None          # no raise: the host simply cannot name itself
+    monkeypatch.setattr(db_pg.socket, "gethostname", lambda: "shared-name")
+    assert db_pg._host_tag() is None          # no raise; a hostname alone never names a host
     assert isinstance(db_pg._application_name(), (str, type(None)))
 
 
@@ -494,7 +494,7 @@ def test_application_name_carries_host_tag_and_keeps_pgappname(monkeypatch):
     tag = db_pg._host_tag() + ".b00000000001"
     assert db_pg._application_name() == tag
     monkeypatch.setenv("PGAPPNAME", "svc")
-    assert db_pg._application_name() == f"svc {tag}"
+    assert db_pg._application_name() == f"{tag} svc"
 
 
 def test_connect_sets_the_host_tag_as_application_name(monkeypatch):
@@ -601,6 +601,9 @@ def test_lock_pg_terminates_stale_preboot_holder_from_this_host_once(tmp_path, m
     ([(66755, "192.0.2.10", None)], "b00000000001", "192.0.2.10"),
     ([(66755, "192.0.2.10", TAG)], "b00000000001", "192.0.2.10"),            # no boot tag: unprovable
     ([(66755, "192.0.2.10", "x" + OLD)], "b00000000001", "192.0.2.10"),
+    ([(66755, "192.0.2.10", OLD[:-4])], "b00000000001", "192.0.2.10"),        # truncated boot tag
+    ([(66755, "192.0.2.10", NOW[:-3])], "b00000000001", "192.0.2.10"),        # same boot, cut by PostgreSQL
+    ([(66755, "192.0.2.10", "svc " + OLD)], "b00000000001", "192.0.2.10"),    # the tag must lead
     ([(66755, "192.0.2.10", TAG + ".")], "b00000000001", "192.0.2.10"),
     ([(66755, "192.0.2.99", OLD)], "b00000000001", "192.0.2.10"),            # other address
     ([(66755, "192.0.2.10", OLD)], None, "192.0.2.10"),                      # this boot unknown
@@ -625,8 +628,8 @@ def test_a_holder_from_just_before_the_reboot_is_terminated(tmp_path, monkeypatc
     assert raw.terminated == [7]
 
 
-def test_holder_tag_may_follow_a_pgappname_prefix(tmp_path, monkeypatch):
-    raw = _FakeLockRaw([False, True], [(7, "192.0.2.10", f"svc {OLD}")])
+def test_holder_tag_may_precede_a_pgappname(tmp_path, monkeypatch):
+    raw = _FakeLockRaw([False, True], [(7, "192.0.2.10", f"{OLD} svc")])
     _patch_lock(monkeypatch, raw)
     db_pg.lock_pg(tmp_path / "k.db", dsn="postgresql://192.0.2.1/db", schema="keeper").release()
     assert raw.terminated == [7]
@@ -673,3 +676,9 @@ def test_a_holder_that_vanished_is_retried_once_without_termination(tmp_path, mo
     _patch_lock(monkeypatch, raw)
     db_pg.lock_pg(tmp_path / "k.db", dsn="postgresql://192.0.2.1/db", schema="keeper").release()
     assert raw.terminated == []
+
+
+def test_a_long_pgappname_cannot_truncate_the_tag(monkeypatch):
+    monkeypatch.setenv("PGAPPNAME", "x" * 200)
+    monkeypatch.setattr(db_pg, "_boot_tag", lambda *a: "b00000000001")
+    assert db_pg._application_name()[:63].startswith(db_pg._host_tag() + ".b00000000001 ")
