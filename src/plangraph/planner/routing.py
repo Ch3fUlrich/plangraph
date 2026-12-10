@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, asdict, field
-from plangraph.routing_support.liveness import read_leg_model, unavailable
+from plangraph.routing_support.liveness import credential_skip_reason, read_leg_model, unavailable
 from plangraph.routing_support.risk import evaluate_risk, measure_card_shape
 import json
 import os
@@ -316,9 +316,18 @@ def route_card(card: Mapping, *, legs: Sequence[Leg] = DEFAULT_LEGS, subtasks: i
         from .route_policy import implement_key
         eligible.sort(key=lambda t: implement_key(t[2], t[0], t[1]))
     elif effective_role == "review":
-        eligible.sort(key=lambda t: review_key(t[2], t[0], t[1]))
+        large = effective > WINDOW_TOKENS[largest]
+        eligible.sort(key=lambda t: (
+            t[2].family != "subq" if large else t[2].family == "subq",
+            review_key(t[2], t[0], t[1]),
+        ))
     else:
-        eligible.sort(key=lambda t: (research and t[2].claude_family, t[0], t[1]))
+        large = effective > WINDOW_TOKENS[largest]
+        eligible.sort(key=lambda t: (
+            research and t[2].claude_family,
+            (t[2].family != "subq" if large else t[2].family == "subq") if research else False,
+            t[0], t[1],
+        ))
     plan = tuple(leg for _, _, leg in eligible)
     level, seats = _review(tags, risk)
     return Route(window_class=window_class, harness=plan[0].harness, legs=plan,
@@ -416,7 +425,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     native_review = role == "review" and legs is DEFAULT_LEGS
     native_implement = role == "implement" and legs is DEFAULT_LEGS
     from .legs import (CLIENT_MISSING, LOW_RISK_ONLY_LEGS, REVIEW_AGY_SONNET, REVIEW_ARGON,
-                       REVIEW_ARGON_LOW, REVIEW_GPT, REVIEW_HYDROGEN, REVIEW_MIMO_PRO, REVIEW_ORDER, REVIEW_REQUIRED, REVIEW_SONNET,
+                       REVIEW_ARGON_LOW, REVIEW_GPT, REVIEW_HYDROGEN, REVIEW_MIMO_PRO, REVIEW_ORDER, REVIEW_SEAT_LEGS, REVIEW_SONNET,
                        review_route_pool)
     if native_review:
         legs = review_route_pool(legs)
@@ -461,6 +470,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     if role not in LEG_ROLES:
         raise ValueError(f"role must be {'|'.join(LEG_ROLES)}")
     score_role = "orchestrate" if role == "research" else role
+    large_context = effective_estimate(card["estimate_tokens"], 1) > WINDOW_TOKENS[WINDOW_CLASSES[-1]]
     from plangraph.routing_support.risk import evaluate_risk, propose_risk_tags
     paths = card.get('paths', card.get('write_set', ()))
     risk_tags = card.get('risk_tags', ())
@@ -604,7 +614,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
             for key in (writer_model, LEAD_WRITER, REVIEW_GPT))
     # D-6652: the Claude review seat only when both required OpenCode seats are out of the route.
     required_seats_out = native_review and not any(
-        leg.id in REVIEW_REQUIRED and leg.id not in blocked and leg.family not in excluded
+        leg.id in REVIEW_SEAT_LEGS and leg.id not in blocked and leg.family not in excluded
         and not policy.skip_reason(leg, role) for leg in candidates)
     review_sonnet = REVIEW_AGY_SONNET
     if native_review and (quota_limited(sonnet_status) or any(
@@ -631,7 +641,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
             state_reason = status.get("reason") or state_reason
         if leg.id in blocked and (status.get("evidence") or {}).get("kind") == "auth_refused":
             state_reason = "auth_refused"
-        reason = policy.skip_reason(leg, role) or state_reason
+        reason = policy.skip_reason(leg, role) or state_reason or credential_skip_reason(leg)
         if (not reason and (native_implement or native_review) and leg.claude_family
                 and not (native_implement and leg.id in SONNET_WRITERS and codex_limited)
                 and not (native_implement and leg.id not in SONNET_WRITERS and claude_quota_fallback)
@@ -662,7 +672,8 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
                 not delta_document or leg.id == REVIEW_MIMO_PRO):
             reason = "inline_only_needs_diff"
         elif native_review and leg.id not in REVIEW_ORDER and seat_family(leg.family) != "openai" and not (
-                low_risk and leg.id in LOW_RISK_ONLY_LEGS):
+                low_risk and leg.id in LOW_RISK_ONLY_LEGS) and not (
+                leg.family == "subq" and large_context):
             reason = "review_route_excluded"
         elif row is not None and (ineligible := rank_ineligible(
                 leg, row, risk=ranking_risk, effort=card.get('effort'), now=now,
@@ -694,7 +705,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
         "review_route_excluded", "low_risk_only", "claude_requires_gpt_and_hydrogen_limits",
         "claude_requires_codex_limited",
         "repository_review_tools_unavailable", "benchmark_unmeasured", "opencode_tools_denied",
-        "effort_channel", "stale_row", "canary_pending")}
+        "effort_channel", "stale_row", "canary_pending") or str(s["reason"]).startswith("missing_key:")}
     try:
         route = route_card(card, legs=candidates, unavailable=blocked | policy_skipped,
                            exclude_families=excluded, role=role, now=now, view=view)
@@ -745,20 +756,29 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
                     ordered[i] = leg
         # Only measured legs bypass role preferences, never the cost-tier key.
         table_order = {leg.id: i for i, leg in enumerate(ordered)}
-        ordered.sort(key=lambda leg: review_key(leg, TIERS.index(leg.tier), table_order[leg.id],
-                     measured=rows.get(leg.model, rows.get(leg.id)) is not None))
+        ordered.sort(key=lambda leg: (
+            leg.family != "subq" if large_context else leg.family == "subq",
+            review_key(leg, TIERS.index(leg.tier), table_order[leg.id],
+                       measured=rows.get(leg.model, rows.get(leg.id)) is not None),
+        ))
     if native_review:
         gpt_diff = "openai" in writer_set and bool(card.get("diff_ref"))
         if gpt_diff and {REVIEW_HYDROGEN, REVIEW_MIMO_PRO}.intersection(l.id for l in ordered) and any(l.id == review_sonnet for l in ordered):
             skipped.append(dict(leg=review_sonnet, reason="review_route_excluded", evidence=None))
             ordered = [l for l in ordered if l.id != review_sonnet]
-        ordered.sort(key=lambda leg: len(REVIEW_ORDER) + 2 + REVIEW_ORDER.index(leg.id) if leg.id in (REVIEW_ARGON_LOW, REVIEW_ARGON)
-                     else REVIEW_ORDER.index(leg.id) if leg.id in REVIEW_ORDER
-                     else len(REVIEW_ORDER) + (leg.id in LOW_RISK_ONLY_LEGS))
+        ordered.sort(key=lambda leg: (
+            0 if (large_context and leg.family == "subq") else 1,
+            len(REVIEW_ORDER) + 2 + REVIEW_ORDER.index(leg.id) if leg.id in (REVIEW_ARGON_LOW, REVIEW_ARGON)
+            else REVIEW_ORDER.index(leg.id) if leg.id in REVIEW_ORDER
+            else len(REVIEW_ORDER) + (leg.id in LOW_RISK_ONLY_LEGS),
+        ))
         if sensitive_review and not gpt_diff:
             ordered.sort(key=lambda leg: leg.id != review_sonnet)
         source = "operator-order"
-    ordered.sort(key=lambda leg: role in ("orchestrate", "research") and leg.claude_family)  # D-4812/D-297: Claude last
+    ordered.sort(key=lambda leg: (
+        (leg.family != "subq" if large_context else leg.family == "subq") if role == "research" else False,
+        role in ("orchestrate", "research") and leg.claude_family,  # D-4812/D-297: Claude last
+    ))
     if role in ('implement', 'review'):
         from plangraph.planner.route_policy import codex_leg_effort
         ordered = [codex_leg_effort(leg, card) for leg in ordered]
@@ -775,7 +795,8 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
         if seat_policy:
             reasons.append(seat_policy)
     error = None
-    if role == "review" and len(seats) < (1 if seat_policy == "smart_review_seat" else 2):
+    if role == "review" and len(seats) < (
+            1 if (seat_policy == "smart_review_seat" or (large_context and any(s.family == "subq" for s in seats))) else 2):
         error = TWO_FAMILIES_UNAVAILABLE
     elif open_parts:
         error = "seat coverage unmet for writer parts: " + ", ".join(open_parts)
@@ -789,7 +810,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     groups = split_findings(card.get('findings', ()), limit=threshold) if role == 'implement' else ()
     return SpawnPlan(tuple(ordered), tuple(skipped), source, tuple(seats), tuple(reasons), error, gaps,
                      tuple(candidate_details), groups, coverage, placement, quota_states, effort, route.first_leg.id,
-                     tuple(leg.id for leg in ordered if leg.id in smart_review_legs()) if seat_policy == "smart_review_seat" else (),
+                     tuple(leg.id for leg in ordered if leg.id in smart_review_legs()) if seat_policy in ("smart_review_seat", "smart_review_muse_seat") else (),
                      catalog_seed_sha=seed_sha)
 
 

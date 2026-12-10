@@ -113,7 +113,7 @@ def test_service_route_requires_real_codex_quota_for_claude(tmp_path, monkeypatc
 
     models = {leg.id: leg.model for leg in DEFAULT_LEGS}
     fallback = 'agy-claude-sonnet-5-5-high'
-    inactive = 'opencode-go-glm-5.3-flash'
+    inactive = 'opencode-go-muse-ember'
     unreachable = 'opencode-deepseek-v4.1-flash-free'
     unlisted = 'opencode-go-deepseek-v4-flash'
     # An advertised model with no corresponding provider snapshot is unreachable.

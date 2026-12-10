@@ -6,6 +6,18 @@
         "glm-5.3-flash-free": {"modelID": "glm-5.3-flash-free"}
       }
     },
+    "opencode-go": {
+      "models": {
+        "muse-ember-1.1-free": {"modelID": "muse-ember-1.1-free"},
+        "subq-savant-1.4-free": {"modelID": "subq-savant-1.4-free"}
+      }
+    },
+    "meta": {
+      "env": ["META_API_KEY"],
+      "models": {
+        "muse-ember-1.1": {"modelID": "muse-ember-1.1"}
+      }
+    },
     "mimo": {
       "package": "@opencode/ai/providers/openai-compatible",
       "name": "MiMo direct gateway legs (D-2459)",

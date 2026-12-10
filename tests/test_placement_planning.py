@@ -138,10 +138,11 @@ def test_research_admits_large_requests(estimate, monkeypatch):
     assert all('research' in leg.roles and leg.max_request_tokens >= estimate for leg in plan.legs)
     assert {leg.id for leg in plan.legs} >= {
         'agy-gemini-4-hydrogen-high', 'agy-gemini-4-argon-medium',
-        'opencode-go-glm-5.3-flash', 'opencode-go-deepseek-v4-flash',
+        'opencode-go-subq-savant', 'opencode-go-deepseek-v4-flash',
         'claude-sonnet-5-5-high',
     }
-    assert plan.legs[-1].claude_family
+    # SubQ (4M window) joins a large research route; the Claude leg still ends the rest.
+    assert [leg for leg in plan.legs if leg.family != 'subq'][-1].claude_family
 
 
 def test_research_refusal_names_token_limits_and_each_limited_leg(tmp_path):
@@ -150,7 +151,7 @@ def test_research_refusal_names_token_limits_and_each_limited_leg(tmp_path):
         return lambda model, **scope: {'state': state, 'evidence': None}
     service = SpawnService(state=tmp_path, leg_reader=status('available'))
     with pytest.raises(SpawnRefused, match='max_request_tokens'):
-        service.route({'estimate_tokens': 950_000}, role='research')
+        service.route({'estimate_tokens': 5_000_000}, role='research')  # past SubQ's 4M window
     expected = service.route({'estimate_tokens': 400_000}, role='research').legs
     service = SpawnService(state=tmp_path, leg_reader=status('limited'))
     with pytest.raises(SpawnRefused) as caught:

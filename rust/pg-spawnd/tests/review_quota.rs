@@ -237,9 +237,9 @@ fn ordinary_smart_review_without_a_verdict_starts_the_weak_pair_after_its_altern
         "fixture-deepseek",
         "deepseek",
     );
-    let glm = leg("opencode-go-glm-5.3-flash", "fixture-glm", "glm");
+    let muse = leg("opencode-go-muse-ember", "fixture-muse", "muse");
     let plan = json!({
-        "first_leg":first, "legs":[first,alternate,deepseek,glm], "review_seats":[first],
+        "first_leg":first, "legs":[first,alternate,deepseek,muse], "review_seats":[first],
         "smart_review_candidates":[first["id"],alternate["id"]], "reasons":["smart_review_seat"]
     });
     std::fs::write(
@@ -328,7 +328,7 @@ printf '%s' "$spec" | sed "s|__scratch__|$scratch|g"
         assert_eq!(child["status"], "completed", "{child}");
         actual.push(child["plan"]["first_leg"]["id"].clone());
     }
-    assert_eq!(actual, [deepseek["id"].clone(), glm["id"].clone()]);
+    assert_eq!(actual, [muse["id"].clone(), deepseek["id"].clone()]);
 }
 
 #[path = "review_quota/bounded.rs"]

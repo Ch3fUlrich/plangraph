@@ -64,7 +64,7 @@ def test_shipped_providers_are_safe(monkeypatch, override):
     if override is not None:
         monkeypatch.setenv('PLANGRAPH_PROVIDERS_FILE', override)
     providers = o.load_root_providers()
-    assert set(providers) == {'opencode', 'mimo', 'omniroute'}
+    assert set(providers) == {'opencode', 'opencode-go', 'meta', 'mimo', 'omniroute'}
     assert providers == json.loads(SHIPPED_FILE.read_text(encoding='utf-8'))['providers']
     for entries in env_entries(providers):
         assert isinstance(entries, list)

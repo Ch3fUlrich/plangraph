@@ -18,6 +18,7 @@ from typing import Any
 PROVIDER_HARNESS: dict[str, Any] = {
     "opencode-go": "opencode",
     "opencode": "opencode",
+    "meta": "opencode",
     "mimo": "opencode",
     "cx": "opencode",
     "agy": None,

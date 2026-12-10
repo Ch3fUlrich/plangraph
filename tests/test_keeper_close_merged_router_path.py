@@ -416,9 +416,12 @@ def test_review_seats_accepts_one_witnessed_completion_after_skips(unseated_w, t
 
 @pytest.mark.parametrize("leg,tail,accepted", [
     ("opencode-go-deepseek-v4-flash", "FILES READ: src/lib.rs\nTEST_GAMING: no\nVERDICT: ACCEPT\n", True),
-    ("opencode-go-glm-5.3-flash", "FILES READ: src/lib.rs:3\nTEST_GAMING: no\nVERDICT: ACCEPT\n", True),
+    ("opencode-go-muse-ember", "FILES READ: src/lib.rs:3\nTEST_GAMING: no\nVERDICT: ACCEPT\n", True),
+    ("opencode-go-subq-savant", "FILES READ: src/lib.rs:3\nTEST_GAMING: no\nVERDICT: ACCEPT\n", True),
+    ("opencode-meta-muse-ember", "TEST_GAMING: no\nVERDICT: ACCEPT\n", False),
     ("opencode-go-deepseek-v4-flash", "FILES READ: diff only\nTEST_GAMING: no\nVERDICT: ACCEPT\n", False),
-    ("opencode-go-glm-5.3-flash", "TEST_GAMING: no\nVERDICT: ACCEPT\n", False),
+    ("opencode-go-muse-ember", "TEST_GAMING: no\nVERDICT: ACCEPT\n", False),
+    ("opencode-go-subq-savant", "TEST_GAMING: no\nVERDICT: ACCEPT\n", False),
     ("agy-gemini-4-hydrogen-high", "TEST_GAMING: no\nVERDICT: ACCEPT\n", True),   # not a required seat
 ])
 def test_required_opencode_seat_counts_only_with_files_read(unseated_w, tmp_path, leg, tail, accepted):

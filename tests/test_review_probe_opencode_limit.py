@@ -59,12 +59,12 @@ def test_a_failed_opencode_leg_still_fails_the_unit(tmp_path, monkeypatch, capsy
 
 
 def test_a_limited_leg_beside_a_failed_leg_still_fails_the_unit(tmp_path, monkeypatch, capsys):
-    ids = ('opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash')
+    ids = ('opencode-go-deepseek-v4-flash', 'opencode-go-muse-ember')
     sweep, calls, store, selected = _run(
         tmp_path, monkeypatch, capsys,
         lambda model: (LIMIT_REPLY, '') if 'deepseek' in model else ('', 'connection reset by peer'), ids)
     code, reply = sweep()
-    assert (code, reply['limited_legs']) == (1, [selected[0].id])
+    assert (code, reply['limited_legs']) == (1, ['opencode-go-deepseek-v4-flash'])
 
 
 def test_any_skipped_row_does_not_fail_the_sweep(tmp_path, monkeypatch):

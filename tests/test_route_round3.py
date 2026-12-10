@@ -23,7 +23,8 @@ def assert_review_seat_safety(estimate):
         # seat must fit its own request limit and contribute a distinct family.
         limit = {leg.id: leg.max_request_tokens for leg in DEFAULT_LEGS}
         fits = lambda leg_id: estimate * 100 <= USABLE_FRACTION_PCT * limit[leg_id]
-        order = [("opencode-go-deepseek-v4-flash", "deepseek"), ("opencode-go-glm-5.3-flash", "glm"),
+        order = [("opencode-go-muse-ember", "muse"), ("opencode-go-subq-savant", "subq"),
+                 ("opencode-go-deepseek-v4-flash", "deepseek"),
                  ("agy-gemini-4-hydrogen-high", "gemini"), ("opencode-deepseek-v4.1-flash-free", "deepseek")]
         expected, families = [], set()
         for leg_id, family in order:
@@ -84,9 +85,10 @@ def test_top_level_definition_spacing():
 def test_registered_fallback_inputs():
     from plangraph.planner.legs import DEFAULT_LEGS
     table = {leg.id: leg for leg in DEFAULT_LEGS}
-    for id in ("omniroute-deepseek-flash", "omniroute-muse-spark", "agy-opus",
-               "opencode-go-glm-5.3-flash"):
+    for id in ("omniroute-deepseek-flash", "omniroute-muse-spark", "agy-opus"):
         assert table[id].disabled is None
+    assert table["opencode-go-glm-5.3-flash"].disabled == (
+        "D-7190: owner retired glm-5.3-flash 2026-12-10; never remove (D-3828)")
     assert table["deepseek"].tier == "paid"
     assert table["opencode-go-glm-5.3-flash"].model == "opencode-go/glm-5.3-flash"
 

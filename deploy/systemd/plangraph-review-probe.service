@@ -10,4 +10,4 @@ NoNewPrivileges=yes
 ExecStartPre=-%h/.local/bin/pg-spawnd check-manage-key --state %S/plangraph --json
 # Allow twelve sequential 120s probes plus 30s overhead.
 ExecStart=/usr/bin/python3 -m plangraph.spawner.cli --state %S/plangraph probe --all-reviewers --timeout 120 --json
-TimeoutStartSec=25min
+TimeoutStartSec=30min

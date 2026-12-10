@@ -440,7 +440,7 @@ def test_resolver_gemini_argon_smart_model_and_cost_adaptation():
     models = {m["id"]: m for m in get_catalog_models()}
     glm_flash = models["opencode-go/glm-5.3-flash"]
     assert glm_flash is not None
-    assert glm_flash["available"] == 1
+    assert glm_flash["available"] == 0  # D-7190: retired from every route
     assert glm_flash["tier"] == "subscription"
     assert glm_flash["family"] == "glm"
 
@@ -456,7 +456,7 @@ def test_resolver_gemini_argon_smart_model_and_cost_adaptation():
 def test_resolver_codex_luna_only():
     """Verify Codex ACP allows luna-high while rejecting astra-max and sol-* from SQLite CatalogDB."""
     all_rows = get_catalog_models()
-    assert len(all_rows) == 27, "get_catalog_models() must query the 27 visible rows (D-6366 un-retires the two argon rows from SQLite CatalogDB (retired history excluded)"
+    assert len(all_rows) == 30, "get_catalog_models() must query the 30 visible rows (D-6366 un-retires the two argon rows from SQLite CatalogDB (retired history excluded)"
     models = {m["id"]: m for m in all_rows}
 
     assert is_model_available(models["cxa/gpt-6-luna-high"]) is True
