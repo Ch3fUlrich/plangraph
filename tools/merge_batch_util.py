@@ -109,6 +109,12 @@ def items_in(text):
     return found
 
 
+def drop_bare_twins(keys):
+    """Drop a key without its project when the same id is also named with one (one commit of a part forgot it)."""
+    qualified = {key.split(":", 1)[1] for key in keys if ":" in key}
+    return {key for key in keys if ":" in key or key not in qualified}
+
+
 def part_items(st, rec, *, require_keys=True):
     wt, merge, head = st["worktree"], rec["merge"], rec["head"]
     if git("rev-parse", f"{merge}^2", cwd=wt).stdout.strip() != head:
@@ -116,7 +122,7 @@ def part_items(st, rec, *, require_keys=True):
     from plangraph.keeper.evidence_git import plan_items  # the keeper's reading of a commit's trailers
 
     messages = git("log", "--format=%B%x1d", f"{merge}^1..{head}", cwd=wt).stdout.split("\x1d")
-    keys = {key for message in messages for key in plan_items(message)}
+    keys = drop_bare_twins({key for message in messages for key in plan_items(message)})
     if (require_keys and not keys) or any(not re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", key) for key in keys):
         raise MergeBatchError(f"part #{rec['pr']} needs a Plan-Item for its keeper-bound review")
     return keys
@@ -159,7 +165,7 @@ def train_key_lists(st):
         origin = f"origin/{st.get('base') or 'main'}"
         known = git("rev-parse", "--verify", "-q", f"{origin}^{{commit}}", cwd=wt, ok=(0, 1)).returncode == 0
         found, held = train_trailer_keys(GitAdapter(), wt, head, [base, *([origin] if known else [])])
-        delivered, deferred = (delivered | set(found)) - set(held), set(held)
+        delivered, deferred = drop_bare_twins((delivered | set(found)) - set(held)), set(held)
     if re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", st.get("plan") or ""):
         delivered.add(st["plan"])
     return sorted(delivered), sorted(deferred)
