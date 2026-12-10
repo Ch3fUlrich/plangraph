@@ -26,9 +26,10 @@ D25_IDS = [
     "omniroute-deepseek-flash", "omniroute-muse-spark", "agy-opus", "opencode-go-beam-free",
     "opencode-go-glm-5.3-flash", "opencode-go-qwen3.8-max", "omniroute-grok-4.7",
     "opencode-go-muse-spark", "opencode-console-muse-spark", "opencode-go-deepseek-v4-flash",
+    "opencode-go-muse-ember", "opencode-meta-muse-ember", "opencode-go-subq-savant",
     "deepseek", "claude-haiku-5.5",
 ]
-#: Route order: tiers ascending (free x7, subscription x22, paid x1).
+#: Route order: tiers ascending (free x7, subscription x25, paid x1).
 ROUTE_IDS = [
     "qodercli-qwen3.8-flash", "opencode-deepseek-v4.1-flash-free", "opencode-glm-5.3-flash-free",
     "openrouter-free", "opencode-flint-40b-free", "opencode-big-pickle", "opencode-go-beam-free",
@@ -38,7 +39,8 @@ ROUTE_IDS = [
     "agy-claude-opus", "agy-opus-5.5", "omniroute-deepseek-flash", "omniroute-muse-spark",
     "agy-opus", "opencode-go-glm-5.3-flash", "opencode-go-qwen3.8-max",
     "omniroute-grok-4.7", "opencode-go-muse-spark", "opencode-console-muse-spark",
-    "opencode-go-deepseek-v4-flash", "claude-haiku-5.5", "deepseek",
+    "opencode-go-deepseek-v4-flash", "opencode-go-muse-ember", "opencode-meta-muse-ember",
+    "opencode-go-subq-savant", "claude-haiku-5.5", "deepseek",
 ]
 
 def card(**kw):
@@ -66,7 +68,7 @@ def test_default_legs_exact_d25_order():
     assert "trial" not in {leg.tier for leg in DEFAULT_LEGS}
     # Independent expected tiers catch mis-tiered entries without routing them.
     by_id = {leg.id: leg for leg in DEFAULT_LEGS}
-    assert [by_id[leg_id].tier for leg_id in ROUTE_IDS] == ["free"] * 7 + ["subscription"] * 22 + ["paid"]
+    assert [by_id[leg_id].tier for leg_id in ROUTE_IDS] == ["free"] * 7 + ["subscription"] * 25 + ["paid"]
     ids_ = [leg.id for leg in DEFAULT_LEGS]
     assert ids_.index("cx-gpt-6.2-sol-medium") < ids_.index("cx-gpt-6.2-astra") < ids_.index("agy-gemini-4-neon-medium") < ids_.index("mimo-v2.6-flash")
     assert ids_[-2:] == ["deepseek", "claude-haiku-5.5"]  # D-3605 Haiku leg
@@ -166,7 +168,9 @@ def test_90000_goes_256k_and_only_legs_with_that_window():
                       "agy-gemini-4-neon-medium", "mimo-v2.6-flash", "mimo-v2.6-pro",
                       "agy-sonnet-5.5", "agy-claude-opus", "agy-opus-5.5",
                       "opencode-go-glm-5.3-flash", "omniroute-grok-4.7",
-                      "opencode-go-deepseek-v4-flash", "claude-haiku-5.5", "deepseek"]
+                      "opencode-go-deepseek-v4-flash", "opencode-go-muse-ember",
+                      "opencode-meta-muse-ember", "opencode-go-subq-savant",
+                      "claude-haiku-5.5", "deepseek"]
     assert all("256k" in leg.windows for leg in r.legs)
 
 
@@ -180,7 +184,7 @@ def test_risky_tag_removes_trains_on_data_legs_with_reason():
     for tag in ("auth", "secrets", "money", "live-step"):
         r = route_card(card(risk_tags=[tag]))
         assert not any(leg.trains_on_data for leg in r.legs)
-        assert "excluded 5 legs: trains_on_data" in r.reasons
+        assert "excluded 6 legs: trains_on_data" in r.reasons
     # migration / public-contract keep the free trainers
     r = route_card(card(risk_tags=["migration"]))
     assert any(leg.trains_on_data for leg in r.legs)
@@ -372,14 +376,14 @@ def test_writer_order_d2683_unavailable_skipped():
 def test_writer_order_d2683_review_order_unchanged():
     c = {"estimate_tokens": 20000, "risk_tags": [], "witness_required": True}   # pins the D-6652 order; the default is in test_route_order_d6652 test_f10_*
     plan = plan_spawn(c, role="review", writer_families=("claude",))
-    assert [leg.id for leg in plan.legs[:4]] == ["opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash",
-                                                 "agy-gemini-4-hydrogen-high", "gpt-6.2-sol-medium"]
+    assert [leg.id for leg in plan.legs[:4]] == ["opencode-go-muse-ember", "opencode-go-subq-savant",
+                                                 "opencode-go-deepseek-v4-flash", "agy-gemini-4-hydrogen-high"]
 
 
 def test_writer_order_d2683_writer_family_exclusion():
     c = {"estimate_tokens": 20000, "risk_tags": []}
     plan_rev = plan_spawn(dict(c, witness_required=True), role="review", writer_families=("qwen",))   # pins the D-6652 order; the default is in test_route_order_d6652 test_f10_*
-    assert plan_rev.first_leg.id == "opencode-go-deepseek-v4-flash"
+    assert plan_rev.first_leg.id == "opencode-go-muse-ember"
     plan_imp = plan_spawn(c, role="implement", exclude_families=("gemini",))
     assert plan_imp.first_leg.id == "cx-gpt-6.2-sol-medium" and "gemini" not in {l.family for l in plan_imp.legs}
     # F2: writer_families does not exclude implement legs

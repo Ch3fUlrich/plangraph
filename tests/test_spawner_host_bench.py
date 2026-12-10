@@ -105,11 +105,13 @@ def test_review_route_uses_benchmark_p(tmp_path, capsys, monkeypatch):
     assert bare["p_source"] == "operator-order"
     assert all(c["u_core"] is None and c["p_source"] == "prior" for c in bare["candidates"])
     from plangraph.planner.legs import REVIEW_ORDER
-    smart = ("agy-gemini-4-hydrogen-high", "agy-gemini-4-argon-medium", "agy-gemini-4-argon-low")
+    smart = ("agy-gemini-4-hydrogen-high", "opencode-go-muse-ember", "agy-gemini-4-argon-medium",
+             "agy-gemini-4-argon-low")  # D-7192: the Muse seat joins the smart seat
     assert [leg["id"] for leg in bare["legs"]] == [
         *smart,   # rule 3.66 (f10): the independent smart seat and its smart alternates lead a claude-written head
         *[id for id in REVIEW_ORDER if id not in ("claude-sonnet-5-5-high", "agy-claude-sonnet-5-5-high",
-                                                  "agy-gemini-4-neon-medium", "mimo-v2.6-flash", *smart)],
+                                                  "agy-gemini-4-neon-medium", "mimo-v2.6-flash",
+                                                  "opencode-meta-muse-ember", *smart)],
         "agy-gpt-oss-120b",
     ]
 
@@ -171,7 +173,8 @@ def test_implement_order_unchanged_by_benchmark(tmp_path):
     for plan in (with_bench, bare):
         assert [l["id"] for l in plan["legs"][:6]] == [
             "cx-gpt-6.2-sol-medium", "cx-gpt-6.2-astra", "agy-gemini-4-hydrogen-high",
-            "opencode-deepseek-v4.1-flash-free", "opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash",
+            "opencode-deepseek-v4.1-flash-free", "opencode-go-deepseek-v4-flash",
+            "opencode-go-muse-ember",
         ]
         assert plan["first_leg"]["effort"] == "medium"
         tiers = [TIERS.index(l["tier"]) for l in plan["legs"][6:]]

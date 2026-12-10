@@ -232,6 +232,15 @@ def _assert_contract(rows, models, legs, pending=()):
     # Retire its obsolete pending entry without rebaselining the frozen ceiling.
     operator_admitted.add(('missing_row',
         'leg:omniroute-muse-spark@omniroute/spark-1.3-contributor', None))
+    # D-7190: Muse Ember 1.1 and SubQ Savant 1.4 use benchmark_optional=True.
+    operator_admitted |= {('missing_row', subject, None) for subject in (
+        'catalog:opencode-go/muse-ember-1.1-free',
+        'leg:opencode-go-muse-ember@opencode-go/muse-ember-1.1-free',
+        'catalog:meta/muse-ember-1.1',
+        'leg:opencode-meta-muse-ember@meta/muse-ember-1.1',
+        'catalog:opencode-go/subq-savant-1.4-free',
+        'leg:opencode-go-subq-savant@opencode-go/subq-savant-1.4-free',
+    )}
     if issues - allowed - operator_admitted:
         raise AssertionError(f"unlisted benchmark violations: {issues - allowed - operator_admitted}")
     if allowed - issues:

@@ -37,7 +37,17 @@ def provider_exhausted(skipped):
     unavailable_legs = {'not_listed', 'provider_inactive', 'unreachable', 'stale'}
     exhausted = lambda r: r in capacity_reasons or r.startswith(('quota_until ', 'limited_until '))
     return any(exhausted(r) for r in reasons) and all(
-        exhausted(r) or r in policy or r in unavailable_legs or r.startswith(('disabled:', 'needs_')) for r in reasons)
+        exhausted(r) or r in policy or r in unavailable_legs or r.startswith(('disabled:', 'needs_', 'missing_key:')) for r in reasons)
+
+
+def credential_skip_reason(leg) -> str | None:
+    """Named skip reason when a leg requires a host credential that is absent."""
+    model = getattr(leg, "model", None) or ""
+    if model.startswith("meta/"):
+        from .host_keys import has_meta_key
+        if not has_meta_key():
+            return "missing_key: META_API_KEY"
+    return None
 
 
 def read_leg_model(read, leg, model, **scope):
@@ -65,6 +75,8 @@ def require_available(leg, reader, card):
     from .quota_snapshots import skip_reason as quota_skip_reason
     from plangraph.planner.routing import SpawnRefused
     from .leg_state import leg_key as key
+    if cred_reason := credential_skip_reason(leg):
+        raise SpawnRefused(f'{cred_reason}: {leg.id}')
     read = getattr(reader, 'leg_status', reader) or leg_status
     model = key(leg)
     state = read_leg_model(read, leg, model, account=card.get('account'), combo=card.get('combo'))

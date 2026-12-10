@@ -426,7 +426,7 @@ class SpawnerRunner:
             job._inline_review = role == 'review' and (
                 getattr(leg, 'tool_mode', None) in TOOLLESS_MODES
                 or tools_event and tools_event['event'] == 'opencode_tools_denied')
-            job._watchdog_limits = watchdog or thresholds(role=role)
+            job._watchdog_limits = watchdog or thresholds(role=role, leg=leg)
             if job._inline_review:
                 job._watchdog_limits = inline_review_limits(job._watchdog_limits, job.start_time)
             job._live_log, job._leg = live_log, leg   # the watchdog books a first harness-limit refusal on _leg
@@ -988,7 +988,6 @@ def spawn_service(*args, **kwargs):
                 current = plan
                 job = None
                 try:
-                    limits = thresholds(card, role=role)
                     live_log = str(self._path(run_id).parent / 'live.log')
                     record['live_log'] = live_log
                     cancel_marker = self._path(run_id).with_name('cancelled')
@@ -1003,11 +1002,11 @@ def spawn_service(*args, **kwargs):
                     for _ in range(len(plan.legs) + 2):
                         if cancelled():
                             return
-                        if (watchdog := leg_limits(record, limits)) is None:
-                            self._save(record); return
                         chosen = next((l for l in current.legs if l.id not in tried), None)
                         if chosen is None or current.error:
                             break
+                        if (watchdog := leg_limits(record, thresholds(card, role=role, leg=chosen))) is None:
+                            self._save(record); return
                         tried.add(chosen.id)
                         # The MiMo launch checks the complete inline payload before its host probe.
                         probe_skip = None if mimo_pro_review(chosen, role) else await before_launch(
@@ -1031,7 +1030,7 @@ def spawn_service(*args, **kwargs):
                         leg_prompt, writer_env = writer_launch(leg_prompt, role, chosen.model, run_id)
                         record['base_admitted'] = False; worktree = await prepare_worktree(self, record, card, run_worktree and not dry_run)
                         if not await admit_base(self, record, card, launch=True): return
-                        if (watchdog := leg_limits(record, limits)) is None:
+                        if (watchdog := leg_limits(record, thresholds(card, role=role, leg=chosen))) is None:
                             self._save(record); return
                         allow_shas = await asyncio.to_thread(
                             env_redact.allow_shas_for_run, worktree.get('cwd', record['cwd']), leg_prompt, card)

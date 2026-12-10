@@ -250,7 +250,8 @@ removes the `deepseek` and `glm` family bans, and leaves no `opencode-go` leg di
 Implementation routes prioritize `cx-gpt-6.2-sol-medium` (with `cx-gpt-6.2-sol-{low,medium,high,xhigh,max}`
 explicit variants), `cx-gpt-6.2-astra`, and `agy-gemini-4-hydrogen-high`, with
 `opencode/deepseek-v4.1-flash-free` (200k) > `opencode-go/deepseek-v4.1-flash` (1M) >
-`opencode-go/glm-5.3-flash` (1M) on `opencode` as implementation fallback.
+`opencode-go/muse-ember-1.1-free` (1M) on `opencode` as implementation fallback (`opencode-go-glm-5.3-flash`
+is disabled under D-7190 / D-3828 and retired from all routes and catalog rows).
 D-6550 (rule 3.66) uses native Codex for GPT legs. GPT falls back to the OpenCode
 gateway model when the Codex client is missing on the selected host. D-6652 below
 defines when native Sonnet can serve as a writer or reviewer.
@@ -269,9 +270,14 @@ D-6652 (rule 3.66 (f), corrected 2026-11-23) changes the review order above and 
 rule. Implement keeps the Codex lead first; `claude-sonnet-5-5-high` (`claude-sonnet-5-5-xhigh`
 for a card with `hard: true`) is routed only while the Codex lead is limited (429 or quota),
 with reason `codex_limited` in the plan and `route_reason` in the run record, and the route
-returns to Codex when it serves again. The D-6652 review path serves the two
-required OpenCode seats (`opencode-go-deepseek-v4-flash`, `opencode-go-glm-5.3-flash`,
-with checkout reads) outside every writer family. Rule 3.66(f10), D-6738 and D-6787,
+returns to Codex when it serves again. The D-6652 / D-7190 review path serves the two
+required OpenCode seats (`opencode-go-muse-ember`, `opencode-go-deepseek-v4-flash`,
+with checkout reads) outside every writer family, with `opencode-meta-muse-ember`
+(`meta/muse-ember-1.1`) ranked directly after as the Meta API fallback (skipped with
+`missing_key: META_API_KEY` while the key is absent). `opencode-go-subq-savant`
+(`opencode-go/subq-savant-1.4-free`, family `subq`, 4,194,304-token window, `benchmark_optional=True`)
+routes `research` and `review` only (never `implement` or `REVIEW_REQUIRED`); cards whose
+estimate exceeds the `1m` window class prefer it first while smaller cards do not. Rule 3.66(f10), D-6738 and D-6787,
 route ordinary Claude heads to Hydrogen-high and other eligible heads to Sonnet-high.
 When the preferred smart seat is limited or its native admission slots are full, the
 two weak seats launch as a group. A smart run with no verdict tries eligible smart

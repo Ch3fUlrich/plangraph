@@ -14,19 +14,22 @@ def route(*writers):
 
 
 def test_review_order_names_gpt_first_then_mimo_deepseek_and_argon_late():
-    assert REVIEW_ORDER[:6] == ("opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash",   # D-6652 required seats
-                                "agy-gemini-4-hydrogen-high", "gpt-6.2-sol-medium", "mimo-v2.6-pro", "opencode-deepseek-v4.1-flash-free")
+    assert REVIEW_ORDER[:8] == ("opencode-go-muse-ember", "opencode-meta-muse-ember",   # D-7192 slots + substitutes
+                                "opencode-go-subq-savant", "opencode-go-deepseek-v4-flash",
+                                "agy-gemini-4-hydrogen-high", "gpt-6.2-sol-medium", "mimo-v2.6-pro",
+                                "opencode-deepseek-v4.1-flash-free")
     assert REVIEW_ORDER[-2:] == ("agy-gemini-4-argon-low", "agy-gemini-4-argon-medium")
 
 
 def test_claude_written_diff_routes_gpt_first_in_codex():
     plan = plan_spawn(CARD, role="review", writer_families=("claude",), leg_reader=UP)
     ids = [leg.id for leg in plan.legs]
-    assert ids[:5] == ["opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash", "agy-gemini-4-hydrogen-high",
-                       "gpt-6.2-sol-medium", "mimo-v2.6-pro"]
-    assert plan.legs[3].harness == "codex" and plan.legs[3].family == "gpt"
+    assert ids[:6] == ["opencode-go-muse-ember", "opencode-go-subq-savant", "opencode-go-deepseek-v4-flash",
+                       "agy-gemini-4-hydrogen-high", "gpt-6.2-sol-medium", "mimo-v2.6-pro"]
+    assert plan.legs[4].harness == "codex" and plan.legs[4].family == "gpt"
     assert "codex" in HARNESSES
-    assert ids == ["opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash", "agy-gemini-4-hydrogen-high",
+    assert ids == ["opencode-go-muse-ember", "opencode-go-subq-savant", "opencode-go-deepseek-v4-flash",
+                   "agy-gemini-4-hydrogen-high",
                    "gpt-6.2-sol-medium", "mimo-v2.6-pro", "opencode-deepseek-v4.1-flash-free",
                    "mimo-v2.6-flash", "cx-gpt-6-luna", "agy-gpt-oss-120b",
                    "agy-gemini-4-argon-low", "agy-gemini-4-argon-medium"]   # argon last
@@ -35,8 +38,9 @@ def test_claude_written_diff_routes_gpt_first_in_codex():
 def test_gpt_written_diff_skips_the_gpt_leg():
     for writer in ("gpt", "openai"):
         ids = route(writer)
-        assert "gpt-6.2-sol-medium" not in ids and ids[:3] == [
-            "opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash", "agy-gemini-4-hydrogen-high"]
+        assert "gpt-6.2-sol-medium" not in ids and ids[:4] == [
+            "opencode-go-muse-ember", "opencode-go-subq-savant", "opencode-go-deepseek-v4-flash",
+            "agy-gemini-4-hydrogen-high"]
 
 
 def test_argon_is_the_end_of_the_whole_eligible_route():

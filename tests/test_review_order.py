@@ -38,7 +38,7 @@ def test_injected_catalog_is_the_only_tier_and_admission_snapshot(monkeypatch):
 @pytest.mark.parametrize('row_key', ['model', 'id'])
 def test_partial_benchmarks_keep_each_cost_tier_and_measured_order(row_key):
     # Deliberately reverse table order/cost and include two measured peers.
-    specs = [('opencode-go-glm-5.3-flash', 'paid'), ('agy-gpt-oss-120b', 'subscription'),
+    specs = [('opencode-go-muse-ember', 'paid'), ('agy-gpt-oss-120b', 'subscription'),
              ('opencode-deepseek-v4.1-flash-free', 'free'), ('agy-gemini-4-hydrogen-medium', 'subscription'),
              ('opencode-go-deepseek-v4-flash', 'paid')]
     legs = tuple(replace(TABLE[id], tier=tier) for id, tier in specs)
@@ -51,7 +51,7 @@ def test_partial_benchmarks_keep_each_cost_tier_and_measured_order(row_key):
                       writer_families=('mimo',), policy=RoutePolicy(),
                       leg_reader=lambda *a, **k: {'state': 'ok', 'evidence': None})
     assert [leg.id for leg in plan.legs] == ['opencode-deepseek-v4.1-flash-free', 'agy-gpt-oss-120b',
-        'agy-gemini-4-hydrogen-medium', 'opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash']
+        'agy-gemini-4-hydrogen-medium', 'opencode-go-deepseek-v4-flash', 'opencode-go-muse-ember']
     assert [leg.tier for leg in plan.review_seats] == ['free', 'subscription']
     assert [row['p_source'] for row in plan.candidates] == ['prior', *['measured'] * 4]
 

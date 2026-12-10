@@ -75,12 +75,12 @@ except ImportError:
 
 DEFAULT_FALLBACK_MODELS: list[dict[str, Any]] = [
     {
-        "id": "opencode-go/glm-5.3-flash",
-        "family": "glm",
-        "aa_intelligence": 45.0,
-        "verified_tok_per_s": 90.0,
-        "cost_per_task_usd": 0.18,
-        "pool_burn_weight": 1.0,
+        "id": "opencode-go/muse-ember-1.1-free",
+        "family": "muse",
+        "aa_intelligence": 41.0,
+        "verified_tok_per_s": 0.0,
+        "cost_per_task_usd": 0.0773,
+        "pool_burn_weight": 0.5,
         "tier": "subscription",
         "available": 1,
         "context_window": 1000000,
@@ -338,11 +338,11 @@ def _raw_speed(model: Mapping[str, Any]) -> float:
 #: else resolves to a label (the provider prefix, or the string itself, as
 #: with the combo alias "l2-worker") and must never be used as a family.
 MODEL_FAMILIES = frozenset({
-    "claude", "gemini", "gpt", "mimo", "qwen", "deepseek", "muse", "glm", "kimi"})
+    "claude", "gemini", "gpt", "mimo", "qwen", "deepseek", "muse", "glm", "kimi", "subq"})
 
 
 def detect_model_family(model_id: str) -> str:
-    """Detect the canonical model family: claude, gemini, gpt, mimo, qwen, deepseek, muse, glm, kimi."""
+    """Detect the canonical model family: claude, gemini, gpt, mimo, qwen, deepseek, muse, glm, kimi, subq."""
     mid = (model_id or "").lower()
     if any(tok in mid for tok in ("claude", "sonnet", "haiku", "opus")):
         return "claude"
@@ -350,16 +350,9 @@ def detect_model_family(model_id: str) -> str:
         return "gemini"
     if any(tok in mid for tok in ("luna", "astra", "sol", "gpt", "openai", "codex")):
         return "gpt"
-    if "mimo" in mid:
-        return "mimo"
-    if "qwen" in mid:
-        return "qwen"
-    if "deepseek" in mid:
-        return "deepseek"
-    if "muse" in mid:
-        return "muse"
-    if "glm" in mid:
-        return "glm"
+    for fam in ("mimo", "qwen", "deepseek", "muse", "glm", "subq"):
+        if fam in mid:
+            return fam
     if any(tok in mid for tok in ("kimi", "moonshot")):
         return "kimi"
     if "/" in mid:

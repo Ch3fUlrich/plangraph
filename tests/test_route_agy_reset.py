@@ -74,7 +74,8 @@ def test_no_claude_implementers_and_haiku_last(boundary):
     assert all(l.family != 'claude' for l in plan(boundary, 'implement').legs)
     reviews = plan(boundary).legs
     haiku = next(i for i, l in enumerate(reviews) if l.id == 'claude-haiku-5.5')
-    assert all(i < haiku for i, l in enumerate(reviews) if l.family != 'claude')
+    # SubQ is a large-context leg and sorts after every ordinary leg of a small card (D-7190).
+    assert all(i < haiku for i, l in enumerate(reviews) if l.family not in ('claude', 'subq'))
 
 
 @pytest.mark.parametrize('role', ['implement', 'review', 'orchestrate'])
@@ -95,4 +96,4 @@ def test_free_and_subscription_before_paid_deepseek(boundary, role):
     ordered = route_card(dict(estimate_tokens=1000), legs=legs, role=role).legs
     paid = next(i for i, l in enumerate(ordered) if l.id == 'deepseek')
     assert all(i < paid for i, l in enumerate(ordered)
-               if l.tier in ('free', 'subscription'))
+               if l.tier in ('free', 'subscription') and l.family != 'subq')  # SubQ: large cards only

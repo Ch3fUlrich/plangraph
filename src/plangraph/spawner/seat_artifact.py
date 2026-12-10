@@ -83,6 +83,18 @@ def reserve_seat_families(plan, writers):
         spares = [leg for leg in plan.legs if leg.id != chosen.id and leg.id in smart_review_legs()
                   and seat_family(leg.family) not in writers]
         return [spares], {**owners, **{seat_family(leg.family): 0 for leg in spares}}
+    if "smart_review_muse_seat" in plan.reasons:
+        # D-7192: the smart seat keeps its smart spares; the Muse seat beside it keeps no spare.
+        from plangraph.planner.seats import complete_weak_review_pair, smart_review_legs
+
+        chosen = plan.review_seats[0]
+        seated = {leg.id for leg in plan.review_seats}
+        # After its own family is spent the smart seat falls to the weak pair's other seat, so two families answer.
+        spares = [leg for leg in plan.legs if leg.id != chosen.id and leg.id in smart_review_legs()
+                  and seat_family(leg.family) not in writers]
+        spares += [leg for leg in complete_weak_review_pair(plan.legs) if leg.id not in seated
+                   and seat_family(leg.family) not in writers | {seat_family(s.family) for s in plan.review_seats}]
+        return [spares, *([] for _ in plan.review_seats[1:])], {**owners, **{seat_family(leg.family): 0 for leg in spares}}
     spares, next_slot = [[] for _ in plan.review_seats], 0
     for spare in plan.legs:
         family = seat_family(spare.family)

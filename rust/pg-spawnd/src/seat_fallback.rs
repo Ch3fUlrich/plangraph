@@ -14,8 +14,18 @@ use std::{
 /// start its own groups fails its group and never starts the fallback pair again.
 pub(crate) const FLAG: &str = "seat_fallback";
 
-/// DeepSeek and GLM, the two weak seats; both must start or none does.
-pub(crate) const LEGS: [&str; 2] = ["opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash"];
+/// Muse and SubQ, the two required seats (D-7192); both must start or none does.
+pub(crate) const LEGS: [&str; 2] = ["opencode-go-muse-ember", "opencode-go-subq-savant"];
+
+/// The leg that fills a slot when its own leg is absent from the open route: Meta Muse for Muse,
+/// DeepSeek flash for SubQ.
+fn substitute(id: &str) -> Option<&'static str> {
+    match id {
+        "opencode-go-muse-ember" => Some("opencode-meta-muse-ember"),
+        "opencode-go-subq-savant" => Some("opencode-go-deepseek-v4-flash"),
+        _ => None,
+    }
+}
 
 pub(crate) fn smart_alternates(plan: &Value) -> Option<&[Value]> {
     plan["smart_review_candidates"]
@@ -111,7 +121,12 @@ pub(crate) fn seat_plans(open_route: &Value) -> Result<Vec<Value>, ToolError> {
     let legs = open_route["legs"].as_array().map_or(&[][..], Vec::as_slice);
     LEGS.iter()
         .map(|id| {
-            let leg = legs.iter().find(|l| l["id"] == *id).ok_or_else(|| {
+            let substitute = substitute(id);
+            let leg = legs
+                .iter()
+                .find(|l| l["id"] == *id)
+                .or_else(|| legs.iter().find(|l| Some(l["id"].as_str().unwrap_or("")) == substitute))
+                .ok_or_else(|| {
                 refused(format!(
                     "seat_fallback_unavailable: {id} is not in the review route; no fallback seat started"
                 ))

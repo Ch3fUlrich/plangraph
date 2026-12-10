@@ -275,10 +275,11 @@ def test_transport_only_fallthrough(tmp_path, provider_stop, monkeypatch):
         runner.process_factory = factory
         service = SpawnService(runner, tmp_path, store)
         record = await service.spawn(card={'estimate_tokens': 1000}, prompt='task', wait_seconds=None)
-        assert len(record["attempts"]) == 17
+        assert len(record["attempts"]) == 19
         launched = [a for a in record['attempts'] if a['status'] != 'skipped']
         assert (len(launched), len(runner.jobs)) == ((2, 2) if provider_stop else (1, 1))
-        spares = [a for a in record['attempts'] if a['status'] == 'skipped' and a['skip_reason'] != 'low_risk_only']
+        spares = [a for a in record['attempts'] if a['status'] == 'skipped' and a['skip_reason'] != 'low_risk_only'
+                 and not a['skip_reason'].startswith(('missing_key', 'disabled'))]  # route-level rows: no Meta key, retired glm
         assert all(isinstance(a['leg'], dict) for a in spares)
         assert all(a['skip_reason'] == 'earlier_leg_succeeded' for a in spares)
         first_model = list(runner.jobs.values())[0].model_or_combo

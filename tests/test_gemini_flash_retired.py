@@ -107,12 +107,14 @@ def test_spawner_review_routes_hydrogen_in_retired_flash_position(tmp_path, monk
     plan = service.route(card, role='review', writer_families=(writer,))
     ids = [leg.id for leg in plan.legs]
     # D-6652 puts the two required OpenCode seats first, then Hydrogen, and retains Codex for writers of another family.
-    ordered = ['opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash', 'agy-gemini-4-hydrogen-high',
+    ordered = ['opencode-go-muse-ember', 'opencode-go-subq-savant', 'opencode-go-deepseek-v4-flash',
+               'agy-gemini-4-hydrogen-high',
                'gpt-6.2-sol-medium', 'mimo-v2.6-pro', 'opencode-deepseek-v4.1-flash-free', 'agy-gemini-4-neon-medium']
     expected = [id for id in ordered if writer != 'gpt' or id != 'gpt-6.2-sol-medium'][:5]
     # Rule 3.66 (f10): an ordinary claude-written head leads with the independent smart seat and its smart alternates.
-    smart = ['agy-gemini-4-hydrogen-high', 'agy-gemini-4-argon-medium', 'agy-gemini-4-argon-low',
-             'opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash']
+    # D-7192: the Muse seat joins the smart seat.
+    smart = ['agy-gemini-4-hydrogen-high', 'opencode-go-muse-ember', 'agy-gemini-4-argon-medium',
+             'agy-gemini-4-argon-low', 'opencode-go-subq-savant']
     assert ids[:5] == (smart if writer == 'claude' else expected)
     from plangraph.planner.legs import spawnable_legs
     from plangraph.planner.review_order import payment_order

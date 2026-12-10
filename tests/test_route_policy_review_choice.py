@@ -3,13 +3,14 @@ import pytest
 from dataclasses import replace
 from pathlib import Path
 
-from plangraph.planner.legs import DEFAULT_LEGS, REVIEW_REQUIRED
+from plangraph.planner.legs import DEFAULT_LEGS, REVIEW_REQUIRED, REVIEW_SEAT_LEGS
 from plangraph.planner.route_policy import load_route_policy
 from plangraph.planner.routing import plan_spawn, route_card
 from plangraph.routing_errors import SpawnRefused
 
 
-REQUIRED_MODELS = {leg.model for leg in DEFAULT_LEGS if leg.id in REVIEW_REQUIRED}
+# D-7192: the Claude seat serves only once both required slots and their substitutes are out.
+REQUIRED_MODELS = {leg.model for leg in DEFAULT_LEGS if leg.id in REVIEW_SEAT_LEGS}
 
 
 def test_gpt_exact_diff_mimo_repository_seat(tmp_path):
@@ -100,10 +101,10 @@ def test_review_route_never_offers_qwen_max():
 
 def test_glm_is_an_admitted_review_option():
     policy = load_route_policy(Path('src/plangraph/planner/route_policy.json'))
-    assert 'glm' not in policy.off_families
+    assert 'muse' not in policy.off_families
     route = plan_spawn({'estimate_tokens': 1000}, role='review',
                        writer_families=('gpt',), policy=policy, catalog_rows=())
-    assert 'opencode-go-glm-5.3-flash' in {leg.id for leg in route.legs}
+    assert 'opencode-go-muse-ember' in {leg.id for leg in route.legs}
     assert {s['leg']: s['reason'] for s in route.skipped}['opencode-big-pickle'] == 'low_risk_only'
 
 
@@ -200,8 +201,8 @@ def test_d6550_spawn_dry_run_reads_credential_diff(tmp_path, monkeypatch, capsys
 
     for role, base, head, expected in (
         ("implement", None, None, ("cx-gpt-6.2-sol-medium", "codex")),
-        ("review", "HEAD~2", "HEAD~1", ("opencode-go-deepseek-v4-flash", "opencode")),
-        ("review", "HEAD~1", "HEAD", ("opencode-go-deepseek-v4-flash", "opencode")),
+        ("review", "HEAD~2", "HEAD~1", ("opencode-go-muse-ember", "opencode")),
+        ("review", "HEAD~1", "HEAD", ("opencode-go-muse-ember", "opencode")),
     ):
         card = {"estimate_tokens": 1000}
         if base:
@@ -227,10 +228,10 @@ def test_native_review_route_requires_repository_tools():
                       role="review", writer_families=("gpt",), installed=lambda _: True,
                       leg_reader=lambda *_args, **_kwargs: {"state": "available", "evidence": None},
                       catalog_rows=())
-    assert plan.first_leg.id == "opencode-go-deepseek-v4-flash"
+    assert plan.first_leg.id == "opencode-go-muse-ember"
     assert all(leg.tool_mode == "tools" for leg in plan.legs)
     assert {leg.id for leg in plan.legs if leg.harness == "opencode"} == {
-        "opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash", "mimo-v2.6-pro",
+        "opencode-go-muse-ember", "opencode-go-subq-savant", "opencode-go-deepseek-v4-flash", "mimo-v2.6-pro",
     }
 
 
@@ -247,7 +248,7 @@ def test_native_review_cli_preview_retains_opencode_repository_legs(tmp_path, mo
                  "--json", "--card", json.dumps(card)]) == 0
     plan = json.loads(capsys.readouterr().out)
     assert {leg["id"] for leg in plan["legs"]} == {
-        "opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash", "mimo-v2.6-pro",
+        "opencode-go-muse-ember", "opencode-go-subq-savant", "opencode-go-deepseek-v4-flash", "mimo-v2.6-pro",
     }
     reasons = {row["leg"]: row["reason"] for row in plan["skipped"]}
     assert reasons["agy-gemini-4-hydrogen-high"] == "client_missing"
@@ -351,19 +352,19 @@ def test_f10_native_workspace_uses_the_weak_pair_after_a_bounded_stop(
     answer = asyncio.run(service._spawn(card=card, prompt="review this change", role="review",
                                         writer_families=["claude"], seats=True, wait_seconds=None))
     if contaminated:
-        first, = answer["seats"]
+        first = answer["seats"][0]  # D-7192: the smart seat and the Muse seat run side by side
         assert first["status"] == "failed", first
         assert first["reason"] == "review_checkout_dirty", first
-        assert len(runner.calls) == 1
+        assert len(runner.calls) == 2
         assert "replaced_run" not in answer
     else:
         assert {row["chosen_leg"]["id"] for row in answer["seats"]} == set(REVIEW_REQUIRED)
-        first = service.result(answer["replaced_run"])
+        first = service.result(answer["seats"][0]["run_id"])
         assert first["attempts"][0]["status"] == bounded_stop
         assert len([call for call in runner.calls if "gemini-4" in call["model_or_combo"]]) == 1
         assert all(row["head_sha"] == head for row in answer["seats"])
 
-    watchdog = runner.calls[0]["watchdog"]
+    watchdog = next(call for call in runner.calls if "gemini-4" in call["model_or_combo"])["watchdog"]
     assert watchdog["hard_max"] is True and watchdog["max_s"] == card_minutes * 60
     assert first["expected_end"] == first["started"] + card_minutes * 60
     deadline = watchdog["deadline"]
@@ -374,7 +375,7 @@ def test_f10_native_workspace_uses_the_weak_pair_after_a_bounded_stop(
         assert deadline < first["expected_end"]
 
 
-def test_f10_group_launch_uses_smart_alternates_then_both_weak_seats(tmp_path, monkeypatch):
+def test_f10_group_launch_uses_smart_alternates_then_the_other_required_seat(tmp_path, monkeypatch):
     import asyncio
     import json
 
@@ -384,6 +385,7 @@ def test_f10_group_launch_uses_smart_alternates_then_both_weak_seats(tmp_path, m
     from registry_route_util import _Runner
 
     hydrogen = "agy-gemini-4-hydrogen-high"
+    muse_model = "opencode-go/muse-ember-1.1-free"
 
     class Runner(_Runner):
         def __init__(self, no_verdict):
@@ -401,26 +403,31 @@ def test_f10_group_launch_uses_smart_alternates_then_both_weak_seats(tmp_path, m
             return job
 
     monkeypatch.setattr(SpawnService, "_leg_prompt", lambda *args, **kwargs: "review")
-    for no_verdict, wait in ((False, None), (True, None), (False, 0), (True, 0)):
+    # D-7192: with a Muse leg routed the smart seat and the Muse seat run as one group; with both Muse legs
+    # out the smart seat stands alone and no weak pair can complete.
+    for muse, no_verdict, wait in ((True, False, None), (True, True, None), (True, False, 0), (True, True, 0),
+                                   (False, False, None), (False, False, 0)):
         runner = Runner(no_verdict)
-        service = spawn_service(runner, state=tmp_path / f"{no_verdict}-{wait}",
-                                leg_reader=lambda *_args, **_kwargs: {"state": "available", "evidence": None})
+        service = spawn_service(
+            runner, state=tmp_path / f"{muse}-{no_verdict}-{wait}",
+            leg_reader=lambda model, *_a, _m=muse, **_k: {
+                "state": "available" if _m or model != muse_model else "limited", "evidence": None})
 
         async def run():
             group = await service.spawn(card={"estimate_tokens": 1000}, prompt="review this change",
                                         role="review", writer_families=["claude"], seats=True,
                                         wait_seconds=wait, benchmark={})
             if wait == 0:
-                first, = group["seats"]
-                assert first["status"] == "running"
+                assert all(row["status"] == "running" for row in group["seats"])
                 # The parent only sees the serialized handshake, while the
                 # supervisor settles its own in-memory group independently.
                 handshake = json.loads(json.dumps(group))
                 await asyncio.to_thread(_wait_runs, service, handshake, 10)
-                await service.tasks[first["run_id"]]
+                for row in group["seats"]:
+                    if row["run_id"] in service.tasks:
+                        await service.tasks[row["run_id"]]
                 assert handshake["seat_group"] == group["seat_group"]
-                assert handshake.get("replaced_run") == (first["run_id"] if no_verdict else None)
-                assert "pending_replacement" not in handshake
+                assert "replaced_run" not in handshake and "pending_replacement" not in handshake
                 assert spawn_exit_code(handshake) == 0
                 assert handshake["seat_coverage"] == group["seat_coverage"]
                 assert handshake["reasons"] == group["reasons"]
@@ -429,15 +436,13 @@ def test_f10_group_launch_uses_smart_alternates_then_both_weak_seats(tmp_path, m
 
         answer = asyncio.run(run())
         chosen = [record["chosen_leg"]["id"] for record in answer["seats"] if record.get("chosen_leg")]
-        if not no_verdict:
-            assert chosen == [hydrogen]
-            assert len(runner.calls) == 1
+        if not muse:
+            assert chosen == [hydrogen] and len(runner.calls) == 1
+        elif not no_verdict:
+            assert chosen == [hydrogen, "opencode-go-muse-ember"] and len(runner.calls) == 2
         else:
-            assert set(chosen) == set(REVIEW_REQUIRED)
+            # Hydrogen and its smart alternates give no verdict; the seat falls to the weak pair's other
+            # required seat while the Muse seat answers beside it.
+            assert set(chosen) == set(REVIEW_REQUIRED) and len(answer["seats"]) == 2
             tried = [call["model_or_combo"] for call in runner.calls]
-            assert "hydrogen" in tried[0]
-            assert any("argon" in model for model in tried[1:-2])
-            assert len(answer["seats"]) == 2
-            assert service.result(answer["replaced_run"])["seat_fallback"] == {
-                "seat_group": answer["seat_group"], "runs": [row["run_id"] for row in answer["seats"]],
-            }
+            assert any("hydrogen" in model for model in tried) and any("argon" in model for model in tried)

@@ -76,7 +76,6 @@ const EXCLUDED: &[&str] = &[
     "opencode-go-muse-spark",
     "opencode-console-muse-spark",
     "opencode-go-deepseek-v4-flash",
-    "opencode-go-glm-5.3-flash",
     "console-deepseek-flash",
     "opencode-go-beam-free",
     "omniroute-grok-4.7",
