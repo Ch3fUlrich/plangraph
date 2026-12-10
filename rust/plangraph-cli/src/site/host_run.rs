@@ -104,7 +104,12 @@ pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
         path.push_str(quoted.trim_matches('"'));
         path.push(':');
     }
-    let root = sh_quote(plan.root);
+    // A profile checkout may start with $HOME, which the host's shell expands.
+    let root = if plan.root.starts_with("$HOME/") {
+        remote_value("checkout", plan.root)?
+    } else {
+        sh_quote(plan.root)
+    };
     let mut s = String::from("set -e\n");
     s += &format!(
         "cd {root}\ngit fetch -q {} {}\n",
@@ -211,12 +216,47 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
     let host = registry
         .resolve(&host_name)
         .ok_or_else(|| format!("host {host_name} is not in the host registry"))?;
-    let repo = host.repo(&cfg.host_run.repo).ok_or_else(|| {
-        format!(
-            "host {} has no repo {} in the registry",
-            host.id, cfg.host_run.repo
-        )
-    })?;
+    let profile = super::host_profile::load_for_host(home, cfg, &host.id)?;
+    // The checkout holds the local checkout's history: the profile's checkout of the repository
+    // its origin names, else the registry's one repository.
+    let origin = git(&req.checkout, &["remote", "get-url", "origin"])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    let profiled = profile
+        .as_ref()
+        .zip(origin.as_deref())
+        .and_then(|(p, origin)| p.checkout_for_origin(origin))
+        .map(|(_, path)| path.to_owned());
+    let root = match profiled {
+        Some(path) => path,
+        None => host
+            .repo(&cfg.host_run.repo)
+            .ok_or_else(|| {
+                format!(
+                    "host {} has no repo {} in the registry",
+                    host.id, cfg.host_run.repo
+                )
+            })?
+            .root
+            .clone(),
+    };
+    let mut effective = cfg.host_run.clone();
+    if let Some(profile) = &profile {
+        if let Some(bin) = profile.python_bin() {
+            effective.path_prepend.insert(0, bin);
+        }
+        use pg_worker_core::host_profile::DriveRole::{Build, Worktree};
+        if let Some(drive) = profile.drives_for(Build).first() {
+            effective.target_dir = format!(
+                "{}/plangraph/cargo-target",
+                drive.path.trim_end_matches('/')
+            );
+        }
+        if let Some(drive) = profile.drives_for(Worktree).first() {
+            effective.work_dir = format!("{}/plangraph", drive.path.trim_end_matches('/'));
+        }
+    }
     let prefix = route(host)?;
     let head = git(&req.checkout, &["rev-parse", "HEAD"])?;
     if !head.status.success() {
@@ -253,9 +293,9 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
         }
     }
     let text = script(
-        &cfg.host_run,
+        &effective,
         &Plan {
-            root: &repo.root,
+            root: &root,
             name: &name,
             git_ref: if on_base { &head } else { &git_ref },
             bundle: (!on_base).then_some(bundle_path.as_str()),

@@ -4,6 +4,7 @@
 //! counts; never config values or arguments).
 pub mod check;
 pub mod config;
+pub mod host_profile;
 pub mod host_run;
 pub mod keeper_as;
 pub mod resume;
@@ -41,6 +42,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let command = match words.as_slice() {
         ["host-run", ..] => "host-run",
+        ["host-profile", ..] => "host-profile",
         ["doctor", "site", ..] => "doctor-site",
         ["keeper", "--as", ..] => "keeper-as",
         ["resume-digest", flag, ..] if flag.starts_with("--") => "resume-digest",
@@ -59,6 +61,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
     };
     let result = match command {
         "host-run" => host_run_cli(&home, &cfg, &args[1..]),
+        "host-profile" => host_profile::run(&home, &cfg, &args[1..]),
         "doctor-site" => doctor_cli(&home, &cfg, &args[2..]),
         "keeper-as" => keeper_cli(&home, &cfg, &args[2..]),
         _ => resume_cli(&home, &cfg, &args[1..]),

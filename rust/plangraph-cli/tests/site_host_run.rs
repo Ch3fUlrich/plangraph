@@ -262,6 +262,73 @@ mod e2e {
     }
 
     #[test]
+    fn the_profile_names_the_checkout_by_origin_and_the_python_environment() {
+        let w = World::new();
+        let p = w.dir.path();
+        // The registry's one repository is not the clone this head came from; the profile names it.
+        git(
+            p,
+            &[
+                "clone",
+                "-q",
+                p.join("origin.git").to_str().unwrap(),
+                "profiled",
+            ],
+        );
+        let product = p.join("product");
+        fs::create_dir_all(product.join("configuration/hosts")).unwrap();
+        fs::write(
+            product.join("configuration/hosts/here.toml"),
+            format!(
+                "host = \"here\"\npython_env = \"{venv}\"\n[checkouts]\norigin = \"{profiled}\"\n\n[[drives]]\npath = \"{work}\"\nroles = [\"build\"]\norder = 1\n",
+                venv = p.join("venv").display(),
+                profiled = p.join("profiled").display(),
+                work = p.join("drive").display(),
+            ),
+        )
+        .unwrap();
+        let site = fs::read_to_string(p.join("site.toml")).unwrap();
+        fs::write(
+            p.join("site.toml"),
+            site.replacen(
+                "[paths]",
+                &format!("[paths]\ncheckout = \"{}\"", product.display()),
+                1,
+            ),
+        )
+        .unwrap();
+        let local = w.local();
+        let out = w.run(&[
+            local.to_str().unwrap(),
+            "git rev-parse --path-format=absolute --git-common-dir",
+            "echo $PATH | cut -d: -f1",
+            "echo $CARGO_TARGET_DIR",
+        ]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let profiled = fs::canonicalize(p.join("profiled")).unwrap();
+        assert!(
+            stdout.contains(&format!("{}/.git\n", profiled.display())),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("{}/bin\n", p.join("venv").display())),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(&format!(
+                "{}/plangraph/cargo-target\n",
+                p.join("drive").display()
+            )),
+            "{stdout}"
+        );
+    }
+
+    #[test]
     fn an_unknown_host_is_named_and_exits_2() {
         let w = World::new();
         let local = w.local();
