@@ -794,8 +794,10 @@ def test_an_approved_by_line_covers_parts_without_seat_runs(monkeypatch, tmp_pat
             mbl.require_part_seats(st, str(approval))
 
 
-def test_a_bare_key_is_dropped_only_beside_its_qualified_twin():
-    import merge_batch_util
+def test_a_bare_key_is_dropped_only_beside_its_qualified_twin(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import merge_batch_util as mbu
 
-    assert merge_batch_util.drop_bare_twins({"plangraph:ITEM", "ITEM"}) == {"plangraph:ITEM"}
-    assert merge_batch_util.drop_bare_twins({"plangraph:ITEM", "OTHER"}) == {"plangraph:ITEM", "OTHER"}
+    assert mbu.drop_bare_twins({"plangraph:ITEM", "ITEM"}) == {"plangraph:ITEM"}
+    assert mbu.drop_bare_twins({"plangraph:ITEM", "OTHER"}) == {"plangraph:ITEM", "OTHER"}
+    assert mbu.items_in("Plan-Item: ITEM\n\nPlan-Item: plangraph:ITEM\nPlan-Item: OTHER\n") == ["plangraph:ITEM", "OTHER"]

@@ -106,7 +106,8 @@ def items_in(text):
     for match in ITEM_RE.finditer(text or ""):
         if match.group(1) not in found:
             found.append(match.group(1))
-    return found
+    kept = drop_bare_twins(found)
+    return [key for key in found if key in kept]
 
 
 def drop_bare_twins(keys):
