@@ -112,7 +112,7 @@ fn push_command() -> Option<Vec<String>> {
     parse_alert_cmd(&fs::read_to_string(config).ok()?)
 }
 
-/// The top-level `alert_cmd` of a router.toml text: a string or an array of strings.
+/// The first `alert_cmd` of a router.toml text, top level or under its `[[targets]]`: a string or an array of strings.
 fn parse_alert_cmd(text: &str) -> Option<Vec<String>> {
     let top = text
         .lines()
@@ -240,7 +240,12 @@ mod tests {
             parse_alert_cmd("alert_cmd = \"push now\"\n").unwrap(),
             ["push", "now"]
         );
-        assert_eq!(parse_alert_cmd("[[targets]]\nalert_cmd = [\"x\"]\n"), None);
+        let deployed =
+            "[[targets]]\nname = \"r\"\nalert_cmd = [\"sh\", \"-c\", \"echo $1\", \"liveness\"]\n";
+        assert_eq!(
+            parse_alert_cmd(deployed).unwrap(),
+            ["sh", "-c", "echo $1", "liveness"]
+        );
         assert_eq!(parse_alert_cmd("alert_cmd = []\n"), None);
     }
 }

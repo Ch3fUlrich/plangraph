@@ -805,7 +805,7 @@ fn a_role_placed_on_another_host_is_not_resumed_here() {
     );
     assert_eq!(host.launches(), 0);
     // The same machine under its fully qualified name is local.
-    spec["host"] = json!("box.d1");
+    spec["host"] = json!("box");
     fs::write(&launch, spec.to_string()).unwrap();
     assert_eq!(
         boot_resume(&host, &ctx(dir.path()), "routing", "b"),
@@ -829,4 +829,15 @@ fn a_held_role_lock_is_busy_and_an_unusable_lock_directory_is_an_io_error() {
         lock_role(&dir.path().join("blocked"), "routing"),
         Err(LockError::Io(_))
     ));
+}
+
+#[test]
+fn the_shared_coding_host_is_local_under_its_kernel_names() {
+    use super::lifecycle::spec_host_is_local;
+    let spec = json!({"host": ["coding", "vm"].join(".")});
+    assert!(spec_host_is_local(&spec, "code"));
+    assert!(spec_host_is_local(&spec, "coding"));
+    assert!(!spec_host_is_local(&spec, "elsewhere"));
+    assert!(spec_host_is_local(&json!({"host": "box"}), "box"));
+    assert!(!spec_host_is_local(&json!({"host": "box.d1"}), "box"));
 }

@@ -38,13 +38,12 @@ pub struct Ctx {
     pub host: String,
 }
 
-/// Whether a launch spec places the role on `local`: no host, the same name, or the same first label.
+/// Whether a launch spec places the role on `local`: no host, or a host the placement code calls local.
 pub fn spec_host_is_local(spec: &Value, local: &str) -> bool {
     let Some(name) = spec["host"].as_str().filter(|h| !h.is_empty()) else {
         return true;
     };
-    let label = |h: &str| h.split('.').next().unwrap_or_default().to_owned();
-    name == local || label(name) == label(local)
+    crate::session::placement::name_is_local(local, name)
 }
 
 /// A launch confirmation that fails after this many seconds triggers the one retry.
