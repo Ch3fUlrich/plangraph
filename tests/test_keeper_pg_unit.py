@@ -515,8 +515,8 @@ def test_connect_sets_the_host_tag_as_application_name(monkeypatch):
 def test_own_address_is_the_one_the_server_sees_and_none_over_a_unix_socket():
     def raw(value):
         return type("R", (), {"execute": lambda self, sql: type("C", (), {"fetchone": lambda s: (value,)})()})()
-    assert db_pg._own_address(raw("172.17.0.1")) == ipaddress.ip_address("172.17.0.1")
-    assert db_pg._own_address(raw("::ffff:192.0.2.1")) == ipaddress.ip_address("192.0.2.1")
+    assert db_pg._own_address(raw("192.0.2.7")) == ipaddress.ip_address("192.0.2.7")
+    assert db_pg._own_address(raw("::ffff:192.0.2.9")) == ipaddress.ip_address("192.0.2.9")
     assert db_pg._own_address(raw(None)) is None
 
 
@@ -552,7 +552,6 @@ class _FakeLockRaw:
 
 
 def _patch_lock(monkeypatch, raw, *, boot="b00000000001", local="192.0.2.10", tag="pgk-aaaaaaaaaaaa"):
-    import ipaddress
     from types import SimpleNamespace
 
     monkeypatch.setattr(db_pg, "_psycopg", lambda: SimpleNamespace(
