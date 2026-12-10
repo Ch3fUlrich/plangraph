@@ -4,7 +4,7 @@ Role: the batch-mode orchestrator and its writers. One strong writer takes sever
 cards, starts an independent reviewer on its head and fixes findings in the same session.
 The orchestrator combines accepted heads into one batch PR.
 
-R-batch-01: Give one strong writer a package of 5 to 15 related cards with disjoint write sets, in one worktree at the fetched origin default head; it owns code, tests, fixes and the PR end to end.
+R-batch-01: Give one strong writer a package of 5 to 20 related cards with disjoint write sets, in one worktree at the fetched origin default head; it owns code, tests, fixes and the PR end to end.
   Never split related ready items across writers, for any agent type; a batch of one is right only when no related item is ready.
   When one leg is out of quota the batch goes to the next implement leg; single-task (`piecewise`) runs follow the worker card.
   While Codex is not served, Claude Sonnet or Opus write batches, in Claude Code or through agy; no batch waits for a quota reset (routing DECISIONS 3.58 (2), D-6366).
@@ -22,11 +22,11 @@ R-batch-04: Start an other-family review with repository access on the exact hea
   At the cap, close the PR unmerged and have the strongest available planner define slices <=800 changed lines (excluding Cargo.lock and generated files) with all open findings verbatim.
   Exception: one or two confirmed MED findings with clear fixes permit one narrow fix round. A HIGH, three or more MED, or a second miss closes and replans.
   (why: an in-session fix loop avoids relaunch cost; source: routing DECISIONS 3.35, D-5909, D-5927, D-5964)
-R-batch-05: Reviews run first on agy gemini-4-argon (argon-low when the leg exists, else argon-medium), then mimo-v2.6-pro, then OpenCode DeepSeek (deepseek-v4.1-flash), without waiting.
+R-batch-05: Reviews run first on Muse Ember, then SubQ Savant; OpenCode DeepSeek (deepseek-v4.1-flash) substitutes only when SubQ is capped or times out, without waiting.
   The reviewer's family always differs from the writer's (a gemini writer skips argon).
   The reviewer's family differs from every writer family of the diff, so a Claude-written change never gets a Claude seat.
-  Run them with the agent-neutral review command: today plan-order `bin/review.sh TAG BASE HEAD PROMPT` with WRITER_FAMILY and REVIEW_WORKTREE set.
-  It spawns role review with the writer's family excluded in a no-remote checkout; long term `plangraph review` (plangraph:REVIEW-CMD).
+  The writer runs them itself with the agent-neutral review command `plangraph review` (plangraph:REVIEW-CMD) as its REVIEW_CMD;
+  it spawns role review with every writer family excluded in a no-remote checkout.
   Credential, auth, access and secrets reviews require witnessed Sonnet high; every seat's family differs from all writers and its verdict names the exact head.
   Scripts and rules name the role, never one agent (review.sh, writer.sh).
   (why: reviews must progress cheaply on limits the writers do not use; source: routing DECISIONS 3.58 (1) D-6366, 3.56 (4) D-6357)
