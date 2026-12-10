@@ -607,7 +607,7 @@ def test_review_probe_selects_routed_legs_and_excludes_failed_from_route(tmp_pat
     assert recovered['ok'] is True
     assert store.leg_status('agy/gemini-4-argon-low')['state'] == 'ok'
     after = svc.route(card, role='review', writer_families=('openai',), benchmark={})
-    assert after.legs[2].id == 'agy-gemini-4-hydrogen-high'
+    assert after.legs[3].id == 'agy-gemini-4-hydrogen-high'
     assert 'agy-gemini-4-argon-low' in [leg.id for leg in after.legs]
 
 
