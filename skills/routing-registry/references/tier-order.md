@@ -27,7 +27,7 @@ Free-only twin: L0 D-TORDER-2 ACCEPT — **deliberately single-provider**
 real load on `l1-orchestrator` vertex credits. A single-provider tier is
 allowed ONLY as a documented, gate-exempted constraint (registry note +
 `SINGLE_PROVIDER_EXEMPTIONS` in `tools/combo-contract.py` +
-`tests/test_registry.py` asserting the note). Verify each leg in live
+`tests/omniroute/test_registry.py` asserting the note). Verify each leg in live
 `/v1/models` before adding; if impossible without inventing, keep what exists
 and report D-TORDER-2 with measured windows.
 
@@ -110,10 +110,9 @@ the machine-readable mirror (git-ignored runtime state). No silent churn.
 
 Wired fail-closed (non-zero exit, also under the dry run: `-DryRun` on
 apply.ps1, `--dry-run` on apply.sh):
-`configuration/omniroute/apply.ps1` + `apply.sh` (before creating anything), CI
-(`.github/workflows/ci.yml` lint job), harnesses (`tests/run-tests.ps1`
-registry drift case, `tests/linux/17-ai-routing.sh`), pytest
-(`tests/test_registry.py` ComboContractTests via subprocess).
+`deploy/omniroute/apply.ps1` + `apply.sh` (before creating anything), CI
+(`.github/workflows/tests.yml` pytest run), pytest
+(`tests/omniroute/test_registry.py` ComboContractTests via subprocess).
 
 Green gate, then GO, then apply — the gate is the last check before the GO, not
 a formality after the apply.

@@ -29,10 +29,10 @@ Each is rendered by `python tools/registry.py render <surface>` and verified by
 
 | Surface | Render |
 |---|---|
-| `configuration/omniroute/combos.json` | `render omniroute` — keys `$comment`, `retired`, `omitted`, `d657_combos`, `combos`; hand `$comment`s are kept, structure is generated |
-| `configuration/litellm/config.yaml` (AUTOOS-MANAGED tier blocks) | `render litellm` (or `python tools/sync-router-tiers.py`) |
+| `deploy/omniroute/combos.json` | `render omniroute` — keys `$comment`, `retired`, `omitted`, `d657_combos`, `combos`; hand `$comment`s are kept, structure is generated |
+| `deploy/omniroute/clients/litellm/config.yaml` (AUTOOS-MANAGED tier blocks) | `render litellm` (or `python tools/sync-router-tiers.py`) |
 | `catalog/ide-models.json` | `render ide` |
-| `configuration/openhands/tier-profiles.json` | `render openhands` |
+| `deploy/omniroute/clients/openhands/tier-profiles.json` | `render openhands` |
 | `docs/models.md` (AUTOOS-MANAGED table) | `render models-doc` |
 
 `combos.json` `retired` mirrors `OMNIROUTE_RETIRED_IDS`; `omitted` is for
@@ -44,9 +44,9 @@ its declaration.
 
 | Input | Applied by |
 |---|---|
-| `configuration/omniroute/capability-overrides.json` | `configuration/omniroute/apply-capability-overrides.ps1` |
-| `configuration/omniroute/context-overrides.json` | `apply.sh` / `apply.ps1` — the known-wrong context resolutions, patched through the gateway's management route |
-| `configuration/omniroute/custom-models.json` | `configuration/omniroute/apply-custom-models.sh` (called by `apply.sh` before the catalog sync; idempotent) |
+| `deploy/omniroute/capability-overrides.json` | `deploy/omniroute/apply-capability-overrides.ps1` |
+| `deploy/omniroute/context-overrides.json` | `apply.sh` / `apply.ps1` — the known-wrong context resolutions, patched through the gateway's management route |
+| `deploy/omniroute/custom-models.json` | `deploy/omniroute/apply-custom-models.sh` (called by `apply.sh` before the catalog sync; idempotent) |
 
 These describe the live gateway's own state, so they are applied, not rendered.
 Editing one is still a registry-adjacent change: re-run the dry run and the
@@ -54,11 +54,11 @@ gate after touching them.
 
 ## Drift snapshot and probes
 
-- `configuration/omniroute/live/server-combos.json` — the drift snapshot
+- `deploy/omniroute/live/server-combos.json` — the drift snapshot
   `apply.sh --drift` compares the live gateway against (override:
   `AUTOOS_DRIFT_SNAPSHOT`). `--drift-against registry` compares against
   `combos.json` instead, including `retired`/`omitted`.
-- `configuration/omniroute/probes/` — recorded probe output (the `probe-d657-*`
+- `deploy/omniroute/probes/` — recorded probe output (the `probe-d657-*`
   TSVs and leg files): what was measured, when, and what answered.
 - **Availability ledger**: `python tools/probe-ledger.py` (`record`, `check`,
   `credit`, `dump`). State lives in `logs/routing/availability.json` —
@@ -68,13 +68,13 @@ gate after touching them.
 ## Population scripts (client model lists)
 
 - `tools/sync-ide-models.py` — syncs every client's gateway model list from the
-  registry render: the `opencode.jsonc` managed blocks (repo root),
-  `configuration/openhands/config.toml`, and the tier-profile surfaces.
+  registry render: the `deploy/omniroute/clients/opencode.jsonc` managed blocks,
+  `deploy/omniroute/clients/openhands/config.toml`, and the tier-profile surfaces.
   `--check` prints a diff and changes nothing.
 - `tools/sync-openhands-profiles.py` — regenerates OpenHands gateway tier
   profiles from the spec (`--openhands-dir <dir>`; also `--consumer`).
-- `tools/render-opencode-container-config.py` — derives the container's opencode
-  config from the host's own; the container copy is never hand-kept.
+- The AI-stack container's opencode config is derived by AutoOS's own
+  render-opencode-container-config tool (it stayed with the AI stack, not here).
 
 Rule of thumb: if you are about to edit a generated file to make something
 true, edit the registry and re-render instead. If a generated file and the
