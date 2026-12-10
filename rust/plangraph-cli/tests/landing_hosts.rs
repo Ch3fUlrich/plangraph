@@ -304,8 +304,8 @@ fn verify_hosts_uses_default_site_config_when_pg_landing_hosts_is_unset() {
     let fake_bin = checkout.directory.path().join("ssh-bin");
     fs::create_dir_all(&fake_bin).unwrap();
     pg_worker_core::executable_test_support::write_private_executable(
-        &fake_bin.join("ssh"),
-        &format!(
+        fake_bin.join("ssh"),
+        format!(
             "#!/bin/sh\nexec {:?} landing host-agent\n",
             env!("CARGO_BIN_EXE_plangraph")
         ),
