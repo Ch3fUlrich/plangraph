@@ -700,19 +700,26 @@ def test_slowest_flusher_is_one_thread_started_at_configure_and_stopped_at_finis
 
     monkeypatch.setenv('PYTEST_SHARD_SLOWEST_OUT', str(tmp_path / 'slow.txt'))
     monkeypatch.setenv('PYTEST_SHARD_SLOWEST_INTERVAL', '0.01')
+    # Leave the live session's slowest state (and its own flusher) untouched: monkeypatch restores it.
+    for name, value in (('_SLOWEST_IS_WORKER', False), ('_SLOWEST_LAST_WRITE', 0.0),
+                        ('_SLOWEST_THREAD', None), ('_SLOWEST_STOP', None),
+                        ('_SLOWEST_IN_FLIGHT', {}), ('_SLOWEST_DURATIONS', {})):
+        monkeypatch.setattr(env, name, value)
+    named = lambda: [t for t in threading.enumerate() if t.name == 'pytest-slowest-flush']
+    outer = len(named())
     config = SimpleNamespace()
     env.pytest_slowest_configure(config)
     try:
-        flushers = [t for t in threading.enumerate() if t.name == 'pytest-slowest-flush']
-        assert len(flushers) == 1
+        assert len(named()) == outer + 1
         before = set(threading.enumerate())
+        assert env._SLOWEST_THREAD in before
         # Events inside a test must never start threads: a test-scope thread guard would call them leaks.
         env.pytest_runtest_logstart('t.py::test_a', None)
         env.pytest_runtest_logreport(SimpleNamespace(nodeid='t.py::test_a', duration=0.2, when='call', failed=False))
         assert set(threading.enumerate()) <= before
     finally:
         env.pytest_slowest_sessionfinish(None, 0)
-    assert not [t for t in threading.enumerate() if t.name == 'pytest-slowest-flush']
+    assert len(named()) == outer
 
 
 @pytest.mark.parametrize('xdist_args, extra_env, expect_ok', [

@@ -326,7 +326,6 @@ def pytest_terminal_summary(terminalreporter, exitstatus):
 
 _SLOWEST_LOCK = threading.Lock()
 _SLOWEST_IS_WORKER = False
-_SLOWEST_CLOSED = False
 _SLOWEST_IN_FLIGHT = {}
 _SLOWEST_DURATIONS = {}
 _SLOWEST_LAST_WRITE = 0.0
@@ -350,7 +349,10 @@ def _slowest_interval():
 def _slowest_flush_loop(stop):
     """Rewrite the snapshot until the session ends, so a hang still leaves a fresh file."""
     while not stop.wait(_slowest_interval()):
-        _write_slowest_snapshot(force=True)
+        try:
+            _write_slowest_snapshot(force=True)
+        except OSError:
+            continue  # a full disk or a vanished directory must not end the flusher
 
 
 def _start_slowest_flusher():
@@ -375,7 +377,7 @@ def _stop_slowest_flusher():
         thread.join(timeout=5)
 
 
-def _write_slowest_snapshot(*, force=False, final=False):
+def _write_slowest_snapshot(*, force=False):
     global _SLOWEST_LAST_WRITE
     destination = os.environ.get('PYTEST_SHARD_SLOWEST_OUT')
     if _SLOWEST_IS_WORKER or not destination:
@@ -409,11 +411,10 @@ def _write_slowest_snapshot(*, force=False, final=False):
 
 @pytest.hookimpl(specname='pytest_configure')
 def pytest_slowest_configure(config):
-    global _SLOWEST_IS_WORKER, _SLOWEST_CLOSED, _SLOWEST_LAST_WRITE
+    global _SLOWEST_IS_WORKER, _SLOWEST_LAST_WRITE
     _stop_slowest_flusher()
     with _SLOWEST_LOCK:
         _SLOWEST_IS_WORKER = hasattr(config, 'workerinput')
-        _SLOWEST_CLOSED = False
         _SLOWEST_IN_FLIGHT.clear()
         _SLOWEST_DURATIONS.clear()
         _SLOWEST_LAST_WRITE = 0.0
@@ -443,11 +444,8 @@ def pytest_runtest_logreport(report):
 
 @pytest.hookimpl(specname='pytest_sessionfinish')
 def pytest_slowest_sessionfinish(session, exitstatus):
-    global _SLOWEST_CLOSED
-    with _SLOWEST_LOCK:
-        _SLOWEST_CLOSED = True
     _stop_slowest_flusher()
-    _write_slowest_snapshot(force=True, final=True)
+    _write_slowest_snapshot(force=True)
 
 
 # Per-test timeout: a hang fails by test name instead of eating the CI job timeout.
