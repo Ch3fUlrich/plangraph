@@ -1,5 +1,34 @@
 use super::*;
 
+/// A host cache refusal leaves the accepted head eligible for push-only resume.
+#[test]
+fn accepted_head_retries_host_cargo_preflight_without_a_writer_or_review() {
+    let mut driver = Fake {
+        push_failures: 1,
+        push_error: Some("cargo push preflight: cache lease held"),
+        ..fake()
+    };
+    let blocked = run(&mut driver, json!({}), "brief");
+    assert_eq!(blocked["push_pending"], "final-head", "{blocked}");
+    assert_eq!(driver.calls, [None]);
+    assert_eq!(driver.reviews.len(), 1);
+
+    let mut stale = blocked.clone();
+    stale["push_pending"] = json!("other-head");
+    let refused = run_resume(&mut driver, stale, "same-session", "retry");
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert_eq!(driver.pushed, ["final-head"]);
+    assert_eq!(driver.calls, [None]);
+
+    let done = run_resume(&mut driver, blocked, "same-session", "retry");
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["pushed"], "refs/heads/lane/fixture");
+    assert!(done["push_pending"].is_null());
+    assert_eq!(driver.pushed, ["final-head", "final-head"]);
+    assert_eq!(driver.calls, [None]);
+    assert_eq!(driver.reviews.len(), 1);
+}
+
 #[test]
 fn push_gate_fix_turn_without_new_commit_keeps_the_refusal() {
     let mut driver = Fake {

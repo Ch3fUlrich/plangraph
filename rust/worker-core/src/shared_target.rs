@@ -25,8 +25,8 @@ fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
 /// First bytes of the `CACHEDIR.TAG` cargo writes at the root of every target directory.
 pub(crate) const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
-#[cfg(target_os = "linux")]
-fn cargo_output(root: &Path) -> bool {
+/// Recognize Cargo's own top-level cache markers.
+pub(crate) fn cargo_output(root: &Path) -> bool {
     let marker = |name| {
         let path = root.join(name);
         let meta = fs::symlink_metadata(&path).ok()?;

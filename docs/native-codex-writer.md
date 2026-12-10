@@ -179,6 +179,14 @@ directory. It runs the same gates and exact-head review before publishing the
 new result. The record keeps the previous outcome in `resume_from` and the
 ledger appends a row for the fix round's usage.
 
+Before a native push, the owning host checks its admitted shared Cargo target
+against the cap. If needed it reclaims identified Cargo output under the target's
+exclusive lease. A Git directory, active build or held lease can leave the
+target over cap. The run reports the refusal with `push_pending` set to the
+accepted head. On resume the worker verifies the same HEAD, ACCEPT and green
+stamp, reruns final gates and retries publication without another writer turn
+or review.
+
 For a numbered fleet writer, `fleet-launch --respawn --session writer-NNNN`
 uses the saved session on the selected host. See the [fleet launcher contract](SPAWNER.md).
 
