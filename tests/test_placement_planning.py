@@ -35,14 +35,25 @@ def test_route_does_not_sample_admission(orchestration, monkeypatch):
     remote.assert_not_called()
 
 
-def test_benchmark_preview_names_local_constraint(orchestration):
+def test_benchmark_bearing_spawn_still_places_on_a_ready_remote(orchestration):
+    # The controller's catalog database routes the legs; the remote run needs only card and prompt.
     service, _, remote, _, _ = orchestration
     placement = seat_spawn.admit(service, {'benchmark': object()}, preview=True)
-    assert placement == dict(host='host-a', reason='local_benchmark_database', free_mb=8000)
-    options = {'benchmark': object()}
-    assert service.admit_spawn(options) is None
-    assert options['_placement'] == placement
-    remote.assert_not_called()
+    assert placement['host'] == 'host-b' and placement['reason'] == 'remote_most_free_ram'
+    record = service.admit_spawn({'benchmark': object(), 'role': 'implement', 'prompt': 'task'})
+    assert record['placement'] == dict(host='host-b', reason='remote_most_free_ram', free_mb=9000)
+    remote.assert_called_once()
+
+
+def test_forwarded_benchmark_spawn_drops_the_strict_bench_flag(orchestration):
+    # The remote reads no benchmark database; the controller's strict routing already decided.
+    service, _, remote, _, _ = orchestration
+    service.admit_spawn({'benchmark': object(), 'require_bench': True, 'seats': True,
+                         'role': 'implement', 'prompt': 'task'})
+    flags = remote.call_args.args[-1]
+    assert '--seats' in flags and '--require-bench' not in flags
+    service.admit_spawn({'require_bench': True, 'role': 'implement', 'prompt': 'task'})
+    assert '--require-bench' in remote.call_args.args[-1]
 
 
 def test_fallback_refusal_preserves_original_and_placement(orchestration, monkeypatch):

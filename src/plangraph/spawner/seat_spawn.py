@@ -312,9 +312,6 @@ def admit(service, options, *, card=None, preview=False):
                 'PLANGRAPH_PLACEMENT_REASON', 'local room'), free_mb=memory)
         return use_local()
     public = overflow.repos_public(config, repo, (card or {}).get('diff_ref'))
-    benchmark_local = (remote_first or compare_local) and options.get('benchmark') is not None
-    if benchmark_local:
-        public = False  # A local-only database makes every remote ineligible.
     def load_rows():
         rows = overflow.apply_worker_refusals(overflow.ready_records(config, role), state)
         for row in rows.values():
@@ -355,7 +352,8 @@ def admit(service, options, *, card=None, preview=False):
     for family in options.get('writer_families', ()):
         flags.extend(('--exclude-family', family))
     for key in ('seats', 'no_fallthrough', 'require_bench', 'run_worktree'):
-        if options.get(key):
+        # The remote has no benchmark rows to satisfy a strict bench routing the controller already did.
+        if options.get(key) and not (key == 'require_bench' and options.get('benchmark') is not None):
             flags.append('--' + key.replace('_', '-'))
     try:
         while True:
@@ -366,10 +364,6 @@ def admit(service, options, *, card=None, preview=False):
                                        host_order=tuple(config.get('hosts', {})), compare_local=compare_local,
                                        local_fallback=local_host.get('placement_fallback', False),
                                        last_resort=development_last_resort)
-            if benchmark_local and decision.reason.startswith('local_fallback_no_remote'):
-                decision = overflow.Decision(None, 'local_benchmark_database')
-            if options.get('benchmark') is not None and decision.host is not None:
-                decision = overflow.Decision(None, 'local benchmark database cannot be forwarded')
             placement = dict(host=decision.host or local, reason=decision.reason,
                              free_mb=rows[decision.host]['mem_available_mb'] if decision.host else memory)
             if preview:
@@ -379,9 +373,7 @@ def admit(service, options, *, card=None, preview=False):
                 return use_local()
             if remote_first:
                 options['_placement'] = placement
-                if decision.host is None and (
-                        decision.reason.startswith('local_fallback_no_remote')
-                        or decision.reason == 'local_benchmark_database'):
+                if decision.host is None and decision.reason.startswith('local_fallback_no_remote'):
                     return use_local()
             if decision.host is None:
                 if window > 0 and queued is None:

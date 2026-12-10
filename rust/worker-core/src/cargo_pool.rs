@@ -104,6 +104,53 @@ pub fn watermark_bytes(cap_bytes: u64) -> u64 {
     cap_bytes / 100 * WATERMARK_PERCENT + cap_bytes % 100 * WATERMARK_PERCENT / 100
 }
 
+/// One slot per this many cores and per this much RAM: a build slot runs cargo with its own jobs.
+pub const CORES_PER_SLOT: usize = 4;
+pub const RAM_PER_SLOT_BYTES: u64 = 6 * GIB;
+/// Upper bound of the resource rule on a very large host.
+pub const MAX_POOL_SLOTS: usize = 16;
+/// The configured pool size (a host profile's `pool_slots`); wins over the resource rule.
+pub const POOL_SLOTS_ENV: &str = "PLANGRAPH_POOL_SLOTS";
+
+/// Slots the cores and RAM carry: `min(cores / 4, RAM / 6 GiB)` in `[1, MAX_POOL_SLOTS]`.
+/// An unknown RAM leaves the cores alone to bound it; both unknown give `DEFAULT_POOL_SLOTS`.
+pub fn resource_slot_limit(cores: Option<usize>, ram_bytes: Option<u64>) -> usize {
+    let by_cores = cores.map(|c| c / CORES_PER_SLOT);
+    let by_ram = ram_bytes.map(|r| (r / RAM_PER_SLOT_BYTES) as usize);
+    let limit = match (by_cores, by_ram) {
+        (Some(c), Some(r)) => c.min(r),
+        (Some(n), None) | (None, Some(n)) => n,
+        (None, None) => DEFAULT_POOL_SLOTS,
+    };
+    limit.clamp(1, MAX_POOL_SLOTS)
+}
+
+fn total_ram_bytes() -> Option<u64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    let kb = text
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    kb.split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1024)
+}
+
+/// The most slots this host's pool may hold: the configured `PLANGRAPH_POOL_SLOTS`, else the
+/// resource rule over this host's cores and RAM.
+pub fn slot_limit() -> usize {
+    if let Some(n) = std::env::var(POOL_SLOTS_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| (1..=MAX_POOL_SLOTS).contains(n))
+    {
+        return n;
+    }
+    let cores = std::thread::available_parallelism().ok().map(|n| n.get());
+    resource_slot_limit(cores, total_ram_bytes())
+}
+
 /// Number of pool slots that fit in free disk, clamped to `[1, default_slots]`.
 pub fn slot_count(free_bytes: u64, measured_slot_bytes: u64, default_slots: usize) -> usize {
     let max_slots = default_slots.max(1);
@@ -114,7 +161,7 @@ pub fn slot_count(free_bytes: u64, measured_slot_bytes: u64, default_slots: usiz
 }
 
 /// Pool size for `primary`: how many measured slots fit in the free disk beside it,
-/// at most `DEFAULT_POOL_SLOTS`; falls back to the default when free space is unknown.
+/// at most `slot_limit()` (cores and RAM); falls back to that limit when free space is unknown.
 pub fn configured_slot_count(primary: &Path) -> usize {
     let measured = existing_pool_slots(primary)
         .iter()
@@ -125,12 +172,12 @@ pub fn configured_slot_count(primary: &Path) -> usize {
     while !probe.exists() {
         match probe.parent() {
             Some(parent) => probe = parent,
-            None => return DEFAULT_POOL_SLOTS,
+            None => return slot_limit(),
         }
     }
     match crate::disk_runtime::disk_usage(probe) {
-        Ok(free) => slot_count(free, measured, DEFAULT_POOL_SLOTS),
-        Err(_) => DEFAULT_POOL_SLOTS,
+        Ok(free) => slot_count(free, measured, slot_limit()),
+        Err(_) => slot_limit(),
     }
 }
 
@@ -329,6 +376,23 @@ fn read_slot_record(path: &Path) -> Option<SlotLeaseRecord> {
     fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// The lease record of one slot of the pool at `primary`, and the slot's number (0 is the
+/// primary). `None` when `slot` is not a slot of that pool or nobody holds it.
+pub fn slot_lease(primary: &Path, slot: &Path) -> io::Result<Option<(usize, SlotLeaseRecord)>> {
+    let index = if slot == primary {
+        0
+    } else if slot.parent() == Some(pool_root(primary)?.as_path()) {
+        let name = slot.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        match name.strip_prefix("slot-").map(str::parse::<usize>) {
+            Some(Ok(n)) if n > 0 && !name.contains('.') => n,
+            _ => return Ok(None),
+        }
+    } else {
+        return Ok(None);
+    };
+    Ok(read_slot_record(&lease_file_path(slot)?).map(|record| (index, record)))
 }
 
 /// Read each pool slot's lease record in slot order, with missing or unreadable records as None.

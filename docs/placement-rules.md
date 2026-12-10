@@ -46,8 +46,8 @@ Registry role reservation/floor admission still applies. Refusals are explicit
 `status=refused`, exit 2, never queued; private repositories are never copied.
 Durable spawn/refusal records include `placement: {host, reason, free_mb}`.
 Reasons are `remote_most_free_ram`, `local_fallback_no_remote`, either threshold
-name, or a RAM refusal. A local-only benchmark database uses the distinct reason
-`local_benchmark_database`; it does not imply that healthy remotes are absent.
+name, or a RAM refusal. A benchmark-bearing spawn places like any other: the
+catalog database routes the legs on the controller and is never forwarded.
 Missing, malformed or unreadable swap readings refuse local fallback as
 `local_swap_unavailable`, without preventing an eligible remote launch. `free_mb`
 is the selected host's sampled MemAvailable, not its headroom. Remote launch

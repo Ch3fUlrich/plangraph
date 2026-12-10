@@ -65,12 +65,124 @@ fn state_dir() -> Option<PathBuf> {
         })
 }
 
+/// What a cargo step records about the slot it builds in.
+pub(super) trait SlotRef {
+    fn run_id(&self) -> &str;
+    fn slot_index(&self) -> usize;
+}
+
+impl SlotRef for cargo_pool::SlotLease {
+    fn run_id(&self) -> &str {
+        &self.run_id
+    }
+    fn slot_index(&self) -> usize {
+        self.slot_index
+    }
+}
+
+/// Names the slot an `--owned-worktree` parent already leased for its child.
+pub(super) const LEASED_SLOT_ENV: &str = "PG_FAST_CHECK_LEASED_SLOT";
+
+/// The cargo target a check builds in: leased by this process, or leased by the parent that
+/// runs this check inside the slot's persistent checkout.
+#[derive(Debug)]
+pub(super) struct Held {
+    pub path: PathBuf,
+    slot_index: usize,
+    run_id: String,
+    _lease: Option<cargo_pool::SlotLease>,
+}
+
+impl SlotRef for Held {
+    fn run_id(&self) -> &str {
+        &self.run_id
+    }
+    fn slot_index(&self) -> usize {
+        self.slot_index
+    }
+}
+
+impl Held {
+    pub(super) fn leased(lease: cargo_pool::SlotLease) -> Self {
+        Self {
+            path: lease.path.clone(),
+            slot_index: lease.slot_index,
+            run_id: lease.run_id.clone(),
+            _lease: Some(lease),
+        }
+    }
+
+    /// The slot the parent process holds, named by [`LEASED_SLOT_ENV`]. Refused unless the pool's
+    /// lease record names that parent, so a stray variable never borrows a slot someone else uses.
+    pub(super) fn inherited(primary: &Path, named: &Path) -> Result<Self> {
+        #[cfg(unix)]
+        {
+            let parent = std::os::unix::process::parent_id();
+            let held = Self::inherited_from(primary, named, parent)?;
+            die_with_parent(parent)?;
+            Ok(held)
+        }
+        #[cfg(not(unix))]
+        Err(format!("{LEASED_SLOT_ENV} needs a unix host"))
+    }
+
+    fn inherited_from(primary: &Path, named: &Path, parent: u32) -> Result<Self> {
+        let held = cargo_pool::slot_lease(primary, named).map_err(|e| e.to_string())?;
+        let Some((slot_index, record)) = held else {
+            return Err(format!("{LEASED_SLOT_ENV} names no leased slot"));
+        };
+        if record.pid != parent {
+            return Err(format!(
+                "{LEASED_SLOT_ENV} slot is not held by the parent process"
+            ));
+        }
+        Ok(Self {
+            path: named.to_path_buf(),
+            slot_index,
+            run_id: record.run_id,
+            _lease: None,
+        })
+    }
+}
+
+/// The child holds no lock of its own, so neither it nor the cargo processes below it may outlive
+/// the parent that does: once the parent dies another run may reap the lease and rewrite the
+/// slot's checkout. The child leads its own process group and a watcher thread kills that whole
+/// group when the parent is gone, which reaches grandchildren that a parent-death signal on the
+/// child alone would leave running.
+#[cfg(target_os = "linux")]
+fn die_with_parent(parent: u32) -> Result<()> {
+    if std::os::unix::process::parent_id() != parent {
+        return Err("the process holding the slot exited".into());
+    }
+    // SAFETY: setpgid(0, 0) only moves this process into a new group of its own.
+    if unsafe { libc::setpgid(0, 0) } != 0 {
+        return Err("cannot tie the check to its parent process".into());
+    }
+    std::thread::Builder::new()
+        .name("slot-parent-watch".into())
+        .spawn(move || {
+            while std::os::unix::process::parent_id() == parent {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            // SAFETY: SIGKILL to this process's own group; the group was created above.
+            unsafe { libc::killpg(libc::getpgrp(), libc::SIGKILL) };
+        })
+        .map_err(|_| "cannot tie the check to its parent process".to_string())?;
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn die_with_parent(_: u32) -> Result<()> {
+    Ok(())
+}
+
 /// Run one step, echo its stderr unchanged, and for cargo steps record how long it
 /// waited on Cargo file locks (real milliseconds) in the per-host telemetry log.
 pub(super) fn run_step(
     command: &mut Command,
     program: &str,
-    lease: &cargo_pool::SlotLease,
+    lease: &impl SlotRef,
 ) -> std::io::Result<std::process::ExitStatus> {
     run_step_with_state(command, program, lease, state_dir().as_deref())
 }
@@ -78,7 +190,7 @@ pub(super) fn run_step(
 fn run_step_with_state(
     command: &mut Command,
     program: &str,
-    lease: &cargo_pool::SlotLease,
+    lease: &impl SlotRef,
     state: Option<&Path>,
 ) -> std::io::Result<std::process::ExitStatus> {
     if Path::new(program).file_name().and_then(|n| n.to_str()) != Some("cargo") {
@@ -122,8 +234,8 @@ fn run_step_with_state(
             state,
             &LockWaitSample {
                 host: cargo_pool::host_name(),
-                run_id: lease.run_id.clone(),
-                slot: lease.slot_index,
+                run_id: lease.run_id().to_owned(),
+                slot: lease.slot_index(),
                 build_ms,
                 lock_wait_ms,
                 blocking_events,
@@ -446,12 +558,26 @@ fn resolve_cargo_target_uses_shared_pool_instead_of_worktree_target() {
     std::fs::create_dir_all(&worktree).unwrap();
     let primary = tmp.path().join("shared/cargo-target");
 
-    let lease = resolve_cargo_target(&worktree, &primary, "fc-test", TEST_WAIT, &None).unwrap();
-    assert!(lease
-        .path
-        .starts_with(cargo_pool::pool_root(&primary).unwrap()));
-    let second = resolve_cargo_target(&worktree, &primary, "fc-test-2", TEST_WAIT, &None).unwrap();
-    assert_ne!(second.path, lease.path);
+    let count = cargo_pool::configured_slot_count(&primary);
+    let own: Vec<_> = (1..count)
+        .map(|i| {
+            resolve_cargo_target(
+                &worktree,
+                &primary,
+                &format!("fc-test-{i}"),
+                TEST_WAIT,
+                &None,
+            )
+            .unwrap()
+        })
+        .collect();
+    let pool = cargo_pool::pool_root(&primary).unwrap();
+    assert!(own
+        .iter()
+        .all(|lease| lease.path.starts_with(&pool) && lease.exclusive()));
+    let mut paths: Vec<_> = own.iter().map(|lease| lease.path.clone()).collect();
+    paths.dedup();
+    assert_eq!(paths.len(), own.len(), "every pool slot is leased once");
     // Once the pool slots are taken, checks share the writers' primary instead of waiting.
     let third = resolve_cargo_target(&worktree, &primary, "fc-test-3", TEST_WAIT, &None).unwrap();
     let fourth = resolve_cargo_target(&worktree, &primary, "fc-test-4", TEST_WAIT, &None).unwrap();
@@ -716,4 +842,104 @@ fn executable_fixture_retries_when_its_write_descriptor_is_open() {
     .unwrap();
     assert!(writer.is_none());
     assert!(child.wait().unwrap().success());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_child_borrows_only_the_slot_its_parent_holds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("cache/cargo-target");
+    let me = std::process::id();
+    // Twelve slots: slot-10 and slot-11 sort before slot-2 as text, yet each is found by its name.
+    let leases: Vec<_> = (0..12)
+        .map(|i| cargo_pool::acquire_slot(&primary, 12, &format!("run-{i}"), None).unwrap())
+        .collect();
+    for lease in &leases {
+        let held = Held::inherited_from(&primary, &lease.path, me).unwrap();
+        assert_eq!(
+            (held.path.as_path(), held.run_id(), held.slot_index()),
+            (
+                lease.path.as_path(),
+                lease.run_id.as_str(),
+                lease.slot_index
+            )
+        );
+    }
+    let stranger = Held::inherited_from(&primary, &leases[10].path, me + 1).unwrap_err();
+    assert!(stranger.contains("not held by the parent"), "{stranger}");
+    let pool = cargo_pool::pool_root(&primary).unwrap();
+    for other in [
+        pool.join("slot-12"),
+        pool.join("slot-1.src"),
+        tmp.path().join("elsewhere"),
+    ] {
+        let unleased = Held::inherited_from(&primary, &other, me).unwrap_err();
+        assert!(unleased.contains("names no leased slot"), "{unleased}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_and_its_grandchildren_die_with_the_leasing_parent() {
+    const ROLE: &str = "PG_TEST_SLOT_TREE_ROLE";
+    const DIR: &str = "PG_TEST_SLOT_TREE_DIR";
+    const TEST: &str =
+        "fast_checks::target::a_child_and_its_grandchildren_die_with_the_leasing_parent";
+    let respawn = |role: &str, dir: &std::ffi::OsStr| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", TEST, "--nocapture"])
+            .env(ROLE, role)
+            .env(DIR, dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    };
+    match std::env::var(ROLE).as_deref() {
+        // The parent holds the slot and runs the child.
+        Ok("parent") => {
+            let dir = std::env::var_os(DIR).unwrap();
+            respawn("child", &dir).spawn().unwrap().wait().unwrap();
+            return;
+        }
+        // The child borrows the slot, so it arms the group kill, then starts a grandchild.
+        Ok("child") => {
+            let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
+            die_with_parent(std::os::unix::process::parent_id()).unwrap();
+            let mut grandchild = Command::new("sleep").arg("600").spawn().unwrap();
+            std::fs::write(dir.join("grandchild"), grandchild.id().to_string()).unwrap();
+            let _ = grandchild.wait();
+            return;
+        }
+        _ => {}
+    }
+    assert!(
+        die_with_parent(std::os::unix::process::parent_id() + 1).is_err(),
+        "a parent that is not ours is refused"
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let mut parent = respawn("parent", temp.path().as_os_str()).spawn().unwrap();
+    let file = temp.path().join("grandchild");
+    let started = Instant::now();
+    while !file.exists() {
+        assert!(started.elapsed() < Duration::from_secs(30), "no grandchild");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let pid = std::fs::read_to_string(&file).unwrap().trim().to_owned();
+    let alive = |pid: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| !stat.rsplit(") ").next().unwrap_or("").starts_with('Z'))
+    };
+    assert!(alive(&pid), "the grandchild runs while the parent lives");
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    let started = Instant::now();
+    while alive(&pid) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "grandchild {pid} outlived the parent"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

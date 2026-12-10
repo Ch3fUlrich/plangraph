@@ -72,6 +72,7 @@ allow = ["uv", "uvx", "gitleaks", "shellcheck", "protoc"]   # third-party tools 
 | Command | Keys | Replaces |
 |---|---|---|
 | `plangraph host-run [--host ID] CHECKOUT CMD...` | `paths.hosts`, `host_run.*` | per-session `ws-test.sh` kits |
+| `plangraph host-profile (check\|env\|drift) PROFILE` | `paths.checkout` | hand env lines in unit files and per-host drive notes |
 | `plangraph keeper --as ROLE ARGS...` | `paths.checkout`, `keeper.*` | one `pgk-<role>.sh` wrapper per principal |
 | `plangraph resume-digest --role ROLE [--card F] [--tree D]... [--since T] [--job D]` | `paths.keeper_snapshot`, `resume.*` | Keeper and Git sections of the router `resume-digest` |
 | `plangraph doctor site [--limit N]` | `paths.checkout`, `site_check.*` | nothing: the gate that keeps site directories script-free |
@@ -79,7 +80,15 @@ allow = ["uv", "uvx", "gitleaks", "shellcheck", "protoc"]   # third-party tools 
 `host-run` ships HEAD as a git bundle of `base..HEAD` when HEAD is not on `base`, checks
 it out in a disposable worktree beside the host's main checkout, runs each command from
 the worktree root, prints its last `tail_lines` lines and `== rc=N`, removes the worktree
-and exits 1 when any command failed.
+and exits 1 when any command failed. When the product checkout holds `configuration/hosts/<host>.toml`
+the host's profile applies: the checkout is the profile's `[checkouts]` entry for the repository the
+local checkout's `origin` names (a head of another repository no longer runs in the default clone),
+the profile's `python_env/bin` leads `PATH`, and the cargo target and work directory sit on the
+build and worktree drive the profile's selection rule picks from the free space measured on the host
+(`most-free`, `round-robin` rotates across runs, `ordered`, `pinned`); no drive with room is a
+refusal. `host-profile check` validates a profile (a file or a host id), `env` prints the unit
+environment file with `$HOME` substituted, and `drift` lists drives that are missing or below
+`min_free_gb` (exit 1).
 
 `keeper --as` runs the keeper client of `paths.checkout` in that checkout with `PG_URL`,
 `PG_TOKEN_FILE` and `PYTHONPATH` from the profile; a relative `--file` argument is made
