@@ -173,10 +173,7 @@ fn a_checkout_is_picked_by_the_origin_of_the_local_checkout() {
     )
     .unwrap();
     for (origin, want) in [
-        (
-            "https://example.invalid/org/site-data.git",
-            "/srv/data",
-        ),
+        ("https://example.invalid/org/site-data.git", "/srv/data"),
         ("git@example.invalid:org/site-data", "/srv/data"),
         (
             "https://example.invalid/org/plangraph/",
