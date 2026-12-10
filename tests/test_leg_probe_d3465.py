@@ -89,16 +89,18 @@ def test_codex_review_probe_starts_in_disposable_git_directory(tmp_path, monkeyp
     assert not (tmp_path / '.git').exists()
 
 
-def test_review_probe_carries_its_own_cargo_target_inside_the_scratch_dir(tmp_path, monkeypatch):
-    # Without a target the launch asked the shared build admission and failed disk_low.
-    from plangraph.spawner import leg_probe
+def test_review_probe_launches_with_an_admitted_build_target(tmp_path, monkeypatch):
+    # Without an admitted target the launch's child environment failed disk_low.
+    from plangraph.spawner import host_ready_source, leg_probe
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(leg_probe.shutil, 'which', lambda *args, **kwargs: '/bin/codex')
+    admitted = object()
+    monkeypatch.setattr(host_ready_source, 'build_target', lambda inherit=True: admitted)
     seen = []
 
     async def spawn(**kwargs):
-        seen.append(kwargs)
+        seen.append(host_ready_source.CARGO_BUILD.get())
         return SimpleNamespace(job_id='j', status='completed', exit_code=0, stdout='OK', stderr='')
 
     async def cancel(job_id):
@@ -107,8 +109,7 @@ def test_review_probe_carries_its_own_cargo_target_inside_the_scratch_dir(tmp_pa
     leg = SimpleNamespace(model='gpt-6.2-sol-medium', harness='codex', roles=('review',))
     runner = SimpleNamespace(spawn=spawn, cancel=cancel)
     asyncio.run(leg_probe.probe(runner, leg, timeout_s=5, store=LegStateStore(tmp_path / 'legs.sqlite')))
-    target = seen[0]['extra_env']['CARGO_TARGET_DIR']
-    assert Path(target).parent == Path(seen[0]['cwd'])
+    assert seen == [admitted]
 
 
 # The measured incident's writer: asked to create and commit ok.txt, a real
