@@ -408,14 +408,21 @@ from _split_ci_environment import shard_items, shard_selector
 _COMMITTED_QUARANTINE = Path(__file__).resolve().parent / 'quarantine.json'
 def pytest_collection_modifyitems(config, items):
     if os.environ.get('PYTEST_SHARD'):
-        numproc = getattr(getattr(config, 'option', None), 'numprocesses', None)
-        if isinstance(numproc, int) and numproc > 0:
-            workers = numproc
-        elif numproc == 'auto':
-            override = os.environ.get('PYTEST_XDIST_AUTO_NUM_WORKERS')
-            workers = int(override) if override and override.isdigit() and int(override) > 0 else (os.cpu_count() or 1)
-        else:
+        if os.environ.get('PYTEST_SHARD_WORKERS'):
             workers = None
+        elif (isinstance(getattr(config, 'workerinput', None), dict)
+              and type(config.workerinput.get('workercount')) is int
+              and config.workerinput['workercount'] > 0):
+            workers = config.workerinput['workercount']
+        else:
+            numproc = getattr(getattr(config, 'option', None), 'numprocesses', None)
+            if type(numproc) is int and numproc > 0:
+                workers = numproc
+            elif numproc in ('auto', 'logical'):
+                override = os.environ.get('PYTEST_XDIST_AUTO_NUM_WORKERS')
+                workers = int(override) if override and override.isdigit() and int(override) > 0 else (os.cpu_count() or 1)
+            else:
+                workers = None
         selected = shard_items(items, os.environ['PYTEST_SHARD'], workers=workers)
         identities = {id(item) for item in selected}
         config.hook.pytest_deselected(items=[item for item in items if id(item) not in identities])

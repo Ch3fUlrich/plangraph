@@ -186,6 +186,7 @@ def balance_shards(weights, count, *, bound_seconds=None, max_fraction=SHARD_BOU
     """Assign weighted groups to `count` shards by LPT and verify each stays within `max_fraction` of `bound_seconds`."""
     if type(count) is not int or count <= 0:
         raise pytest.UsageError(f'shard count must be a positive integer, got {count!r}')
+    workers = _shard_workers(workers)
     loads = [0.0] * count
     max_group = [0.0] * count
     buckets = {}
@@ -196,7 +197,7 @@ def balance_shards(weights, count, *, bound_seconds=None, max_fraction=SHARD_BOU
         loads[bucket] += weight
         if weight > max_group[bucket]:
             max_group[bucket] = weight
-    estimates = [max(loads[b] / max(workers, 1), max_group[b]) for b in range(count)]
+    estimates = [max(loads[b] / workers, max_group[b]) for b in range(count)]
     if bound_seconds is not None:
         limit = bound_seconds * max_fraction
         for bucket, estimate in enumerate(estimates):
@@ -325,6 +326,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus):
 
 _SLOWEST_LOCK = threading.Lock()
 _SLOWEST_IS_WORKER = False
+_SLOWEST_CLOSED = False
 _SLOWEST_IN_FLIGHT = {}
 _SLOWEST_DURATIONS = {}
 _SLOWEST_LAST_WRITE = 0.0
@@ -361,7 +363,7 @@ def _schedule_slowest_flush_locked(interval):
     timer.start()
 
 
-def _write_slowest_snapshot(*, force=False):
+def _write_slowest_snapshot(*, force=False, final=False):
     global _SLOWEST_LAST_WRITE, _SLOWEST_TIMER
     destination = os.environ.get('PYTEST_SHARD_SLOWEST_OUT')
     if _SLOWEST_IS_WORKER or not destination:
@@ -373,7 +375,8 @@ def _write_slowest_snapshot(*, force=False):
         now = _MONOTONIC()
         interval = _slowest_interval()
         if not force and now - _SLOWEST_LAST_WRITE < interval:
-            _schedule_slowest_flush_locked(max(0.01, interval - (now - _SLOWEST_LAST_WRITE)))
+            if not _SLOWEST_CLOSED:
+                _schedule_slowest_flush_locked(max(0.01, interval - (now - _SLOWEST_LAST_WRITE)))
             return
         _cancel_slowest_timer_locked()
         lines = []
@@ -392,16 +395,19 @@ def _write_slowest_snapshot(*, force=False):
             )[:_SLOWEST_LIMIT]
             lines.extend(f'  {seconds:7.2f}s {nodeid}' for seconds, nodeid in completed)
         _SLOWEST_LAST_WRITE = now
+        if not final and not _SLOWEST_CLOSED and _SLOWEST_IN_FLIGHT:
+            _schedule_slowest_flush_locked(interval)
         payload = '\n'.join(lines) + '\n'
     _atomic_write_text(destination, payload)
 
 
 @pytest.hookimpl(specname='pytest_configure')
 def pytest_slowest_configure(config):
-    global _SLOWEST_IS_WORKER, _SLOWEST_LAST_WRITE
+    global _SLOWEST_IS_WORKER, _SLOWEST_CLOSED, _SLOWEST_LAST_WRITE
     with _SLOWEST_LOCK:
         _cancel_slowest_timer_locked()
         _SLOWEST_IS_WORKER = hasattr(config, 'workerinput')
+        _SLOWEST_CLOSED = False
         _SLOWEST_IN_FLIGHT.clear()
         _SLOWEST_DURATIONS.clear()
         _SLOWEST_LAST_WRITE = 0.0
@@ -430,9 +436,11 @@ def pytest_runtest_logreport(report):
 
 @pytest.hookimpl(specname='pytest_sessionfinish')
 def pytest_slowest_sessionfinish(session, exitstatus):
+    global _SLOWEST_CLOSED
     with _SLOWEST_LOCK:
+        _SLOWEST_CLOSED = True
         _cancel_slowest_timer_locked()
-    _write_slowest_snapshot(force=True)
+    _write_slowest_snapshot(force=True, final=True)
 
 
 # Per-test timeout: a hang fails by test name instead of eating the CI job timeout.

@@ -79,9 +79,7 @@ fn every_pytest_step_has_a_timeout_below_its_job() {
 }
 
 #[cfg(unix)]
-#[test]
-fn bounded_step_keeps_logs_and_exit_status_without_inheriting_a_pipe() {
-    // The action's run script is read here, so the Python body needs no YAML module.
+fn bounded_step_script() -> String {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/actions/bounded-step/action.yml");
     let source = std::fs::read_to_string(path).unwrap();
@@ -93,6 +91,14 @@ fn bounded_step_keeps_logs_and_exit_status_without_inheriting_a_pipe() {
         .unwrap()[0];
     let script = text(step.as_mapping_get("run"));
     assert!(!script.is_empty(), "bounded-step action has no run script");
+    script.to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn bounded_step_keeps_logs_and_exit_status_without_inheriting_a_pipe() {
+    // The action's run script is read here, so the Python body needs no YAML module.
+    let script = bounded_step_script();
     python(
         r#"
 import os, pathlib, signal, subprocess, tempfile, time
@@ -123,23 +129,14 @@ with tempfile.TemporaryDirectory() as tmp:
         if pidfile.exists():
             os.killpg(int(pidfile.read_text()), signal.SIGKILL)
 "#,
-        script,
+        &script,
     );
 }
 
 #[cfg(unix)]
 #[test]
 fn bounded_step_prints_slowest_tests_and_records_telemetry_on_timeout() {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/actions/bounded-step/action.yml");
-    let source = std::fs::read_to_string(path).unwrap();
-    let docs = Yaml::load_from_str(&source).unwrap();
-    let step = &docs[0]
-        .as_mapping_get("runs")
-        .and_then(|runs| runs.as_mapping_get("steps"))
-        .and_then(Yaml::as_sequence)
-        .unwrap()[0];
-    let script = text(step.as_mapping_get("run"));
+    let script = bounded_step_script();
     python(
         r#"
 import json, os, pathlib, subprocess, tempfile
@@ -169,6 +166,42 @@ with tempfile.TemporaryDirectory() as tmp:
     assert data['wall_seconds'] >= 0.1
     assert data['bound_fraction'] >= 0.5
 "#,
-        script,
+        &script,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bounded_step_telemetry_falls_back_when_date_lacks_nanoseconds() {
+    let script = bounded_step_script();
+    python(
+        r#"
+import json, os, pathlib, subprocess, tempfile
+script = os.environ['BOUNDED_STEP_SCRIPT']
+with tempfile.TemporaryDirectory() as tmp:
+    shim_dir = pathlib.Path(tmp, 'bin')
+    shim_dir.mkdir()
+    date_shim = shim_dir / 'date'
+    date_shim.write_text('#!/bin/sh\nif [ "$1" = "+%s%N" ]; then echo "1700000000N"; else echo "1700000000"; fi\n', encoding='utf-8')
+    date_shim.chmod(0o755)
+    telemetry = pathlib.Path(tmp, 'telemetry.json')
+    env = dict(
+        os.environ,
+        PATH=f'{shim_dir}:{os.environ["PATH"]}',
+        RUNNER_TEMP=tmp,
+        CI_STEP_SECONDS='2',
+        CI_STEP_COMMAND='true',
+        PYTEST_SHARD='0/3',
+        PYTEST_SHARD_TELEMETRY_OUT=str(telemetry),
+    )
+    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', script],
+                            env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result
+    data = json.loads(telemetry.read_text(encoding='utf-8'))
+    assert data['shard'] == '0/3'
+    assert data['exit_status'] == 0
+    assert data['wall_seconds'] == 0.0
+"#,
+        &script,
     );
 }

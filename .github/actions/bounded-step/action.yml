@@ -17,10 +17,15 @@ runs:
       run: |
         log=$(mktemp "$RUNNER_TEMP/ci-step.XXXXXX.log")
         echo "CI step log: $log"
-        start_ns=$(date +%s%N 2>/dev/null || printf '%s000000000' "$(date +%s)")
+        now_ns() {
+          local n
+          n=$(date +%s%N 2>/dev/null || true)
+          case "$n" in ''|*[!0-9]*) printf '%s000000000\n' "$(date +%s)" ;; *) printf '%s\n' "$n" ;; esac
+        }
+        start_ns=$(now_ns)
         status=0
         timeout -k 1s "$CI_STEP_SECONDS" bash -euo pipefail -c "$CI_STEP_COMMAND" > "$log" 2>&1 || status=$?
-        end_ns=$(date +%s%N 2>/dev/null || printf '%s000000000' "$(date +%s)")
+        end_ns=$(now_ns)
         cat "$log"
         if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ -n "${PYTEST_SHARD_SLOWEST_OUT:-}" ] && [ -s "${PYTEST_SHARD_SLOWEST_OUT}" ]; then
           echo "=== Slowest tests before step timeout ==="

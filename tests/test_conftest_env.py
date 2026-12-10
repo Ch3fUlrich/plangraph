@@ -691,3 +691,56 @@ def test_pytest_records_slowest_tests_incrementally_for_timed_out_run(tmp_path):
     recorded = slowest.read_text(encoding='utf-8')
     assert 'test_slow_log.py::test_slow' in recorded
     assert 'test_slow_log.py::test_hang' in recorded
+
+
+def test_pytest_shard_xdist_workers_respects_worker_count_for_70_percent_bound(tmp_path, request):
+    pytest.importorskip('xdist')
+    import inspect
+    import json
+
+    conftest = request.config.pluginmanager.getplugin(str(Path(__file__).with_name('conftest.py')))
+    assert conftest is not None
+    hooks = vars(conftest)
+    source = 'import os, sys, hashlib, pytest\nfrom pathlib import Path\n_PG = False\n'
+    source += "_COMMITTED_QUARANTINE = Path('quarantine.json')\n"
+    source += '\n'.join(inspect.getsource(hooks[name]) for name in (
+        'shard_items', 'pytest_collection_modifyitems', 'pytest_sessionfinish'))
+    (tmp_path / 'conftest.py').write_text(source, encoding='utf-8')
+    (tmp_path / 'pytest.ini').write_text('[pytest]\n', encoding='utf-8')
+    (tmp_path / 'test_xdist_shard.py').write_text(
+        'def test_a(): pass\n'
+        'def test_b(): pass\n'
+        'def test_c(): pass\n',
+        encoding='utf-8',
+    )
+    durations = tmp_path / 'durations.json'
+    # Shard 1 gets test_a (6.0s) and test_c (5.0s): 11.0s > 10.5s (70% of 15s) for 1 worker,
+    # but 6.0s <= 10.5s across 2 xdist workers.
+    durations.write_text(json.dumps({
+        'test_xdist_shard.py::test_a': 6.0,
+        'test_xdist_shard.py::test_b': 7.0,
+        'test_xdist_shard.py::test_c': 5.0,
+    }), encoding='utf-8')
+    root = Path(__file__).resolve().parents[1]
+    run_env = dict(
+        _nested_pytest_env(),
+        PYTHONPATH=os.pathsep.join(str(root / part) for part in ('tests', 'src')),
+        PYTEST_SHARD='1/2',
+        PYTEST_SHARD_DURATIONS_FILE=str(durations),
+        CI_STEP_SECONDS='15',
+    )
+    result = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-q', '-n', '2', '--dist', 'loadgroup',
+         '-c', str(tmp_path / 'pytest.ini'), '--confcutdir', str(tmp_path), 'test_xdist_shard.py'],
+        cwd=tmp_path, env=run_env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '2 passed' in result.stdout, result.stdout
+
+
+def test_balance_shards_rejects_nonpositive_workers():
+    from _split_ci_environment import balance_shards
+
+    with pytest.raises(pytest.UsageError, match='PYTEST_SHARD_WORKERS'):
+        balance_shards({'a': 1.0}, 2, workers=0)
+
