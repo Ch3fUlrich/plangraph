@@ -1,0 +1,1 @@
+The attended operating model states the owner's batch-mode intent: batches of 5 to 20 keeper items, writers run their own tests, fast checks and review seats (Muse Ember, then SubQ Savant) through plangraph review until ACCEPT, every waiting head joins one train per pass, and one live session per role with a direct successor launch.
