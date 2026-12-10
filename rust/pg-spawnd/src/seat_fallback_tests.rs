@@ -64,7 +64,7 @@ fn a_missing_weak_seat_starts_none() {
 
 /// The launch caller: a full smart leg refuses the queued seat, and the refusal starts both weak seats.
 #[test]
-fn a_refused_queue_starts_deepseek_and_glm_seats() {
+fn a_refused_queue_starts_muse_and_deepseek_seats() {
     let state = tempfile::tempdir().unwrap();
     let _held = admit(
         state.path(),

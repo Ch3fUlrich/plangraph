@@ -32,7 +32,8 @@ OPERATOR_ROUTE_ORDERS = {
     'planning': ('claude-fable-5.2-high',),
 }
 OPERATOR_REVIEW_CHEAP_LEGS = (
-    'opencode-deepseek-v4.1-flash-free', 'opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash',
+    'opencode-go-muse-ember', 'opencode-deepseek-v4.1-flash-free',
+    'opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash',
 )
 IMPLEMENT_SONNET_REFUSAL = 'D-5712: claude_code_subscription_forbidden_for_implement'
 
@@ -72,6 +73,15 @@ SEED_QUOTA_POOLS: list[dict[str, Any]] = [
         "pool_burn_multiplier": 1.0,
         "cache_hit_discount": 0.0,
         "notes": "Opencode Go Muse allocation",
+    },
+    {
+        "pool_id": "meta-api",
+        "provider_id": "meta",
+        "tier": "subscription",
+        "window_type": "monthly_quota",
+        "pool_burn_multiplier": 1.0,
+        "cache_hit_discount": 0.0,
+        "notes": "Meta API direct fallback allocation (requires META_API_KEY)",
     },
     {
         "pool_id": "mimo-sub",
@@ -234,6 +244,16 @@ SEED_PROVIDERS: list[dict[str, Any]] = [
         "available": 1,
         "unavailable_reason": None,
         "updated_at": "2026-10-19T00:00:00Z",
+    },
+    {
+        "provider_id": "meta",
+        "omniroute_id": "meta",
+        "tier": "subscription",
+        "transport": "gateway",
+        "gateway_mode": "omniroute_acp",
+        "available": 1,
+        "unavailable_reason": None,
+        "updated_at": "2026-12-10T00:00:00Z",
     },
     {
         "provider_id": "deepseek",
@@ -945,6 +965,7 @@ SEED_ROUTE_LEGS: list[dict[str, Any]] = [
         "model_id": "mimo/mimo-v2.6-flash",
         "min_risk_band": "low",
     },
+    {"route_id": "l1-orchestrator", "position": 10, "model_id": "opencode-go/muse-ember-1.1-free", "min_risk_band": "low"},
     # l2-worker legs:
     # Free legs, then subscription legs (mimo-v2.6-pro precedes qwen3.8-max, cxa luna active),
     # then paid legs last (deepseek/deepseek-v4-flash-max LAST)
@@ -955,20 +976,22 @@ SEED_ROUTE_LEGS: list[dict[str, Any]] = [
     {"route_id": "l2-worker", "position": 5, "model_id": "opencode-go/deepseek-v4.1-flash", "min_risk_band": "low"},
     {"route_id": "l2-worker", "position": 6, "model_id": "opencode-go/qwen3.8-max", "min_risk_band": "low"},
     {"route_id": "l2-worker", "position": 7, "model_id": "opencode-go/glm-5.3-flash", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 8, "model_id": "opencode-go/muse-spark-1.3-contributor", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 9, "model_id": "claude/claude-haiku-4-5", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 10, "model_id": "cxa/gpt-6-luna-high", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 11, "model_id": "mimo/mimo-v2.6-flash", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 12, "model_id": "deepseek/deepseek-v4-flash-max", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 8, "model_id": "opencode-go/muse-ember-1.1-free", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 9, "model_id": "opencode-go/muse-spark-1.3-contributor", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 10, "model_id": "claude/claude-haiku-4-5", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 11, "model_id": "cxa/gpt-6-luna-high", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 12, "model_id": "mimo/mimo-v2.6-flash", "min_risk_band": "low"},
+    {"route_id": "l2-worker", "position": 13, "model_id": "deepseek/deepseek-v4-flash-max", "min_risk_band": "low"},
     # l2-reviewer legs:
     # cxa/gpt-6-luna-high active, high code/review fidelity
     {"route_id": "l2-reviewer", "position": 1, "model_id": "agy/claude-sonnet-5-5-xhigh", "min_risk_band": "low"},
     {"route_id": "l2-reviewer", "position": 2, "model_id": "agy/claude-sonnet-5-5-medium", "min_risk_band": "low"},
     {"route_id": "l2-reviewer", "position": 3, "model_id": "mimo/mimo-v2.6-pro", "min_risk_band": "low"},
-    {"route_id": "l2-reviewer", "position": 4, "model_id": "opencode-go/deepseek-v4.1-flash", "min_risk_band": "low"},
-    {"route_id": "l2-reviewer", "position": 5, "model_id": "agy/claude-sonnet-5-5-high", "min_risk_band": "low"},
-    {"route_id": "l2-reviewer", "position": 6, "model_id": "cxa/gpt-6-luna-high", "min_risk_band": "low"},
-    {"route_id": "l2-reviewer", "position": 7, "model_id": "opencode-go/glm-5.3-flash", "min_risk_band": "low"},
+    {"route_id": "l2-reviewer", "position": 4, "model_id": "opencode-go/muse-ember-1.1-free", "min_risk_band": "low"},
+    {"route_id": "l2-reviewer", "position": 5, "model_id": "opencode-go/deepseek-v4.1-flash", "min_risk_band": "low"},
+    {"route_id": "l2-reviewer", "position": 6, "model_id": "agy/claude-sonnet-5-5-high", "min_risk_band": "low"},
+    {"route_id": "l2-reviewer", "position": 7, "model_id": "cxa/gpt-6-luna-high", "min_risk_band": "low"},
+    {"route_id": "l2-reviewer", "position": 8, "model_id": "opencode-go/glm-5.3-flash", "min_risk_band": "low"},
     # l3-driver legs:
     # cxa/gpt-6-luna-high active, high token speed, paid deepseek last
     {

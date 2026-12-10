@@ -54,7 +54,8 @@ def test_tier_first_and_swap(monkeypatch, gemini_tier):
     sub_tail = ('mimo-v2.6-flash', 'agy-gemini-4-neon-medium')
     expected = (
         'cx-gpt-6.2-sol-medium', 'cx-gpt-6.2-astra', 'agy-gemini-4-hydrogen-high',
-        'opencode-deepseek-v4.1-flash-free', 'opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash',
+        'opencode-deepseek-v4.1-flash-free', 'opencode-go-deepseek-v4-flash',
+        'opencode-go-muse-ember', 'opencode-go-glm-5.3-flash',
         *free_head, 'omniroute-muse-spark', 'omniroute-deepseek-flash', 'mimo-v2.6-pro', *sub_tail, 'deepseek')
     assert tuple(l.id for l in plan.legs) == expected
     data[writers[1].model], data[writers[2].model] = data[writers[2].model], data[writers[1].model]

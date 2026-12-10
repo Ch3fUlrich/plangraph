@@ -23,7 +23,7 @@ def assert_review_seat_safety(estimate):
         # seat must fit its own request limit and contribute a distinct family.
         limit = {leg.id: leg.max_request_tokens for leg in DEFAULT_LEGS}
         fits = lambda leg_id: estimate * 100 <= USABLE_FRACTION_PCT * limit[leg_id]
-        order = [("opencode-go-deepseek-v4-flash", "deepseek"), ("opencode-go-glm-5.3-flash", "glm"),
+        order = [("opencode-go-muse-ember", "muse"), ("opencode-go-deepseek-v4-flash", "deepseek"),
                  ("agy-gemini-4-hydrogen-high", "gemini"), ("opencode-deepseek-v4.1-flash-free", "deepseek")]
         expected, families = [], set()
         for leg_id, family in order:

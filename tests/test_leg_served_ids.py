@@ -11,8 +11,9 @@ from plangraph.planner.routing import SpawnPlan
 from plangraph.routing_support import opencode_overlay, resolver
 
 
-# Measured with `opencode models` on 2026-11-06 (D-3952).
+# Measured with `opencode models` on 2026-11-06 (D-3952) and 2026-12-10 (D-7190).
 SERVED_OPENCODE_GO_IDS = frozenset({
+    "opencode-go/muse-ember-1.1-free",
     "opencode-go/deepseek-v4.1-flash",
     "opencode-go/glm-5.3-flash",
     "opencode-go/qwen3.8-max",

@@ -4,7 +4,7 @@ const H: &str = "0123456789abcdef0123456789abcdef01234567";
 const G: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
 const DEEPSEEK: &str = "opencode-go-deepseek-v4-flash";
-const GLM: &str = "opencode-go-glm-5.3-flash";
+const MUSE: &str = "opencode-go-muse-ember";
 
 fn seat(name: &str, n: u8, leg: &str, reviewer: &str) -> Seat {
     Seat {
@@ -13,15 +13,18 @@ fn seat(name: &str, n: u8, leg: &str, reviewer: &str) -> Seat {
         reviewer_family: reviewer.into(),
     }
 }
-/// A part with its two required seats (deepseek and glm legs); the first seat's family is
-/// `reviewer`, the second's is glm.
+/// A part with its two required seats (deepseek and muse legs); the first seat's family is
+/// `reviewer`, the second's is muse.
 fn part(name: &str, head: &str, writer: &str, reviewer: &str) -> Part {
     Part {
         name: name.into(),
         head: head.into(),
         ci: "green".into(),
         writer_family: writer.into(),
-        seats: vec![seat(name, 1, DEEPSEEK, reviewer), seat(name, 2, GLM, "glm")],
+        seats: vec![
+            seat(name, 1, DEEPSEEK, reviewer),
+            seat(name, 2, MUSE, "muse"),
+        ],
     }
 }
 /// Review files by name: every seat's file accepts the head the part names, with FILES READ.
@@ -46,11 +49,12 @@ fn go(parts: Vec<Part>) -> GoInput {
     }
 }
 
-/// The keeper family table in miniature: claude is anthropic, gpt and codex are openai.
+/// The keeper family table in miniature: claude is anthropic, gpt and codex are openai, muse is meta.
 fn fam(name: &str) -> String {
     match name {
         "claude" => "anthropic",
         "gpt" | "codex" => "openai",
+        "muse" => "meta",
         other => other,
     }
     .to_owned()
@@ -76,8 +80,8 @@ fn a_batch_pr_with_two_parts_yields_one_go_row_naming_both_heads_reviews_and_fam
     assert_eq!(row.lines().count(), 1);
     assert!(row.starts_with("| D-6400 | demo | GO #1090 GO-HEAD 0123456789abcdef"));
     for needle in [
-        format!("alpha head {H} ci green writer claude review review-alpha-1.txt leg opencode-go-deepseek-v4-flash reviewer gemini review review-alpha-2.txt leg opencode-go-glm-5.3-flash reviewer glm"),
-        format!("beta head {G} ci green writer claude review review-beta-1.txt leg opencode-go-deepseek-v4-flash reviewer deepseek review review-beta-2.txt leg opencode-go-glm-5.3-flash reviewer glm"),
+        format!("alpha head {H} ci green writer claude review review-alpha-1.txt leg opencode-go-deepseek-v4-flash reviewer gemini review review-alpha-2.txt leg opencode-go-muse-ember reviewer muse"),
+        format!("beta head {G} ci green writer claude review review-beta-1.txt leg opencode-go-deepseek-v4-flash reviewer deepseek review review-beta-2.txt leg opencode-go-muse-ember reviewer muse"),
         "parts 2".to_string(),
     ] {
         assert!(row.contains(&needle), "{needle} in {row}");
@@ -101,8 +105,13 @@ fn any_bad_part_refuses_the_whole_row_and_names_the_part() {
         "part alpha: head is not 40 hex"
     );
     assert_eq!(
-        go_row_ok(&go(vec![part("alpha", H, "claude", "glm")])).unwrap_err(),
+        go_row_ok(&go(vec![part("alpha", H, "claude", "muse")])).unwrap_err(),
         "part alpha: review seats share a family"
+    );
+    // Meta and muse map to the same keeper family, so a meta writer cannot seat muse.
+    assert_eq!(
+        go_row_ok(&go(vec![part("alpha", H, "meta", "gemini")])).unwrap_err(),
+        "part alpha: reviewer family is the writer family"
     );
     assert!(go_row_ok(&go(vec![part("alpha", H, "claude", "gemini")])).is_ok());
     assert!(go_row_ok(&go(vec![])).is_err());
@@ -232,12 +241,12 @@ fn a_review_file_that_is_missing_for_another_head_or_not_an_accept_refuses_the_p
 
 #[test]
 fn both_required_opencode_legs_must_be_among_the_seats() {
-    // A gemini seat beside the glm seat is not the two required seats.
-    let mut gemini_glm = part("alpha", H, "claude", "gemini");
-    gemini_glm.seats[0].leg = "agy-gemini-4-hydrogen-high".into();
+    // A gemini seat beside the muse seat is not the two required seats.
+    let mut gemini_muse = part("alpha", H, "claude", "gemini");
+    gemini_muse.seats[0].leg = "agy-gemini-4-hydrogen-high".into();
     assert_eq!(
-        go_row_ok(&go(vec![gemini_glm])).unwrap_err(),
-        "part alpha: required review seat missing (opencode-go deepseek and glm)"
+        go_row_ok(&go(vec![gemini_muse])).unwrap_err(),
+        "part alpha: required review seat missing (opencode-go deepseek and muse)"
     );
     // Both required legs plus a credential-diff Sonnet seat pass.
     let mut with_sonnet = part("alpha", H, "gpt", "deepseek");
@@ -249,15 +258,15 @@ fn both_required_opencode_legs_must_be_among_the_seats() {
         row.contains("leg claude-sonnet-5-5-high reviewer claude"),
         "{row}"
     );
-    // A deepseek-written part cannot seat the deepseek leg: glm plus another seat passes.
+    // A deepseek-written part cannot seat the deepseek leg: muse plus another seat passes.
     let mut writer_deepseek = part("alpha", H, "deepseek", "gemini");
     writer_deepseek.seats[0].leg = "agy-gemini-4-hydrogen-high".into();
     assert!(go_row_ok(&go(vec![writer_deepseek])).is_ok());
-    // But the glm leg cannot be dropped for it.
-    let mut no_glm = part("alpha", H, "deepseek", "gemini");
-    no_glm.seats[0].leg = "agy-gemini-4-hydrogen-high".into();
-    no_glm.seats[1].leg = "gpt-6.2-sol-medium".into();
-    assert!(go_row_ok(&go(vec![no_glm])).is_err());
+    // But the muse leg cannot be dropped for it.
+    let mut no_muse = part("alpha", H, "deepseek", "gemini");
+    no_muse.seats[0].leg = "agy-gemini-4-hydrogen-high".into();
+    no_muse.seats[1].leg = "gpt-6.2-sol-medium".into();
+    assert!(go_row_ok(&go(vec![no_muse])).is_err());
 }
 
 #[test]

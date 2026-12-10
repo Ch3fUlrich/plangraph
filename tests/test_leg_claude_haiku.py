@@ -36,13 +36,13 @@ def test_review_route_ends_with_haiku_for_mimo_writer():
     pinned = dict(CARD, witness_required=True)   # pins the D-6652 order; the default is in test_route_order_d6652 test_f10_*
     plan = plan_spawn(pinned, role="review", writer_families=("mimo",), leg_reader=_clear)
     ids = [l.id for l in plan.legs]
-    assert ids[:4] == ["opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash",   # D-6652 required seats
+    assert ids[:4] == ["opencode-go-muse-ember", "opencode-go-deepseek-v4-flash",   # D-7190 required seats
                        "agy-gemini-4-hydrogen-high", "gpt-6.2-sol-medium"]
     assert "claude-sonnet-5-5-high" not in ids
     assert "claude-haiku-5.5" not in ids
 
     def limited(model, **kwargs):
-        state = "limited" if model in {"opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3-flash"} else "available"
+        state = "limited" if model in {"opencode-go/muse-ember-1.1-free", "opencode-go/deepseek-v4.1-flash"} else "available"
         return {"state": state, "evidence": None}
 
     fallback = plan_spawn(pinned, role="review", writer_families=("mimo",), leg_reader=limited)

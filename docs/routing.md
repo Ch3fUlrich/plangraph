@@ -269,9 +269,11 @@ D-6652 (rule 3.66 (f), corrected 2026-11-23) changes the review order above and 
 rule. Implement keeps the Codex lead first; `claude-sonnet-5-5-high` (`claude-sonnet-5-5-xhigh`
 for a card with `hard: true`) is routed only while the Codex lead is limited (429 or quota),
 with reason `codex_limited` in the plan and `route_reason` in the run record, and the route
-returns to Codex when it serves again. The D-6652 review path serves the two
-required OpenCode seats (`opencode-go-deepseek-v4-flash`, `opencode-go-glm-5.3-flash`,
-with checkout reads) outside every writer family. Rule 3.66(f10), D-6738 and D-6787,
+returns to Codex when it serves again. The D-6652 / D-7190 review path serves the two
+required OpenCode seats (`opencode-go-muse-ember`, `opencode-go-deepseek-v4-flash`,
+with checkout reads) outside every writer family, with `opencode-meta-muse-ember`
+(`meta/muse-ember-1.1`) ranked directly after as the Meta API fallback (skipped with
+`missing_key: META_API_KEY` while the key is absent). Rule 3.66(f10), D-6738 and D-6787,
 route ordinary Claude heads to Hydrogen-high and other eligible heads to Sonnet-high.
 When the preferred smart seat is limited or its native admission slots are full, the
 two weak seats launch as a group. A smart run with no verdict tries eligible smart

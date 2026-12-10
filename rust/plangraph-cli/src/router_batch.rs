@@ -16,7 +16,7 @@ mod tests;
 /// reviewer family.
 #[derive(Debug, Deserialize)]
 pub struct Seat {
-    /// The route leg id of the review (`opencode-go-glm-5.3-flash`, ...).
+    /// The route leg id of the review (`opencode-go-muse-ember`, ...).
     pub leg: String,
     pub review_file: String,
     pub reviewer_family: String,
@@ -39,8 +39,8 @@ const REQUIRED_SEATS: usize = 2;
 /// `plangraph.planner.legs`). Both must be among a part's seats, except a leg whose family wrote
 /// part of the diff (a writer never reviews its own work; other seats then fill its slot).
 const REQUIRED_LEGS: [(&str, &str); 2] = [
+    ("opencode-go-muse-ember", "muse"),
     ("opencode-go-deepseek-v4-flash", "deepseek"),
-    ("opencode-go-glm-5.3-flash", "glm"),
 ];
 
 #[derive(Debug, Deserialize)]
@@ -178,7 +178,7 @@ pub fn go_row(
             family(model_family) != family(&part.writer_family)
                 && !part.seats.iter().any(|seat| seat.leg == *leg)
         }) {
-            Some("required review seat missing (opencode-go deepseek and glm)")
+            Some("required review seat missing (opencode-go deepseek and muse)")
         } else {
             None
         };

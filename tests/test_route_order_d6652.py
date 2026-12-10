@@ -184,7 +184,10 @@ def test_a_credential_diff_keeps_both_required_seats_and_adds_sonnet():
     # A deepseek-written credential diff fences that required seat; the other stays beside Sonnet.
     plan = review({"risk_tags": ["secrets"]}, writers=("deepseek",))
     ids = [leg.id for leg in plan.review_seats]
-    assert ids[0] == AGY_SONNET and REVIEW_REQUIRED[1] in ids and REVIEW_REQUIRED[0] not in ids
+    assert ids[0] == AGY_SONNET and REVIEW_REQUIRED[0] in ids and REVIEW_REQUIRED[1] not in ids
+    plan_muse = review({"risk_tags": ["secrets"]}, writers=("muse",))
+    ids_muse = [leg.id for leg in plan_muse.review_seats]
+    assert ids_muse[0] == AGY_SONNET and REVIEW_REQUIRED[1] in ids_muse and REVIEW_REQUIRED[0] not in ids_muse
     # Without a credential tag the seats stay the two required ones.
     assert [leg.id for leg in review().review_seats] == list(REVIEW_REQUIRED)
 
@@ -194,7 +197,7 @@ def test_the_claude_seat_serves_only_when_both_required_seats_are_out():
     assert [leg.id for leg in review(down=REQUIRED_MODELS).legs if leg.claude_family] == [AGY_SONNET]
     # A witness-required deepseek-written diff fences one required seat; its older route stays in force.
     plan = review({"witness_required": True}, writers=("deepseek",))
-    assert plan.legs[0].id == REVIEW_REQUIRED[1]
+    assert plan.legs[0].id == REVIEW_REQUIRED[0]
     assert not any(leg.claude_family for leg in plan.legs)
     # A claude-written diff never gets the Claude seat, even with both required seats out.
     assert not any(leg.claude_family for leg in review(writers=("claude",), down=REQUIRED_MODELS).legs)
@@ -217,3 +220,51 @@ def test_f10_limited_hydrogen_routes_the_complete_weak_pair():
     assert plan.error is None
     assert [leg.id for leg in plan.review_seats] == list(REVIEW_REQUIRED)
     assert [leg.id for leg in plan.legs[:2]] == list(REVIEW_REQUIRED)
+
+
+def test_muse_ember_required_seat_and_order():
+    by_id = {leg.id: leg for leg in DEFAULT_LEGS}
+    assert "opencode-go-muse-ember" in by_id
+    assert "opencode-meta-muse-ember" in by_id
+    assert by_id["opencode-go-muse-ember"].model == "opencode-go/muse-ember-1.1-free"
+    assert by_id["opencode-meta-muse-ember"].model == "meta/muse-ember-1.1"
+    assert set(REVIEW_REQUIRED) == {"opencode-go-muse-ember", "opencode-go-deepseek-v4-flash"}
+    # opencode-go-muse-ember precedes both deepseek flash legs; meta fallback sits right after the pair.
+    assert REVIEW_ORDER.index("opencode-go-muse-ember") < REVIEW_ORDER.index("opencode-go-deepseek-v4-flash")
+    assert REVIEW_ORDER.index("opencode-go-muse-ember") < REVIEW_ORDER.index("opencode-deepseek-v4.1-flash-free")
+    assert REVIEW_ORDER.index("opencode-meta-muse-ember") == len(REVIEW_REQUIRED)
+    assert REVIEW_ORDER.index("opencode-meta-muse-ember") < REVIEW_ORDER.index("opencode-deepseek-v4.1-flash-free")
+
+    # Non-meta writer gets a muse seat; meta/muse writers get none.
+    plan = review({"repository_review_required": True}, writers=("gpt",))
+    assert any(leg.family == "muse" and leg.id == "opencode-go-muse-ember" for leg in plan.review_seats)
+    for writer in ("meta", "muse", "opencode-go/muse-ember-1.1-free", "meta/muse-ember-1.1"):
+        meta_plan = review({"repository_review_required": True}, writers=(writer,))
+        assert not any(leg.family == "muse" for leg in (*meta_plan.legs, *meta_plan.review_seats)), writer
+
+
+def test_meta_muse_ember_fallback_requires_key_and_skips_cleanly_without_it(tmp_path, monkeypatch):
+    # Without META_API_KEY or meta-api.key, the fallback leg is skipped with a named reason and never fails.
+    plan = review({"repository_review_required": True}, writers=("gpt",),
+                  down={"opencode-go/muse-ember-1.1-free"})
+    assert plan.error is None
+    skipped = {row["leg"]: row["reason"] for row in plan.skipped}
+    assert skipped["opencode-meta-muse-ember"] == "missing_key: META_API_KEY"
+    assert "opencode-meta-muse-ember" not in [leg.id for leg in plan.legs]
+
+    # With a 0600 meta-api.key file and go leg limited, the meta fallback routes as the muse seat.
+    key_dir = tmp_path / "xdg-config" / "plangraph"
+    key_dir.mkdir(parents=True)
+    key_dir.chmod(0o700)
+    key_file = key_dir / "meta-api.key"
+    key_file.write_text("synthetic-meta-test-key\n", encoding="utf-8")
+    key_file.chmod(0o600)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+
+    fallback = review({"repository_review_required": True}, writers=("gpt",),
+                      down={"opencode-go/muse-ember-1.1-free"})
+    assert fallback.error is None
+    assert "opencode-meta-muse-ember" in [leg.id for leg in fallback.legs]
+    assert "opencode-meta-muse-ember" in [leg.id for leg in fallback.review_seats]
+    assert fallback.first_leg.id == "opencode-go-deepseek-v4-flash"
+

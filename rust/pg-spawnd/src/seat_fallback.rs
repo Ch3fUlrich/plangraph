@@ -14,8 +14,8 @@ use std::{
 /// start its own groups fails its group and never starts the fallback pair again.
 pub(crate) const FLAG: &str = "seat_fallback";
 
-/// DeepSeek and GLM, the two weak seats; both must start or none does.
-pub(crate) const LEGS: [&str; 2] = ["opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash"];
+/// Muse and DeepSeek, the two weak seats; both must start or none does.
+pub(crate) const LEGS: [&str; 2] = ["opencode-go-muse-ember", "opencode-go-deepseek-v4-flash"];
 
 pub(crate) fn smart_alternates(plan: &Value) -> Option<&[Value]> {
     plan["smart_review_candidates"]

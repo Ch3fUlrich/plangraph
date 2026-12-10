@@ -224,6 +224,15 @@ DEFAULT_LEGS = (
     Leg("opencode-go-deepseek-v4-flash", "subscription", "opencode",
         "opencode-go/deepseek-v4.1-flash", "deepseek", ("128k", "256k", "1m"), 900000,
         False, roles=("review", "implement", "research"), web_access=True),
+    Leg("opencode-go-muse-ember", "subscription", "opencode",
+        "opencode-go/muse-ember-1.1-free", "muse", ("128k", "256k", "1m"), 900000,
+        False, roles=("review", "implement", "research"), benchmark_optional=True,
+        web_access=True,
+        note="D-7190: Muse Ember 1.1 at default max reasoning effort (no -max id exists; AA index 41, $0.0773 per task, free via opencode-go until 2026-12-15 Pacific)"),
+    Leg("opencode-meta-muse-ember", "subscription", "opencode",
+        "meta/muse-ember-1.1", "muse", ("128k", "256k", "1m"), 900000,
+        False, roles=("review", "implement", "research"), benchmark_optional=True,
+        note="D-7190: Meta API fallback for Muse Ember 1.1 when opencode-go is limited; AA index 41, $0.0773 per task; skipped without META_API_KEY"),
     _replace(_legacy["deepseek"], model="omniroute/deepseek-direct-flash", roles=("implement",)),
     Leg("claude-haiku-5.5", "subscription", "claude", "claude-haiku-5-5", "claude",
         ("128k", "256k"), 180000, False, claude_family=True, roles=("review",),
@@ -236,14 +245,16 @@ REVIEW_MIMO_PRO, REVIEW_MIMO_FLASH = "mimo-v2.6-pro", "mimo-v2.6-flash"
 REVIEW_HYDROGEN, REVIEW_NEON = "agy-gemini-4-hydrogen-high", "agy-gemini-4-neon-medium"
 REVIEW_ARGON_LOW, REVIEW_ARGON = "agy-gemini-4-argon-low", "agy-gemini-4-argon-medium"
 REVIEW_DEEPSEEK, REVIEW_BEAM = "opencode-deepseek-v4.1-flash-free", "opencode-go-beam-free"
+REVIEW_MUSE, REVIEW_MUSE_META = "opencode-go-muse-ember", "opencode-meta-muse-ember"
 REVIEW_AGY_SONNET = "agy-claude-sonnet-5-5-high"
 REVIEW_SONNET = "claude-sonnet-5-5-high"
 REVIEW_GPT = "gpt-6.2-sol-medium"
-# D-6652 (rule 3.66 (f)): every head needs these two OpenCode seats with file access, each
+# D-6652 / D-7190 (rule 3.66 (f)): every head needs these two OpenCode seats with file access, each
 # outside every writer family of the diff; both must ACCEPT with FILES READ.  They lead the route.
-REVIEW_REQUIRED = ("opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash")
-REVIEW_ORDER = (*REVIEW_REQUIRED, REVIEW_HYDROGEN, REVIEW_GPT, REVIEW_MIMO_PRO, REVIEW_DEEPSEEK,
-                REVIEW_NEON, REVIEW_AGY_SONNET, REVIEW_SONNET, REVIEW_MIMO_FLASH, REVIEW_ARGON_LOW, REVIEW_ARGON)
+REVIEW_REQUIRED = (REVIEW_MUSE, "opencode-go-deepseek-v4-flash")
+REVIEW_ORDER = (*REVIEW_REQUIRED, REVIEW_MUSE_META, REVIEW_HYDROGEN, REVIEW_GPT, REVIEW_MIMO_PRO,
+                REVIEW_DEEPSEEK, REVIEW_NEON, REVIEW_AGY_SONNET, REVIEW_SONNET, REVIEW_MIMO_FLASH,
+                REVIEW_ARGON_LOW, REVIEW_ARGON)
 LOW_RISK_ONLY_LEGS = frozenset({"opencode-flint-40b-free", "opencode-big-pickle", "opencode-go-beam-free"})
 REVIEW_FALLBACK_LEGS = (
     Leg(REVIEW_GPT, "subscription", "codex", "gpt-6.2-sol-medium", "gpt",
@@ -287,6 +298,7 @@ WRITER_ORDER: tuple[str, ...] = (
     "agy-gemini-4-hydrogen-high",
     "opencode-deepseek-v4.1-flash-free",
     "opencode-go-deepseek-v4-flash",
+    "opencode-go-muse-ember",
     "opencode-go-glm-5.3-flash",
 )
 LEAD_WRITER = WRITER_ORDER[0]
@@ -382,11 +394,13 @@ def research_route_pool(legs) -> tuple[Leg, ...]:
 
 def routed_review_legs() -> list[Leg]:
     """Active legs the native review route can offer, in REVIEW_ORDER."""
+    from ..routing_support.liveness import credential_skip_reason
     from .route_policy import load_route_policy
     denied = set(load_route_policy().review_tools_denied_legs)
     pool = {leg.id: leg for leg in review_route_pool()}
     return [pool[leg_id] for leg_id in REVIEW_ORDER
-            if leg_id not in denied and leg_id in pool and leg_active(pool[leg_id])]
+            if leg_id not in denied and leg_id in pool and leg_active(pool[leg_id])
+            and not credential_skip_reason(pool[leg_id])]
 
 
 def _is_int(value) -> bool:

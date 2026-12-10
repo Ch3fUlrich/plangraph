@@ -100,10 +100,10 @@ def test_review_route_never_offers_qwen_max():
 
 def test_glm_is_an_admitted_review_option():
     policy = load_route_policy(Path('src/plangraph/planner/route_policy.json'))
-    assert 'glm' not in policy.off_families
+    assert 'muse' not in policy.off_families
     route = plan_spawn({'estimate_tokens': 1000}, role='review',
                        writer_families=('gpt',), policy=policy, catalog_rows=())
-    assert 'opencode-go-glm-5.3-flash' in {leg.id for leg in route.legs}
+    assert 'opencode-go-muse-ember' in {leg.id for leg in route.legs}
     assert {s['leg']: s['reason'] for s in route.skipped}['opencode-big-pickle'] == 'low_risk_only'
 
 
@@ -200,8 +200,8 @@ def test_d6550_spawn_dry_run_reads_credential_diff(tmp_path, monkeypatch, capsys
 
     for role, base, head, expected in (
         ("implement", None, None, ("cx-gpt-6.2-sol-medium", "codex")),
-        ("review", "HEAD~2", "HEAD~1", ("opencode-go-deepseek-v4-flash", "opencode")),
-        ("review", "HEAD~1", "HEAD", ("opencode-go-deepseek-v4-flash", "opencode")),
+        ("review", "HEAD~2", "HEAD~1", ("opencode-go-muse-ember", "opencode")),
+        ("review", "HEAD~1", "HEAD", ("opencode-go-muse-ember", "opencode")),
     ):
         card = {"estimate_tokens": 1000}
         if base:
@@ -227,10 +227,10 @@ def test_native_review_route_requires_repository_tools():
                       role="review", writer_families=("gpt",), installed=lambda _: True,
                       leg_reader=lambda *_args, **_kwargs: {"state": "available", "evidence": None},
                       catalog_rows=())
-    assert plan.first_leg.id == "opencode-go-deepseek-v4-flash"
+    assert plan.first_leg.id == "opencode-go-muse-ember"
     assert all(leg.tool_mode == "tools" for leg in plan.legs)
     assert {leg.id for leg in plan.legs if leg.harness == "opencode"} == {
-        "opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash", "mimo-v2.6-pro",
+        "opencode-go-muse-ember", "opencode-go-deepseek-v4-flash", "mimo-v2.6-pro",
     }
 
 
@@ -247,7 +247,7 @@ def test_native_review_cli_preview_retains_opencode_repository_legs(tmp_path, mo
                  "--json", "--card", json.dumps(card)]) == 0
     plan = json.loads(capsys.readouterr().out)
     assert {leg["id"] for leg in plan["legs"]} == {
-        "opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash", "mimo-v2.6-pro",
+        "opencode-go-muse-ember", "opencode-go-deepseek-v4-flash", "mimo-v2.6-pro",
     }
     reasons = {row["leg"]: row["reason"] for row in plan["skipped"]}
     assert reasons["agy-gemini-4-hydrogen-high"] == "client_missing"

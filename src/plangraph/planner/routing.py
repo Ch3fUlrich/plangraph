@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, asdict, field
-from plangraph.routing_support.liveness import read_leg_model, unavailable
+from plangraph.routing_support.liveness import credential_skip_reason, read_leg_model, unavailable
 from plangraph.routing_support.risk import evaluate_risk, measure_card_shape
 import json
 import os
@@ -631,7 +631,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
             state_reason = status.get("reason") or state_reason
         if leg.id in blocked and (status.get("evidence") or {}).get("kind") == "auth_refused":
             state_reason = "auth_refused"
-        reason = policy.skip_reason(leg, role) or state_reason
+        reason = policy.skip_reason(leg, role) or state_reason or credential_skip_reason(leg)
         if (not reason and (native_implement or native_review) and leg.claude_family
                 and not (native_implement and leg.id in SONNET_WRITERS and codex_limited)
                 and not (native_implement and leg.id not in SONNET_WRITERS and claude_quota_fallback)
@@ -694,7 +694,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
         "review_route_excluded", "low_risk_only", "claude_requires_gpt_and_hydrogen_limits",
         "claude_requires_codex_limited",
         "repository_review_tools_unavailable", "benchmark_unmeasured", "opencode_tools_denied",
-        "effort_channel", "stale_row", "canary_pending")}
+        "effort_channel", "stale_row", "canary_pending") or str(s["reason"]).startswith("missing_key:")}
     try:
         route = route_card(card, legs=candidates, unavailable=blocked | policy_skipped,
                            exclude_families=excluded, role=role, now=now, view=view)
