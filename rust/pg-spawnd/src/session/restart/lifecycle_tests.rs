@@ -1,6 +1,6 @@
 use super::lifecycle::{Ctx, Host};
 use super::shutdown::{boot_resume, pre_shutdown, Resume};
-use super::successor::{self, marker_handoff, Outcome};
+use super::successor::{self, Outcome};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, fs, io, path::Path};
@@ -166,17 +166,6 @@ fn ready_starts_the_successor_from_the_snapshot_proves_it_and_stops_the_old_sess
         "{restart}"
     );
     assert!(host.alerts.borrow().is_empty());
-}
-
-#[test]
-fn marker_handoff_prefers_the_snapshot_and_resolves_against_cwd() {
-    let marker = json!({"handoff": "h.md", "handoff_snapshot": "h.ready-snapshot.md", "cwd": "/w"});
-    assert_eq!(
-        marker_handoff(&marker).unwrap(),
-        Path::new("/w/h.ready-snapshot.md")
-    );
-    let marker = json!({"handoff": "/a/h.md", "cwd": "/w"});
-    assert_eq!(marker_handoff(&marker).unwrap(), Path::new("/a/h.md"));
 }
 
 #[test]

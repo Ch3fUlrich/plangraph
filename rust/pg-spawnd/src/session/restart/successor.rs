@@ -3,8 +3,8 @@
 //! alerts once when it cannot. The watchdog stays the safety net behind it.
 
 use super::lifecycle::{
-    claim_stamp, is_live, launch_spec, lock_role, read_json, release_stamp, row_role, session_id,
-    start_role, stop, Ctx, Host,
+    claim_stamp, is_live, launch_spec, lock_role, read_json, row_role, session_id, start_role,
+    stop, Ctx, Host,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -40,12 +40,6 @@ fn sha256_of(path: &Path) -> Option<String> {
             .map(|b| format!("{b:02x}"))
             .collect(),
     )
-}
-
-/// The handoff a successor starts from: the marker's snapshot, else the handoff.
-pub fn marker_handoff(marker: &Value) -> Option<PathBuf> {
-    let base = resolved(Path::new("/"), &marker["cwd"]).unwrap_or_else(|| PathBuf::from("/"));
-    resolved(&base, &marker["handoff_snapshot"]).or_else(|| resolved(&base, &marker["handoff"]))
 }
 
 /// The handoff to start from once its bytes match the hash the marker recorded at ready:
