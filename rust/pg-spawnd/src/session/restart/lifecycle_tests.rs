@@ -79,12 +79,17 @@ impl Host for Fake {
             return Ok((0, format!("fleet-launch: started {id}\n")));
         }
         if argv.get(1).map(String::as_str) == Some("stop") {
-            for row in self
-                .rows
-                .borrow_mut()
-                .iter_mut()
-                .filter(|r| r["sessionId"] == argv[2].as_str())
-            {
+            assert_eq!(
+                argv[2].len(),
+                8,
+                "claude stop takes the short job id: {argv:?}"
+            );
+            for row in self.rows.borrow_mut().iter_mut().filter(|r| {
+                r["sessionId"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(argv[2].as_str())
+            }) {
                 row["state"] = json!("stopped");
             }
         }
