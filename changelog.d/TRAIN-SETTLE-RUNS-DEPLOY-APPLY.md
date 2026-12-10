@@ -1,0 +1,1 @@
+`land-train deploy-apply --mode apply` now requires `--go-evidence FILE`: protected GO evidence that passes go_verify, names the landed head and binds the plan digest and the target list; `deploy-train` forwards the evidence, adopts a saved preflight `--plan` and defaults the row command to the keeper deploy evidence.

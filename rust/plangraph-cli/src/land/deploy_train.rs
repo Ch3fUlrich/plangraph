@@ -1,15 +1,16 @@
-//! `land-train deploy-train --base SHA --merge SHA --train-head SHA [--repo DIR] [--state-dir DIR]`: the
-//! deploy step of a train settlement (TRAIN-SETTLE-RUNS-DEPLOY-APPLY), run after the merge is verified and
-//! before the train's items close.
+//! `land-train deploy-train --base SHA --merge SHA --train-head SHA [--repo DIR] [--state-dir DIR]
+//! [--plan FILE] [--go-evidence FILE]`: the deploy step of a train settlement (TRAIN-SETTLE-RUNS-DEPLOY-APPLY),
+//! run after the merge is verified and before the train's items close.
 //!
 //! It plans the landed range (`merge^1..merge` when the merge is a commit of its own, else `base..merge`),
-//! saves the plan beside its state under the state directory and runs `deploy-apply` on it. A rerun
-//! reads that saved plan and its state. `PG_LAND_DEPLOY=apply` requires protected GO
-//! evidence binding the plan, with
-//! `PG_LAND_DEPLOY_HOSTS` (the host registry), `PG_LAND_DEPLOY_ROLE_HOSTS` (`host=role+role,...`, else the
-//! registry's `PG_HOST_ROLES`) and `PG_LAND_DEPLOY_ROW_CMD` (the deploy row command); a failed first run
-//! fails the step. `PG_LAND_DEPLOY=off` skips it. Anything else is the dry run, which reports a failure
-//! but never fails the settlement.
+//! or adopts the saved preflight plan from `--plan` / `PG_LAND_DEPLOY_PLAN`, saves the plan beside its state
+//! under the state directory, and runs `deploy-apply` on it. A rerun reads that saved plan and its state.
+//! `PG_LAND_DEPLOY=apply` requires protected GO evidence (`--go-evidence` / `PG_LAND_DEPLOY_GO_EVIDENCE`)
+//! binding the plan, with `PG_LAND_DEPLOY_HOSTS` (or site config `paths.hosts`),
+//! `PG_LAND_DEPLOY_ROLE_HOSTS` (`host=role+role,...`, else the registry's `PG_HOST_ROLES`) and
+//! `PG_LAND_DEPLOY_ROW_CMD` (else `PG_LAND_KEEPER_L1` `evidence {key} --kind deploy --ref {ref}`); a failed
+//! first run fails the step. `PG_LAND_DEPLOY=off` skips it. Anything else is the dry run, which reports a
+//! failure but never fails the settlement.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -82,8 +83,19 @@ pub fn step_flags(
     if let Some(roles) = env("PG_LAND_DEPLOY_ROLE_HOSTS") {
         plan.insert("role-hosts".into(), roles);
     }
-    if let Some(cmd) = env("PG_LAND_DEPLOY_ROW_CMD") {
+    let row_cmd = env("PG_LAND_DEPLOY_ROW_CMD").or_else(|| {
+        env("PG_LAND_KEEPER_L1")
+            .map(|cmd| format!("{cmd} evidence {{key}} --kind deploy --ref {{ref}}"))
+    });
+    if let Some(cmd) = row_cmd {
         run.insert("row-cmd".into(), cmd);
+    }
+    if let Some(go) = flags
+        .get("go-evidence")
+        .cloned()
+        .or_else(|| env("PG_LAND_DEPLOY_GO_EVIDENCE"))
+    {
+        run.insert("go-evidence".into(), go);
     }
     Ok((plan, run))
 }
@@ -117,7 +129,21 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
                     plan_path.display()
                 ));
             }
-            super::deploy_plan_cli::run_cli(&plan)?
+            if let Some(saved) = flags
+                .get("plan")
+                .cloned()
+                .or_else(|| env("PG_LAND_DEPLOY_PLAN"))
+            {
+                let bytes = std::fs::read(&saved).map_err(|e| format!("{saved}: {e}"))?;
+                let parsed: super::deploy::DeployPlan =
+                    serde_json::from_slice(&bytes).map_err(|e| format!("{saved}: {e}"))?;
+                let canonical = serde_json::to_vec_pretty(&parsed).map_err(|e| e.to_string())?;
+                crate::atomic::write(plan_path, &canonical)
+                    .map_err(|e| format!("{}: {e}", plan_path.display()))?;
+                vec![format!("deploy plan sha256 {}", parsed.sha256()?)]
+            } else {
+                super::deploy_plan_cli::run_cli(&plan)?
+            }
         };
         let applied = super::deploy_apply::run_cli(&run)?;
         for line in applied {

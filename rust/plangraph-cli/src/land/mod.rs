@@ -14,6 +14,9 @@ pub mod deploy;
 pub mod deploy_apply;
 #[cfg(test)]
 mod deploy_apply_tests;
+pub mod deploy_approval;
+#[cfg(test)]
+mod deploy_approval_tests;
 pub mod deploy_derive;
 #[cfg(test)]
 mod deploy_derive_tests;
