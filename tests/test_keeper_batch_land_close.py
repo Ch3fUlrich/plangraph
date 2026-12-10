@@ -61,6 +61,37 @@ def test_verified_landing_records_unmet_dependency_and_can_settle(tmp_path, depe
         w.close()
 
 
+def test_deploy_step_is_journaled_between_evidence_and_close_parts(tmp_path):
+    """TRAIN-SETTLE-RUNS-DEPLOY-APPLY: the deploy step stays open until its receipt is recorded, never moves the cursor
+    (so cursors of trains in flight stay valid), and refuses a receipt that names no outcome."""
+    w = World(tmp_path, backend="sqlite")
+    try:
+        seed(w, [("ONE", [])])
+        router = w.p("router")
+        repo, head, merge = "example/repo", "c" * 40, "d" * 40
+        lease = w.store.land(router, dict(repo=repo, action="acquire", owner="fixture"))
+
+        def journal(action, **fields):
+            return w.store.land(router, dict(lease, repo=repo, pr=100, action=action, **fields))
+
+        journal("prepare", base="0" * 40, head=head, mode="train-pr-merge", parts=[dict(pr=1, head="a" * 40, items=["demo:ONE"])])
+        landed = journal("landed", merge=merge, included=[1])
+        assert landed["open_steps"] == ["evidence", "deploy", "close_parts", "host_sync", "cleanup"]
+        assert journal("advance", merge=merge, step="evidence")["open_steps"] == ["deploy", "close_parts", "host_sync", "cleanup"]
+        with pytest.raises(Refused, match="deploy receipt"):
+            journal("advance", merge=merge, step="deploy")
+        with pytest.raises(Refused, match="deploy receipt"):
+            journal("advance", merge=merge, step="deploy", deploy={"outcome": "maybe"})
+        done = journal("advance", merge=merge, step="deploy", deploy={"outcome": "applied", "plan": "e" * 64})
+        assert done["open_steps"] == ["close_parts", "host_sync", "cleanup"]
+        assert done["deploy"] == {"outcome": "applied", "plan": "e" * 64}
+        # A repeated advance keeps the first receipt.
+        assert journal("advance", merge=merge, step="deploy", deploy={"outcome": "skipped"})["deploy"] == done["deploy"]
+        assert journal("advance", merge=merge, step="close_parts")["open_steps"] == ["host_sync", "cleanup"]
+    finally:
+        w.close()
+
+
 def test_train_receipts_cover_only_verified_heads_with_every_manifest_item(batch):
     router = batch.p("router")
     repo = "example/repo"

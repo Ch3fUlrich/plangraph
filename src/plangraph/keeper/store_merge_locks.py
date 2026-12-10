@@ -15,6 +15,10 @@ _OWNER_MAX = 512
 _ACQUIRE_KEYS = frozenset(("owner", "ttl_s"))
 _RELEASE_KEYS = frozenset(("token", "owner"))
 _LAND_STEPS = ("evidence", "close_parts", "host_sync", "cleanup")
+# The deploy step sits between evidence and close_parts. It is journaled in the manifest, not in the cursor,
+# so the cursor range of existing databases (CHECK 0..4) and of trains already in flight stays valid.
+_DEPLOY_AFTER = _LAND_STEPS.index("close_parts")
+_DEPLOY_OUTCOMES = ("dry-run", "applied", "skipped")
 _STAGE_NAMES = frozenset(LANDING_STAGE_NAMES)
 _STAGE_SQL = files(__package__).joinpath("landing_stage_insert.sql").read_text(encoding="utf-8")
 _LIST_STAGE_SQL = files(__package__).joinpath("landing_stage_list.sql").read_text(encoding="utf-8")
@@ -84,7 +88,23 @@ def _landing_data(row):
             **_saved_manifest(row),
             "head": row["head"], "merge": row["merged"],
             "abandoned": bool(row["abandoned"]),
-            "open_steps": list(_LAND_STEPS[row["cursor"]:]) if row["merged"] else []}
+            "open_steps": _open_steps(row) if row["merged"] else []}
+
+
+def _open_steps(row):
+    steps = list(_LAND_STEPS[row["cursor"]:])
+    if row["cursor"] <= _DEPLOY_AFTER and "deploy" not in _saved_manifest(row):
+        steps.insert(_DEPLOY_AFTER - row["cursor"], "deploy")
+    return steps
+
+
+def _deploy_receipt(value):
+    if not isinstance(value, dict) or set(value) - {"outcome", "plan"} or value.get("outcome") not in _DEPLOY_OUTCOMES:
+        raise Refused("validation", "deploy receipt needs an outcome of dry-run, applied or skipped")
+    plan = value.get("plan")
+    if plan is not None and (not isinstance(plan, str) or not re.fullmatch(r"[0-9a-f]{64}", plan)):
+        raise Refused("validation", "deploy receipt plan must be a sha256")
+    return {key: value[key] for key in ("outcome", "plan") if key in value}
 
 
 def _receipt_inputs(value, parts):
@@ -279,6 +299,14 @@ class MergeLocksMixin:
                 if "included" not in manifest:
                     raise Refused("conflict", "landing requires checked part outcomes")
                 step = body.get("step")
+                if step == "deploy":
+                    if row["cursor"] < _DEPLOY_AFTER:
+                        raise Refused("conflict", "landing cursor is out of order")
+                    if row["cursor"] == _DEPLOY_AFTER and "deploy" not in manifest:
+                        manifest["deploy"] = _deploy_receipt(body.get("deploy"))
+                        self.conn.execute("UPDATE landing_trains SET manifest=? WHERE repo=? AND pr=?",
+                                          (json.dumps(manifest, separators=(",", ":")), *identity))
+                    return _landing_data(self.conn.execute(select, identity).fetchone())
                 if step not in _LAND_STEPS or _LAND_STEPS.index(step) > row["cursor"]:
                     raise Refused("conflict", "landing cursor is out of order")
                 if _LAND_STEPS.index(step) == row["cursor"]:

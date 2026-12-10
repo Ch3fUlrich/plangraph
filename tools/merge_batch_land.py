@@ -530,13 +530,17 @@ def settle_train(train, lease, st=None, *, wait=0, allow_open=False):
                 print(f"train #{number} docs fold failed: {exc}", file=sys.stderr)
             for part in landed:
                 print(f"MERGED {part['pr']} {merge} {','.join(part['items']) or '-'}")
+        elif step == "deploy":
+            # What the train merged installs and gets its deploy rows before its items close. A failed first run
+            # of an applied deploy stops settlement here; a rerun resumes at this journaled step.
+            deploy = os.environ.get("PG_LAND_DEPLOY")
+            result = run(["plangraph", "land-train", "deploy-train", "--base", train["base"], "--merge", merge, "--train-head",
+                          train["head"]], ok=(0,) if deploy == "apply" else None, timeout=3600)
+            sys.stderr.write(result.stdout + result.stderr)
+            receipt["deploy"] = {"outcome": {"apply": "applied", "off": "skipped"}.get(deploy, "dry-run")}
         elif step == "close_parts":
             if mode == TESTED_FF and not seats_acknowledged():
                 raise MergeBatchError(f"train #{number} settlement requires PG_MERGE_CLOSE_REQUIRE_SEATS=off (or false, 0)")
-            # What the train merged installs and gets its deploy rows before its items close (dry run unless apply).
-            result = run(["plangraph", "land-train", "deploy-train", "--base", train["base"], "--merge", merge, "--train-head",
-                          train["head"]], ok=(0,) if os.environ.get("PG_LAND_DEPLOY") == "apply" else None, timeout=3600)
-            sys.stderr.write(result.stdout + result.stderr)
             result = run(["plangraph", "merge-close"], timeout=330)
             sys.stderr.write(result.stdout + result.stderr)
         elif step == "host_sync":
