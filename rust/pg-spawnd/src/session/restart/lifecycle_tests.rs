@@ -411,6 +411,10 @@ fn boot_resume_leaves_a_live_role_a_stopped_role_and_an_empty_record_alone() {
     );
     host.rows.borrow_mut()[0]["state"] = json!("stopped");
     host.rows.borrow_mut()[0]["kind"] = json!("background");
+    host.rows.borrow_mut()[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("status");
     host.turns.borrow_mut().clear(); // an empty respawn record: no assistant turn
     let out = boot_resume(&host, &ctx(dir.path()), "routing", "b");
     assert!(matches!(out, Resume::Failed(_)), "{out:?}");

@@ -214,16 +214,30 @@ pub fn boot_resume(host: &dyn Host, ctx: &Ctx, role: &str, boot_id: &str) -> Res
         .and_then(|p| p["handoff"].as_str().map(PathBuf::from))
         .filter(|p| p.is_file())
         .or_else(|| spec["handoff"].as_str().map(PathBuf::from));
-    let Some(handoff) = handoff else {
+    let Some(handoff) = handoff.filter(|p| p.is_file()) else {
         return Resume::Failed(alert(
             host,
             role,
-            format!("no handoff to resume {role} from"),
+            format!("no readable handoff to resume {role} from"),
         ));
     };
     let Some(_lock) = lock_role(&ctx.state, role) else {
         return Resume::Skipped("another launcher holds the role lock".to_owned());
     };
+    // Under the lock the boot record and the roster are read again: a launcher that held the
+    // lock before may have started the role.
+    if read_json(&record).is_some_and(|r| r["boot_id"] == boot_id) {
+        return Resume::Skipped("already resumed once this boot".to_owned());
+    }
+    match host.roster() {
+        Ok(rows) if other_live(host, &rows, &ctx.state, role, "").is_some() => {
+            return Resume::Skipped("a live session of the role exists".to_owned());
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return Resume::Failed(alert(host, role, format!("agents roster unreadable: {e}")));
+        }
+    }
     if let Err(reason) = claim_stamp(&ctx.state, role, &handoff, host.now()) {
         return Resume::Skipped(reason);
     }
