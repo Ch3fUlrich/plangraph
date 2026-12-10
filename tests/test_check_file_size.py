@@ -9,9 +9,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_hooks_prepush import HOOK  # a private fresh checkout: the host checkout's age must not decide these tests
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "tools" / "check_file_size.py"
-HOOK = ROOT / "tools" / "hooks" / "pre-push"
 ZERO = "0" * 40
 
 
