@@ -73,6 +73,12 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 - A writer's FAST_CHECKS run on the most capable connected host, never on the controller: until spawner placement
   routes writers there, the Run values spell them as `plangraph host-run --host <host id> <worktree> "<command>"`
   (it runs the committed head there in seconds); an in-process writer on the controller does no full test run.
+- Codex writers run on the workstation as `native-codex` cards, never as a spawn with `card.cwd` (that pins the
+  run to the controller, where its sandbox allows no SSH, no seats and no test host). The card names `repo`
+  (the controller checkout), `base_ref` (the batch branch) and `push_ref`; the spawner ships the commits and
+  its worker runs the writer turns, fast checks, review by another family, fix rounds and the push there
+  (docs/native-codex-writer.md). When a writer cannot do its checks or seats, fix its placement or sandbox;
+  the attended session does not run them in its place.
 - The attended session reads the writer's final report and stamp, nothing more: no diff reading, no seating,
   no relaying findings, no fix-round briefs. It steps in only on a BLOCKED line.
 - Briefs and handoffs never restate batch size, seat order or the review flow; where one disagrees with this
