@@ -5,7 +5,9 @@
 //! The job prints one line per closed item and one line per key the keeper refused or
 //! flagged, with the reason, so routing sees every merged key that stayed open.
 //! A timer runs it every ten minutes, and the batch land step calls [`run_once`].
-use crate::feeder::{request_limit, Env, SlowKeeper, Transport, MERGE_INDEX_EXPIRED};
+use crate::feeder::{
+    request_limit, Env, SlowKeeper, Transport, KEEPER_TIMEOUT, MERGE_INDEX_EXPIRED,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -18,7 +20,7 @@ const REFRESH_TIMEOUT: Duration = Duration::from_secs(95);
 /// `MergeRefresh.SCAN_BUDGET_SECONDS`), which leaves 150 s of the 300 s index age and 250 s of the
 /// pass budget for paging. A scan still running then is continued by the next pass.
 pub(crate) const SCHEDULED_REFRESH_WAIT: Duration = Duration::from_secs(150);
-pub(crate) const WAIT_SWITCH: &str = "PG_MERGE_CLOSE_REFRESH_WAIT_SECS";
+const WAIT_SWITCH: &str = "PG_MERGE_CLOSE_REFRESH_WAIT_SECS";
 const REFRESH_STILL_RUNNING: &str = "merge index refresh is still running";
 /// Consecutive scheduled passes that end on a pending refresh before the unit fails.
 pub const PENDING_LIMIT: u32 = 3;
@@ -475,6 +477,35 @@ pub fn run_pass(
     Ok(Pass::Done(pass.finish(deployment_only)))
 }
 
+/// Read the timer's refresh wait, in whole seconds, with a caller-specific default.
+pub(crate) fn refresh_wait(env: &Env, default: Duration) -> Result<Duration, String> {
+    match env.get(WAIT_SWITCH).map(|v| v.trim()) {
+        None | Some("") => Ok(default),
+        Some(v) => v
+            .parse::<u64>()
+            .map(Duration::from_secs)
+            .map_err(|_| format!("{WAIT_SWITCH} must be whole seconds")),
+    }
+}
+
+/// Retry timed-out refresh control requests within the current wait budget.
+fn refresh_call(control: &dyn Transport, action: &str, deadline: Instant) -> Result<Value, String> {
+    let mut backoff = Duration::from_millis(250);
+    loop {
+        match control.call("close_merged_auto", Some(json!({"refresh": action}))) {
+            Err(error) if error == KEEPER_TIMEOUT => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if backoff >= remaining {
+                    return Err(error);
+                }
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(2));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Start the keeper scan (`resume` continues a fresh completed one) and wait for it. A scan still
 /// `running` at the wait is [`Refresh::Pending`]; every other failure stays an error.
 fn refresh_index(
@@ -485,12 +516,21 @@ fn refresh_index(
     let begun = Instant::now();
     let deadline = begun + timeout;
     let verb = if resume { "resume" } else { "start" };
-    control.call("close_merged_auto", Some(json!({"refresh": verb})))?;
+    let started = refresh_call(control, verb, deadline)?;
+    let mut running = started["scan"].as_str() == Some("running");
     loop {
-        let reply = control.call("close_merged_auto", Some(json!({"refresh": "status"})))?;
+        let reply = match refresh_call(control, "status", deadline) {
+            Err(error) if running && error == KEEPER_TIMEOUT => {
+                return Ok(Refresh::Pending {
+                    waited_secs: begun.elapsed().as_secs(),
+                });
+            }
+            result => result?,
+        };
         match reply["scan"].as_str() {
             Some("ready") => return Ok(Refresh::Ready),
             Some("running") => {
+                running = true;
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     return Ok(Refresh::Pending {
@@ -594,7 +634,7 @@ fn usage() -> i32 {
     2
 }
 
-/// Persist one routing proposal batch from the keeper's watched dry run.
+/// Persist one routing proposal batch from the keeper's watched dry run, or report a pending scan.
 pub fn reconcile_with(
     keeper: &dyn Transport,
     control: &dyn Transport,
@@ -602,8 +642,8 @@ pub fn reconcile_with(
     state: &std::path::Path,
     refresh_timeout: Duration,
 ) -> Result<String, String> {
-    if let Refresh::Pending { .. } = refresh_index(control, refresh_timeout, false)? {
-        return Err(REFRESH_STILL_RUNNING.into());
+    if let Refresh::Pending { waited_secs } = refresh_index(control, refresh_timeout, false)? {
+        return Ok(format!("refresh_pending\t{waited_secs}"));
     }
     let mut request = json!({"apply": false, "watch": true});
     if let Some(required) = seats {
@@ -657,6 +697,7 @@ pub fn reconcile_with(
     Ok(format!("reconcile-merged\t{text}"))
 }
 
+/// Run the watcher and report a pending refresh without replacing its proposal file.
 pub fn reconcile(env: &Env, args: &[String]) -> i32 {
     let [dry_run, flag, state] = args else {
         eprintln!("usage: plangraph reconcile-merged --dry-run --state PATH");
@@ -674,9 +715,11 @@ pub fn reconcile(env: &Env, args: &[String]) -> i32 {
         env,
         max_time_secs: 10,
     };
-    match require_seats(env)
-        .and_then(|seats| reconcile_with(&keeper, &control, seats, state.as_ref(), REFRESH_TIMEOUT))
-    {
+    let result = require_seats(env).and_then(|seats| {
+        let wait = refresh_wait(env, REFRESH_TIMEOUT)?;
+        reconcile_with(&keeper, &control, seats, state.as_ref(), wait)
+    });
+    match result {
         Ok(line) => {
             println!("{line}");
             0
