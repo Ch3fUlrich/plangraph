@@ -437,8 +437,6 @@ def registry_version(source):
                      and any(isinstance(target, ast.Name) and target.id == "MIGRATIONS"
                              for target in node.targets)]
         writes = binding_writes(tree, "MIGRATIONS")
-        if binding_writes(tree, "Migration") > 1:
-            raise ValueError("Migration is bound more than once")
         # bare names, attribute forms (builtins.exec, sys.modules), aliases and reflective module imports
         dynamic = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
                           and node.id in dynamic_names}
@@ -452,8 +450,17 @@ def registry_version(source):
                                          else [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level
                                          else [])
                             if name.split(".")[0] in reflective_modules})
+        # every dunder attribute (__globals__, __setattr__, __dict__, ...) and dunder name but __all__ and __name__ reaches
+        # module state reflectively
+        dynamic = sorted(set(dynamic) | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+                                         and node.attr.startswith("__") and node.attr.endswith("__") and node.attr != "__name__"}
+                         | {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
+                            and node.id.startswith("__") and node.id.endswith("__") and node.id not in ("__all__", "__name__")})
         if dynamic:
             raise ValueError("the module rebinds names dynamically (" + ", ".join(dynamic) + ")")
+        if binding_writes(tree, "Migration") > (1 if any(isinstance(node, ast.ClassDef) and node.name == "Migration"
+                                                         for node in tree.body) else 0):
+            raise ValueError("Migration must be bound at most once, and only by a top-level class")
         if any(isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)
                for node in ast.walk(tree)):
             raise ValueError("a star import can rebind MIGRATIONS")
