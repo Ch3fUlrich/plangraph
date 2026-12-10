@@ -70,7 +70,7 @@ pub fn parse_show(text: &str) -> RunRead {
     }
 }
 
-/// Validate release receipt payload (schema 1 or 2) for `bin` and optional landed head.
+/// Validate a release receipt (schema 1 or 2) for `bin` and require a matching head when supplied.
 pub(super) fn parse_release_receipt(
     receipt: &serde_json::Value,
     bin: &str,
@@ -85,7 +85,7 @@ pub(super) fn parse_release_receipt(
             .get("build_head")
             .or_else(|| receipt.get("head"))
             .and_then(|v| v.as_str())
-            .is_none_or(|got| got == want)
+            == Some(want)
     });
     head_ok
         && receipt["binaries"].as_object().is_some_and(|bins| {

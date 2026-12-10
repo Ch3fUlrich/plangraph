@@ -87,6 +87,19 @@ fn deploy_sequence_reads_receipt_schema_1_and_2() {
     ));
 }
 
+#[test]
+fn release_receipt_requires_head_when_expected() {
+    let head = "a".repeat(40);
+    let mut payload = serde_json::json!({
+        "schema": 1,
+        "binaries": {"plangraph": "b".repeat(64)}
+    });
+    assert!(!parse_release_receipt(&payload, "plangraph", Some(&head)));
+    assert!(parse_release_receipt(&payload, "plangraph", None));
+    payload["head"] = serde_json::json!(head);
+    assert!(parse_release_receipt(&payload, "plangraph", Some(&head)));
+}
+
 fn git_cmd(repo: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
