@@ -16,8 +16,8 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 - The attended session plans, orchestrates and oversees. Others write the code; the attended session writes
   only small unblocking edits on a landing branch.
 - One coordinator session of another agent family (today a Codex session on its strongest model at high
-  effort) receives the batches and delegates them to its own workers. The attended session reviews the heads
-  it reports and sends all findings of a round back at once; the coordinator's writers fix them.
+  effort) receives the batches and delegates them to its own workers. Each writer session runs its own review loop
+  (section "Writer sessions"); the attended session neither seats a head nor relays findings.
 - The coordinator's quota is used to its real rate limit. Then the same batches continue with the other
   families the spawner route offers (Claude for production-critical code, the cheap OpenCode legs for simple
   well-specified items, Gemini only as a reviewer while its serving model is unwitnessed).
@@ -44,7 +44,7 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 - Maximum parallelism: every batch without a dependency on running work and without a shared write set runs at
   the same time, up to the free capacity of the connected hosts. Count busy writers and ready unbatched
   high-priority items on every pass; below target, form new batches the same pass.
-- Batches carry 5 to 15 related items each, one area per batch. Hand the coordinator every ready batch at once,
+- Batches carry 5 to 20 related items each, one area per batch. Hand the coordinator every ready batch at once,
   not one per pass. Never pause: when batches finish, add the next most important batches for speed, stability
   and cost, until plangraph is stable.
 - Priority chooses what starts, never what lands: a sealed or accepted head goes to review and into side-main
@@ -57,6 +57,32 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 - Specs do not gate work: an item with testable done criteria runs without a spec. The spec program (specs for
   every open priority-10 and 9 item, by the coordinator's strongest writers, to test the feeder and the spec
   skill) runs beside the batches, never instead of them.
+
+## Writer sessions
+
+- A batch brief starts with the batch-writer skill and carries its Run values: the 5 to 20 items rendered
+  from their keeper cards (correct a wrong premise in the item first, then render the brief), FAST_CHECKS,
+  REVIEW_CMD and ROUND_CAP.
+- The writer implements, runs the affected tests, lints and fast checks itself, starts its own review seats
+  through REVIEW_CMD, fixes every finding of a round and repeats until ACCEPT or the stop rule. It reports
+  once: head, fast-checks stamp, verdicts, skipped items.
+- REVIEW_CMD is the repository command `plangraph review`, which spawns the seats through the spawner. Two
+  seats of families that wrote nothing in the batch: Muse Ember first, SubQ Savant second; deepseek flash
+  substitutes only when SubQ is capped or times out. A seat helper outside the repository is a stopgap with a
+  keeper item to remove it.
+- A writer's FAST_CHECKS run on the most capable connected host, never on the controller: until spawner placement
+  routes writers there, the Run values spell them as `plangraph host-run --host <host id> <worktree> "<command>"`
+  (it runs the committed head there in seconds); an in-process writer on the controller does no full test run.
+- Codex writers run on the workstation as `native-codex` cards, never as a spawn with `card.cwd` (that pins the
+  run to the controller, where its sandbox allows no SSH, no seats and no test host). The card names `repo`
+  (the controller checkout), `base_ref` (the batch branch) and `push_ref`; the spawner ships the commits and
+  its worker runs the writer turns, fast checks, review by another family, fix rounds and the push there
+  (docs/native-codex-writer.md). When a writer cannot do its checks or seats, fix its placement or sandbox;
+  the attended session does not run them in its place.
+- The attended session reads the writer's final report and stamp, nothing more: no diff reading, no seating,
+  no relaying findings, no fix-round briefs. It steps in only on a BLOCKED line.
+- Briefs and handoffs never restate batch size, seat order or the review flow; where one disagrees with this
+  file, this file wins and the brief is corrected.
 
 ## Placement
 
@@ -85,6 +111,8 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
   Every accepted head merges into side-main at once; dependent batches stack on each other's newest head
   instead of waiting. Trains never wait for each other: the one full suite runs on the side-main tip on the
   workstation in the background, and a red result becomes a forward fix on side-main while merging goes on.
+- Every pass, every accepted head and every waiting PR joins the one side-main train of that pass; never one
+  train per PR. The production train follows the landing rhythm of the batch card (R-batch-21).
 - The keeper never stops work: items close when production lands; nothing waits for a keeper state. The close
   is one scripted step after the rollout (GO row, deploy rows, `close-merged`; `references/landing.md`).
 - Exactly one full CI run per production candidate: the pull request into the production branch, opened
@@ -100,11 +128,16 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 
 - Work in 15-minute passes: read inboxes, agent results and CI only at the pass and handle them together;
   between passes wait on one background command. Immediate action for production breaking and for
-  review-ready heads: seat a head the moment it is reported, so no review round waits for a quarter hour.
+  a writer that ends BLOCKED on review: seat its head at once, so no review round waits for a quarter hour.
 - Cost efficiency: delegate reading and writing; parse large replies with scripts instead of reading them;
   no review rounds, questions or relays the owner did not ask for.
 - Hand off at 500k tokens of context (sessions and successors alike); an intense planning session does not
   compact.
+- One live session per role. The handoff's ready step launches the successor directly and confirms its first
+  answer before the predecessor stops; a boot-time watchdog only resumes the newest real session and counts a
+  resumed interactive session as live.
+- Long outputs (CI logs, full test runs) go to a temporary file first and are scanned by script; the file is
+  deleted once the facts are out, so nothing is rerun because a filter swallowed it.
 - Report to the owner at most every 30 minutes, six lines, only what changed; nothing else unless he asks.
 
 ## Quality

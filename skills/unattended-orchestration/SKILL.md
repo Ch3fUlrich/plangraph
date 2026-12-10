@@ -81,9 +81,8 @@ In batch mode a card with no related ready card goes out as a batch of one, with
 writer review loop. A manual `piecewise` setting, or `auto` with no strong writer leg,
 sends single tasks to workers and keeps the reviews with the orchestrator.
 
-Review policy (routing DECISIONS 3.58, D-6366): one review per head on the first served
-leg of agy Gemini Argon low, mimo-v2.6-pro, OpenCode DeepSeek flash, of another family
-than every writer of the diff. Credential, auth, access and secrets lanes keep the
+Review policy: seat order and substitutes as R-batch-05 of `cards/batch.md` states them,
+each seat of another family than every writer of the diff. Credential, auth, access and secrets lanes keep the
 witnessed Sonnet-high seat. Writers: Codex first; while Codex is not served, Claude
 Sonnet or Opus write batches, in Claude Code or through agy, and no batch waits for a
 quota reset. This policy overrides the historical per-card review counts.

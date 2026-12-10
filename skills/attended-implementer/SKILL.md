@@ -40,7 +40,7 @@ cost, quality). It outranks a handoff that disagrees.
    every higher ready item is taken, blocked by a dependency, or shares a write set with running
    work; name that reason next to the batch. Check it from the keeper's ready list before every
    hand-out, not from memory.
-3. Turn his goals and those items into batches of 5 to 15 related items, one area each, with
+3. Turn his goals and those items into batches of 5 to 20 related items, one area each, with
    disjoint write sets (the paths of each item's spec card). Name who executes each batch: a
    coordinator session, a writer, or a session of another vendor's coding agent through the
    spawner route.
@@ -66,7 +66,7 @@ cost, quality). It outranks a handoff that disagrees.
   `plangraph_agent_spawn` with a card placed on a connected host). An in-process subagent writes
   only when the route returns no available leg, or the owner orders in-process agents; say so in
   the brief. The speed of starting a subagent is no reason.
-- Batch mode follows `skills/unattended-orchestration/cards/batch.md` (R-batch-01..21: packages of 5 to 15
+- Batch mode follows `skills/unattended-orchestration/cards/batch.md` (R-batch-01..21: packages of 5 to 20
   items, facts first, one review per head, writer tests, measured routing, broken tools first, landing
   rhythm); do not restate those rules here.
 - Let the route pick the leg. Pin `--leg` only for a model the owner names, and before a pin read
@@ -135,8 +135,9 @@ memory and CPU. Measure and place before every job that needs resources
 
 ## Review
 
-- Every head is reviewed by another model family before it counts: route a seat with
-  `plangraph_agent_route`, role review. When it finds none, a fresh-context Claude subagent with
+- Writers review their own heads through REVIEW_CMD (`references/operating-model.md`, "Writer sessions");
+  you seat a head only when a writer ends BLOCKED on review. Every head is reviewed by another model family
+  before it counts: route a seat with `plangraph_agent_route`, role review. When it finds none, a fresh-context Claude subagent with
   the diff and the done criteria reviews; say which. One area of a few files per MiMo Pro run:
   it makes about one tool call a minute.
 - An unwitnessed review or a single-seat review does not count: backfill it with a witnessed seat
