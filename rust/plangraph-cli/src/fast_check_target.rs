@@ -145,18 +145,30 @@ impl Held {
     }
 }
 
-/// The child holds no lock of its own, so it must not outlive the parent that does: once the
-/// parent dies another run may reap the lease and rewrite the slot's checkout under a running child.
+/// The child holds no lock of its own, so neither it nor the cargo processes below it may outlive
+/// the parent that does: once the parent dies another run may reap the lease and rewrite the
+/// slot's checkout. The child leads its own process group and a watcher thread kills that whole
+/// group when the parent is gone, which reaches grandchildren that a parent-death signal on the
+/// child alone would leave running.
 #[cfg(target_os = "linux")]
 fn die_with_parent(parent: u32) -> Result<()> {
-    // SAFETY: PR_SET_PDEATHSIG only sets the signal this process gets when its parent exits.
-    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 {
-        return Err("cannot tie the check to its parent process".into());
-    }
-    // The parent may have exited before the signal was armed.
     if std::os::unix::process::parent_id() != parent {
         return Err("the process holding the slot exited".into());
     }
+    // SAFETY: setpgid(0, 0) only moves this process into a new group of its own.
+    if unsafe { libc::setpgid(0, 0) } != 0 {
+        return Err("cannot tie the check to its parent process".into());
+    }
+    std::thread::Builder::new()
+        .name("slot-parent-watch".into())
+        .spawn(move || {
+            while std::os::unix::process::parent_id() == parent {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            // SAFETY: SIGKILL to this process's own group; the group was created above.
+            unsafe { libc::killpg(libc::getpgrp(), libc::SIGKILL) };
+        })
+        .map_err(|_| "cannot tie the check to its parent process".to_string())?;
     Ok(())
 }
 
@@ -868,20 +880,66 @@ fn a_child_borrows_only_the_slot_its_parent_holds() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_child_of_a_leasing_parent_dies_with_it() {
-    let parent = std::os::unix::process::parent_id();
-    die_with_parent(parent).unwrap();
-    let mut armed: libc::c_int = 0;
-    // SAFETY: PR_GET_PDEATHSIG writes one int to the pointer.
-    assert_eq!(
-        unsafe { libc::prctl(libc::PR_GET_PDEATHSIG, &mut armed) },
-        0
-    );
-    assert_eq!(armed, libc::SIGKILL);
+fn a_child_and_its_grandchildren_die_with_the_leasing_parent() {
+    const ROLE: &str = "PG_TEST_SLOT_TREE_ROLE";
+    const DIR: &str = "PG_TEST_SLOT_TREE_DIR";
+    const TEST: &str =
+        "fast_checks::target::a_child_and_its_grandchildren_die_with_the_leasing_parent";
+    let respawn = |role: &str, dir: &std::ffi::OsStr| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", TEST, "--nocapture"])
+            .env(ROLE, role)
+            .env(DIR, dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    };
+    match std::env::var(ROLE).as_deref() {
+        // The parent holds the slot and runs the child.
+        Ok("parent") => {
+            let dir = std::env::var_os(DIR).unwrap();
+            respawn("child", &dir).spawn().unwrap().wait().unwrap();
+            return;
+        }
+        // The child borrows the slot, so it arms the group kill, then starts a grandchild.
+        Ok("child") => {
+            let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
+            die_with_parent(std::os::unix::process::parent_id()).unwrap();
+            let mut grandchild = Command::new("sleep").arg("600").spawn().unwrap();
+            std::fs::write(dir.join("grandchild"), grandchild.id().to_string()).unwrap();
+            let _ = grandchild.wait();
+            return;
+        }
+        _ => {}
+    }
     assert!(
-        die_with_parent(parent + 1).is_err(),
+        die_with_parent(std::os::unix::process::parent_id() + 1).is_err(),
         "a parent that is not ours is refused"
     );
-    // SAFETY: clears the signal again so the test runner's own lifetime is unchanged.
-    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, 0) };
+    let temp = tempfile::tempdir().unwrap();
+    let mut parent = respawn("parent", temp.path().as_os_str()).spawn().unwrap();
+    let file = temp.path().join("grandchild");
+    let started = Instant::now();
+    while !file.exists() {
+        assert!(started.elapsed() < Duration::from_secs(30), "no grandchild");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let pid = std::fs::read_to_string(&file).unwrap().trim().to_owned();
+    let alive = |pid: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| !stat.rsplit(") ").next().unwrap_or("").starts_with('Z'))
+    };
+    assert!(alive(&pid), "the grandchild runs while the parent lives");
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    let started = Instant::now();
+    while alive(&pid) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "grandchild {pid} outlived the parent"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
