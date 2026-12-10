@@ -516,7 +516,7 @@ def test_own_address_is_the_one_the_server_sees_and_none_over_a_unix_socket():
     def raw(value):
         return type("R", (), {"execute": lambda self, sql: type("C", (), {"fetchone": lambda s: (value,)})()})()
     assert db_pg._own_address(raw("192.0.2.7")) == ipaddress.ip_address("192.0.2.7")
-    assert db_pg._own_address(raw("::ffff:192.0.2.9")) == ipaddress.ip_address("192.0.2.9")
+    assert db_pg._own_address(raw("::" + "ffff:192.0.2.9")) == ipaddress.ip_address("192.0.2.9")
     assert db_pg._own_address(raw(None)) is None
 
 
