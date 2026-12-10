@@ -24,7 +24,8 @@ from pathlib import Path
 from _split_ci_environment import (git_config_guard, _test_environment, _clear_inherited_git_environment,
     pytest_sessionstart, pytest_terminal_summary, detached_git_environment, isolated_git_session, config_guard,
     pytest_runtest_setup, pytest_runtest_call, pytest_runtest_teardown, pytest_runtest_protocol,
-    pytest_deadline_configure, pytest_configure_node, pytest_runtest_makereport)
+    pytest_deadline_configure, pytest_configure_node, pytest_runtest_makereport,
+    pytest_slowest_configure, pytest_runtest_logstart, pytest_runtest_logreport, pytest_slowest_sessionfinish)
 from _stray_git_guard import no_git_outside_tmp_path, settings_root_ceiling, SharedTempCheck  # noqa: F401
 
 # Initial nested conftests load before sessionstart and may invoke Git at import.
@@ -407,7 +408,21 @@ from _split_ci_environment import shard_items, shard_selector
 _COMMITTED_QUARANTINE = Path(__file__).resolve().parent / 'quarantine.json'
 def pytest_collection_modifyitems(config, items):
     if os.environ.get('PYTEST_SHARD'):
-        selected = shard_items(items, os.environ['PYTEST_SHARD'])
+        if os.environ.get('PYTEST_SHARD_WORKERS'):
+            workers = None
+        elif (isinstance(getattr(config, 'workerinput', None), dict)
+              and type(config.workerinput.get('workercount')) is int
+              and config.workerinput['workercount'] > 0):
+            workers = config.workerinput['workercount']
+        else:
+            numproc = getattr(getattr(config, 'option', None), 'numprocesses', None)
+            if type(numproc) is int and numproc > 0:
+                workers = numproc
+            elif numproc in ('auto', 'logical'):
+                workers = _oom_worker_count(os.cpu_count() or 1)
+            else:
+                workers = None
+        selected = shard_items(items, os.environ['PYTEST_SHARD'], workers=workers)
         identities = {id(item) for item in selected}
         config.hook.pytest_deselected(items=[item for item in items if id(item) not in identities])
         items[:] = selected

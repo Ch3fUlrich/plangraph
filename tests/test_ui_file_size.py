@@ -56,7 +56,8 @@ def test_fixture_repos_ignore_parent_policy_base(base):
         "tests/test_hooks_prepush_refs.py::test_hook_passes_safe_ref_updates[True]",
     ]
     env = dict(os.environ, FILESIZE_REQUIRE_BASE=base, NEWCODE_BASE=base, CHANGELOG_BASE=base,
-               CLASS_SEARCH_BASE=base, PYTEST_ADDOPTS="", PYTEST_SHARD="", PYTEST_SHARD_DURATIONS_OUT="")
+               CLASS_SEARCH_BASE=base, PYTEST_ADDOPTS="", PYTEST_SHARD="", PYTEST_SHARD_DURATIONS_OUT="",
+               PYTEST_SHARD_SLOWEST_OUT="", PYTEST_SHARD_TELEMETRY_OUT="")
     result = subprocess.run([sys.executable, "-m", "pytest", "-q", *nodes], cwd=ROOT,
                             env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "4 passed" in result.stdout, result.stdout + result.stderr
