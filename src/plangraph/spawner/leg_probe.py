@@ -288,11 +288,7 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
                     prompt=REVIEW_PROMPT if review_mode else PROMPT,
                     role='review' if review_mode else 'implement',
                     model_or_combo=leg.model,
-                    client=leg.harness, cwd=root,
-                    # A review probe builds nothing: its own scratch target keeps the launch off the
-                    # shared build admission (no admitted target there raised disk_low).
-                    extra_env=dict(CHILD_ISOLATION, CARGO_TARGET_DIR=str(Path(root) / 'cargo-target'))
-                    if review_mode else CHILD_ISOLATION,
+                    client=leg.harness, cwd=root, extra_env=CHILD_ISOLATION,
                     writable_dirs=[str(Path(root) / '.git')] if leg.harness == 'codex' and not review_mode else (),
                     watchdog=dict(stall_s=timeout + 60, first_edit_s=timeout + 60,
                                   max_s=timeout + 60, interval=1))
