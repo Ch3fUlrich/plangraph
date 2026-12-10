@@ -3,7 +3,8 @@ use pg_worker_core::{
     cargo_pool::{
         acquire_check_slot, acquire_slot, configured_slot_count, count_cargo_lock_waits,
         enforce_pool, enforce_pool_cap, existing_pool_slots, pool_slots, reap_stale_leases,
-        record_lock_wait, slot_count, summarize_lock_waits, LockWaitSample, LockWaitTracker,
+        record_lock_wait, resource_slot_limit, slot_count, slot_limit, summarize_lock_waits,
+        LockWaitSample, LockWaitTracker,
     },
     disk_hygiene::{scan, Report},
 };
@@ -13,6 +14,34 @@ use std::{
     sync::{Arc, Barrier},
     time::Instant,
 };
+
+#[test]
+fn slot_limit_follows_cores_and_ram_without_a_fixed_three() {
+    let gib = 1u64 << 30;
+    assert_eq!(resource_slot_limit(Some(32), Some(62 * gib)), 8);
+    assert_eq!(
+        resource_slot_limit(Some(32), Some(24 * gib)),
+        4,
+        "RAM binds"
+    );
+    assert_eq!(
+        resource_slot_limit(Some(8), Some(62 * gib)),
+        2,
+        "cores bind"
+    );
+    assert_eq!(
+        resource_slot_limit(Some(2), Some(4 * gib)),
+        1,
+        "at least one"
+    );
+    assert_eq!(
+        resource_slot_limit(Some(512), Some(4096 * gib)),
+        16,
+        "bounded"
+    );
+    assert_eq!(resource_slot_limit(Some(16), None), 4);
+    assert_eq!(resource_slot_limit(None, None), 3);
+}
 
 #[test]
 fn busy_pool_lists_each_slot_holder() {
@@ -240,7 +269,7 @@ fn pool_discovery_counts_slots_and_enforce_pool_trims_idle_slots_without_slot_lo
     let leased = acquire_slot(&primary, 3, "run-live", None).unwrap();
     let found = existing_pool_slots(&primary);
     assert_eq!(found, pool_slots(&primary, 3).unwrap());
-    assert_eq!(configured_slot_count(&primary), 3);
+    assert_eq!(configured_slot_count(&primary), slot_limit());
 
     let mut report = Report::default();
     let total = enforce_pool(&primary, 2048, true, &mut report).unwrap();

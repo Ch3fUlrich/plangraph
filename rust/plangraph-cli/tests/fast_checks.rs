@@ -436,10 +436,14 @@ fn owned_fast_checks_removes_checkout_and_keeps_exact_head_stamp() {
             receipt.trim()
         );
         assert_eq!(git(root, &["rev-list", "--count", &local]), "1");
-        assert_eq!(
-            git(root, &["worktree", "list", "--porcelain"]).replace(&commit, &base),
-            before
-        );
+        // Nothing disposable stays; the leased slot keeps its own checkout, moved to this head.
+        let listed = git(root, &["worktree", "list", "--porcelain"]);
+        let (kept, others): (Vec<_>, Vec<_>) = listed
+            .split("\n\n")
+            .partition(|block| block.lines().next().is_some_and(|l| l.ends_with(".src")));
+        assert_eq!(others.join("\n\n").replace(&commit, &base), before);
+        assert_eq!(kept.len(), 1, "{listed}");
+        assert!(kept[0].contains(&format!("HEAD {commit}")), "{listed}");
         assert!(!root.join("generated").exists());
     }
     assert!(!home.path().join(".cache/plangraph").exists());
