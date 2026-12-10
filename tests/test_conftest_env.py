@@ -693,7 +693,15 @@ def test_pytest_records_slowest_tests_incrementally_for_timed_out_run(tmp_path):
     assert 'test_slow_log.py::test_hang' in recorded
 
 
-def test_pytest_shard_xdist_workers_respects_worker_count_for_70_percent_bound(tmp_path, request):
+@pytest.mark.parametrize('xdist_args, extra_env, expect_ok', [
+    (['-n', '2'], {}, True),
+    (['-n', 'auto'], {'PYTEST_XDIST_AUTO_NUM_WORKERS': '2'}, True),
+    # Contrast: one worker (or none) must trip the 70% bound, so worker counting is what passes.
+    (['-n', '1'], {}, False),
+    ([], {}, False),
+])
+def test_pytest_shard_xdist_workers_respects_worker_count_for_70_percent_bound(
+        tmp_path, request, xdist_args, extra_env, expect_ok):
     pytest.importorskip('xdist')
     import inspect
     import json
@@ -701,10 +709,10 @@ def test_pytest_shard_xdist_workers_respects_worker_count_for_70_percent_bound(t
     conftest = request.config.pluginmanager.getplugin(str(Path(__file__).with_name('conftest.py')))
     assert conftest is not None
     hooks = vars(conftest)
-    source = 'import os, sys, hashlib, pytest\nfrom pathlib import Path\n_PG = False\n'
+    source = 'import os, re, sys, hashlib, pytest\nfrom pathlib import Path\n_PG = False\n'
     source += "_COMMITTED_QUARANTINE = Path('quarantine.json')\n"
     source += '\n'.join(inspect.getsource(hooks[name]) for name in (
-        'shard_items', 'pytest_collection_modifyitems', 'pytest_sessionfinish'))
+        '_oom_worker_count', 'shard_items', 'pytest_collection_modifyitems', 'pytest_sessionfinish'))
     (tmp_path / 'conftest.py').write_text(source, encoding='utf-8')
     (tmp_path / 'pytest.ini').write_text('[pytest]\n', encoding='utf-8')
     (tmp_path / 'test_xdist_shard.py').write_text(
@@ -728,14 +736,20 @@ def test_pytest_shard_xdist_workers_respects_worker_count_for_70_percent_bound(t
         PYTEST_SHARD='1/2',
         PYTEST_SHARD_DURATIONS_FILE=str(durations),
         CI_STEP_SECONDS='15',
+        **extra_env,
     )
     result = subprocess.run(
-        [sys.executable, '-m', 'pytest', '-q', '-n', '2', '--dist', 'loadgroup',
+        [sys.executable, '-m', 'pytest', '-q', *xdist_args, '--dist', 'loadgroup',
          '-c', str(tmp_path / 'pytest.ini'), '--confcutdir', str(tmp_path), 'test_xdist_shard.py'],
         cwd=tmp_path, env=run_env, capture_output=True, text=True, timeout=30,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert '2 passed' in result.stdout, result.stdout
+    if expect_ok:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert '2 passed' in result.stdout, result.stdout
+    else:
+        assert result.returncode != 0, result.stdout + result.stderr
+        if not xdist_args:  # an xdist worker crash hides the message, so only the plain run shows it
+            assert '70%' in result.stdout + result.stderr, result.stdout + result.stderr
 
 
 def test_balance_shards_rejects_nonpositive_workers():

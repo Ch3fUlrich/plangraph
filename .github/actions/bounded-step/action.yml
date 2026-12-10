@@ -52,7 +52,7 @@ runs:
         out.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
         pct = f"{fraction * 100:.1f}%" if fraction is not None else "n/a"
         print(f"SHARD_TELEMETRY shard={shard} wall_seconds={wall_s} bound_seconds={bound} bound_pct={pct} exit_status={code}")
-        '
+        ' || echo "warning: shard telemetry write failed; keeping step status $status"
         fi
         echo "CI step exit status: $status"
         exit "$status"

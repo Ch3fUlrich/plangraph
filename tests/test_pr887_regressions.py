@@ -298,3 +298,19 @@ def test_sqlite_pytest_step_records_telemetry_and_slowest_tests_and_has_headroom
     )
     assert upload['if'] == 'always()'
     assert upload['with']['path'] == '${{ runner.temp }}/pytest-shard-telemetry.json'
+
+
+def test_bounded_step_keeps_command_status_when_telemetry_write_fails(tmp_path):
+    action = yaml.safe_load((ROOT / '.github/actions/bounded-step/action.yml').read_text())
+    script = action['runs']['steps'][0]['run']
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    (bin_dir / 'python3').write_text('#!/bin/sh\nexit 1\n')
+    (bin_dir / 'python3').chmod(0o755)
+    for command, expected in [('exit 0', 0), ('exit 3', 3)]:
+        env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
+                   RUNNER_TEMP=str(tmp_path), CI_STEP_COMMAND=command, CI_STEP_SECONDS='30',
+                   PYTEST_SHARD_TELEMETRY_OUT=str(tmp_path / 'telemetry.json'))
+        result = subprocess.run(['bash', '-e', '-c', script], env=env, capture_output=True, text=True)
+        assert result.returncode == expected, result.stdout + result.stderr
+        assert f'CI step exit status: {expected}' in result.stdout
