@@ -61,6 +61,11 @@ def test_real_schema_pg_matches_runtime_latest():
     REAL + "import sys\nsys.modules[__name__].MIGRATIONS = ()\n",
     REAL + "__builtins__.exec('MIGRATIONS = ()')\n",
     REAL + "from other import *\n",
+    REAL + "import builtins\nbuiltins.exec(\"MIGRATIONS = (Migration(1,'a',X), Migration(2,'b',Y), Migration(3,'c',Z))\")\n",
+    REAL + "import builtins as b\nb.exec('MIGRATIONS = ()')\n",
+    REAL + "from builtins import exec as run\nrun('MIGRATIONS = ()')\n",
+    REAL + "import sys\ngetattr(sys, 'modules')[__name__].MIGRATIONS = ()\n",
+    REAL + "import importlib\nimportlib.import_module(__name__).MIGRATIONS = ()\n",
     "class Migration:\n    pass\n" + REAL + "class Migration:\n    pass\n",
     "def Migration(v, n, s):\n    return v\n" + REAL + "Migration = lambda v, n, s: v + 5\n",
 ])

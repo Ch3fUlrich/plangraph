@@ -845,12 +845,14 @@ def test_lock_pg_queries_live_pg_locks_and_keeps_postboot_holder(tmp_path):
 
 @needs_pg
 def test_lock_pg_terminates_a_live_preboot_holder_through_the_real_pg_locks_query(tmp_path, monkeypatch, capsys):
-    """The real query finds the holder; with uptime and margin forced to 0 the holder is 'older than boot'."""
+    """The real query finds a holder tagged with an earlier boot; the second connection is a later boot."""
     schema = "keeper"
+    monkeypatch.setattr(db_pg, "_boot_tag", lambda *a: "b00000000000")
     first = db_pg.lock_pg(tmp_path / "k.db", dsn=DSN, schema=schema)
-    time.sleep(0.3)
-    monkeypatch.setattr(db_pg, "_uptime_s", lambda: 0.0)
-    monkeypatch.setattr(db_pg, "_PREBOOT_MARGIN_S", 0.0)
+    if db_pg._local_ip(first._raw) is None:       # a Unix-socket DSN has no client address to prove locality
+        first.release()
+        pytest.skip("the DSN is not TCP")
+    monkeypatch.setattr(db_pg, "_boot_tag", lambda *a: "b00000000001")
     try:
         second = db_pg.lock_pg(tmp_path / "k.db", dsn=DSN, schema=schema)
         try:

@@ -438,40 +438,48 @@ class PgKeeperLock:
         return False
 
 
-#: A holder is stale only when it is older than this host's uptime by more than this margin, so clock
-#: and scheduling jitter between the keeper host and the database host never make a live holder stale.
-_PREBOOT_MARGIN_S = 60.0
-
-
-def _uptime_s(uptime_path=Path("/proc/uptime")):
-    """Seconds this host has been up (a duration, so no wall clock is involved), or ``None``."""
-    try:
-        return float(Path(uptime_path).read_text(encoding="utf-8").split()[0])
-    except (OSError, ValueError, IndexError):
-        return None
+def _read_id(*paths):
+    """First non-empty text among *paths*, or ``None`` (any unreadable or undecodable file is skipped)."""
+    for path in paths:
+        with suppress(OSError, ValueError):
+            text = Path(path).read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    return None
 
 
 def _host_tag():
     """A stable per-host identity (survives reboots) that goes into ``application_name``; ``None`` when
     the host cannot name itself."""
-    parts = []
-    for machine_id in (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id")):
-        with suppress(OSError):
-            parts.append(machine_id.read_text(encoding="utf-8").strip())
-            break
-    with suppress(OSError):
+    parts = [_read_id("/etc/machine-id", "/var/lib/dbus/machine-id")]
+    with suppress(OSError, ValueError):
         parts.append(socket.gethostname())
     if not any(parts):
         return None
-    return "pgk-" + hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
+    return "pgk-" + hashlib.sha256("|".join(p or "" for p in parts).encode("utf-8")).hexdigest()[:12]
+
+
+def _boot_tag(boot_path="/proc/sys/kernel/random/boot_id"):
+    """Identity of this boot (changes at every reboot, a kernel counter-free random id), or ``None``."""
+    boot = _read_id(boot_path)
+    return hashlib.sha256(boot.encode("utf-8")).hexdigest()[:12] if boot else None
 
 
 def _application_name():
-    """``PGAPPNAME`` (if set) plus this host's tag; the tag is how a holder is known to be from this host."""
-    tag, base = _host_tag(), os.environ.get("PGAPPNAME", "").strip()
-    if tag is None:
-        return base or None
-    return f"{base} {tag}" if base else tag
+    """``PGAPPNAME`` (if set) plus ``<host tag>.<boot tag>``: how a holder is known to be from this host and
+    from which boot. Without a boot id only the host tag is set, and such a holder is never terminated."""
+    host, boot, base = _host_tag(), _boot_tag(), os.environ.get("PGAPPNAME", "").strip()
+    tag = None if host is None else (f"{host}.{boot}" if boot else host)
+    return (f"{base} {tag}" if base else tag) if tag else (base or None)
+
+
+def _holder_from_previous_boot(app, host, boot):
+    """True when *app* ends with this host's tag carrying a boot tag that is not this boot's."""
+    if not host or not boot or not app:
+        return False
+    last = str(app).split(" ")[-1]
+    held_host, dot, held_boot = last.partition(".")
+    return bool(dot) and held_host == host and bool(held_boot) and held_boot != boot
 
 
 def _parse_ip(value):
@@ -508,19 +516,18 @@ def _try_advisory_lock(raw, name: str) -> bool:
 
 
 def _terminate_preboot_holder(raw, name: str) -> bool:
-    """Terminate once a same-role lock holder that is provably from this host and older than its uptime.
+    """Terminate once a same-role lock holder that is provably from this host and from an earlier boot.
 
-    Fails closed (``False``, nothing terminated) when this host cannot name itself or its uptime, when the
-    holder does not carry this host's tag in ``application_name`` or connects from another address, when
-    it is not older than uptime plus a margin (ages are durations on the database clock, so skew between
-    hosts does not matter), or when any query fails."""
-    tag, uptime, local = _host_tag(), _uptime_s(), _local_ip(raw)
-    if tag is None or uptime is None or local is None:
+    The holder's ``application_name`` carries ``<host tag>.<boot tag>``; it is terminated only when the host
+    tag is this host's, the boot tag is not this boot's and it connects from this host's address. No clock
+    is compared. Fails closed (``False``, nothing terminated) when this host cannot name itself or its boot,
+    when the holder is untagged, from another host or from this boot, or when any query fails."""
+    host, boot, local = _host_tag(), _boot_tag(), _local_ip(raw)
+    if host is None or boot is None or local is None:
         return False
     try:
         rows = raw.execute(
-            "SELECT a.pid, host(a.client_addr),"
-            " EXTRACT(EPOCH FROM (clock_timestamp() - a.backend_start)), a.application_name"
+            "SELECT a.pid, host(a.client_addr), a.application_name"
             " FROM pg_locks l"
             " JOIN pg_stat_activity a ON a.pid = l.pid"
             " WHERE l.locktype = 'advisory'"
@@ -533,20 +540,17 @@ def _terminate_preboot_holder(raw, name: str) -> bool:
             "   AND a.usename = current_user",
             (_SINGLETON_LOCK, name),
         ).fetchall()
-        for pid, client_addr, age, app in rows:
-            if client_addr is None or age is None or not app:
-                continue
-            if app != tag and not str(app).endswith(" " + tag):
+        for pid, client_addr, app in rows:
+            if client_addr is None or not _holder_from_previous_boot(app, host, boot):
                 continue
             if _parse_ip(str(client_addr)) != local:
                 continue
-            if float(age) > uptime + _PREBOOT_MARGIN_S:
-                res = raw.execute("SELECT pg_terminate_backend(%s)", (pid,)).fetchone()
-                if res and res[0]:
-                    print(f"keeper: terminated stale pre-boot lock holder pid={pid} schema={name}",
-                          file=sys.stderr, flush=True)
-                    return True
-                return False
+            res = raw.execute("SELECT pg_terminate_backend(%s)", (pid,)).fetchone()
+            if res and res[0]:
+                print(f"keeper: terminated stale pre-boot lock holder pid={pid} schema={name}",
+                      file=sys.stderr, flush=True)
+                return True
+            return False
     except Exception:       # best-effort cleanup: a failing probe is a refusal or a wait, never a crash
         return False
     return False

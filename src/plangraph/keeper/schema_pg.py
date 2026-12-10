@@ -410,7 +410,9 @@ def registry_version(source):
     parse."""
     # Self-contained: the Rust train gate runs only this function, so its helpers live inside it.
     dynamic_names = frozenset({"exec", "eval", "compile", "globals", "locals", "vars", "setattr", "delattr",
-                               "__import__", "__builtins__", "__dict__"})
+                               "getattr", "__import__", "__builtins__", "__dict__", "modules", "import_module"})
+    reflective_modules = frozenset({"builtins", "importlib", "sys", "types", "runpy", "ctypes", "gc", "inspect",
+                                    "operator", "functools"})
     def binding_writes(tree, name):
         """How many places in *tree* bind *name* (assignment, loop, import, def, global, capture)."""
         writes = 0
@@ -437,12 +439,21 @@ def registry_version(source):
         writes = binding_writes(tree, "MIGRATIONS")
         if binding_writes(tree, "Migration") > 1:
             raise ValueError("Migration is bound more than once")
+        # bare names, attribute forms (builtins.exec, sys.modules), aliases and reflective module imports
         dynamic = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
-                          and node.id in dynamic_names})
-        if dynamic or any(isinstance(node, ast.Attribute) and node.attr in ("__dict__", "modules")
-                          for node in ast.walk(tree)):
-            raise ValueError("the module rebinds names dynamically ("
-                             + ", ".join(dynamic or ["__dict__"]) + ")")
+                          and node.id in dynamic_names}
+                         | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+                            and node.attr in dynamic_names - {"compile"}}  # re.compile
+                         | {alias.name.split(".")[-1] for node in ast.walk(tree)
+                            if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names
+                            if alias.name.split(".")[-1] in dynamic_names}
+                         | {name.split(".")[0] for node in ast.walk(tree)
+                            for name in ([a.name for a in node.names] if isinstance(node, ast.Import)
+                                         else [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level
+                                         else [])
+                            if name.split(".")[0] in reflective_modules})
+        if dynamic:
+            raise ValueError("the module rebinds names dynamically (" + ", ".join(dynamic) + ")")
         if any(isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)
                for node in ast.walk(tree)):
             raise ValueError("a star import can rebind MIGRATIONS")
