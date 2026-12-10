@@ -1003,11 +1003,11 @@ def spawn_service(*args, **kwargs):
                     for _ in range(len(plan.legs) + 2):
                         if cancelled():
                             return
-                        if (watchdog := leg_limits(record, thresholds(card, role=role, leg=chosen))) is None:
-                            self._save(record); return
                         chosen = next((l for l in current.legs if l.id not in tried), None)
                         if chosen is None or current.error:
                             break
+                        if (watchdog := leg_limits(record, thresholds(card, role=role, leg=chosen))) is None:
+                            self._save(record); return
                         tried.add(chosen.id)
                         # The MiMo launch checks the complete inline payload before its host probe.
                         probe_skip = None if mimo_pro_review(chosen, role) else await before_launch(

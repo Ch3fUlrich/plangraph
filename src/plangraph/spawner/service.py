@@ -708,7 +708,7 @@ class SpawnService(SeatSpawnMixin):
                     self._save(record)
                     review_launch['cwd'] = str(checkout)
                 from .run_watchdog import leg_limits, prepare_run, terminal_record, watchdog_reason
-                from .run_watchdog_limits import review_seat_limits
+                from .run_watchdog_limits import review_seat_limits, thresholds
                 limits, live_log = prepare_run(self, record, card)
                 bounded_seat = disposable and not no_fallthrough and not dry_run and any(
                     slot.get('seat_group') for slot in plan.seat_coverage or ())
@@ -718,7 +718,7 @@ class SpawnService(SeatSpawnMixin):
                     family = seat_family(chosen.family) if bounded_seat else None
                     if family in spent:
                         continue
-                    if (watchdog := leg_limits(record, limits)) is None: self._save(record); break
+                    if (watchdog := leg_limits(record, thresholds(card, role=record.get('role'), leg=chosen))) is None: self._save(record); break
                     from .inline_diff import InlineDiffError, review_sonnet_diff_prompt
                     try:
                         missing_diff = not dry_run and mimo_pro_review(chosen, role) and card.get('diff_ref') is None
@@ -738,7 +738,7 @@ class SpawnService(SeatSpawnMixin):
                     record['base_admitted'] = False
                     worktree = await prepare_worktree(self, record, card, run_worktree and not dry_run and lease is None)
                     if not await admit_base(self, record, card, launch=True): return
-                    if (watchdog := leg_limits(record, limits)) is None: self._save(record); break
+                    if (watchdog := leg_limits(record, thresholds(card, role=record.get('role'), leg=chosen))) is None: self._save(record); break
                     if lease is not None:
                         worktree = review_launch
                         writer_env = dict(writer_env, CARGO_TARGET_DIR=record['review_target'])

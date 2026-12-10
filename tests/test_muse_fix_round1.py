@@ -1,0 +1,51 @@
+"""D-7190 fix round 1: the Muse seat on smart reviews, SubQ bounds while a run is alive."""
+import pytest
+
+from plangraph.planner.legs import REVIEW_MUSE, REVIEW_MUSE_META
+from plangraph.planner.routing import plan_spawn
+from plangraph.spawner.run_watchdog_limits import thresholds
+from plangraph.spawner.stall_probe import probe_run
+
+SUBQ = "opencode-go-subq-savant"
+
+
+def _reader(down=()):
+    return lambda model, **_scope: {"state": "limited" if model in down else "available", "evidence": None}
+
+
+@pytest.mark.usefixtures("fixed_catalog_rows")
+@pytest.mark.parametrize("writers", [("claude",), ("anthropic",)])
+def test_a_smart_review_of_a_claude_writer_is_joined_by_a_muse_seat(writers):
+    plan = plan_spawn({"estimate_tokens": 1000}, role="review", writer_families=writers,
+                      leg_reader=_reader(), catalog_rows=())
+    ids = [leg.id for leg in plan.review_seats]
+    assert len(ids) >= 2 and (REVIEW_MUSE in ids or REVIEW_MUSE_META in ids), ids
+
+
+@pytest.mark.usefixtures("fixed_catalog_rows")
+def test_a_muse_writer_gets_no_muse_seat():
+    plan = plan_spawn({"estimate_tokens": 1000}, role="review", writer_families=("muse",),
+                      leg_reader=_reader(), catalog_rows=())
+    assert not {REVIEW_MUSE, REVIEW_MUSE_META} & {leg.id for leg in plan.review_seats}
+
+
+def test_subq_long_bounds_apply_only_to_the_subq_leg():
+    assert thresholds({}, role="review", leg=SUBQ)["stall_s"] == 60 * 60
+    assert thresholds({}, role="review")["stall_s"] == 20 * 60
+
+
+def test_the_stall_probe_applies_the_subq_bound_while_the_run_is_alive(tmp_path):
+    import os
+    run = tmp_path / "runs" / "r1"
+    run.mkdir(parents=True)
+    log = run / "live.log"
+    log.write_text("x")
+    os.utime(log, (1000, 1000))
+    record = dict(run_id="r1", status="running", role="review", pid=os.getpid(), live_log=str(log),
+                  chosen_leg=None, attempts=[], plan=dict(legs=[dict(id=SUBQ)]))
+    # 30 minutes silent: past the ordinary 20-minute review stall, inside SubQ's 60.
+    event = probe_run(tmp_path, record, 1000 + 30 * 60, dry_run=True)
+    assert event is None or event.get("rule") != "run-silent"
+    record["plan"] = dict(legs=[dict(id="opencode-go-deepseek-v4-flash")])
+    event = probe_run(tmp_path, record, 1000 + 30 * 60, dry_run=True)
+    assert event and event["rule"] == "run-silent"

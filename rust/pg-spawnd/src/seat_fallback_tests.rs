@@ -380,3 +380,15 @@ fn a_failed_seat_group_with_a_zero_unstarted_count_is_still_a_failure() {
     assert_eq!(answer["passed"], false);
     assert_eq!(answer["status"], "failed");
 }
+
+#[test]
+fn the_meta_muse_leg_stands_in_for_an_absent_go_muse_leg() {
+    let plans = seat_plans(&route(&[HYDROGEN, "opencode-meta-muse-ember", LEGS[1]]))
+        .ok()
+        .unwrap();
+    let firsts: Vec<_> = plans
+        .iter()
+        .map(|p| p["first_leg"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(firsts, ["opencode-meta-muse-ember", LEGS[1]]);
+}

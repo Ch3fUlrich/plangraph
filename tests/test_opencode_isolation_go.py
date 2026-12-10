@@ -29,7 +29,7 @@ def source_store(path, active=1):
 @pytest.mark.usefixtures('fake_ownership')
 @pytest.mark.parametrize('present,active', [(True, 1), (True, None), (True, 0), (False, None)],
                          ids=['active', 'null', 'inactive', 'missing'])
-@pytest.mark.parametrize('model', ['opencode-go/glm-5.3-flash', 'opencode-go-glm-5.3-flash',
+@pytest.mark.parametrize('model', ['opencode-go/deepseek-v4.1-flash', 'opencode-go-deepseek-v4-flash',
                                    'go-test-combo', 'aliases/go-test-combo'])
 def test_review_provider_only(tmp_path, monkeypatch, caplog, present, active, model):
     source = tmp_path / 'source.db'
@@ -41,7 +41,7 @@ def test_review_provider_only(tmp_path, monkeypatch, caplog, present, active, mo
     monkeypatch.setattr(resolver, 'host_skip_reason_async', probe)
     if model in ('go-test-combo', 'aliases/go-test-combo'):
         monkeypatch.setattr(resolver, 'get_catalog_models', lambda: [
-            {'id': 'opencode-go/glm-5.3-flash', 'combos': [model]}])
+            {'id': 'opencode-go/deepseek-v4.1-flash', 'combos': [model]}])
         monkeypatch.setattr(resolver, 'catalog_row_admitted', lambda row: True)
     seen = []
     async def factory(*args, **kwargs):

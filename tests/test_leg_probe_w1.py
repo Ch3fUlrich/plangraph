@@ -657,7 +657,8 @@ def test_review_probe_coverage_equals_review_route(tmp_path, monkeypatch):
     card = {'estimate_tokens': 1000, 'diff_ref': {'repo': str(tmp_path), 'base': 'a', 'head': 'b'}}
     plan = plan_spawn(card, role='review', writer_families=('openai',), leg_reader=LegStateStore(tmp_path / 'l.sqlite'), catalog_rows=())
     assert [leg.id for leg in plan.legs] == [leg.id for leg in routed_review_legs() if leg.family not in {'gpt', 'claude'}]
-    assert [leg.id for leg in routed_review_legs()] == [leg_id for leg_id in REVIEW_ORDER if leg_id != REVIEW_NEON]
+    assert [leg.id for leg in routed_review_legs()] == [leg_id for leg_id in REVIEW_ORDER
+                                                if leg_id not in (REVIEW_NEON, 'opencode-meta-muse-ember')]  # D-7190: no key, no route
 
 
 def test_named_writer_leg_with_all_reviewers_keeps_writer_probe(tmp_path, monkeypatch):

@@ -76,6 +76,11 @@ def probe_run(state, record, now, *, dry_run=False, hung=None):
         silent = event['seconds_silent']
         from .run_watchdog_limits import thresholds
         leg = record.get('chosen_leg') or record.get('leg')
+        if not leg:
+            # While a run is alive chosen_leg is unset: the leg in flight is the first untried plan leg.
+            tried = {a['leg'].get('id') if isinstance(a.get('leg'), dict) else a.get('leg')
+                     for a in record.get('attempts') or ()}
+            leg = next((l for l in (record.get('plan') or {}).get('legs') or () if l.get('id') not in tried), None)
         limit = thresholds(record.get('card'), role=record.get('role'), leg=leg.get('id') if isinstance(leg, dict) else leg)['stall_s']
         if not math.isfinite(limit) or limit <= 0:
             return event

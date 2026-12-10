@@ -17,6 +17,9 @@ pub(crate) const FLAG: &str = "seat_fallback";
 /// Muse and DeepSeek, the two weak seats; both must start or none does.
 pub(crate) const LEGS: [&str; 2] = ["opencode-go-muse-ember", "opencode-go-deepseek-v4-flash"];
 
+/// The Muse seat served by the Meta fallback leg when the Go leg is absent from the open route.
+pub(crate) const MUSE_META: &str = "opencode-meta-muse-ember";
+
 pub(crate) fn smart_alternates(plan: &Value) -> Option<&[Value]> {
     plan["smart_review_candidates"]
         .as_array()
@@ -111,7 +114,12 @@ pub(crate) fn seat_plans(open_route: &Value) -> Result<Vec<Value>, ToolError> {
     let legs = open_route["legs"].as_array().map_or(&[][..], Vec::as_slice);
     LEGS.iter()
         .map(|id| {
-            let leg = legs.iter().find(|l| l["id"] == *id).ok_or_else(|| {
+            let substitute = (*id == LEGS[0]).then_some(MUSE_META);
+            let leg = legs
+                .iter()
+                .find(|l| l["id"] == *id)
+                .or_else(|| legs.iter().find(|l| Some(l["id"].as_str().unwrap_or("")) == substitute))
+                .ok_or_else(|| {
                 refused(format!(
                     "seat_fallback_unavailable: {id} is not in the review route; no fallback seat started"
                 ))

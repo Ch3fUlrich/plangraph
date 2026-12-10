@@ -38,9 +38,13 @@ const REQUIRED_SEATS: usize = 2;
 /// The two required OpenCode review legs with their model family (`REVIEW_REQUIRED` in
 /// `plangraph.planner.legs`). Both must be among a part's seats, except a leg whose family wrote
 /// part of the diff (a writer never reviews its own work; other seats then fill its slot).
-const REQUIRED_LEGS: [(&str, &str); 2] = [
-    ("opencode-go-muse-ember", "muse"),
-    ("opencode-go-deepseek-v4-flash", "deepseek"),
+/// A muse seat served by the Go leg or its Meta fallback leg fills the muse slot.
+const REQUIRED_LEGS: [(&[&str], &str); 2] = [
+    (
+        &["opencode-go-muse-ember", "opencode-meta-muse-ember"],
+        "muse",
+    ),
+    (&["opencode-go-deepseek-v4-flash"], "deepseek"),
 ];
 
 #[derive(Debug, Deserialize)]
@@ -176,7 +180,10 @@ pub fn go_row(
             Some("review seats share a review file")
         } else if REQUIRED_LEGS.iter().any(|(leg, model_family)| {
             family(model_family) != family(&part.writer_family)
-                && !part.seats.iter().any(|seat| seat.leg == *leg)
+                && !part
+                    .seats
+                    .iter()
+                    .any(|seat| leg.contains(&seat.leg.as_str()))
         }) {
             Some("required review seat missing (opencode-go deepseek and muse)")
         } else {

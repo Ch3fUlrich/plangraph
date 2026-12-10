@@ -84,9 +84,10 @@ def test_top_level_definition_spacing():
 def test_registered_fallback_inputs():
     from plangraph.planner.legs import DEFAULT_LEGS
     table = {leg.id: leg for leg in DEFAULT_LEGS}
-    for id in ("omniroute-deepseek-flash", "omniroute-muse-spark", "agy-opus",
-               "opencode-go-glm-5.3-flash"):
+    for id in ("omniroute-deepseek-flash", "omniroute-muse-spark", "agy-opus"):
         assert table[id].disabled is None
+    assert table["opencode-go-glm-5.3-flash"].disabled == (
+        "D-7190: owner retired glm-5.3-flash 2026-12-10; never remove (D-3828)")
     assert table["deepseek"].tier == "paid"
     assert table["opencode-go-glm-5.3-flash"].model == "opencode-go/glm-5.3-flash"
 

@@ -386,3 +386,10 @@ fn the_generated_go_row_is_read_by_the_keepers_parser_as_a_go_bound_to_pr_and_he
         format!("1090 {H}")
     );
 }
+
+#[test]
+fn a_muse_seat_served_by_the_meta_fallback_leg_fills_the_muse_slot() {
+    let mut meta = part("alpha", H, "claude", "gemini");
+    meta.seats[1] = seat("alpha", 2, "opencode-meta-muse-ember", "muse");
+    assert!(go_row_ok(&go(vec![meta])).is_ok());
+}
