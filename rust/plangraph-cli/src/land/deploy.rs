@@ -78,6 +78,9 @@ pub struct DeployPlan {
     /// Families left to the operator, with the reason.
     #[serde(default)]
     pub skipped: BTreeMap<String, String>,
+    /// The keeper schema version the train raises to; the GO needs `MIGRATION <it>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeper_migration: Option<u32>,
 }
 
 impl DeployPlan {
@@ -88,17 +91,25 @@ impl DeployPlan {
         Ok(format!("{:x}", Sha256::digest(canonical)))
     }
 
-    /// `deploy: unit@host, ...` for the GO-REQ; `deploy: none` when no part ships a family.
+    /// `deploy: unit@host, ...` for the GO-REQ; `deploy: none` when no part ships a family. A train that
+    /// raises the keeper schema adds the standalone `MIGRATION <version>` field and names `keeper-restart`.
     pub fn go_req(&self) -> String {
-        if self.targets.is_empty() {
-            return "deploy: none".into();
-        }
         let names: Vec<_> = self
             .targets
             .iter()
             .map(|t| format!("{}@{}", t.family, t.host))
             .collect();
-        format!("deploy: {}", names.join(", "))
+        let units = if names.is_empty() {
+            "deploy: none".to_owned()
+        } else {
+            format!("deploy: {}", names.join(", "))
+        };
+        match self.keeper_migration {
+            Some(version) => format!(
+                "{units}; MIGRATION {version}; keeper deploy: plangraph keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE, never a plain restart"
+            ),
+            None => units,
+        }
     }
 
     /// What `deploy-apply` installs.
@@ -254,6 +265,17 @@ fn hosts_of(
     named.into_iter().partition(|h| authorized.contains(h))
 }
 
+/// The keeper schema version the whole train raises to: the manifest base against the final train commit,
+/// so a part branched from an older main never reads as a regression and a migration brought in by an
+/// adopted resolution is not missed.
+pub fn train_migration(
+    repo: &Path,
+    manifest: &Manifest,
+    python: &dyn Fn() -> std::process::Command,
+) -> Result<Option<u32>, String> {
+    super::keeper_schema::rise(repo, &manifest.base, &manifest.train_sha, python)
+}
+
 /// The plan of parts whose hosts come from declarations and trailers only.
 pub fn deploy_plan(
     parts: &[PartDeploy],
@@ -348,6 +370,7 @@ pub fn plan_with_roles(
             })
             .collect(),
         skipped,
+        keeper_migration: None,
     }
 }
 

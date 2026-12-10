@@ -112,7 +112,7 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
                     plan_path.display()
                 ));
             }
-            super::deploy_plan_cli::run_cli(&plan)?
+            super::deploy_plan_cli::run_cli(&plan, &|| crate::base_fresh::python_command(None))?
         };
         let applied = super::deploy_apply::run_cli(&run)?;
         for line in applied {

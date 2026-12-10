@@ -17,6 +17,8 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train fold-docs --repo-dir DIR [--check 1 | --measure BASE..HEAD | --train PR --base SHA --merge SHA]\n\
   plangraph land-train require-full-stamp --repo DIR --repo-id ID --head SHA --host H --run-id R --job-id J --sha256 D (PG_LANDING_HOSTS names the registry)\n\
   plangraph land-train go-verify --evidence FILE\n\
+  plangraph land-train keeper-schema --repo DIR --base SHA --head SHA [--go-statement TEXT --pr N --slug OWNER/NAME]\n\
+  plangraph land-train require-migration --repo DIR --base SHA --head SHA --body-file FILE\n\
   plangraph land-train merge-body --repo DIR --manifest FILE --seat-records DIR [--review-runs FILE] [--check BODYFILE]\n\
   plangraph land-train cut-check --repo DIR --base REV --head REV\n\
   plangraph land-train join-check --repo DIR --train-head REV --batch-base REV --batch-head REV\n\
@@ -204,7 +206,7 @@ pub(super) fn run_inner(
         return Ok(vec![format!("pushed {branch}")]);
     }
     if cmd == "deploy-plan" {
-        return super::deploy_plan_cli::run_cli(&flags);
+        return super::deploy_plan_cli::run_cli(&flags, python);
     }
     if cmd == "deploy-apply" {
         return super::deploy_apply::run_cli(&flags);
@@ -223,6 +225,12 @@ pub(super) fn run_inner(
     }
     if cmd == "go-verify" {
         return super::go_verify::run_cli(&flags);
+    }
+    if cmd == "keeper-schema" {
+        return super::keeper_schema::run_cli(&flags, python);
+    }
+    if cmd == "require-migration" {
+        return super::require_migration::run_cli(&flags, python);
     }
     if cmd == "merge-body" {
         return super::merge_body::run_cli(

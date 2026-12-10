@@ -15,6 +15,8 @@ pub struct Go<'a> {
     pub keys: &'a [String],
     /// Extra facts inside the CI parenthesis (rollout, schema), after `green; `.
     pub note: Option<&'a str>,
+    /// Raised keeper schema version (`MIGRATION <version>`), when this train raises `schema_pg.py`.
+    pub migration: Option<u32>,
     /// Who wrote and gave the row; ends the cell.
     pub by: &'a str,
     /// UTC `HH:MM` of the writing.
@@ -46,8 +48,12 @@ pub fn plain_text(label: &str, text: &str) -> Result<(), String> {
 /// The decision cell in the form `go-row check` reads.
 pub fn go_cell(go: &Go) -> String {
     let note = go.note.map(|n| format!("; {n}")).unwrap_or_default();
+    let migration = go
+        .migration
+        .map(|v| format!("; MIGRATION {v};"))
+        .unwrap_or_default();
     format!(
-        "({}Z, date -u) GO #{} GO-HEAD {} merged as {} (CI {} green{note}) GO-KEYS [{}] {}.",
+        "({}Z, date -u) GO #{} GO-HEAD {} merged as {} (CI {} green{note}){migration} GO-KEYS [{}] {}.",
         go.time,
         go.pr,
         go.head,

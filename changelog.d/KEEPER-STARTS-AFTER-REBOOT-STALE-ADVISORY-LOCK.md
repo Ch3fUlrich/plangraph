@@ -1,0 +1,1 @@
+- Keeper Postgres connections enable TCP keepalives (`20 + 10*3 = 50 s`) and `lock_pg` terminates a stale same-host pre-boot advisory lock holder once and retries before raising `KeeperLocked`.

@@ -8,8 +8,13 @@ The DSN comes from config/env and never appears in a message.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
+import os
 import re
 import select
+import socket
+import sys
+import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -22,6 +27,16 @@ __all__ = ["PgConnection", "PgRow", "PgKeeperLock", "open_pg", "lock_pg", "migra
 
 #: first key of the two-int advisory locks; the second is ``hashtext(schema)``.
 _WRITE_LOCK, _MIGRATE_LOCK, _SINGLETON_LOCK = 0x706701, 0x706702, 0x706703
+
+#: Client-side TCP keepalives: this process notices a dead server socket within ~50 s (20 + 10*3).
+#: They do not make the server drop a backend whose client died (that needs server-side keepalives),
+#: which is why ``_terminate_preboot_holder`` exists.
+_KEEPALIVE_OPTIONS = {
+    "keepalives": 1,
+    "keepalives_idle": 20,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+}
 
 
 class DdlDenied(Exception):
@@ -291,13 +306,19 @@ def _psycopg():
     return psycopg
 
 
+def _app_options():
+    name = _application_name()
+    return {"application_name": name} if name else {}
+
+
 def _connect(dsn, busy_ms):
     psycopg = _psycopg()
     if not dsn:
         raise RuntimeError("postgres backend selected but no DSN (keeper.json 'dsn' or PG_DSN)")
     try:
         raw = psycopg.connect(dsn, autocommit=True, prepare_threshold=None,
-                              connect_timeout=max(1, int(busy_ms / 1000)))
+                              connect_timeout=max(1, int(busy_ms / 1000)),
+                              **_KEEPALIVE_OPTIONS, **_app_options())
     except psycopg.Error as exc:
         raise RuntimeError("cannot connect to the keeper database: "
                            + redact(type(exc).__name__)) from None
@@ -417,17 +438,149 @@ class PgKeeperLock:
         return False
 
 
+def _read_id(*paths):
+    """First non-empty text among *paths*, or ``None`` (any unreadable or undecodable file is skipped)."""
+    for path in paths:
+        with suppress(OSError, ValueError):
+            text = Path(path).read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    return None
+
+
+def _host_tag():
+    """A stable per-host identity (survives reboots) that goes into ``application_name``; ``None`` unless the
+    host has a readable machine id (the hostname alone is not unique)."""
+    machine = _read_id("/etc/machine-id", "/var/lib/dbus/machine-id")
+    if not machine:
+        return None
+    name = ""
+    with suppress(OSError, ValueError):
+        name = socket.gethostname()
+    return "pgk-" + hashlib.sha256(f"{machine}|{name}".encode("utf-8")).hexdigest()[:12]
+
+
+def _boot_tag(boot_path="/proc/sys/kernel/random/boot_id"):
+    """Identity of this boot (changes at every reboot), or ``None``."""
+    boot = _read_id(boot_path)
+    return hashlib.sha256(boot.encode("utf-8")).hexdigest()[:12] if boot else None
+
+
+_TAG = re.compile(r"pgk-[0-9a-f]{12}\.[0-9a-f]{12}")
+
+
+def _application_name():
+    """``<host tag>.<boot tag>`` first, then ``PGAPPNAME`` (if set): the tag leads so PostgreSQL's 63-byte
+    cut can never truncate it. Without a machine id or boot id no tag is set, and such a holder is never
+    terminated."""
+    host, boot, base = _host_tag(), _boot_tag(), os.environ.get("PGAPPNAME", "").strip()
+    tag = f"{host}.{boot}" if host and boot else None
+    return (f"{tag} {base}" if base else tag) if tag else (base or None)
+
+
+def _holder_from_previous_boot(app, host, boot):
+    """True when *app* starts with a full-length tag of this host and a boot tag that is not this boot's."""
+    if not host or not boot or not app:
+        return False
+    first = str(app).split(" ", 1)[0]
+    if not _TAG.fullmatch(first):
+        return False
+    held_host, _, held_boot = first.partition(".")
+    return held_host == host and held_boot != boot
+
+
+def _parse_ip(value):
+    """Normalized IPv4/IPv6 address (unwrapping IPv4-mapped IPv6), or ``None``."""
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        addr = ipaddress.ip_address(value.split("%", 1)[0].strip())
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
+def _own_address(raw):
+    """This connection's client address as the database server sees it (``None`` over a Unix socket).
+
+    The server's view is the one to compare holders with: behind NAT or a container port mapping the
+    local socket address differs from the ``client_addr`` the server records."""
+    row = raw.execute("SELECT host(inet_client_addr())").fetchone()
+    return _parse_ip(str(row[0])) if row and row[0] else None
+
+
+def _try_advisory_lock(raw, name: str) -> bool:
+    row = raw.execute("SELECT pg_try_advisory_lock(%s, hashtext(%s))",
+                      (_SINGLETON_LOCK, name)).fetchone()
+    return bool(row and row[0])
+
+
+def _terminate_preboot_holder(raw, name: str) -> bool:
+    """Terminate once a same-role lock holder that is provably from this host and from an earlier boot.
+
+    The holder's ``application_name`` carries ``<host tag>.<boot tag>``; it is terminated only when the host
+    tag is this host's, the boot tag is not this boot's and it connects from the same client address as this connection (as the server sees it). No clock
+    is compared. Fails closed (``False``, nothing terminated) when this host cannot name itself or its boot,
+    when the holder is untagged, from another host or from this boot, or when any query fails."""
+    host, boot = _host_tag(), _boot_tag()
+    if host is None or boot is None:
+        return False
+    try:
+        local = _own_address(raw)
+        if local is None:
+            return False
+        rows = raw.execute(
+            "SELECT a.pid, host(a.client_addr), a.application_name"
+            " FROM pg_locks l"
+            " JOIN pg_stat_activity a ON a.pid = l.pid"
+            " WHERE l.locktype = 'advisory'"
+            "   AND l.granted"
+            "   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            "   AND l.objsubid = 2"
+            "   AND l.classid::bigint = (%s::bigint & 4294967295)"
+            "   AND l.objid::bigint = (hashtext(%s)::bigint & 4294967295)"
+            "   AND a.pid <> pg_backend_pid()"
+            "   AND a.usename = current_user",
+            (_SINGLETON_LOCK, name),
+        ).fetchall()
+        for pid, client_addr, app in rows:
+            if client_addr is None or not _holder_from_previous_boot(app, host, boot):
+                continue
+            if _parse_ip(str(client_addr)) != local:
+                continue
+            res = raw.execute("SELECT pg_terminate_backend(%s)", (pid,)).fetchone()
+            if res and res[0]:
+                print(f"keeper: terminated stale pre-boot lock holder pid={pid} schema={name}",
+                      file=sys.stderr, flush=True)
+                return True
+            return False
+    except Exception:       # best-effort cleanup: a failing probe is a refusal or a wait, never a crash
+        return False
+    return False
+
+
 def lock_pg(path, *, blocking=False, dsn=None, schema=None) -> PgKeeperLock:
     """One keeper writer process per schema, across hosts (``lock_keeper``'s Postgres twin)."""
     name = check_schema(schema or derive_schema(path))
     raw = _connect(dsn, 5000)
     try:
         if blocking:
-            raw.execute("SET lock_timeout = 0")
-            raw.execute("SELECT pg_advisory_lock(%s, hashtext(%s))", (_SINGLETON_LOCK, name))
+            if not _try_advisory_lock(raw, name):
+                _terminate_preboot_holder(raw, name)
+                raw.execute("SET lock_timeout = 0")
+                raw.execute("SELECT pg_advisory_lock(%s, hashtext(%s))", (_SINGLETON_LOCK, name))
         else:
-            got = raw.execute("SELECT pg_try_advisory_lock(%s, hashtext(%s))",
-                              (_SINGLETON_LOCK, name)).fetchone()[0]
+            got = _try_advisory_lock(raw, name)
+            if not got:
+                if _terminate_preboot_holder(raw, name):
+                    deadline = time.monotonic() + 2.0
+                    while not got and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                        got = _try_advisory_lock(raw, name)
+                else:
+                    got = _try_advisory_lock(raw, name)    # the holder may have gone meanwhile
             if not got:
                 raise KeeperLocked(f"keeper already locked: postgres schema {name}")
     except BaseException:

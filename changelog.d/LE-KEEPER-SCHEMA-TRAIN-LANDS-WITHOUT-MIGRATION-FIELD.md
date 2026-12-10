@@ -1,0 +1,1 @@
+- Enforce `MIGRATION <version>` and `plangraph keeper-restart` across `schema_pg.registry_version` (rejecting mutable/rebound registries including `match` captures), `pg go-row check`, `land-train` (`keeper-schema`, `require-migration`, `go-verify`, `deploy-plan`, `finish`), `merge_batch` PR body/GO-REQ, and `.github/workflows/tests.yml` `ci-gate`.

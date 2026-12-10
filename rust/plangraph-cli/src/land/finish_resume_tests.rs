@@ -175,3 +175,15 @@ fn a_pushed_row_whose_decision_another_row_took_is_written_again_with_a_fresh_on
         assert!(!second.called(&["close-merged", key, "D-7171"]), "{key}");
     }
 }
+
+#[test]
+fn a_schema_raising_train_includes_migration_in_the_go_row() {
+    let fx = fixture();
+    let mut host = Fake::new();
+    host.migration = Some(29);
+    let text = finish(&args(&fx, false), &mut host).unwrap().join("\n");
+    assert!(
+        text.contains("; MIGRATION 29; GO-KEYS "),
+        "expected MIGRATION 29 in dry-run row: {text}"
+    );
+}

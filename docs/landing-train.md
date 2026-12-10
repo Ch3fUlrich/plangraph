@@ -79,7 +79,7 @@ part's items (`--declared`, item key to hosts), else the `Deploy:` trailers of i
 authorized. `CMD HOST FAMILY` is the host install dry run: exit 0 with no output passes, and it prints one
 `MISSING binary|file|env|path NAME` line per absent thing. The command prints `deploy: unit@host, ...` for
 the GO-REQ (only passing targets) and one `blocker` line per refused target; `--blockers-out` writes a
-`pg define` file with a blocker item for each.
+`pg define` file with a blocker item for each. When a train raises the keeper Postgres schema version (`schema_pg.py MIGRATIONS`), the line also carries `MIGRATION <version>` and `keeper deploy: plangraph keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE, never a plain restart`, computed by the shared AST reader (`schema_pg.registry_version`) via `plangraph land-train keeper-schema`.
 
 The planner prints `deploy plan sha256 DIGEST` for the compact JSON serialization of the typed plan.
 The digest covers the full plan, including target order, part attribution, item keys, blockers and skipped
@@ -107,8 +107,9 @@ other keeper items (`plangraph:TRAIN-SETTLE-RUNS-DEPLOY-APPLY`,
 binary's `tests.yml` digest and job matrix, binds repository, pull request, base, head, tree, manifest,
 run and attempt, and lists every refusal: `moved_head`, `stale_base`, `replay_mismatch`, `job_missing`,
 `job_not_green`, `mixed_attempt`, `stale_attempt`, `workflow_unpinned`, `ci_unbound`, `approval_missing`,
-`delta_missing`, `operator_path_unauthorized` (a gate path without a `Gate-Edit` grant for this head) and
-`main_not_green`.
+`delta_missing`, `operator_path_unauthorized` (a gate path without a `Gate-Edit` grant for this head),
+`migration_regressed`, `migration_missing` (a schema rise without a matching `MIGRATION <version>` on an approval for this head), and
+`main_not_green`. On full-tier pull requests, `ci-gate` also runs `plangraph land-train require-migration` to refuse a schema-raising PR whose body omits `MIGRATION <version>`.
 
 ## Push a built train
 
