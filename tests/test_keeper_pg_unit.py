@@ -566,4 +566,3 @@ def test_lock_pg_never_terminates_postboot_or_other_host_holder(
         db_pg.lock_pg(tmp_path / "k.db", dsn="postgresql://192.0.2.1/db", schema="keeper")
     assert raw.terminated == []
     assert raw.closed
-
