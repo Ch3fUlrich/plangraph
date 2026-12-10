@@ -8,9 +8,15 @@ use std::path::Path;
 #[cfg(unix)]
 #[cfg(unix)]
 fn python(source: &str, script: &str) {
+    python_with(source, script, &[]);
+}
+
+#[cfg(unix)]
+fn python_with(source: &str, script: &str, envs: &[(&str, &Path)]) {
     let output = test_python::command()
         .args(["-c", source])
         .env("BOUNDED_STEP_SCRIPT", script)
+        .envs(envs.iter().copied())
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .output()
         .unwrap();
@@ -174,16 +180,21 @@ with tempfile.TemporaryDirectory() as tmp:
 #[test]
 fn bounded_step_telemetry_falls_back_when_date_lacks_nanoseconds() {
     let script = bounded_step_script();
-    python(
+    let dir = tempfile::tempdir().unwrap();
+    // The shim comes from the shared writer; the Python side only runs the step against it.
+    let shim_dir = dir.path().join("bin");
+    std::fs::create_dir(&shim_dir).unwrap();
+    pg_worker_core::executable_test_support::write_executable(
+        shim_dir.join("date"),
+        "#!/bin/sh\nif [ \"$1\" = \"+%s%N\" ]; then echo \"1700000000N\"; else echo \"1700000000\"; fi\n",
+    );
+    python_with(
         r#"
-import json, os, pathlib, subprocess, tempfile
+import json, os, pathlib, subprocess
 script = os.environ['BOUNDED_STEP_SCRIPT']
-with tempfile.TemporaryDirectory() as tmp:
+tmp = os.environ['STEP_TMP']
+if True:
     shim_dir = pathlib.Path(tmp, 'bin')
-    shim_dir.mkdir()
-    date_shim = shim_dir / 'date'
-    date_shim.write_text('#!/bin/sh\nif [ "$1" = "+%s%N" ]; then echo "1700000000N"; else echo "1700000000"; fi\n', encoding='utf-8')
-    date_shim.chmod(0o755)
     telemetry = pathlib.Path(tmp, 'telemetry.json')
     env = dict(
         os.environ,
@@ -203,5 +214,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert data['wall_seconds'] == 0.0
 "#,
         &script,
+        &[("STEP_TMP", dir.path())],
     );
 }
