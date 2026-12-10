@@ -37,8 +37,8 @@ fn a_missing_drive_is_a_drift_finding_and_a_present_one_is_not() {
 
 #[test]
 fn home_prefixes_expand_for_the_local_host() {
-    let home = Path::new("/home/x");
-    assert_eq!(expand_home(home, "$HOME/a"), Path::new("/home/x/a"));
-    assert_eq!(expand_home(home, "~/a"), Path::new("/home/x/a"));
+    let home = Path::new("/srv/synthetic");
+    assert_eq!(expand_home(home, "$HOME/a"), Path::new("/srv/synthetic/a"));
+    assert_eq!(expand_home(home, "~/a"), Path::new("/srv/synthetic/a"));
     assert_eq!(expand_home(home, "/mnt/a"), Path::new("/mnt/a"));
 }
