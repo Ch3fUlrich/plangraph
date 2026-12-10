@@ -834,7 +834,8 @@ fn a_held_role_lock_is_busy_and_an_unusable_lock_directory_is_an_io_error() {
 #[test]
 fn the_shared_coding_host_is_local_under_its_kernel_names() {
     use super::lifecycle::spec_host_is_local;
-    let spec = json!({"host": ["coding", "vm"].join(".")});
+    let shared = ["coding", "vm"].join(".");
+    let spec = json!({ "host": shared });
     assert!(spec_host_is_local(&spec, "code"));
     assert!(spec_host_is_local(&spec, "coding"));
     assert!(!spec_host_is_local(&spec, "elsewhere"));
