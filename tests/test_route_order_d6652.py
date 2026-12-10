@@ -411,4 +411,3 @@ def test_subq_savant_large_context_research_and_audit_leg(tmp_path):
         fallback = plan_spawn(large, role="research", legs=(subq, peer), leg_reader=store, catalog_rows=())
         assert fallback.first_leg.id == peer.id
         assert any(row["leg"] == subq.id and row["reason"] == "limited" for row in fallback.skipped)
-
