@@ -4,11 +4,13 @@ use super::git::POLICY_VERSION;
 use super::main_gh;
 use super::main_state::State;
 use super::resolve::{self, Adopted, Append, Outcome, Refusal};
-use super::train::{check_freeze, require_open_main, BuildOpen, Freeze, Manifest, PartIn};
+use super::train::{
+    check_freeze, require_open_main, BuildOpen, Freeze, Manifest, PartIn, Predecessor,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
+const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR [--base SHA] --name NAME --parts FILE --grant-digest D --snapshot-position N [--on PREV_TRAIN] [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train speculative-base --repo DIR --on PREV_TRAIN [--expected-repo OWNER/NAME] [--train NAME]\n  plangraph land-train speculative-land --repo DIR --manifest FILE --pr-state open|closed|merged --main-tip SHA [--merge-commit SHA]\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
   plangraph land-train check-chain --repo DIR --head SHA --heads FILE\n\
   plangraph land-train deploy-plan --repo DIR (--manifest FILE | --base SHA --head SHA) [--role-hosts H=R+R,..] [--hosts FILE] [--authorized-hosts A,B] [--probe-cmd CMD | --probe hosts] [--declared FILE] [--blockers-out FILE] [--plan-out FILE]\n\
   plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
@@ -36,6 +38,8 @@ pub struct Build {
     pub branch: String,
     pub resolutions: Vec<Adopted>,
     pub protected: Vec<String>,
+    /// Unlanded predecessor train when built speculatively (`--on`).
+    pub predecessor: Option<Predecessor>,
     /// `land_build_open`: policy version, base, grant digest and the snapshot position, fixed before building.
     pub open: BuildOpen,
 }
@@ -78,7 +82,16 @@ pub fn require_base_is_tip(tip: &str, base: &str) -> Result<(), String> {
 pub fn build_train(b: &Build, main: &State, tip: &str) -> Result<Vec<String>, String> {
     require_open_main(main)
         .map_err(|word| format!("{word}: no train is built while main is not green"))?;
-    require_base_is_tip(tip, &b.base)?;
+    if let Some(pred) = &b.predecessor {
+        if b.base != pred.head {
+            return Err(format!(
+                "predecessor_base_mismatch: build base {} differs from predecessor {} head {}",
+                b.base, pred.name, pred.head
+            ));
+        }
+    } else {
+        require_base_is_tip(tip, &b.base)?;
+    }
     if b.open.policy_version != POLICY_VERSION || b.open.base != b.base || b.open.build != b.name {
         return Err("the build record does not match this build".into());
     }
@@ -93,6 +106,7 @@ pub fn build_train(b: &Build, main: &State, tip: &str) -> Result<Vec<String>, St
         cap: b.cap,
         resolutions: b.resolutions.clone(),
         protected: b.protected.clone(),
+        predecessor: b.predecessor.clone(),
     })?;
     // The proof comes first; the branch is published only for a train that passed it.
     if let Some(m) = &outcome.manifest {
@@ -159,6 +173,9 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
     match run_inner(home, args, &python) {
         Ok(lines) => {
             lines.iter().for_each(|l| println!("{l}"));
+            if args.first().is_some_and(|c| c == "speculative-land") {
+                return super::speculative_cli::land_exit_code(&lines);
+            }
             // The host install dry run exits 1 when it found something missing.
             let missing = args.first().is_some_and(|c| c == "deploy-host")
                 && lines.iter().any(|l| l.starts_with("MISSING "));
@@ -251,6 +268,12 @@ pub(super) fn run_inner(
         )?;
         return Ok(Vec::new());
     }
+    if cmd == "speculative-base" {
+        return super::speculative_cli::run_base_cli(home, &flags, USAGE);
+    }
+    if cmd == "speculative-land" {
+        return super::speculative_cli::run_land_cli(home, &flags, USAGE);
+    }
     let parts: Vec<PartIn> = read(&need("parts")?)?;
     let protected: Vec<String> = flags
         .get("protected")
@@ -266,7 +289,17 @@ pub(super) fn run_inner(
             let matrix = main_gh::matrix_from_toml(main_gh::MATRIX)?;
             let answer = main_gh::answer_for(repo, "main", ledger, &matrix);
             let name = need("name")?;
-            let base = need("base")?;
+            let predecessor = super::speculative_cli::resolve_build_predecessor(
+                home,
+                &repo_dir,
+                &slug,
+                &name,
+                flags.get("on").map(String::as_str),
+            )?;
+            let base = match (&predecessor, flags.get("base")) {
+                (Some(pred), None) => pred.head.clone(),
+                _ => need("base")?,
+            };
             let adopted = match flags.get("resolution-log") {
                 Some(p) => adopted_from_log(p, &name)?,
                 None => vec![],
@@ -287,6 +320,7 @@ pub(super) fn run_inner(
                         .transpose()?,
                     resolutions: adopted,
                     protected,
+                    predecessor,
                     open: BuildOpen {
                         build: name.clone(),
                         policy_version: POLICY_VERSION.into(),

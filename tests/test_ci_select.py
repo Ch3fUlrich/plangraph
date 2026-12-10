@@ -457,6 +457,13 @@ def test_label_does_not_matter_off_main_and_stacked_batch_is_selection():
     assert not full_run_required("pull_request", "lane/base", "batch/x", [])
 
 
+def test_speculative_batch_pr_on_predecessor_batch_with_ci_full_runs_full():
+    assert full_run_required("pull_request", "batch/t1", "batch/t2", [ci_select.FULL_LABEL])
+    assert not full_run_required("pull_request", "batch/t1", "batch/t2", [])
+    assert not full_run_required("pull_request", "batch/t1", "batch/t2", [ci_select.FULL_LABEL, ci_select.PART_LABEL])
+    assert not full_run_required("pull_request", "batch/t1", "lane/x", [ci_select.FULL_LABEL])
+
+
 @pytest.mark.parametrize("event", ["push", "merge_group", "schedule"])
 def test_push_queue_and_schedule_events_run_the_selection(event):
     assert not full_run_required(event)

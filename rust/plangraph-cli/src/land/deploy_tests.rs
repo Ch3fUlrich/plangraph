@@ -56,6 +56,7 @@ fn train(fx: &Fx, unit_message: &str) -> Vec<PartDeploy> {
         cap: None,
         resolutions: vec![],
         protected: vec![],
+        predecessor: None,
     };
     let manifest = build(&input).unwrap().manifest.unwrap();
     derive(fx.path(), &manifest).unwrap()
@@ -178,6 +179,7 @@ fn a_unitless_part_never_blocks_and_binaries_are_families_only_when_added() {
         cap: None,
         resolutions: vec![],
         protected: vec![],
+        predecessor: None,
     };
     let manifest = build(&input).unwrap().manifest.unwrap();
     let parts = derive(fx.path(), &manifest).unwrap();

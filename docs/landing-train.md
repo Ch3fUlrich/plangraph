@@ -244,3 +244,14 @@ protected-main path. If main has advanced, use the normal train admission checks
 the new base. Settlement reports direct reference edits in the original train range. To
 repeat the query, run `plangraph land-train fold-docs --repo-dir DIR --measure BASE..MERGE`
 with the frozen base and the verified merge so the writeback itself is outside the range.
+
+## Speculative next train
+
+`plangraph land-train build --on PREV_TRAIN` (and `speculative-base` / `speculative-land` in
+`rust/plangraph-cli/src/land/speculative.rs`) lets a second train build and run CI on the pushed
+head of an unlanded predecessor train instead of `main`'s tip (`require_base_is_tip` remains
+enforced for ordinary builds). At land time, `speculative-land` refuses while the predecessor
+PR is open, accepts only when `main`'s tip is the predecessor's merge commit containing
+`predecessor.head` with an equal tree (or `predecessor.head` itself after a `tested-ff` push),
+and discards on any other `main` movement or differing trees, emitting one JSONL record per
+decision to `speculative-trains.jsonl`.

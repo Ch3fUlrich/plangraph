@@ -273,7 +273,7 @@ def windows_gate(st, workflow_text, transport=_transport):
     wt, head = st["worktree"], git("rev-parse", "HEAD", cwd=st["worktree"]).stdout.strip()
     paths = git("diff", "--name-only", f"{st['base_head']}...{head}", cwd=wt).stdout.split()
     import ci_select
-    full = ci_select.full_run_required("pull_request", st.get("base", "main"), st["branch"], pr_labels(st))
+    full = ci_select.full_run_required("pull_request", st.get("pr_base") or st.get("base", "main"), st["branch"], pr_labels(st))
     if not windows_needed(paths, full):
         return None
     host = os.environ.get(WINDOWS_HOST_ENV, "").strip()

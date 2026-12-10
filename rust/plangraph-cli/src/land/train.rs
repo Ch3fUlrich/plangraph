@@ -117,11 +117,21 @@ pub struct Resolution {
     pub commit: String,
 }
 
+/// The unlanded predecessor train a speculative candidate was built on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Predecessor {
+    pub name: String,
+    pub head: String,
+    pub pr: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub build: String,
     pub policy: Policy,
     pub base: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predecessor: Option<Predecessor>,
     /// Parts in stack order.
     pub parts: Vec<Part>,
     /// (child pr, parent pr) edges among the parts.

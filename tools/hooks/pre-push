@@ -295,17 +295,30 @@ def planned_parts(body, layouts):
 def batch_state_parts(branch):
     from merge_batch_util import MergeBatchError, load_state
 
-    try:
-        state = load_state(branch.removeprefix("batch/"))
-    except (MergeBatchError, OSError, UnicodeError):
-        return
-    if (not isinstance(state, dict) or state.get("branch") != branch
-            or state.get("status") not in ("built", "pushed") or not isinstance(state.get("merged"), list)):
-        return
-    for part in state["merged"]:
-        if (isinstance(part, dict) and type(part.get("pr")) is int
-                and isinstance(part.get("head"), str) and re.fullmatch(r"[0-9a-f]{40}", part["head"])):
-            yield part["pr"], part["head"]
+    seen = set()
+    name = branch.removeprefix("batch/")
+    while name and name not in seen:
+        seen.add(name)
+        try:
+            state = load_state(name)
+        except (MergeBatchError, OSError, UnicodeError):
+            return
+        if (not isinstance(state, dict)
+                or (name == branch.removeprefix("batch/") and state.get("branch") != branch)
+                or state.get("status") not in ("built", "pushed")
+                or not isinstance(state.get("merged"), list)):
+            return
+        for part in state["merged"]:
+            if (isinstance(part, dict) and type(part.get("pr")) is int
+                    and isinstance(part.get("head"), str) and re.fullmatch(r"[0-9a-f]{40}", part["head"])):
+                yield part["pr"], part["head"]
+        pred = state.get("predecessor")
+        if not isinstance(pred, dict):
+            break
+        if (type(pred.get("pr")) is int and isinstance(pred.get("head"), str)
+                and re.fullmatch(r"[0-9a-f]{40}", pred["head"])):
+            yield pred["pr"], pred["head"]
+        name = pred.get("name") if isinstance(pred.get("name"), str) else ""
 
 
 def recorded_parts(branch, own):

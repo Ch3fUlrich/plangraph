@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from merge_batch_env import ROLLUP, env_fixture, head_of, land, pushed
+from merge_batch_env import ROLLUP, env_fixture, head_of, land, pushed, train_cli  # noqa: F401
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell stubs")
 
@@ -789,3 +789,148 @@ def test_an_approved_by_line_covers_parts_without_seat_runs(monkeypatch, tmp_pat
     else:
         with pytest.raises(mbl.MergeBatchError, match="lacks a keeper-bound review"):
             mbl.require_part_seats(st, str(approval))
+
+
+def _speculative_pair(env, train_cli, plan=None):
+    (env.stubs / "plangraph").symlink_to(train_cli)
+    for num, item in ((1, "A"), (2, "B"), (3, "C"), (4, "D")):
+        env.branch_pr(num, {f"{item.lower()}.txt": f"{item.lower()}\n"}, item=f"ITEM-{item}")
+    plan_args = ["--plan", plan] if plan else []
+    assert env.run("build", "--name", "t1", "--prs", "1,2", *plan_args).returncode == 0
+    assert env.run("push", "--name", "t1").stdout == "100\n"
+    t1 = json.loads(env.state_file("t1").read_text())
+    for rec in t1["merged"]:
+        env.attach_seat("t1", rec)
+    assert env.run("build", "--name", "t2", "--prs", "3,4", "--on", "t1", *plan_args).returncode == 0
+    assert env.run("push", "--name", "t2").stdout == "101\n"
+    t2 = json.loads(env.state_file("t2").read_text())
+    for rec in t2["merged"]:
+        env.attach_seat("t2", rec)
+    env.load()
+    env.state["checks"]["100"] = [{"name": "ci-gate", "bucket": "pass"}]
+    env.state["checks"]["101"] = [{"name": "ci-gate", "bucket": "pass"}]
+    env.save()
+    a1 = env.tmp / "a1.txt"
+    a1.write_text(f"HEAD: {t1['head']}\nVERDICT: PASS\n")
+    a2 = env.tmp / "a2.txt"
+    a2.write_text(f"HEAD: {t2['head']}\nVERDICT: PASS\n")
+    return t1, t2, a1, a2
+
+
+def test_speculative_land_refuses_open_predecessor_and_accepts_tree_equal_merge(env, train_cli):
+    t1, t2, a1, a2 = _speculative_pair(env, train_cli)
+
+    # Predecessor PR #100 is still open -> t2 is refused, kept intact, and stays targeted at batch/t1.
+    refused = land(env, a2, name="t2", number="101")
+    assert refused.returncode == 1 and "still open" in refused.stderr and refused.stdout == ""
+    assert env.state_file("t2").exists()
+    assert env.load()["prs"]["101"]["baseRefName"] == "batch/t1"
+    assert not env.calls("pr", "merge")
+
+    # Land t1 (#100): main advances to M1 whose tree equals t1's head.
+    assert land(env, a1, name="t1", number="100").returncode == 0
+    m1 = env.git("rev-parse", "refs/heads/main", cwd=env.origin)
+    assert env.git("rev-parse", f"{m1}^{{tree}}", cwd=env.origin) == env.git("rev-parse", f"{t1['head']}^{{tree}}", cwd=env.origin)
+
+    # Now t2 (#101) accepts, retargets PR #101 to main, and merges.
+    accepted = land(env, a2, name="t2", number="101")
+    assert accepted.returncode == 0, accepted.stderr
+    m2 = env.git("rev-parse", "refs/heads/main", cwd=env.origin)
+    assert accepted.stdout.splitlines() == [
+        f"MERGED 3 {m2} plangraph:ITEM-C",
+        f"MERGED 4 {m2} plangraph:ITEM-D",
+    ]
+    assert env.load()["prs"]["101"]["baseRefName"] == "main"
+    assert not env.state_file("t2").exists()
+
+    telemetry = env.home / ".local/share/plangraph/telemetry/speculative-trains.jsonl"
+    rows = [json.loads(line) for line in telemetry.read_text().splitlines()]
+    assert [(r["train"], r["decision"]) for r in rows] == [
+        ("t2", "build_on"), ("t2", "refuse"), ("t2", "accept")
+    ]
+
+
+@pytest.mark.parametrize("case", ["main_moved", "trees_differ", "pred_closed"])
+def test_speculative_land_discards_candidate_on_other_main_movement(env, train_cli, case):
+    t1, _t2, a1, a2 = _speculative_pair(env, train_cli)
+    if case == "pred_closed":
+        assert env.run_gh("pr", "close", "100", "--repo", "owner/proj", "--comment", "abandoned").returncode == 0
+    elif case == "main_moved":
+        assert land(env, a1, name="t1", number="100").returncode == 0
+        env.git("pull", "--ff-only", "-q", "origin", "main")
+        env.seed({"interloper.txt": "extra\n"})
+    else:
+        # Advance main before t1 merges, then merge t1 with the combined tree (trees differ from t1 head).
+        env.seed({"extra.txt": "extra\n"})
+        m0_extra = env.git("rev-parse", "refs/heads/main", cwd=env.origin)
+        wt1 = env.tmp / "repo-worktrees" / "batch-t1"
+        env.git("fetch", "origin", "main", cwd=wt1)
+        env.git("checkout", "-q", "--detach", m0_extra, cwd=wt1)
+        env.git("merge", "--no-ff", "-q", "-m", "merge t1 after extra", t1["head"], cwd=wt1)
+        m1_diff = env.git("rev-parse", "HEAD", cwd=wt1)
+        env.git("push", "origin", f"{m1_diff}:refs/heads/main", cwd=wt1)
+        env.load()
+        env.state["prs"]["100"].update(state="MERGED", mergeCommit={"oid": m1_diff})
+        env.save()
+
+    discarded = land(env, a2, name="t2", number="101")
+    assert discarded.returncode == 1 and "rebuild on main" in discarded.stderr and discarded.stdout == ""
+    assert not env.state_file("t2").exists()
+    assert not (env.tmp / "repo-worktrees" / "batch-t2").exists()
+    assert env.load()["prs"]["101"]["state"] == "CLOSED"
+    assert not [c for c in env.calls("pr", "merge") if c[2] == "101"]
+
+
+def test_speculative_tested_ff_promotes_only_at_predecessor_head_and_survives_lost_answer(env, train_cli):
+    t1, t2, a1, a2 = _speculative_pair(env, train_cli, plan="plangraph:BATCH-1")
+    settings = env.repo / "plangraph.json"
+    settings.write_text(json.dumps({"landing": {"mode": "tested-ff"}}))
+    env.env["PLANGRAPH_SETTINGS"] = str(settings)
+    env.env["PG_MERGE_CLOSE_REQUIRE_SEATS"] = "off"
+
+    # Predecessor t1 lands via tested-ff (main moves directly to t1['head'], PR #100 marked MERGED without mergeCommit).
+    assert land(env, a1, name="t1", number="100").returncode == 0
+    assert env.git("rev-parse", "refs/heads/main", cwd=env.origin) == t1["head"]
+    env.load()
+    env.state["prs"]["100"].update(state="MERGED", mergeCommit=None)
+    env.save()
+
+    # Predecessor at t1['head'] -> t2 promotes in tested-ff via push_tested (no gh pr merge).
+    promoted = land(env, a2, name="t2", number="101")
+    assert promoted.returncode == 0, promoted.stderr
+    assert env.git("rev-parse", "refs/heads/main", cwd=env.origin) == t2["head"]
+    assert not env.calls("pr", "merge")
+    assert not env.state_file("t2").exists()
+
+
+def test_speculative_tested_ff_lost_answer_retry_settles_without_discarding(env, train_cli):
+    t1, t2, a1, a2 = _speculative_pair(env, train_cli, plan="plangraph:BATCH-1")
+    settings = env.repo / "plangraph.json"
+    settings.write_text(json.dumps({"landing": {"mode": "tested-ff"}}))
+    env.env["PLANGRAPH_SETTINGS"] = str(settings)
+    env.env["PG_MERGE_CLOSE_REQUIRE_SEATS"] = "off"
+
+    assert land(env, a1, name="t1", number="100").returncode == 0
+    # Simulate push_tested having moved main to t2['head'] before its reply was lost (PR #101 still OPEN).
+    env.git("push", "-q", "origin", f"{t2['head']}:refs/heads/main", cwd=env.tmp / "repo-worktrees" / "batch-t2")
+
+    retried = land(env, a2, name="t2", number="101")
+    assert retried.returncode == 0, retried.stderr
+    assert env.git("rev-parse", "refs/heads/main", cwd=env.origin) == t2["head"]
+    assert env.load()["prs"]["101"]["state"] == "OPEN"
+    assert not env.calls("pr", "merge")
+    assert not env.state_file("t2").exists()
+
+
+def test_speculative_tested_ff_refuses_when_predecessor_landed_via_merge_commit(env, train_cli):
+    _t1, _t2, a1, a2 = _speculative_pair(env, train_cli, plan="plangraph:BATCH-1")
+    settings = env.repo / "plangraph.json"
+    settings.write_text(json.dumps({"landing": {"mode": "train-pr-merge"}}))
+    env.env["PLANGRAPH_SETTINGS"] = str(settings)
+    env.env["PG_MERGE_CLOSE_REQUIRE_SEATS"] = "off"
+    assert land(env, a1, name="t1", number="100").returncode == 0
+
+    settings.write_text(json.dumps({"landing": {"mode": "tested-ff"}}))
+    refused = land(env, a2, name="t2", number="101")
+    assert refused.returncode == 1 and "base_moved" in refused.stderr, refused.stderr
+    assert not [c for c in env.calls("pr", "merge") if c[2] == "101"]

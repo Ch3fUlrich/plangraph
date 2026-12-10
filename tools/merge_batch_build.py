@@ -18,9 +18,9 @@ from pathlib import Path
 
 from merge_batch_plan import exclusions, high_patterns, plan_batches, replay_facts, runner_wide_receipts, set_problems, stack_parents, stack_sorted
 from merge_batch_util import (BATCH_READY, EXIT_CONFLICT, NEEDS_UPDATE, PR_FIELDS, REMOTE, TESTED_FF, MergeBatchError, norm_pr,
-                              refresh_diff, run, add_label, check_name, drop_refs, fetch_pr, git, items_in, load_state,
-                              parse_prs, first_line, repo_info, save_state, short, state_dir, state_path,
-                              workflow_gate, gh, gh_json, landing_now, landing_batch_key,
+                              refresh_diff, run, add_label, check_name, drop_refs, drop_state, fetch_pr, git, items_in,
+                              load_state, parse_prs, first_line, repo_info, save_state, short, state_dir, state_path,
+                              worktrees, workflow_gate, gh, gh_json, landing_now, landing_batch_key,
                               keeper_landing_configured, landing_receipt_inputs, non_test_tests_run)
 
 
@@ -378,6 +378,47 @@ def part_readiness_problems(repo, infos, order, part_bases, attempts_for=ci_atte
     return problems
 
 
+def speculative_base(repo, on_train, train_name=None):
+    """Read and validate the pushed predecessor train via ``plangraph land-train speculative-base``."""
+    argv = ["plangraph", "land-train", "speculative-base", "--repo", str(Path.cwd()),
+            "--on", on_train, "--expected-repo", repo]
+    if train_name:
+        argv += ["--train", train_name]
+    proc = run(argv, timeout=60)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        raise MergeBatchError(
+            f"speculative-base returned invalid output: {first_line(proc.stdout or proc.stderr)}"
+        ) from None
+
+
+def discard_batch(st, *, chdir=os.chdir):
+    """Remove a batch's keeper journal entry (if open), worktree, local branch and state."""
+    if st.get("pr") and keeper_landing_configured():
+        with landing_lease(st["repo"]) as lease:
+            train = landing_journal(st["repo"], "show", pr=st["pr"])["train"]
+            if train is not None and not train["merge"]:
+                landing_journal(st["repo"], "abandon", pr=st["pr"], **lease)
+    chdir(state_dir().parent)  # the git dir: the cwd may be the worktree that is about to go
+    registered = dict(worktrees())
+    paths = {path for path, branch in registered.items() if branch == st["branch"]}
+    if st.get("worktree") in registered:
+        paths.add(st["worktree"])
+    for wt in sorted(paths):
+        if Path(wt).is_dir():  # a directory removed by hand: worktree remove/prune clean its admin entry
+            git("merge", "--abort", cwd=wt, ok=None)
+        git("worktree", "remove", "--force", "--force", wt)
+    git("worktree", "prune", ok=None)
+    if st.get("worktree") and Path(st["worktree"]).exists():
+        print(f"warning: {st['worktree']} is no worktree of this repo: left in place", file=sys.stderr)
+    git("branch", "-D", st["branch"], ok=None)
+    drop_state(st)
+    return sorted(paths)
+
+
 def cmd_build(args):
     name = check_name(args.name)
     if state_path(name).exists():
@@ -392,6 +433,8 @@ def cmd_build(args):
     repo, default = repo_info(args.repo)
     if not default:
         raise MergeBatchError(f"{repo} has no default branch")
+    on_train = getattr(args, "on", None)
+    spec = speculative_base(repo, on_train, train_name=name) if on_train else None
     infos = {num: fetch_pr(repo, num) for num in parse_prs(args.prs)}
     for pr in infos.values():
         if pr["state"] != "OPEN":
@@ -403,7 +446,16 @@ def cmd_build(args):
     base = stack_base(infos, order, parent, default)
     heads = fetch_heads(name, base, order, infos, repo)
     try:
-        base_head = git("rev-parse", f"{REMOTE}/{base}").stdout.strip()
+        if spec:
+            pred_branch = spec["branch"]
+            git("fetch", "--quiet", REMOTE, f"+refs/heads/{pred_branch}:refs/remotes/{REMOTE}/{pred_branch}")
+            base_head = spec["base_head"]
+            if git("rev-parse", f"refs/remotes/{REMOTE}/{pred_branch}").stdout.strip() != base_head:
+                raise MergeBatchError(
+                    f"predecessor {on_train!r} branch {pred_branch} on {REMOTE} moved past {short(base_head)}"
+                )
+        else:
+            base_head = git("rev-parse", f"{REMOTE}/{base}").stdout.strip()
         part_bases = {num: heads[parent[num]] if num in parent else base_head for num in order}
         forced = rule_problems(args, base, [infos[num] for num in order], heads)
         opens = open_pr_heads(name, repo, infos)
@@ -428,6 +480,9 @@ def cmd_build(args):
           "skip_conflicts": bool(args.skip_conflicts), "union": list(dict.fromkeys(default_union(base_head) + list(args.union))), "pending": order,
           "current": None, "merging": None, "merged": [], "skipped": [], "forced": forced, "head": None, "pr": None,
           "url": None, "prs": {str(n): {k: infos[n][k] for k in ("title", "head", "ref", "base")} for n in order}}
+    if spec:
+        st["predecessor"] = spec["predecessor"]
+        st["pr_base"] = spec["branch"]
     for num, run_id in full_ci_runs.items():
         st["prs"][str(num)]["full_ci_run"] = run_id
     save_state(st)  # before the worktree exists: a crash during `worktree add` leaves a state that abort cleans up

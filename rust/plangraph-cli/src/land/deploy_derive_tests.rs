@@ -108,6 +108,7 @@ fn a_stacked_train_part_that_edits_a_binary_its_parent_added_ships_it_with_its_o
         cap: None,
         resolutions: vec![],
         protected: vec![],
+        predecessor: None,
     };
     let manifest = build(&input).unwrap().manifest.unwrap();
     let parts = derive(fx.path(), &manifest).unwrap();

@@ -116,6 +116,7 @@ impl Fixture {
             cap: None,
             resolutions: vec![],
             protected: vec![],
+            predecessor: None,
         })
         .unwrap()
         .manifest

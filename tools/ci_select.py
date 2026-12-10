@@ -315,14 +315,21 @@ PART_LABEL = "land-part"
 
 
 def full_run_required(event: str, base_ref: str = "", head_ref: str = "", labels=()) -> bool:
-    """Whether this event must run the full suite: a manual workflow_dispatch, or a pull request into main
-    that is a train head (TRAIN_PREFIX) or labelled FULL_LABEL and not a part (PART_LABEL). A same-repository
-    default-branch pull request whose verified dispatch reuse fails is forced full by the workflow before
-    this predicate. Every other event runs the affected selection: batch/* heads, parts, lanes, merge_group,
-    and the push to main, whose merged train already ran the full suite."""
+    """Whether this event must run the full suite: a manual workflow_dispatch, a pull request into main
+    that is a train head (TRAIN_PREFIX) or labelled FULL_LABEL and not a part (PART_LABEL), or a
+    speculative batch PR targeting a predecessor batch/* branch with FULL_LABEL and not PART_LABEL.
+    A same-repository default-branch pull request whose verified dispatch reuse fails is forced full by
+    the workflow before this predicate. Every other event runs the affected selection: batch/* heads
+    without ci-full, parts, lanes, merge_group, and the push to main, whose merged train already ran
+    the full suite."""
     names = set(labels or ())
-    return event == "workflow_dispatch" or (event == "pull_request" and base_ref == "main" and (
-        head_ref.startswith(TRAIN_PREFIX) or (FULL_LABEL in names and PART_LABEL not in names)))
+    if event == "workflow_dispatch":
+        return True
+    if event != "pull_request":
+        return False
+    if base_ref == "main":
+        return head_ref.startswith(TRAIN_PREFIX) or (FULL_LABEL in names and PART_LABEL not in names)
+    return base_ref.startswith("batch/") and head_ref.startswith("batch/") and FULL_LABEL in names and PART_LABEL not in names
 
 
 #: Commit-status contexts of the landing mode ``tested-ff`` (LAND-MODE-TESTED-FF). ``land-auth`` is the

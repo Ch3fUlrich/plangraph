@@ -67,6 +67,10 @@ pub mod resolve;
 #[cfg(test)]
 mod resolve_tests;
 pub mod review_missing;
+pub mod speculative;
+mod speculative_cli;
+#[cfg(test)]
+mod speculative_tests;
 pub mod split;
 #[cfg(test)]
 mod split_tests;

@@ -131,8 +131,11 @@ elif ARGV[0] == "api":  # the REST calls the tool makes: add labels, update titl
                      conclusion=pr["statusCheckRollup"][0]["conclusion"].lower())
                 for pr in matches if pr["statusCheckRollup"] and pr["statusCheckRollup"][0]["conclusion"]
             ]
-            if batch and batch in matches and not batch["statusCheckRollup"]:
-                runs.append(dict(run, pull_requests=[{"number": batch["number"]}]))
+            for matched_batch in matches:
+                if matched_batch["headRefName"].startswith("batch/") and not matched_batch["statusCheckRollup"]:
+                    run_id = 7 if matched_batch is batch else matched_batch["number"]
+                    runs.append(dict(run, id=run_id, head_sha=sha, head_branch=matched_batch["headRefName"],
+                                     pull_requests=[{"number": matched_batch["number"]}]))
             if "event=" not in endpoint_get:
                 runs.extend(S.get("full_dispatch_runs", {}).get(sha, []))
             print(json.dumps({"workflow_runs": runs}))
@@ -171,7 +174,10 @@ elif ARGV[0] == "api":  # the REST calls the tool makes: add labels, update titl
     else:
         for field in fields:
             key, value = field.split("=", 1)
-            pr[key] = open(value[1:]).read() if value.startswith("@") else value
+            val = open(value[1:]).read() if value.startswith("@") else value
+            pr[key] = val
+            if key == "base":
+                pr["baseRefName"] = val
     save()
     print(S.get("label_response", json.dumps(pr["labels"])) if method == "POST" else "{}")
 elif cmd == ["label", "create"]:

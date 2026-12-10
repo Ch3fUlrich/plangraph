@@ -56,9 +56,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import merge_batch_build as build
 import merge_batch_land as land
 from merge_batch_plan import high_patterns, plan_batches, render_table
-from merge_batch_build import landing_journal, landing_lease
-from merge_batch_util import (BATCH_READY, EXIT_REFUSED, MergeBatchError, check_name, drop_state, fetch_pr, gh, git, refresh_diff,
-                              keeper_landing_configured, load_state, orphan_names, state_dir, state_path, worktrees,
+from merge_batch_util import (BATCH_READY, EXIT_REFUSED, MergeBatchError, check_name, fetch_pr, gh, refresh_diff,
+                              load_state, orphan_names, state_path,
                               ci_window, first_ready, gh_json, landing_report, parse_prs, record_landing, render_landing_report,
                               repo_info, require_landing_row, set_fix_tasks, settle_landings)
 
@@ -93,27 +92,9 @@ def cmd_abort(args):
         print(f"batch {name!r} has no state file: removing what its build left", file=sys.stderr)
     else:
         raise MergeBatchError(f"no batch {name!r} in progress (merge_batch.py status lists them)")
-    if st.get("pr") and keeper_landing_configured():
-        with landing_lease(st["repo"]) as lease:
-            train = landing_journal(st["repo"], "show", pr=st["pr"])["train"]
-            if train is not None and not train["merge"]:
-                landing_journal(st["repo"], "abandon", pr=st["pr"], **lease)
-    os.chdir(state_dir().parent)  # the git dir: the cwd may be the worktree that is about to go
-    registered = dict(worktrees())
-    paths = {path for path, branch in registered.items() if branch == st["branch"]}
-    if st.get("worktree") in registered:
-        paths.add(st["worktree"])
-    for wt in sorted(paths):
-        if Path(wt).is_dir():  # a directory removed by hand: worktree remove/prune clean its admin entry
-            git("merge", "--abort", cwd=wt, ok=None)
-        git("worktree", "remove", "--force", "--force", wt)
-    git("worktree", "prune", ok=None)
-    if st.get("worktree") and Path(st["worktree"]).exists():
-        print(f"warning: {st['worktree']} is no worktree of this repo: left in place", file=sys.stderr)
-    git("branch", "-D", st["branch"], ok=None)
-    drop_state(st)
+    paths = build.discard_batch(st, chdir=os.chdir)
     note = f"; batch PR #{st['pr']} is still open on the remote" if st.get("pr") else ""
-    print(f"aborted batch {st['name']}: removed {', '.join(sorted(paths)) or 'no worktree'} and {st['branch']}{note}")
+    print(f"aborted batch {st['name']}: removed {', '.join(paths) or 'no worktree'} and {st['branch']}{note}")
     return 0
 
 
@@ -245,6 +226,7 @@ def parser():
     cmd = add("build", build.cmd_build, "merge PRs into batch/NAME", repo=True)
     cmd.add_argument("--name", required=True)
     cmd.add_argument("--prs", required=True, help="comma separated PR numbers, in merge order")
+    cmd.add_argument("--on", metavar="TRAIN", help="build speculatively on an unlanded pushed train's head")
     cmd.add_argument("--plan", help="keeper key for the batch PLAN block")
     cmd.add_argument("--deviations", default="none", help="batch plan deviations (default: none)")
     cmd.add_argument("--skip-conflicts", action="store_true", help="skip a conflicting PR and label it needs-update")

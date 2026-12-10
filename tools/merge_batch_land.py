@@ -12,15 +12,16 @@ import time
 from pathlib import Path
 
 from merge_batch_build import (
-    check_landed_parts, cmd_consumed, exclude_consumed, frozen_landing, in_history, landing_journal, landing_lease, landing_mode_of,
-    landing_report, main_tip, prepare_train, read_verified_merge, record_part_cost, record_stage,
-    require_tested_ff_evidence, require_train, run_timing_import, seats_acknowledged, wait_marked_merged,
+    check_landed_parts, cmd_consumed, discard_batch, exclude_consumed, frozen_landing, in_history, landing_journal,
+    landing_lease, landing_mode_of, landing_report, main_tip, prepare_train, read_verified_merge, record_part_cost,
+    record_stage, require_tested_ff_evidence, require_train, run_timing_import, seats_acknowledged, wait_marked_merged,
 )
 from merge_batch_util import (landing_now, landing_batch_key, keeper_landing_configured,
                               TESTED_FF, REMOTE, MergeBatchError, add_label, all_states, drop_state, first_line, gh,
-                              gh_json, git, load_state, orphan_names, save_state, short, update_pr, worktrees,
-                              batch_workflow_gate, keeper_migration, part_review, run, write_landing, write_landing_records,
-                              close_merged_items, active_train, go_key_block, part_items, train_keys, non_test_tests_run)
+                              gh_json, git, load_state, orphan_names, save_state, short, state_path, update_pr,
+                              worktrees, batch_workflow_gate, keeper_migration, part_review, run, write_landing,
+                              write_landing_records, close_merged_items, active_train, go_key_block, part_items,
+                              train_keys, non_test_tests_run)
 from merge_batch_plan import cleanup_landed, hold_lane_refs, writers_stopped, windows_commands, windows_gate, windows_needed, windows_report, windows_script, workflow_attempt_jobs
 
 #: gh pr checks buckets that satisfy a required check (a skipped required check passes on GitHub too).
@@ -102,10 +103,11 @@ def render_body(st):
 def adopt_open_pr(st):
     """A push that died after `gh pr create` left an open batch PR the state does not know: take it over
     (same repo, same base), rather than failing on GitHub's "a pull request already exists"."""
+    pr_base = st.get("pr_base") or st["base"]
     found = gh_json("pr", "list", "--repo", st["repo"], "--head", st["branch"], "--state", "open", "--json",
                     "number,url,baseRefName,isCrossRepository", "--limit", "5")
     for pr in found:
-        if pr["baseRefName"] == st["base"] and not pr["isCrossRepository"]:
+        if pr["baseRefName"] in (pr_base, st["base"]) and not pr["isCrossRepository"]:
             st.update(pr=pr["number"], url=pr["url"])
             return
 
@@ -145,7 +147,8 @@ def cmd_push(args):
                 raise MergeBatchError(f"batch PR #{st['pr']} is not open any more: abort and build again")
             update_pr(st["repo"], st["pr"], title, body)
         else:
-            out = gh("pr", "create", "--repo", st["repo"], "--base", st["base"], "--head", st["branch"],
+            pr_base = st.get("pr_base") or st["base"]
+            out = gh("pr", "create", "--repo", st["repo"], "--base", pr_base, "--head", st["branch"],
                      "--title", title, "--body-file", str(body)).stdout
             found = re.search(r"\S+/pull/(\d+)", out)  # gh may print warnings around the url
             if not found:
@@ -586,6 +589,23 @@ def cmd_land(args):
     return land_with_lease(args, None, st, mode)
 
 
+def speculative_land_check(st, pr_state, merge_commit, tip):
+    """Ask Rust ``plangraph land-train speculative-land`` whether to refuse, accept or discard."""
+    argv = ["plangraph", "land-train", "speculative-land", "--repo", st["worktree"],
+            "--manifest", str(state_path(st["name"])), "--pr-state", pr_state, "--main-tip", tip]
+    if merge_commit:
+        argv += ["--merge-commit", merge_commit]
+    proc = run(argv, ok=(0, 3, 4), timeout=60)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        raise MergeBatchError(
+            f"speculative-land returned invalid output: {first_line(proc.stdout or proc.stderr)}"
+        ) from None
+
+
 def land_with_lease(args, lease, st, mode):
     repo, number = st["repo"], args.batch_pr
     if st["status"] != "pushed" or st.get("pr") != number:
@@ -602,8 +622,24 @@ def land_with_lease(args, lease, st, mode):
     pr = gh_json("pr", "view", str(number), "--repo", repo, "--json", fields)
     if pr["headRefOid"] != st["head"]:
         raise MergeBatchError(f"batch PR #{number} head moved: {short(pr['headRefOid'])} on GitHub, {short(st['head'])} saved at push; review and push again")
-    train, reruns = None, []
     already = mode == TESTED_FF and in_history(st, st["head"], main_tip(st))
+    accepted_pred_merge = None
+    if st.get("predecessor") and pr["state"] == "OPEN" and not already:
+        tip = main_tip(st)
+        pred_pr = gh_json("pr", "view", str(st["predecessor"]["pr"]), "--repo", repo, "--json", "state,mergeCommit")
+        pred_merge = (pred_pr.get("mergeCommit") or {}).get("oid")
+        decision = speculative_land_check(st, pred_pr["state"].lower(), pred_merge, tip)
+        if decision["decision"] == "refuse":
+            raise MergeBatchError(decision["reason"])
+        if decision["decision"] == "discard":
+            gh("pr", "close", str(number), "--repo", repo, "--comment", decision["reason"], ok=None)
+            discard_batch(st)
+            raise MergeBatchError(decision["reason"])
+        accepted_pred_merge = decision["merge_commit"]
+        if pr.get("baseRefName") != st["base"]:
+            gh("api", "--method", "PATCH", f"repos/{repo}/pulls/{number}", "-f", f"base={st['base']}")
+            pr["baseRefName"] = st["base"]
+    train, reruns = None, []
     if pr["state"] == "OPEN" and not already:
         if pr["isDraft"]:
             raise MergeBatchError(f"batch PR #{number} is a draft")
@@ -613,18 +649,20 @@ def land_with_lease(args, lease, st, mode):
         require_migration_go(st, args.go_row)
         batch_key = landing_batch_key(st) if lease else None
         reruns = require_full_run(repo, st["head"], st["branch"], batch_key)
-        require_current_base(repo, st["head"])
+        if not accepted_pred_merge:
+            require_current_base(repo, st["head"])
         require_green(repo, number, [c for c in (args.checks or "").split(",") if c])
         record_reruns(repo, number, reruns)
         if mode == TESTED_FF:
             require_tested_ff_evidence(st)
         if lease:
             main = gh_json("api", f"repos/{repo}/git/ref/heads/main")
-            if (main.get("object") or {}).get("sha") != st["base_head"]:
+            expected_main = accepted_pred_merge or st["base_head"]
+            if (main.get("object") or {}).get("sha") != expected_main:
                 raise MergeBatchError("stale_base: main moved from the frozen landing base")
             st["landing_attempt"] = dict(head=st["head"], mode=mode, reruns=reruns, go_row=args.go_row)
             save_state(st)
-            train = prepare_train(st, lease, mode)
+            train = prepare_train(dict(st, base_head=expected_main), lease, mode)
             if st.get("go_requested_head") == st["head"]:
                 record_stage(repo, batch_key, "go", st["head"], st["go_requested_at_ms"])
         hold_lane_refs([st["prs"][str(part["pr"])].get("ref") for part in st["merged"]])  # held from before the merge until writer-stop

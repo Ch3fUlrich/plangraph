@@ -20,6 +20,8 @@ pub struct BuildInput<'a> {
     pub resolutions: Vec<Adopted>,
     /// Path prefixes a resolution may not touch (gate paths, auth-door paths); `.gitattributes` is always one.
     pub protected: Vec<String>,
+    /// Unlanded predecessor train when built speculatively (`--on`).
+    pub predecessor: Option<Predecessor>,
 }
 
 /// `land_build_result`: bound to the snapshot it was built from; merged and left out are exactly the snapshot.
@@ -118,6 +120,14 @@ fn in_base(repo: &Path, base: &str, sha: &str) -> bool {
 
 /// Builds the train on a detached checkout and returns manifest and result. The caller pushes nothing here.
 pub fn build(input: &BuildInput) -> Result<Outcome, String> {
+    if let Some(pred) = &input.predecessor {
+        if input.base != pred.head {
+            return Err(format!(
+                "predecessor_base_mismatch: build base {} differs from predecessor {} head {}",
+                input.base, pred.name, pred.head
+            ));
+        }
+    }
     for part in &input.parts {
         part.check_receipt()?;
     }
@@ -257,6 +267,7 @@ pub fn build(input: &BuildInput) -> Result<Outcome, String> {
             attributes: input.attributes.clone(),
         },
         base: input.base.clone(),
+        predecessor: input.predecessor.clone(),
         parts,
         graph,
         left_out,

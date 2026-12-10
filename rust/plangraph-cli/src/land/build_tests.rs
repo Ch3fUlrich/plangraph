@@ -78,6 +78,7 @@ impl Fx {
             cap,
             resolutions: vec![],
             protected: vec![],
+            predecessor: None,
         }
     }
 }
@@ -432,6 +433,7 @@ fn the_command_builds_nothing_while_main_is_red_or_pending_and_otherwise_writes_
         branch: "land/build/b1".into(),
         resolutions: vec![],
         protected: vec![],
+        predecessor: None,
         open: BuildOpen {
             build: "b1".into(),
             policy_version: git::POLICY_VERSION.into(),

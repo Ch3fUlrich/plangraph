@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from merge_batch_env import conflicting, env_fixture, first_parent, two
+from merge_batch_env import conflicting, env_fixture, first_parent, train_cli, two  # noqa: F401
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell stubs")
 
@@ -545,3 +545,31 @@ def test_independent_part_replay_requires_the_fetched_protected_base(env):
     assert state["base_head"] == tip and [rec["head"] for rec in state["merged"]][0] == head
     assert env.git("rev-parse", "lane/p1", cwd=env.origin) == head  # the part branch was not updated from main
     assert env.git("rev-parse", "HEAD~2", cwd=wt_of(env, "new-base")) == tip  # the train merges main once
+
+
+def test_build_on_records_predecessor_and_passes_pre_push_open_pr_gate(env, train_cli):
+    (env.stubs / "plangraph").symlink_to(train_cli)
+    writer = "\n\nWriter: codex/test"
+    env.branch_pr(1, {"a.txt": "a\n"}, item="ITEM-A", trailer=writer)
+    env.branch_pr(2, {"b.txt": "b\n"}, item="ITEM-B", trailer=writer)
+    missing = env.run("build", "--name", "t2", "--prs", "2", "--on", "t1")
+    assert missing.returncode == 1 and "predecessor_missing" in missing.stderr
+    assert env.run("build", "--name", "t1", "--prs", "1").returncode == 0
+    not_pushed = env.run("build", "--name", "t2", "--prs", "2", "--on", "t1")
+    assert not_pushed.returncode == 1 and "predecessor_not_pushed" in not_pushed.stderr
+
+    assert env.run("push", "--name", "t1").stdout == "100\n"
+    t1 = read(env, "t1")
+    res = env.run("build", "--name", "t2", "--prs", "2", "--on", "t1")
+    assert res.returncode == 0, res.stderr
+    t2 = read(env, "t2")
+    assert t2["base"] == "main"
+    assert t2["base_head"] == t1["head"]
+    assert t2["pr_base"] == "batch/t1"
+    assert t2["predecessor"] == {"name": "t1", "head": t1["head"], "pr": 100}
+    install_pre_push(env, stub_train_gate=True)
+    push2 = env.run("push", "--name", "t2")
+    assert push2.returncode == 0 and push2.stdout == "101\n", push2.stderr
+    pr2 = env.load()["prs"]["101"]
+    assert pr2["baseRefName"] == "batch/t1"
+    assert [label["name"] for label in pr2["labels"]] == ["ci-full"]

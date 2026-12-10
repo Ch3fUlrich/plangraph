@@ -63,6 +63,7 @@ fn completed_build_warns_with_the_paths_and_parts_that_overlap() {
         branch: "land/train-fixture".into(),
         resolutions: vec![],
         protected: vec![],
+        predecessor: None,
         open: BuildOpen {
             build: "fixture".into(),
             policy_version: git::POLICY_VERSION.into(),
