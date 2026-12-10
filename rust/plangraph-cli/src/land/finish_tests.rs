@@ -13,6 +13,7 @@ fn go<'a>(keys: &'a [String], note: Option<&'a str>) -> Go<'a> {
         ci_run: 47488100687,
         keys,
         note,
+        migration: None,
         by: "written by plangraph land-train finish",
         time: "11:52",
     }
@@ -40,6 +41,11 @@ fn the_cell_has_the_grammar_go_row_check_reads() {
     );
     let one = vec!["plangraph:A".to_string()];
     assert!(go_cell(&go(&one, None)).contains("(CI 47488100687 green) GO-KEYS [plangraph:A] "));
+    let mut with_mig = go(&one, None);
+    with_mig.migration = Some(30);
+    assert!(
+        go_cell(&with_mig).contains("(CI 47488100687 green); MIGRATION 30; GO-KEYS [plangraph:A] ")
+    );
     assert_eq!(
         table_row(7171, "plangraph", "cell"),
         "| D-7171 | plangraph | cell |"

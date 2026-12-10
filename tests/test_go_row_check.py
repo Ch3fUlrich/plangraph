@@ -171,3 +171,38 @@ def test_a_resolver_commit_outside_the_dropped_part_keeps_the_key(train_repo):
     _git(root, "commit", "-q", "--amend", "-m",
          f"Train 9: drop dropme\n\nThis reverts commit {merge[:12]}.\n\nDropped-Part: plangraph:DROPPED-KEY")
     assert "plangraph:DROPPED-KEY" in _train_keys(root)[0]
+
+
+def test_a_schema_raising_train_requires_matching_migration_field(train_repo, capsys):
+    schema = train_repo / "src/plangraph/keeper/schema_pg.py"
+    schema.parent.mkdir(parents=True, exist_ok=True)
+    _git(train_repo, "checkout", "-q", "main")
+    schema.write_text("MIGRATIONS = (Migration(1, 'a', X),)\n")
+    _git(train_repo, "add", "-A")
+    _git(train_repo, "commit", "-q", "-m", "v1\n\nPlan-Item: plangraph:BASE")
+    _git(train_repo, "checkout", "-q", "train")
+    schema.parent.mkdir(parents=True, exist_ok=True)
+    schema.write_text("MIGRATIONS = (Migration(1, 'a', X), Migration(2, 'b', Y))\n")
+    _git(train_repo, "add", "-A")
+    _git(train_repo, "commit", "-q", "-m", "v2\n\nPlan-Item: plangraph:MIG")
+
+    keys = ["plangraph:PART-KEY", "plangraph:RESOLVER-KEY", "plangraph:MIG"]
+    base_row = _row(keys)
+    assert cli.main(["go-row", "check", "--repo", str(train_repo), "--head", "train",
+                     "--exclude", "main", "--row", base_row]) == 2
+    out = capsys.readouterr().out
+    assert "go_row_migration_missing" in out and "MIGRATION 2" in out
+
+    bad_row = f"(10:00Z, date -u) GO #1 GO-HEAD {HEAD}; MIGRATION 1; GO-KEYS [{','.join(keys)}]; PLAN plangraph:BATCH conforms=yes deviations=none"
+    assert cli.main(["go-row", "check", "--repo", str(train_repo), "--head", "train",
+                     "--exclude", "main", "--row", bad_row]) == 2
+    assert "go_row_migration_missing" in capsys.readouterr().out
+
+    good_row = f"(10:00Z, date -u) GO #1 GO-HEAD {HEAD}; MIGRATION 2; GO-KEYS [{','.join(keys)}]; PLAN plangraph:BATCH conforms=yes deviations=none"
+    assert cli.main(["go-row", "check", "--repo", str(train_repo), "--head", "train",
+                     "--exclude", "main", "--row", good_row]) == 0
+    assert capsys.readouterr().out.startswith("accept")
+
+    assert cli.main(["go-row", "check", "--repo", str(train_repo), "--head", "train",
+                     "--exclude", "0" * 40, "--row", good_row]) == 2
+    assert "go_row_train_unreadable" in capsys.readouterr().out

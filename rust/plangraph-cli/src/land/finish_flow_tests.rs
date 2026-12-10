@@ -96,6 +96,8 @@ struct Fake {
     done: Vec<&'static str>,
     /// A key whose close-merged fails.
     close_fails: Option<&'static str>,
+    /// Raised keeper Postgres schema version returned by `train_migration_rise`.
+    migration: Option<u32>,
 }
 
 impl Fake {
@@ -117,6 +119,7 @@ impl Fake {
             open_pr: None,
             done: Vec::new(),
             close_fails: None,
+            migration: None,
         }
     }
     fn called(&self, words: &[&str]) -> bool {
@@ -165,6 +168,9 @@ impl Host for Fake {
             }
             "keeper-router" if has("close-merged") => Ok("closed: merged on main\n".into()),
             "keeper-l1" if has("evidence") => Ok("evidence recorded\n".into()),
+            _ if has("-c") && call.iter().any(|a| a.contains("train_migration_rise")) => {
+                Ok(serde_json::to_string(&self.migration).unwrap())
+            }
             _ if has("-c") => {
                 Ok(r#"["plangraph:CI-WAIT-RETURNS-WHEN-CI-ENDS","plangraph:B"]"#.into())
             }

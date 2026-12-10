@@ -381,3 +381,31 @@ def train_trailer_keys(git, repo, head, exclude=()):
                 live.setdefault(key, {})[sha] = only
     deferred = sorted(key for key, shas in live.items() if all(shas.values()))
     return sorted(set(live) - set(deferred)), deferred
+
+
+def train_migration_rise(git, repo, head, exclude=()):
+    """The raised ``schema_pg`` migration version of *head* above *exclude*, or ``None``."""
+    from .evidence_git import valid_ref
+    from .schema_pg import registry_version
+    if not exclude:
+        return None
+    if not all(isinstance(r, str) and valid_ref(r) for r in (head, *exclude)):
+        raise ValueError("invalid ref")
+    path = "src/plangraph/keeper/schema_pg.py"
+
+    def version_at(rev):
+        if git._run(repo, ["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"]).returncode != 0:
+            raise ValueError(f"{rev} is not a commit of this repository")
+        spec = f"{rev}:{path}"
+        if git._run(repo, ["cat-file", "-e", spec]).returncode != 0:
+            return 0
+        proc = git._run(repo, ["show", spec])
+        if proc.returncode != 0:
+            raise RuntimeError(f"cannot read {spec}")
+        return registry_version(proc.stdout)
+
+    before = max(version_at(rev) for rev in exclude)
+    after = version_at(head)
+    if after < before:
+        raise ValueError(f"keeper schema regressed from {before} to {after}")
+    return after if after > before else None

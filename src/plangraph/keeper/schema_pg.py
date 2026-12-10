@@ -18,6 +18,7 @@ shipped.  ``db_pg.migrate`` applies the pending ones under an advisory lock.
 """
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass
 
@@ -29,7 +30,7 @@ from .schema_pg_spawner import PG as SPAWNER_DDL
 from .schema_pg_baseline import BASELINE as _V1
 from .placement_rules_schema import PG as PLACEMENT_RULES_DDL
 __all__ = ["Migration", "MIGRATIONS", "LATEST", "parse_tables", "table_bodies",
-           "BOOTSTRAP"]
+           "registry_version", "BOOTSTRAP"]
 
 
 @dataclass(frozen=True)
@@ -396,6 +397,48 @@ LATEST = MIGRATIONS[-1].version
 _TABLE = re.compile(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+) \(\n(.*?)\n\)(?: PARTITION BY RANGE \([^)]*\))?;", re.S)
 _COLUMN = re.compile(r'^    "?(\w+)"?\s+\S')
 _NOT_COLUMNS = frozenset({"PRIMARY", "CHECK", "UNIQUE", "CONSTRAINT", "FOREIGN"})
+
+
+def registry_version(source):
+    """The latest version of the top-level ``MIGRATIONS`` registry in *source* (the text of this file at some
+    revision), read by AST and never executed. One reader for the batch land gate, ``pg go-row check`` and
+    the Rust train gate (``plangraph land-train keeper-schema``, which embeds this function). ``ValueError``
+    when the registry is missing, repeated, not a tuple of ``Migration(N, ...)`` calls numbered 1..n, written
+    by anything but the one top-level assignment (``+=``, an annotated assignment, an import, a def,
+    ``global``, a loop target, a ``match`` capture), or when the source does not parse."""
+    try:
+        tree = ast.parse(source)
+        registry, = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                     and any(isinstance(target, ast.Name) and target.id == "MIGRATIONS"
+                             for target in node.targets)]
+        writes = 0
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == "MIGRATIONS" and not isinstance(node.ctx, ast.Load):
+                writes += 1
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
+                writes += node.name == "MIGRATIONS"
+            elif isinstance(node, ast.alias):
+                writes += (node.asname or node.name.split(".")[0]) == "MIGRATIONS"
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                writes += "MIGRATIONS" in node.names
+            elif type(node).__name__ in ("MatchAs", "MatchStar"):  # pattern captures (3.10+)
+                writes += node.name == "MIGRATIONS"
+            elif type(node).__name__ == "MatchMapping":
+                writes += node.rest == "MIGRATIONS"
+        if writes != 1:
+            raise ValueError("MIGRATIONS is written other than by its one top-level assignment")
+        if not isinstance(registry, ast.Tuple):
+            raise ValueError("the registry must be a tuple, which nothing can append to")
+        versions = [entry.args[0].value for entry in registry.elts
+                    if isinstance(entry, ast.Call) and isinstance(entry.func, ast.Name)
+                    and entry.func.id == "Migration"]
+        if (not versions or len(versions) != len(registry.elts)
+                or any(type(version) is not int for version in versions)
+                or versions != list(range(1, len(versions) + 1))):
+            raise ValueError("migration versions must be consecutive from 1")
+        return versions[-1]
+    except (SyntaxError, AttributeError, IndexError, ValueError) as exc:
+        raise ValueError(f"the MIGRATIONS registry is unreadable: {exc}") from None
 
 
 def table_bodies(ddl: str) -> dict:
