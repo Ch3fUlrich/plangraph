@@ -8,7 +8,8 @@ pub(super) fn python() -> std::process::Command {
 }
 
 const ONE: &str = "MIGRATIONS = (Migration(1, \"a\", X),\n              Migration(2, \"b\", Y))\n";
-const THREE: &str = "MIGRATIONS = (Migration(1, \"a\", X), Migration(2, \"b\", Y),\n  Migration(3, \"c\", Z))\n";
+const THREE: &str =
+    "MIGRATIONS = (Migration(1, \"a\", X), Migration(2, \"b\", Y),\n  Migration(3, \"c\", Z))\n";
 
 pub(super) fn commit(fx: &Fx, text: Option<&str>) -> String {
     let p = fx.path();
