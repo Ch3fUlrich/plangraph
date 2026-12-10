@@ -108,13 +108,32 @@ impl Host for Machine {
     }
 }
 
-fn required_roles(ops: &Path) -> Vec<String> {
+/// The alert push command: `ROUTER_LIVENESS_PUSH_CMD`, else `alert_cmd` of the liveness
+/// router.toml (a line `alert_cmd = "<command>"`).
+fn push_command() -> Option<String> {
+    if let Some(command) = var("ROUTER_LIVENESS_PUSH_CMD") {
+        return Some(command);
+    }
+    let config = std::env::home_dir()?.join(".config/plangraph/liveness/router.toml");
+    let text = fs::read_to_string(config).ok()?;
+    text.lines().find_map(|line| {
+        let value = line
+            .trim()
+            .strip_prefix("alert_cmd")?
+            .trim_start()
+            .strip_prefix('=')?;
+        Some(value.trim().trim_matches('"').to_owned()).filter(|v| !v.is_empty())
+    })
+}
+
+/// The required roles; an unreadable or malformed list is an error, never an empty one.
+fn required_roles(ops: &Path) -> Result<Vec<String>, String> {
     let path = var("ROUTING_REQUIRED_ROLES")
         .map_or_else(|| ops.join("required-roles.json"), PathBuf::from);
-    fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
-        .unwrap_or_default()
+    let bytes = fs::read(&path)
+        .map_err(|e| format!("required roles {} unreadable: {e}", path.display()))?;
+    serde_json::from_slice::<Vec<String>>(&bytes)
+        .map_err(|e| format!("required roles {} malformed: {e}", path.display()))
 }
 
 fn boot_id() -> String {
