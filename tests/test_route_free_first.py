@@ -453,7 +453,7 @@ def test_main_policy_gpt_first_and_retained_routes():
         "agy-gemini-4-neon-medium", "opencode-flint-40b-free", "opencode-big-pickle",
         "agy-opus", "agy-opus-5.5", "omniroute-deepseek-flash", "omniroute-muse-spark",
         "opencode-go-beam-free", "opencode-go-muse-ember", "opencode-meta-muse-ember",
-        "opencode-go-glm-5.3-flash", "opencode-go-qwen3.8-max",
+        "opencode-go-subq-savant", "opencode-go-glm-5.3-flash", "opencode-go-qwen3.8-max",
         "omniroute-grok-4.7", "opencode-console-muse-spark",
         "opencode-go-muse-spark", "opencode-go-deepseek-v4-flash", "deepseek",
         "claude-haiku-5.5", "agy-claude-opus", "agy-gpt-oss-120b"}

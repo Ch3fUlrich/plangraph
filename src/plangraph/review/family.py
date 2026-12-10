@@ -33,6 +33,7 @@ FAMILIES = (
     (r"glm|zhipu", "zhipu"),
     (r"nemotron", "nvidia"),
     (r"grok", "xai"),
+    (r"subq", "subq"),
 )
 
 # Risk tags that need two reviewer families at phase end.

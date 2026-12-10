@@ -70,13 +70,13 @@ def test_seats_and_impossible_fence():
     assert [seat.id for seat in qwen.review_seats] == [qwen.first_leg.id]
     # With all other automatic families fenced, only Claude remains.
     p = plan_spawn(CARD, role="review",
-                   writer_families=("qwen", "deepseek", "glm", "gpt", "gemini", "mimo", "muse"),
+                   writer_families=("qwen", "deepseek", "glm", "gpt", "gemini", "mimo", "muse", "subq"),
                    exclude_families=("openai",), legs=legs)
     assert [l.family for l in p.review_seats] == ["claude"]
     assert p.error == "two distinct review families unavailable"
     # Impossible fence: every family but the single writer's is excluded.
     p = plan_spawn(CARD, role="review", writer_families=("qwen",),
-                   exclude_families=("deepseek", "glm", "gpt", "gemini", "mimo", "muse", "claude", "grok", "beam"))
+                   exclude_families=("deepseek", "glm", "gpt", "gemini", "mimo", "muse", "claude", "grok", "beam", "subq"))
     assert not p.review_seats and p.error
 
 
@@ -97,7 +97,7 @@ def test_operator_order_and_roles_roundtrip(tmp_path):
         "agy-opus", "opencode-go-beam-free", "opencode-go-glm-5.3-flash", "opencode-go-qwen3.8-max",
         "omniroute-grok-4.7", "opencode-go-muse-spark", "opencode-console-muse-spark",
         "opencode-go-deepseek-v4-flash", "opencode-go-muse-ember", "opencode-meta-muse-ember",
-        "claude-haiku-5.5"]  # D-3605 Haiku leg
+        "opencode-go-subq-savant", "claude-haiku-5.5"]  # D-3605 Haiku leg
     path = tmp_path / "legs.json"
     path.write_text(json.dumps({"legs": [dataclasses.asdict(l) for l in DEFAULT_LEGS]}))
     assert load_legs(path) == DEFAULT_LEGS

@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 
 ORDINARY_REVIEW_MAX_SECONDS = 90 * 60
+LEG_LIMIT_OVERRIDES = {
+    'opencode-go-subq-savant': {'stall_min': 60, 'max_min': 90},
+}
 
 
 def class_limits(card, role, defaults):
@@ -57,7 +60,7 @@ def review_seat_limits(limits, started):
                 hard_max=True)
 
 
-def thresholds(card=None, *, role=None):
+def thresholds(card=None, *, role=None, leg=None):
     """Implement defaults are 25/90 minutes; reviews default to a 25-minute hard wall.
 
     An empty run-timeout environment keeps the prior 90-minute review wall.
@@ -68,6 +71,9 @@ def thresholds(card=None, *, role=None):
     card = card or {}
     defaults = dict(stall_min=25 if role in ('implement', 'fix') else 20,
                     first_edit_min=15, max_min=25 if role == 'review' else 90)
+    leg_id = getattr(leg, 'id', leg)
+    for key, value in LEG_LIMIT_OVERRIDES.get(leg_id, {}).items():
+        defaults[key] = max(defaults[key], value)
     defaults = class_limits(card, role, defaults)
     defaults['stuck_min'] = defaults['stall_min'] + 5
     result = dict(hard_max=role in ('implement', 'fix', 'review'))

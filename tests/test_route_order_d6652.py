@@ -337,3 +337,78 @@ def test_glm_53_flash_retired_from_all_routes(tmp_path):
                 hits.append(str(path.relative_to(repo_root)))
     assert hits == [], hits
 
+
+def test_subq_savant_large_context_research_and_audit_leg(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    import pytest
+    from plangraph.planner.legs import DEFAULT_LEGS, REVIEW_REQUIRED, WRITER_ORDER
+    from plangraph.planner.routing import SpawnRefused, plan_spawn
+    from plangraph.review.family import model_family
+    from plangraph.routing_support.leg_state import LegStateStore
+    from plangraph.routing_support.resolver import detect_model_family
+    from plangraph.spawner.exit_outcome import fallthrough_reason
+    from plangraph.spawner.run_watchdog_limits import thresholds
+    from plangraph.spawner.service import SpawnService
+
+    assert model_family("subq-savant-1.4-free") == "subq"
+    assert model_family("opencode-go/subq-savant-1.4-free") == "subq"
+    assert detect_model_family("opencode-go/subq-savant-1.4-free") == "subq"
+
+    subq = next(leg for leg in DEFAULT_LEGS if leg.id == "opencode-go-subq-savant")
+    assert subq.model == "opencode-go/subq-savant-1.4-free"
+    assert subq.family == "subq"
+    assert subq.roles == ("research", "review")
+    assert subq.benchmark_optional is True
+    assert subq.max_request_tokens == 4194304
+    assert subq.id not in REVIEW_REQUIRED
+    assert subq.id not in WRITER_ORDER
+
+    # Long stall bound compared to ordinary review legs.
+    assert thresholds(role="review", leg=subq)["stall_s"] > thresholds(role="review")["stall_s"]
+    assert thresholds(role="review", leg=subq)["stall_s"] >= 3600
+
+    # Refused for implement.
+    svc = SpawnService(state=tmp_path, leg_reader=lambda *a, **kw: {"state": "available", "evidence": None})
+    with pytest.raises(SpawnRefused, match=r"writer disabled \(D-3828\)"):
+        asyncio.run(svc.spawn(card={"estimate_tokens": 20000}, role="implement",
+                              leg="opencode-go-subq-savant", override_reason="test implement refusal",
+                              dry_run=True))
+
+    # Above 1m class (> 1_048_576): research and review cards prefer opencode-go-subq-savant.
+    large = {"estimate_tokens": 2_000_000}
+    res_large = svc.route(large, role="research")
+    assert res_large.first_leg.id == "opencode-go-subq-savant"
+    rev_large = svc.route(large, role="review", writer_families=("gpt",))
+    assert rev_large.error is None
+    assert rev_large.first_leg.id == "opencode-go-subq-savant"
+    assert [leg.id for leg in rev_large.review_seats] == ["opencode-go-subq-savant"]
+
+    # Small card does not prefer opencode-go-subq-savant.
+    small = {"estimate_tokens": 20_000}
+    res_small = svc.route(small, role="research")
+    assert res_small.first_leg.id != "opencode-go-subq-savant"
+    rev_small = svc.route(small, role="review", writer_families=("gpt",))
+    assert rev_small.first_leg.id != "opencode-go-subq-savant"
+
+    # A 429 or daily-cap reply books a limit via the normal leg-state path and falls through.
+    for idx, (status, stderr) in enumerate((
+        (429, "HTTP 429: Too Many Requests"),
+        (1, "Error: daily request cap reached"),
+    )):
+        store = LegStateStore(tmp_path / f"legs-{idx}.sqlite")
+        job = SimpleNamespace(
+            status="failed", exit_code=1, stdout="", stderr=stderr,
+            events=[], provider_response=status,
+        )
+        reason = fallthrough_reason(SimpleNamespace(leg_reader=store), subq, job, {"run_id": f"run-{idx}"})
+        assert reason
+        assert store.leg_status(subq.model, harness=subq.harness)["state"] == "limited"
+        # Falls through on a card where another leg also fits (synthetic 4M peer) or skips cleanly.
+        from dataclasses import replace
+        peer = replace(next(leg for leg in DEFAULT_LEGS if leg.id == "opencode-go-deepseek-v4-flash"),
+                       max_request_tokens=4194304)
+        fallback = plan_spawn(large, role="research", legs=(subq, peer), leg_reader=store, catalog_rows=())
+        assert fallback.first_leg.id == peer.id
+        assert any(row["leg"] == subq.id and row["reason"] == "limited" for row in fallback.skipped)
+

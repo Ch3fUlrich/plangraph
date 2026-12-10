@@ -182,6 +182,15 @@ SEED_QUOTA_POOLS: list[dict[str, Any]] = [
         "cache_hit_discount": 0.0,
         "notes": "Qoder free Qwen Flash tier",
     },
+    {
+        "pool_id": "opencode-go-subq",
+        "provider_id": "opencode-go",
+        "tier": "subscription",
+        "window_type": "daily_quota",
+        "pool_burn_multiplier": 1.0,
+        "cache_hit_discount": 0.0,
+        "notes": "OpenCode Go SubQ Savant 1.4 daily request cap pool",
+    },
 ]
 
 SEED_PROVIDERS: list[dict[str, Any]] = [

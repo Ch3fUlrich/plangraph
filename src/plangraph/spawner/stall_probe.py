@@ -75,7 +75,8 @@ def probe_run(state, record, now, *, dry_run=False, hung=None):
                 return event
         silent = event['seconds_silent']
         from .run_watchdog_limits import thresholds
-        limit = thresholds(record.get('card'), role=record.get('role'))['stall_s']
+        leg = record.get('chosen_leg') or record.get('leg')
+        limit = thresholds(record.get('card'), role=record.get('role'), leg=leg.get('id') if isinstance(leg, dict) else leg)['stall_s']
         if not math.isfinite(limit) or limit <= 0:
             return event
         if silent is None:

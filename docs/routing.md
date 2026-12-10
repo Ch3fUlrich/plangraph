@@ -274,7 +274,10 @@ returns to Codex when it serves again. The D-6652 / D-7190 review path serves th
 required OpenCode seats (`opencode-go-muse-ember`, `opencode-go-deepseek-v4-flash`,
 with checkout reads) outside every writer family, with `opencode-meta-muse-ember`
 (`meta/muse-ember-1.1`) ranked directly after as the Meta API fallback (skipped with
-`missing_key: META_API_KEY` while the key is absent). Rule 3.66(f10), D-6738 and D-6787,
+`missing_key: META_API_KEY` while the key is absent). `opencode-go-subq-savant`
+(`opencode-go/subq-savant-1.4-free`, family `subq`, 4,194,304-token window, `benchmark_optional=True`)
+routes `research` and `review` only (never `implement` or `REVIEW_REQUIRED`); cards whose
+estimate exceeds the `1m` window class prefer it first while smaller cards do not. Rule 3.66(f10), D-6738 and D-6787,
 route ordinary Claude heads to Hydrogen-high and other eligible heads to Sonnet-high.
 When the preferred smart seat is limited or its native admission slots are full, the
 two weak seats launch as a group. A smart run with no verdict tries eligible smart

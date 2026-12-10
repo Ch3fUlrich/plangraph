@@ -1,0 +1,1 @@
+Add `opencode-go-subq-savant` (`opencode-go/subq-savant-1.4-free`, `subq` family, 4M context, `research`/`review` only) with extended stall bounds, large-context (`> 1m`) route preference, and daily-cap fallthrough (D-7190).

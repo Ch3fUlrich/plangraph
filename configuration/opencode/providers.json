@@ -8,7 +8,8 @@
     },
     "opencode-go": {
       "models": {
-        "muse-ember-1.1-free": {"modelID": "muse-ember-1.1-free"}
+        "muse-ember-1.1-free": {"modelID": "muse-ember-1.1-free"},
+        "subq-savant-1.4-free": {"modelID": "subq-savant-1.4-free"}
       }
     },
     "meta": {

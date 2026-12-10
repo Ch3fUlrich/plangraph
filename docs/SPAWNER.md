@@ -630,7 +630,7 @@ then is removed. Empty or whitespace-only agy responses produce an explicit
 gain a served-model witness or count as a passing seat. No empty-output retry
 can replace the required repository-access review.
 
-Review hard walls default to 25 minutes and implement/fix to 90 minutes; progressing runs retain these prior budgets. Read-only git status/diff/log and GitHub run/status polling do not count as tool loops. Queue expiry preserves records owned by live or unobservable supervisors.
+Review hard walls default to 25 minutes and implement/fix to 90 minutes; progressing runs retain these prior budgets (`opencode-go-subq-savant` raises the stall/max watchdog thresholds to 60/90 minutes for long-context first tokens). Daily-cap and `HTTP 429` refusals book via the standard leg-state store and fall through to the next eligible leg. Read-only git status/diff/log and GitHub run/status polling do not count as tool loops. Queue expiry preserves records owned by live or unobservable supervisors.
 
 Every emitted context pack includes this rule within its size cap: new code is Rust with Rust tests; no new Python or shell file; an allowlist line needs an operator D-id. The planner brief template carries the same rule (D-5912).
 

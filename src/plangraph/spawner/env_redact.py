@@ -344,7 +344,7 @@ IDENTIFIER_KEYS = frozenset({'run_id', 'job_id', 'id', 'head_sha', 'branch', 'tr
 
 _QUOTA_MARKER = re.compile(
     r'quota reached|quota exceeded|quota exhausted|quota refusal|quota threshold|exhausted their quota|rate limit|resets in'
-    r'|too many requests|\bHTTP 429\b|' + CREDIT_AUTH_MARKER.pattern, re.I)
+    r'|daily(?: request)? (?:cap|limit)|too many requests|\bHTTP 429\b|' + CREDIT_AUTH_MARKER.pattern, re.I)
 #: D-3685: OmniRoute appends "(reset after N)" to its quota line. The suffix is
 #: not quota evidence on its own: a line merely starting with it never marks a
 #: leg (prose stays out, D-3257). It counts only on an error-shaped line or

@@ -338,11 +338,11 @@ def _raw_speed(model: Mapping[str, Any]) -> float:
 #: else resolves to a label (the provider prefix, or the string itself, as
 #: with the combo alias "l2-worker") and must never be used as a family.
 MODEL_FAMILIES = frozenset({
-    "claude", "gemini", "gpt", "mimo", "qwen", "deepseek", "muse", "glm", "kimi"})
+    "claude", "gemini", "gpt", "mimo", "qwen", "deepseek", "muse", "glm", "kimi", "subq"})
 
 
 def detect_model_family(model_id: str) -> str:
-    """Detect the canonical model family: claude, gemini, gpt, mimo, qwen, deepseek, muse, glm, kimi."""
+    """Detect the canonical model family: claude, gemini, gpt, mimo, qwen, deepseek, muse, glm, kimi, subq."""
     mid = (model_id or "").lower()
     if any(tok in mid for tok in ("claude", "sonnet", "haiku", "opus")):
         return "claude"
@@ -362,6 +362,8 @@ def detect_model_family(model_id: str) -> str:
         return "glm"
     if any(tok in mid for tok in ("kimi", "moonshot")):
         return "kimi"
+    if "subq" in mid:
+        return "subq"
     if "/" in mid:
         return mid.split("/", 1)[0]
     return mid
