@@ -341,6 +341,8 @@ pub fn start_role(
     handoff: &Path,
 ) -> Result<String, String> {
     let mut last = String::new();
+    // Rows started before this call (the session being replaced) are not this call's.
+    let began_ms = (host.now() - 5.0) * 1000.0;
     for attempt in 0..2 {
         match launch(host, ctx, role, spec, handoff) {
             Ok(id) if confirm(host, ctx, &id) => return Ok(id),
@@ -357,8 +359,15 @@ pub fn start_role(
         // A launch that failed may still have started a session (a timed-out launcher, an
         // output without an id): retry only when the roster shows none of the role live.
         if attempt == 0 {
+            let record = launch_spec(&ctx.state, role)
+                .and_then(|s| s["session_id"].as_str().map(str::to_owned));
             match host.roster() {
-                Ok(rows) if other_live(host, &rows, &ctx.state, role, "").is_none() => {}
+                Ok(rows)
+                    if !rows.iter().any(|r| {
+                        in_role(r, role, record.as_deref())
+                            && started_at(r) >= began_ms
+                            && host.live(r)
+                    }) => {}
                 Ok(_) => {
                     last = format!("{last}; a session of {role} is still live, no retry");
                     break;
