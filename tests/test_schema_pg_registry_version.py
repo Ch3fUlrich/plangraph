@@ -73,6 +73,10 @@ def test_real_schema_pg_matches_runtime_latest():
     REAL + "import pickle\npickle.loads(b'')\n",
     REAL + "from . import _evil\n",
     REAL + "from ._evil import *\n",
+    REAL + "from ._evil import thing\n",
+    REAL + "from .schema import *\n",
+    REAL + "from ..schema import PG\n",
+    REAL + "from .schema_pg import X\n",
     CLS.replace("version: int\n    name: str", "name: str\n    version: int") + REAL,
     CLS.replace("import dataclass", "import dataclass as d") + REAL,
     "from dataclasses import dataclass\ndataclass = lambda **kw: (lambda c: property(lambda self: 99))\n" + CLS + REAL,
@@ -118,3 +122,7 @@ def test_the_exec_rebinding_really_changes_the_runtime_version():
 
 def test_the_plain_frozen_dataclass_shape_is_accepted():
     assert schema_pg.registry_version(CLS + REAL) == 2
+
+
+def test_a_named_ddl_provider_import_is_accepted():
+    assert schema_pg.registry_version("from .schema import INCIDENTS_DDL as D\n" + REAL) == 2

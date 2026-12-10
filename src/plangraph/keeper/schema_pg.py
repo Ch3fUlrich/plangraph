@@ -417,6 +417,11 @@ def registry_version(source):
     reserved = frozenset({"Migration", "MIGRATIONS", "dataclass", "ast", "re", "frozenset"})
     plain_calls = frozenset({"Migration", "frozenset", "_in"})
     methods = frozenset({"replace", "join", "compile", "format"})
+    # the sibling modules that provide this file's DDL text; any other relative import refuses, because a
+    # module's top level runs at import and could rebind the registry
+    providers = frozenset({(1, "host_samples_rollup"), (1, "messages_schema"), (1, "placement_rules_schema"),
+                           (1, "schema"), (1, "schema_guards"), (1, "schema_pg_baseline"),
+                           (1, "schema_pg_spawner"), (2, "projector.ddl")})
     in_helper = ast.dump(ast.parse("def _in(values):\n    return \",\".join(f\"'{v}'\" for v in values)\n").body[0])
     fields = [("version", "int"), ("name", "str"), ("sql", "str")]
 
@@ -486,8 +491,8 @@ def registry_version(source):
                     if node.module == "dataclasses":
                         bind("dataclass")
                 else:
-                    if node.module is None or any(name == "*" for name, _ in names):
-                        refuse("a relative import must name its module and its names")
+                    if (node.level, node.module) not in providers or any(name == "*" for name, _ in names):
+                        refuse(f"relative import of {node.module} is not one of this file's DDL providers")
                     for name, alias in names:
                         target = alias or name
                         if target in reserved or target == "_in" or dunder(target):
