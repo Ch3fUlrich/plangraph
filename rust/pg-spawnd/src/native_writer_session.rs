@@ -1,6 +1,8 @@
 //! Codex turn transport and private follow-up briefs on the writer host.
 use super::Host;
-use pg_worker_core::host_readiness::{bwrap_start_failure, sandbox_unavailable};
+use pg_worker_core::host_readiness::{
+    bwrap_start_failure, sandbox_unavailable, SANDBOX_UNAVAILABLE,
+};
 use serde_json::Value;
 use std::{
     fs,
@@ -56,15 +58,32 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
         .get_envs()
         .find_map(|(key, value)| (key == "CARGO_TARGET_DIR").then_some(value).flatten());
     let pin = host.cargo_build()?;
+    let target_error = |error: std::io::Error| {
+        format!(
+            "{SANDBOX_UNAVAILABLE} cannot prepare CARGO_TARGET_DIR {:?}: {error}",
+            pin.primary
+        )
+    };
     let target =
         pg_worker_core::cargo_cache::require_writer_target(&host.cwd, configured, &pin.primary)
-            .map_err(|error| error.to_string())?;
+            .map_err(target_error)?;
     command
         .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_BUILD_BUILD_DIR", &target);
     #[cfg(target_os = "linux")]
     let (_mount, cargo_lease) = pg_worker_core::cargo_cache::build_writer_lease(&pin, &target)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                error.to_string()
+            } else {
+                target_error(error)
+            }
+        })?;
+    // A mounted lease creates its target through the pinned mount. For a legacy
+    // target, keep the lease held while creating the path Codex will mount.
+    if !cfg!(target_os = "linux") || pin.mount.is_none() {
+        fs::create_dir_all(&target).map_err(target_error)?;
+    }
     command
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log);
@@ -170,4 +189,70 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
         }
     }
     result
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::native_writer_host::sandbox_tests::fixture_host;
+    use serde_json::json;
+
+    /// The sandbox process sees an existing target, or the turn stops before launching.
+    #[test]
+    fn native_turn_creates_cargo_target_before_starting_codex() {
+        use pg_worker_core::cargo_build_target::Placement;
+
+        for blocked in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut host, _, _) = fixture_host(&dir);
+            let run = host.record_path.parent().unwrap();
+            fs::create_dir(run).unwrap();
+            let parent = dir.path().join("admitted");
+            let target = parent.join("target");
+            if blocked {
+                fs::write(&parent, "").unwrap();
+            }
+            fs::write(
+                &host.record_path,
+                json!({"cargo_build": Placement::legacy(target.clone())}).to_string(),
+            )
+            .unwrap();
+            pg_worker_core::executable_test_support::write_executable(
+                &dir.path().join("codex"),
+                "#!/bin/sh\necho launched\n[ -d \"$CARGO_TARGET_DIR\" ] || exit 9\nprintf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"fixture\"}' '{\"type\":\"turn.completed\"}'\n",
+            );
+            pg_worker_core::executable_test_support::write_executable(
+                &dir.path().join("df"),
+                "#!/bin/sh\necho 'fixture 10485760 0 10485760 0% /'\n",
+            );
+            host.tool_path = std::env::join_paths(
+                std::iter::once(dir.path().to_path_buf())
+                    .chain(std::env::split_paths(host.tool_path.as_ref())),
+            )
+            .unwrap()
+            .into_string()
+            .unwrap();
+            assert!(!target.exists());
+            let result = execute(&host, None, "fixture");
+            if blocked {
+                let error = result.unwrap_err();
+                assert_eq!(error.lines().count(), 1, "{error}");
+                assert!(
+                    error.starts_with(pg_worker_core::host_readiness::SANDBOX_UNAVAILABLE),
+                    "{error}"
+                );
+                assert!(
+                    error.contains("CARGO_TARGET_DIR")
+                        && error.contains(&*target.to_string_lossy()),
+                    "{error}"
+                );
+                assert!(!fs::read_to_string(run.join("native.log"))
+                    .unwrap()
+                    .contains("launched"));
+            } else {
+                assert_eq!(result.as_deref(), Ok("fixture"), "{result:?}");
+                assert!(target.is_dir());
+            }
+        }
+    }
 }

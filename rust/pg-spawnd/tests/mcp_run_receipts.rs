@@ -33,6 +33,8 @@ fn mcp_run_receipts_are_compact_unless_verbose() {
         );
     };
     assert_compact(&spawned);
+    let verbose_spawn = payload(f.spawn(5.0));
+    assert!(verbose_spawn["plan"].is_object(), "{verbose_spawn}");
     for verb in ["status", "result", "cancel"] {
         assert_compact(&payload(f.call(verb, json!({"run_id":id}))));
         let full = payload(f.call(verb, json!({"run_id":id,"verbose":true})));

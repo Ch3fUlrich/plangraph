@@ -18,7 +18,7 @@ fn same_path(path: &Path) -> String {
     }
 }
 
-fn fixture_host(dir: &tempfile::TempDir) -> (Host, PathBuf, PathBuf) {
+pub(super) fn fixture_host(dir: &tempfile::TempDir) -> (Host, PathBuf, PathBuf) {
     let repo = dir.path().join("repo");
     fs::create_dir(&repo).unwrap();
     let worktree = dir.path().join("worktree");

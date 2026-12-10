@@ -141,7 +141,9 @@ The writer child runs Codex with `sandbox_mode="workspace-write"`, never `danger
 (`native_writer_sandbox.rs`; AGENT-JAIL step 1, rule 6.7). Network access stays on because the
 writer fetches and builds. Beyond the worktree the writable roots are named: the shared cargo
 target, the review directory, the run directory and the repository's and worktree's git
-directories. Fresh launches and resumes set the worktree explicitly with `--cd`
+directories. The supervisor creates the admitted Cargo target before the sandbox starts
+and refuses the turn with the target path if it cannot prepare the directory.
+Fresh launches and resumes set the worktree explicitly with `--cd`
 and pass its own Git directory with the exec-level `--add-dir` flag so the index
 and HEAD can be updated during a commit. The child's environment is an allowlist (`ENV_ALLOW`: home, locale, harness auth,
 git identity, ssh agent, proxy and TLS settings, cargo and rustup homes); every other variable of
