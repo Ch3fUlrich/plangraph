@@ -414,7 +414,7 @@ def registry_version(source):
     registry unseen. ``ValueError`` also when the registry is missing, not a tuple of ``Migration(N, ...)``
     calls numbered 1..n, or the source does not parse."""
     # Self-contained: the Rust train gate runs only this function, so its helpers live inside it.
-    reserved = frozenset({"Migration", "MIGRATIONS", "dataclass", "ast", "re"})
+    reserved = frozenset({"Migration", "MIGRATIONS", "dataclass", "ast", "re", "frozenset"})
     plain_calls = frozenset({"Migration", "frozenset", "_in"})
     methods = frozenset({"replace", "join", "compile", "format"})
     in_helper = ast.dump(ast.parse("def _in(values):\n    return \",\".join(f\"'{v}'\" for v in values)\n").body[0])
@@ -490,7 +490,7 @@ def registry_version(source):
                         refuse("a relative import must name its module and its names")
                     for name, alias in names:
                         target = alias or name
-                        if target in reserved or dunder(target):
+                        if target in reserved or target == "_in" or dunder(target):
                             refuse(f"an import binds {target}")
                         bind(target)
             elif isinstance(node, ast.Assign):
@@ -502,13 +502,17 @@ def registry_version(source):
                 bind(name)
                 if name == "MIGRATIONS":
                     registry = node.value
-                elif name in reserved or not plain(node.value):
+                elif name in reserved or name == "_in" or not plain(node.value):
                     refuse(f"the value of {name} is not a plain expression")
             elif isinstance(node, ast.FunctionDef):
                 if node.decorator_list or node.name in reserved or dunder(node.name):
                     refuse(f"function {node.name} is not allowed")
-                if not all(plain(default) for default in node.args.defaults + [d for d in node.args.kw_defaults if d]):
+                args = node.args
+                every = args.posonlyargs + args.args + args.kwonlyargs + [a for a in (args.vararg, args.kwarg) if a]
+                if not all(plain(default) for default in args.defaults + [d for d in args.kw_defaults if d]):
                     refuse(f"function {node.name} has a non-plain default")
+                if not all(plain(note) for note in [a.annotation for a in every] + [node.returns] if note):
+                    refuse(f"function {node.name} has a non-plain annotation")
                 if node.name == "_in" and ast.dump(node) != in_helper:
                     refuse("_in is not the known helper")
                 bind(node.name)

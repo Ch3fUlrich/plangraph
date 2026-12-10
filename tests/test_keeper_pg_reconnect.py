@@ -801,7 +801,7 @@ def test_s2_daemon_exits_75_within_10s(tmp_path):
         try:
             admin.execute(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name LIKE %s",
-                (app_name + "%",))
+                ("%" + app_name,))
         finally:
             admin.close()
 
@@ -846,7 +846,7 @@ def test_lock_pg_queries_live_pg_locks_and_keeps_postboot_holder(tmp_path):
 @needs_pg
 def test_lock_pg_terminates_a_live_preboot_holder_through_the_real_pg_locks_query(tmp_path, monkeypatch, capsys):
     """The real query finds a holder tagged with an earlier boot; the second connection is a later boot."""
-    schema = "keeper"
+    schema = f"keeper_{uuid.uuid4().hex[:8]}"   # own lock: other tests share this database
     monkeypatch.setattr(db_pg, "_boot_tag", lambda *a: "b00000000000")
     first = db_pg.lock_pg(tmp_path / "k.db", dsn=DSN, schema=schema)
     if db_pg._local_ip(first._raw) is None:       # a Unix-socket DSN has no client address to prove locality
