@@ -86,6 +86,13 @@ env_family = "throughput"
 first_run = "systemctl --user start pg-throughput.service exits 0; the throughput snapshot file is written"
 
 [[unit]]
+name = "pg-five-numbers"
+files = ["pg-five-numbers.service", "pg-five-numbers.timer"]
+hosts = ["keeper"]
+env_files = ["plangraph.env", "throughput.env", "five-numbers.env"]
+first_run = "systemctl --user start pg-five-numbers.service exits 0 and publishes the weekly report to telemetry and the evidence directory"
+
+[[unit]]
 name = "pg-disk-hygiene"
 files = ["pg-disk-hygiene.service", "pg-disk-hygiene.timer"]
 hosts = ["all"]
