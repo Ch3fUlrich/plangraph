@@ -791,7 +791,7 @@ fn a_role_placed_on_another_host_is_not_resumed_here() {
     setup(dir.path());
     let launch = dir.path().join("state/launch/routing.json");
     let mut spec: Value = serde_json::from_slice(&fs::read(&launch).unwrap()).unwrap();
-    spec["host"] = json!("elsewhere.example");
+    spec["host"] = json!("other-seat");
     fs::write(&launch, spec.to_string()).unwrap();
     let host = Fake::new(
         vec![row(OLD, "routing-0001", Some("stopped"), 1)],
@@ -805,7 +805,7 @@ fn a_role_placed_on_another_host_is_not_resumed_here() {
     );
     assert_eq!(host.launches(), 0);
     // The same machine under its fully qualified name is local.
-    spec["host"] = json!("box.lan");
+    spec["host"] = json!("box.d1");
     fs::write(&launch, spec.to_string()).unwrap();
     assert_eq!(
         boot_resume(&host, &ctx(dir.path()), "routing", "b"),
