@@ -319,6 +319,13 @@ Origin-main `decision_ref` closes need no batch file; exactly `[decision]` evide
 
 The landing journal saves the prepared mode and receipt inputs with the train head. A resumed tested fast-forward writes its receipt and telemetry from that manifest and requires the explicit seat-policy acknowledgement before closing items. See [Keeper settlement](keeper-postgres.md#schema-and-migrations).
 
+New train manifests require a journaled `deploy` step between `evidence` and
+`close_parts`. The keeper records the first valid receipt (`applied`, `dry-run`,
+or `skipped`, with an optional plan SHA-256) and requires it before advancing
+`close_parts`. Repeat submissions must contain a valid receipt and preserve
+the first one. A failed apply leaves `deploy` open for settlement to retry. Older
+manifests can continue through their existing steps.
+
 A train GO row with `GO-KEYS [project:A,project:B]` scopes `close-merged` to the listed full keys. The final delivery needs its own GO. Earlier partial deliveries need to be on its default-branch history.
 Legacy rows may also vouch for a key through a named part head inside their GO-HEAD. That head is recorded as `go_part`.
 The delivery index excludes reverted work and drop commits. Reverting a revert or delivering the work again can restore the delivery evidence.

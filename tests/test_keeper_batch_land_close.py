@@ -61,9 +61,9 @@ def test_verified_landing_records_unmet_dependency_and_can_settle(tmp_path, depe
         w.close()
 
 
-def test_deploy_step_is_journaled_between_evidence_and_close_parts(tmp_path):
-    """TRAIN-SETTLE-RUNS-DEPLOY-APPLY: the deploy step stays open until its receipt is recorded, never moves the cursor
-    (so cursors of trains in flight stay valid), and refuses a receipt that names no outcome."""
+@pytest.mark.parametrize("legacy", [False, True])
+def test_deploy_step_is_journaled_between_evidence_and_close_parts(tmp_path, legacy):
+    """Require a deploy receipt for new trains and preserve the legacy cursor."""
     w = World(tmp_path, backend="sqlite")
     try:
         seed(w, [("ONE", [])])
@@ -75,9 +75,29 @@ def test_deploy_step_is_journaled_between_evidence_and_close_parts(tmp_path):
             return w.store.land(router, dict(lease, repo=repo, pr=100, action=action, **fields))
 
         journal("prepare", base="0" * 40, head=head, mode="train-pr-merge", parts=[dict(pr=1, head="a" * 40, items=["demo:ONE"])])
+        if legacy:
+            row = w.store.conn.execute("SELECT manifest FROM landing_trains WHERE repo=? AND pr=100", (repo,)).fetchone()
+            manifest = json.loads(row["manifest"])
+            manifest.pop("deploy_required", None)
+            w.store.conn.execute("UPDATE landing_trains SET manifest=? WHERE repo=? AND pr=100", (json.dumps(manifest), repo))
         landed = journal("landed", merge=merge, included=[1])
+        if legacy:
+            assert journal("advance", merge=merge, step="evidence")["open_steps"] == ["close_parts", "host_sync", "cleanup"]
+            closed = journal("advance", merge=merge, step="close_parts")
+            assert closed["open_steps"] == ["host_sync", "cleanup"] and "deploy" not in closed
+            with pytest.raises(Refused, match="deploy receipt"):
+                journal("advance", merge=merge, step="deploy", deploy={"outcome": "maybe"})
+            with pytest.raises(Refused, match="deploy step"):
+                journal("advance", merge=merge, step="deploy", deploy={"outcome": "skipped"})
+            return
         assert landed["open_steps"] == ["evidence", "deploy", "close_parts", "host_sync", "cleanup"]
-        assert journal("advance", merge=merge, step="evidence")["open_steps"] == ["deploy", "close_parts", "host_sync", "cleanup"]
+        with pytest.raises(Refused, match="cursor is out of order"):
+            journal("advance", merge=merge, step="deploy", deploy={"outcome": "skipped"})
+        pending = journal("advance", merge=merge, step="evidence")
+        assert pending["open_steps"] == ["deploy", "close_parts", "host_sync", "cleanup"]
+        with pytest.raises(Refused, match="deploy receipt"):
+            journal("advance", merge=merge, step="close_parts")
+        assert journal("show")["train"] == pending
         with pytest.raises(Refused, match="deploy receipt"):
             journal("advance", merge=merge, step="deploy")
         with pytest.raises(Refused, match="deploy receipt"):
@@ -87,7 +107,12 @@ def test_deploy_step_is_journaled_between_evidence_and_close_parts(tmp_path):
         assert done["deploy"] == {"outcome": "applied", "plan": "e" * 64}
         # A repeated advance keeps the first receipt.
         assert journal("advance", merge=merge, step="deploy", deploy={"outcome": "skipped"})["deploy"] == done["deploy"]
+        with pytest.raises(Refused, match="deploy receipt"):
+            journal("advance", merge=merge, step="deploy", deploy={"outcome": "maybe"})
         assert journal("advance", merge=merge, step="close_parts")["open_steps"] == ["host_sync", "cleanup"]
+        with pytest.raises(Refused, match="deploy receipt"):
+            journal("advance", merge=merge, step="deploy", deploy={"outcome": "applied", "plan": "junk"})
+        assert journal("advance", merge=merge, step="deploy", deploy=done["deploy"])["deploy"] == done["deploy"]
     finally:
         w.close()
 

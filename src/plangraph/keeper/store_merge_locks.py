@@ -84,18 +84,26 @@ def _saved_manifest(row):
 
 
 def _landing_data(row):
+    """Return the saved train and remaining settlement steps."""
+    manifest = _saved_manifest(row)
     return {"repo": row["repo"], "pr": row["pr"], "base": row["base"],
-            **_saved_manifest(row),
+            **manifest,
             "head": row["head"], "merge": row["merged"],
             "abandoned": bool(row["abandoned"]),
-            "open_steps": _open_steps(row) if row["merged"] else []}
+            "open_steps": _open_steps(row, manifest) if row["merged"] else []}
 
 
-def _open_steps(row):
+def _open_steps(row, manifest):
+    """List pending settlement steps at the saved cursor."""
     steps = list(_LAND_STEPS[row["cursor"]:])
-    if row["cursor"] <= _DEPLOY_AFTER and "deploy" not in _saved_manifest(row):
+    if row["cursor"] <= _DEPLOY_AFTER and _deploy_pending(manifest):
         steps.insert(_DEPLOY_AFTER - row["cursor"], "deploy")
     return steps
+
+
+def _deploy_pending(manifest):
+    """Check whether this train was prepared with a deploy receipt requirement it still owes."""
+    return manifest.get("deploy_required", False) and "deploy" not in manifest
 
 
 def _deploy_receipt(value):
@@ -230,7 +238,7 @@ class MergeLocksMixin:
                 mode = body.get("mode", "train-pr-merge")
                 if mode not in LANDING_MODES:
                     raise Refused("validation", "invalid landing mode")
-                manifest = {"parts": parts, "batch_key": batch}
+                manifest = {"parts": parts, "batch_key": batch, "deploy_required": True}
                 if "mode" in body:
                     manifest["mode"] = mode
                 if "receipt_inputs" in body:
@@ -300,16 +308,22 @@ class MergeLocksMixin:
                     raise Refused("conflict", "landing requires checked part outcomes")
                 step = body.get("step")
                 if step == "deploy":
+                    receipt = _deploy_receipt(body.get("deploy"))
                     if row["cursor"] < _DEPLOY_AFTER:
                         raise Refused("conflict", "landing cursor is out of order")
-                    if row["cursor"] == _DEPLOY_AFTER and "deploy" not in manifest:
-                        manifest["deploy"] = _deploy_receipt(body.get("deploy"))
-                        self.conn.execute("UPDATE landing_trains SET manifest=? WHERE repo=? AND pr=?",
-                                          (json.dumps(manifest, separators=(",", ":")), *identity))
+                    if "deploy" in manifest:
+                        return _landing_data(row)
+                    if row["cursor"] != _DEPLOY_AFTER or not _deploy_pending(manifest):
+                        raise Refused("conflict", "landing deploy step is not open")
+                    manifest["deploy"] = receipt
+                    self.conn.execute("UPDATE landing_trains SET manifest=? WHERE repo=? AND pr=?",
+                                      (json.dumps(manifest, separators=(",", ":")), *identity))
                     return _landing_data(self.conn.execute(select, identity).fetchone())
                 if step not in _LAND_STEPS or _LAND_STEPS.index(step) > row["cursor"]:
                     raise Refused("conflict", "landing cursor is out of order")
                 if _LAND_STEPS.index(step) == row["cursor"]:
+                    if step == "close_parts" and _deploy_pending(manifest):
+                        raise Refused("conflict", "closing landing parts requires a deploy receipt")
                     if step == "host_sync":
                         manifest["host_verification"] = _host_receipts(body.get("verification"), merge)
                         self.conn.execute("UPDATE landing_trains SET cursor=cursor+1,manifest=? WHERE repo=? AND pr=?",
