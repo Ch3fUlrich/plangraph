@@ -331,11 +331,11 @@ fn pre_shutdown_writes_a_fresh_pair_for_each_live_required_role_only() {
                 .unwrap()
                 .to_str()
                 .unwrap()
-                .starts_with("shutdown-")
+                .starts_with("shutdown-routing-")
     );
     assert!(fs::read_to_string(handoff)
         .unwrap()
-        .contains("handoff body"));
+        .contains("snapshot body"));
     let card = fs::read_to_string(handoff.with_extension("card.md")).unwrap();
     assert!(
         card.starts_with("# routing card · routing-0001 · 2026-"),
