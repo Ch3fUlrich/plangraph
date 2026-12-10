@@ -162,16 +162,19 @@ def test_route_skips_banned_and_off_families(role, tmp_path):
     reasons = {s["leg"]: s["reason"] for s in plan.skipped}
     if role == "review":
         assert "deepseek" in families
-        assert "glm" in families
+        assert "muse" in families
+        assert "glm" not in families
         assert reasons["opencode-glm-5.3-flash-free"].startswith("disabled:")
+        assert reasons["opencode-go-glm-5.3-flash"].startswith("disabled: D-7190")
         return
     assert "deepseek" in families
     if role == "implement":
-        assert "glm" in families
+        assert "muse" in families
+        assert "glm" not in families
     policy = load_route_policy()
     by_id = {leg.id: leg for leg in DEFAULT_LEGS}
     assert policy.skip_reason(by_id["opencode-deepseek-v4.1-flash-free"], role) is None
-    assert policy.skip_reason(by_id["opencode-go-glm-5.3-flash"], role) is None
+    assert policy.skip_reason(by_id["opencode-go-muse-ember"], role) is None
     if role == "implement":
         assert plan.first_leg.id == 'cx-gpt-6.2-sol-medium'
         from plangraph.planner.routing import SpawnRefused

@@ -268,3 +268,72 @@ def test_meta_muse_ember_fallback_requires_key_and_skips_cleanly_without_it(tmp_
     assert "opencode-meta-muse-ember" in [leg.id for leg in fallback.review_seats]
     assert fallback.first_leg.id == "opencode-go-deepseek-v4-flash"
 
+
+def test_glm_53_flash_retired_from_all_routes(tmp_path):
+    import asyncio
+    from pathlib import Path
+    import pytest
+    from plangraph.catalog_data import SEED_MODELS
+    from plangraph.planner.legs import DEFAULT_LEGS, REVIEW_ORDER, REVIEW_REQUIRED, WRITER_ORDER
+    from plangraph.planner.route_policy import load_route_policy
+    from plangraph.planner.routing import SpawnRefused, plan_spawn
+    from plangraph.routing_support.catalog_seed import (
+        OPERATOR_REVIEW_CHEAP_LEGS, OPERATOR_ROUTE_ORDERS, SEED_ROUTE_LEGS,
+    )
+    from plangraph.spawner.service import SpawnService
+
+    glm_leg = next(leg for leg in DEFAULT_LEGS if leg.id == "opencode-go-glm-5.3-flash")
+    assert glm_leg.disabled == "D-7190: owner retired glm-5.3-flash 2026-12-10; never remove (D-3828)"
+    assert glm_leg.expires is None
+
+    # route() never returns a glm-5.3-flash leg for any role.
+    svc = SpawnService(state=tmp_path, leg_reader=lambda *a, **kw: {"state": "available", "evidence": None})
+    for role in ("implement", "review", "research", "orchestrate"):
+        for card in ({"estimate_tokens": 1000}, {"estimate_tokens": 1000, "risk": "low", "is_pure_doc": True}):
+            if role == "orchestrate":
+                continue
+            plan = svc.route(card, role=role, writer_families=("gpt",) if role == "review" else ())
+            assert not any("glm-5.3-flash" in leg.id or "glm-5.3-flash" in leg.model
+                           for leg in (*plan.legs, *plan.review_seats)), (role, card)
+
+    # Explicit spawn pinned to it refuses with the D-3828 disabled reason.
+    with pytest.raises(SpawnRefused, match=r"D-7190: owner retired glm-5\.3-flash 2026-12-10; never remove \(D-3828\)"):
+        asyncio.run(svc.spawn(card={"estimate_tokens": 1000}, leg="opencode-go-glm-5.3-flash",
+                              override_reason="retirement probe", dry_run=True))
+
+    # No required-pair, order, or policy list names it.
+    assert "opencode-go-glm-5.3-flash" not in REVIEW_REQUIRED
+    assert "opencode-go-glm-5.3-flash" not in REVIEW_ORDER
+    assert "opencode-go-glm-5.3-flash" not in WRITER_ORDER
+    assert "opencode-go-glm-5.3-flash" not in OPERATOR_REVIEW_CHEAP_LEGS
+    assert "opencode-go-glm-5.3-flash" not in OPERATOR_ROUTE_ORDERS["implement"]
+    for rows in OPERATOR_ROUTE_ORDERS["review"].values():
+        assert "opencode-go-glm-5.3-flash" not in rows
+    assert all(row["model_id"] != "opencode-go/glm-5.3-flash" for row in SEED_ROUTE_LEGS)
+    from plangraph.planner.route_policy import opencode_repository_review
+    assert not opencode_repository_review(glm_leg)
+
+    # Catalog row stays retired with D-3828.
+    row = next(r for r in SEED_MODELS if r["model_id"] == "opencode-go/glm-5.3-flash")
+    assert row["status"] == "retired" and row["available"] == 0
+    assert "D-7190" in (row["unavailable_reason"] or "") and "D-3828" in (row["unavailable_reason"] or "")
+
+    # Non-test source files in src/ and rust/ mention glm-5.3-flash only in disabled legs and retired catalog rows.
+    repo_root = Path(__file__).resolve().parents[1]
+    allowed = {
+        repo_root / "src/plangraph/planner/legs.py",
+        repo_root / "src/plangraph/catalog_data.py",
+    }
+    hits = []
+    for base_dir in (repo_root / "src", repo_root / "rust"):
+        for path in base_dir.rglob("*"):
+            if not path.is_file() or path.suffix not in {".py", ".rs", ".json"}:
+                continue
+            name = path.name
+            if name.endswith("_tests.rs") or name.endswith("_fixture.rs") or "tests" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if "glm-5.3-flash" in text and path not in allowed:
+                hits.append(str(path.relative_to(repo_root)))
+    assert hits == [], hits
+

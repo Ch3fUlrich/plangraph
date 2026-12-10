@@ -33,7 +33,7 @@ OPERATOR_ROUTE_ORDERS = {
 }
 OPERATOR_REVIEW_CHEAP_LEGS = (
     'opencode-go-muse-ember', 'opencode-deepseek-v4.1-flash-free',
-    'opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash',
+    'opencode-go-deepseek-v4-flash',
 )
 IMPLEMENT_SONNET_REFUSAL = 'D-5712: claude_code_subscription_forbidden_for_implement'
 
@@ -919,12 +919,6 @@ SEED_ROUTE_LEGS: list[dict[str, Any]] = [
     },
     {
         "route_id": "l1-orchestrator",
-        "position": 2,
-        "model_id": "opencode-go/glm-5.3-flash",
-        "min_risk_band": "low",
-    },
-    {
-        "route_id": "l1-orchestrator",
         "position": 3,
         "model_id": "agy/claude-sonnet-5-5-xhigh",
         "min_risk_band": "low",
@@ -975,7 +969,6 @@ SEED_ROUTE_LEGS: list[dict[str, Any]] = [
     {"route_id": "l2-worker", "position": 4, "model_id": "agy/claude-sonnet-5-5-high", "min_risk_band": "low"},
     {"route_id": "l2-worker", "position": 5, "model_id": "opencode-go/deepseek-v4.1-flash", "min_risk_band": "low"},
     {"route_id": "l2-worker", "position": 6, "model_id": "opencode-go/qwen3.8-max", "min_risk_band": "low"},
-    {"route_id": "l2-worker", "position": 7, "model_id": "opencode-go/glm-5.3-flash", "min_risk_band": "low"},
     {"route_id": "l2-worker", "position": 8, "model_id": "opencode-go/muse-ember-1.1-free", "min_risk_band": "low"},
     {"route_id": "l2-worker", "position": 9, "model_id": "opencode-go/muse-spark-1.3-contributor", "min_risk_band": "low"},
     {"route_id": "l2-worker", "position": 10, "model_id": "claude/claude-haiku-4-5", "min_risk_band": "low"},
@@ -991,7 +984,6 @@ SEED_ROUTE_LEGS: list[dict[str, Any]] = [
     {"route_id": "l2-reviewer", "position": 5, "model_id": "opencode-go/deepseek-v4.1-flash", "min_risk_band": "low"},
     {"route_id": "l2-reviewer", "position": 6, "model_id": "agy/claude-sonnet-5-5-high", "min_risk_band": "low"},
     {"route_id": "l2-reviewer", "position": 7, "model_id": "cxa/gpt-6-luna-high", "min_risk_band": "low"},
-    {"route_id": "l2-reviewer", "position": 8, "model_id": "opencode-go/glm-5.3-flash", "min_risk_band": "low"},
     # l3-driver legs:
     # cxa/gpt-6-luna-high active, high token speed, paid deepseek last
     {

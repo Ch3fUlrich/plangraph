@@ -15,7 +15,7 @@ CARD = {"estimate_tokens": 20000, "risk_tags": [],
         "diff_ref": {"repo": str(Path.cwd()), "base": "HEAD~1", "head": "HEAD"}}
 WRITERS = ["cx-gpt-6.2-sol-medium", "cx-gpt-6.2-astra", "agy-gemini-4-hydrogen-high",
            "opencode-deepseek-v4.1-flash-free", "opencode-go-deepseek-v4-flash",
-           "opencode-go-muse-ember", "opencode-go-glm-5.3-flash", "openrouter-free",
+           "opencode-go-muse-ember", "openrouter-free",
            "mimo-v2.6-flash", "mimo-v2.6-pro",
            "omniroute-deepseek-flash", "omniroute-muse-spark", "deepseek"]
 

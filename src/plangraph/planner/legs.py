@@ -207,7 +207,8 @@ DEFAULT_LEGS = (
         "beam", ("128k",), 100000, False, roles=("implement", "review")),
     Leg("opencode-go-glm-5.3-flash", "subscription", "opencode",
         "opencode-go/glm-5.3-flash", "glm", ("128k", "256k", "1m"), 900000, False,
-        roles=("review", "implement", "research"), web_access=True),
+        roles=("review", "implement", "research"), web_access=True,
+        disabled="D-7190: owner retired glm-5.3-flash 2026-12-10; never remove (D-3828)"),
     Leg("opencode-go-qwen3.8-max", "subscription", "opencode",
         "opencode-go/qwen3.8-max", "qwen", ("128k",), 100000, False,
         roles=("review",)),
@@ -299,7 +300,6 @@ WRITER_ORDER: tuple[str, ...] = (
     "opencode-deepseek-v4.1-flash-free",
     "opencode-go-deepseek-v4-flash",
     "opencode-go-muse-ember",
-    "opencode-go-glm-5.3-flash",
 )
 LEAD_WRITER = WRITER_ORDER[0]
 

@@ -113,7 +113,7 @@ def test_benchmark_within_tier_only(monkeypatch):
     assert [l.id for l in p.legs] == [
         'cx-gpt-6.2-sol-medium', 'cx-gpt-6.2-astra', 'agy-gemini-4-hydrogen-high',
         'opencode-deepseek-v4.1-flash-free', 'opencode-go-deepseek-v4-flash',
-        'opencode-go-muse-ember', 'opencode-go-glm-5.3-flash', 'openrouter-free', 'opencode-glm-5.3-flash-free',
+        'opencode-go-muse-ember', 'openrouter-free', 'opencode-glm-5.3-flash-free',
         'omniroute-muse-spark', 'omniroute-deepseek-flash', 'mimo-v2.6-pro', 'mimo-v2.6-flash',
         'agy-gemini-4-neon-medium', 'deepseek']
     assert p.legs[-1].tier == 'paid'

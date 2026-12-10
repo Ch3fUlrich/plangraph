@@ -100,10 +100,12 @@ def test_implement_route_still_skips_banned_and_off(tmp_path):
     plan = plan_spawn(CARD, role="implement")
     reasons = {s["leg"]: s["reason"] for s in plan.skipped}
     assert reasons['opencode-glm-5.3-flash-free'].startswith('disabled: D-6310')
+    assert reasons['opencode-go-glm-5.3-flash'].startswith('disabled: D-7190')
     assert plan.first_leg.id == 'cx-gpt-6.2-sol-medium'
     assert "opencode-deepseek-v4.1-flash-free" in [leg.id for leg in plan.legs]
     assert "opencode-go-deepseek-v4-flash" in [leg.id for leg in plan.legs]
-    assert "opencode-go-glm-5.3-flash" in [leg.id for leg in plan.legs]
+    assert "opencode-go-muse-ember" in [leg.id for leg in plan.legs]
+    assert "opencode-go-glm-5.3-flash" not in [leg.id for leg in plan.legs]
     for leg_id in ("opencode-go-qwen3.8-max", "opencode-go-muse-spark"):
         with pytest.raises(SpawnRefused, match=r"writer disabled \(D-3828\)"):
             asyncio.run(SpawnService(state=tmp_path).spawn(
@@ -115,8 +117,10 @@ def test_review_route_keeps_lifted_families():
                       legs=tuple(list(DEFAULT_LEGS)))
     ids = {leg.id for leg in plan.legs}
     assert "opencode-go-deepseek-v4-flash" in ids
-    assert "opencode-go-glm-5.3-flash" in ids
-    assert all(leg.disabled is None for leg in DEFAULT_LEGS if leg.id.startswith("opencode-go-"))
+    assert "opencode-go-muse-ember" in ids
+    assert "opencode-go-glm-5.3-flash" not in ids
+    assert all(leg.disabled is None for leg in DEFAULT_LEGS
+               if leg.id.startswith("opencode-go-") and leg.id != "opencode-go-glm-5.3-flash")
     reasons = {s["leg"]: s["reason"] for s in plan.skipped}
     assert reasons["opencode-go-beam-free"] == "low_risk_only"
     assert "opencode-go-muse-spark" in ids  # D-5113 lifts Muse admission.
@@ -143,7 +147,11 @@ def test_new_legs_use_catalog_models_and_sit_before_the_paid_deepseek_leg():
         if leg.id != "opencode-go-beam-free":
             assert leg.model in rows
         assert leg.harness == "opencode" and not leg.trains_on_data and leg.tool_mode == "tools"
-        assert "review" in leg.roles and leg.disabled is None
+        assert "review" in leg.roles
+        if leg.id == "opencode-go-glm-5.3-flash":
+            assert leg.disabled == "D-7190: owner retired glm-5.3-flash 2026-12-10; never remove (D-3828)"
+        else:
+            assert leg.disabled is None
     # L1 placement: the new opencode-go legs sit before the paid deepseek leg.
     assert all(ids.index(new_id) < ids.index("deepseek") for new_id in NEW_IDS)
     assert DEFAULT_LEGS[-2].id == "deepseek"  # D-3605 Haiku leg

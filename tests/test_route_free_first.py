@@ -26,7 +26,7 @@ SUBS = ["cx-gpt-6.2-sol-medium", "agy-gemini-4-hydrogen-high", "mimo-v2.6-pro", 
 SONNET = "claude-sonnet-5-5-high"   # D-6652: implement only while Codex is limited
 WRITERS = [SUBS[0], "cx-gpt-6.2-astra", "agy-gemini-4-hydrogen-high",
            "opencode-deepseek-v4.1-flash-free", "opencode-go-deepseek-v4-flash",
-           "opencode-go-muse-ember", "opencode-go-glm-5.3-flash", "openrouter-free",
+           "opencode-go-muse-ember", "openrouter-free",
            "mimo-v2.6-flash", "mimo-v2.6-pro",
            "omniroute-deepseek-flash", "omniroute-muse-spark", "deepseek"]
 
@@ -242,7 +242,7 @@ def test_policy_banned_free_legs_stay_skipped(tmp_path, monkeypatch):
         "cx-gpt-6-luna", "agy-gpt-oss-120b"]
     assert reasons[FREE[0]] == "banned_family"
     assert reasons["opencode-go-deepseek-v4-flash"] == "banned_family"
-    assert reasons["opencode-go-glm-5.3-flash"] == "off_family"
+    assert reasons["opencode-go-glm-5.3-flash"].startswith("disabled: D-7190")
 
 
 def test_agy_skipped_while_out_of_quota():
@@ -419,14 +419,14 @@ def test_writer_order_d2683_implement_first_seven(monkeypatch):
     c = {"estimate_tokens": 20000, "risk_tags": []}
     expected = [SUBS[0], 'cx-gpt-6.2-astra', 'agy-gemini-4-hydrogen-high',
                 'opencode-deepseek-v4.1-flash-free', 'opencode-go-deepseek-v4-flash',
-                'opencode-go-muse-ember', 'opencode-go-glm-5.3-flash', 'opencode-glm-5.3-flash-free', 'openrouter-free',
+                'opencode-go-muse-ember', 'opencode-glm-5.3-flash-free', 'openrouter-free',
                 'agy-gemini-4-neon-medium', 'mimo-v2.6-flash', 'mimo-v2.6-pro',
                 'omniroute-deepseek-flash', 'omniroute-muse-spark', 'deepseek']
     for free_tier in ("trial", "free", "subscription", "paid"):
         plan = plan_spawn(c, role="implement", catalog_rows=(
             {"id": "openrouter/free", "tier": free_tier, "available": 1, "active": True},))
         repriced = [id for id in expected if id != "openrouter-free"]
-        slot = {"trial": 7, "free": 8, "subscription": 8, "paid": 13}[free_tier]
+        slot = {"trial": 6, "free": 7, "subscription": 7, "paid": 12}[free_tier]
         repriced.insert(slot, "openrouter-free")
         assert [leg.id for leg in plan.legs] == repriced
 
@@ -490,20 +490,20 @@ def test_d6310_route_orders_low_risk_and_families():
     assert 'deepseek' not in policy.banned_families and 'muse' not in policy.off_families
     assert 'opencode' in PROVIDER_HARNESS
     assert any(p['provider_id'] == 'opencode' for p in SEED_PROVIDERS)
-    assert all(l.disabled is None for l in spawnable_legs() if l.model.startswith('opencode-go/'))
+    assert all(l.disabled is None for l in spawnable_legs()
+               if l.model.startswith('opencode-go/') and l.id != 'opencode-go-glm-5.3-flash')
 
     # Implement and review exact target orders with efforts
     imp = plan_spawn({'estimate_tokens': 40000}, role='implement')
-    assert [(l.id, l.effort) for l in imp.legs[:7]] == [
+    assert [(l.id, l.effort) for l in imp.legs[:6]] == [
         ('cx-gpt-6.2-sol-medium', 'medium'),
         ('cx-gpt-6.2-astra', 'medium'),
         ('agy-gemini-4-hydrogen-high', 'high'),
         ('opencode-deepseek-v4.1-flash-free', None),
         ('opencode-go-deepseek-v4-flash', None),
         ('opencode-go-muse-ember', None),
-        ('opencode-go-glm-5.3-flash', None),
     ]
-    assert [l.harness for l in imp.legs[3:7]] == ['opencode', 'opencode', 'opencode', 'opencode']
+    assert [l.harness for l in imp.legs[3:6]] == ['opencode', 'opencode', 'opencode']
     for e in CX_EFFORTS:
         if e != 'medium':
             assert f'cx-gpt-6.2-sol-{e}' in EXPLICIT_WRITERS

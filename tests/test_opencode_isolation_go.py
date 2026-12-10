@@ -335,7 +335,7 @@ def test_real_models_probe(tmp_path):
     assert not job.exists()
 
 
-@pytest.mark.parametrize('leg_id', ['opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash',
+@pytest.mark.parametrize('leg_id', ['opencode-go-deepseek-v4-flash', 'opencode-go-muse-ember',
                                     'mimo-v2.6-pro'])
 def test_tools_review_launch_preserves_checkout_and_enables_read_and_tests(tmp_path, monkeypatch, leg_id):
     from plangraph.planner.legs import DEFAULT_LEGS

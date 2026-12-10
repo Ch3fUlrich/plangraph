@@ -61,7 +61,7 @@ def test_only_sol_writes():
     assert legs.WRITER_ORDER == (
         'cx-gpt-6.2-sol-medium', 'cx-gpt-6.2-astra', 'agy-gemini-4-hydrogen-high',
         'opencode-deepseek-v4.1-flash-free', 'opencode-go-deepseek-v4-flash',
-        'opencode-go-muse-ember', 'opencode-go-glm-5.3-flash',
+        'opencode-go-muse-ember',
     )
     assert [leg.id for leg in legs.DEFAULT_LEGS if 'implement' in leg.roles] == [
         'opencode-deepseek-v4.1-flash-free', 'opencode-glm-5.3-flash-free', 'openrouter-free',

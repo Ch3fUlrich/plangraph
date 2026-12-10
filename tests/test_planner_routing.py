@@ -415,7 +415,7 @@ def test_implement_benchmark_highest_cx_still_writer_order_and_skips_limited():
     assert "mimo-v2.6-pro" not in [l.id for l in plan.legs]
     review = plan_spawn(dict(c, diff_ref={"repo": "/repo", "base": "HEAD~1", "head": "HEAD"}), role="review", writer_families=("gpt",), benchmark=rows, leg_reader=reader)
     from test_route_free_first import WRITERS, FREE
-    assert [l.id for l in plan.legs] == [*WRITERS[:7], FREE[1], WRITERS[7], *WRITERS[8:9], *WRITERS[10:]]
+    assert [l.id for l in plan.legs] == [*WRITERS[:6], FREE[1], WRITERS[6], *WRITERS[7:8], *WRITERS[9:]]
 
 
 def test_no_implement_plan_leg_has_claude_family():

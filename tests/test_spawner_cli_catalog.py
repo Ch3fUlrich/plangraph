@@ -144,5 +144,6 @@ def test_research_route_refusal_preserves_per_leg_skips_in_json(tmp_path, capsys
     output = capsys.readouterr()
     error = json.loads(output.out)['error']
     assert 'skip agy-opus-5.5: max_request_tokens' in error
-    assert 'skip opencode-go-glm-5.3-flash: max_request_tokens' in error
+    assert 'skip opencode-go-glm-5.3-flash: disabled: D-7190' in error
+    assert 'skip opencode-go-muse-ember: max_request_tokens' in error
     assert output.err.strip() == error

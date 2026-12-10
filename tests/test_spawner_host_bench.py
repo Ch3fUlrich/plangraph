@@ -170,13 +170,13 @@ def test_implement_order_unchanged_by_benchmark(tmp_path):
     assert {leg["id"] for leg in with_bench["legs"]} == {leg["id"] for leg in bare["legs"]}
     from plangraph.planner.legs import TIERS
     for plan in (with_bench, bare):
-        assert [l["id"] for l in plan["legs"][:7]] == [
+        assert [l["id"] for l in plan["legs"][:6]] == [
             "cx-gpt-6.2-sol-medium", "cx-gpt-6.2-astra", "agy-gemini-4-hydrogen-high",
             "opencode-deepseek-v4.1-flash-free", "opencode-go-deepseek-v4-flash",
-            "opencode-go-muse-ember", "opencode-go-glm-5.3-flash",
+            "opencode-go-muse-ember",
         ]
         assert plan["first_leg"]["effort"] == "medium"
-        tiers = [TIERS.index(l["tier"]) for l in plan["legs"][7:]]
+        tiers = [TIERS.index(l["tier"]) for l in plan["legs"][6:]]
         assert tiers == sorted(tiers)
 
 

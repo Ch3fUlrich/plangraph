@@ -75,12 +75,12 @@ except ImportError:
 
 DEFAULT_FALLBACK_MODELS: list[dict[str, Any]] = [
     {
-        "id": "opencode-go/glm-5.3-flash",
-        "family": "glm",
-        "aa_intelligence": 45.0,
-        "verified_tok_per_s": 90.0,
-        "cost_per_task_usd": 0.18,
-        "pool_burn_weight": 1.0,
+        "id": "opencode-go/muse-ember-1.1-free",
+        "family": "muse",
+        "aa_intelligence": 41.0,
+        "verified_tok_per_s": 0.0,
+        "cost_per_task_usd": 0.0773,
+        "pool_burn_weight": 0.5,
         "tier": "subscription",
         "available": 1,
         "context_window": 1000000,

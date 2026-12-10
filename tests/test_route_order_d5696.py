@@ -41,13 +41,13 @@ def test_implement_order_efforts_and_limited_fallthrough(catalog):
     assert OPERATOR_ROUTE_ORDERS['implement'] == (
         'cx-gpt-6.2-sol-medium', 'cx-gpt-6.2-astra', 'agy-gemini-4-hydrogen-high',
         'opencode-deepseek-v4.1-flash-free', 'opencode-go-deepseek-v4-flash',
-        'opencode-go-muse-ember', 'opencode-go-glm-5.3-flash')
+        'opencode-go-muse-ember')
     legs = [catalog[id] for id in OPERATOR_ROUTE_ORDERS['implement']]
     assert signature(ordered(legs, 'implement')) == [
         ('cx-gpt-6.2-sol-medium', 'medium'), ('cx-gpt-6.2-astra', None),
         ('agy-gemini-4-hydrogen-high', 'high'),
         ('opencode-deepseek-v4.1-flash-free', None), ('opencode-go-deepseek-v4-flash', None),
-        ('opencode-go-muse-ember', None), ('opencode-go-glm-5.3-flash', None)]
+        ('opencode-go-muse-ember', None)]
     assert ordered(legs[1:], 'implement') == tuple(legs[1:])  # Cannot resurrect absent Sol.
     assert not ordered([catalog[id] for id in (
         'mimo-v2.6-pro', 'mimo-v2.6-flash', 'cx-gpt-6-luna')], 'implement')
