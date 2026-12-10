@@ -286,7 +286,12 @@ fn native_resume_cap_and_final_gates_fail_closed() {
 #[test]
 fn native_placement_uses_existing_ram_overflow_and_disk_floor() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command().current_dir(&root).env("PYTHONPATH", root.join("src"))
+    let output = test_python::command()
+        .current_dir(&root)
+        .env("PYTHONPATH", root.join("src"))
+        // Preview a new placement even when the parent writer was already placed.
+        .env("PLANGRAPH_HOST_NAME", "primary")
+        .env_remove("PLANGRAPH_PLACED_HOST")
         .args(["-c", r#"
 from unittest.mock import patch
 from types import SimpleNamespace
