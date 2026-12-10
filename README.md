@@ -6,8 +6,8 @@ HTML page that shows the plan to a human.
 
 ![plangraph page: Projects tree in the sidebar, project/phase graph on the right](docs/screenshot-plan-graph.png)
 
-*The rendered page for the synthetic demo snapshot (2 projects — lighthouse and orchard, 8 items). The
-sidebar is only the filter: a project > phase > task tree in project colours (planning, implementation
+*The current synthetic demo snapshot has 2 projects, lighthouse and orchard, and 8 items. The
+sidebar in the screenshot is a filter: a project > phase > task tree in project colours (planning, implementation
 and review have different symbols; a switch on each project/phase filters every page). The sidebar
 edge can be dragged to resize it. Pages sit in the header: Graph, Table, Decisions & Q&A, Needs You, Settings.*
 
@@ -48,8 +48,9 @@ To run a local keeper from a clean clone to one `done` item with `local` evidenc
 
 ```bash
 mkdir -p .keeper-demo && chmod 700 .keeper-demo
+git init --quiet .keeper-demo/repo
 ROOT=$(git rev-parse --show-toplevel)
-printf '{"db":"keeper.db","snapshot":"plan.snapshot.json","repos":{"demo":"%s"}}\n' "$ROOT" > .keeper-demo/config.json
+python -c 'import json, os; print(json.dumps({"db": "keeper.db", "snapshot": "plan.snapshot.json", "repos": {"demo": {"path": os.path.abspath(".keeper-demo/repo"), "ref": "HEAD"}}}))' > .keeper-demo/config.json
 chmod 600 .keeper-demo/config.json
 export PG_CONFIG="$ROOT/.keeper-demo/config.json"
 
@@ -62,6 +63,8 @@ chmod 600 .keeper-demo/worker.token .keeper-demo/reviewer.token
 
 python -m plangraph.keeper.daemon --config "$PG_CONFIG" --host 127.0.0.1 --port 8765 --ready-file .keeper-demo/ready.json &
 DAEMON_PID=$!
+for _ in $(seq 1 50); do [ -f .keeper-demo/ready.json ] && break; sleep 0.2; done
+test -f .keeper-demo/ready.json
 export PG_URL=http://127.0.0.1:8765
 
 cat > .keeper-demo/item.json <<'EOF'
@@ -70,10 +73,13 @@ EOF
 PG_TOKEN_FILE=.keeper-demo/router.token python -m plangraph.keeper.cli define --file .keeper-demo/item.json
 PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli claim demo:LOCAL-1
 
-# Make a local commit and run your check command (exit code 0):
-git commit --allow-empty -m "demo: local check"
+# Make a local commit and record the check's exit code:
+git -C .keeper-demo/repo -c user.name=readme-demo -c user.email=demo@example.invalid commit --allow-empty -m "demo: local check"
+CHECK_COMMAND='python3 -c "print(1)"'
+CHECK_EXIT=0
+bash -c "$CHECK_COMMAND" || CHECK_EXIT=$?
 PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli evidence demo:LOCAL-1 \
-  --kind local --commit "$(git rev-parse HEAD)" --command "python3 -c 'print(1)'" --exit-code 0
+  --kind local --commit "$(git -C .keeper-demo/repo rev-parse HEAD)" --command "$CHECK_COMMAND" --exit-code "$CHECK_EXIT"
 PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli submit demo:LOCAL-1
 PG_TOKEN_FILE=.keeper-demo/reviewer.token python -m plangraph.keeper.cli verdict demo:LOCAL-1 --pass
 PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli show demo:LOCAL-1
