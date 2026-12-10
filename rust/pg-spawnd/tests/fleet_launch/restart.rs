@@ -1,5 +1,6 @@
 use super::sandbox::{Launcher, Sandbox, LOCAL, REMOTE, SID};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     process::Command,
@@ -197,9 +198,16 @@ fn check_ready_snapshot(launcher: &Launcher) {
     ] {
         fs::write(path, text).unwrap();
     }
+    let sha = |path: &std::path::Path| {
+        Sha256::digest(fs::read(path).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
     s.write_json(
         &format!("guard/{SID}.ready.json"),
-        json!({"card": card, "handoff": handoff, "card_snapshot": card_snap, "handoff_snapshot": handoff_snap}),
+        json!({"card": card, "handoff": handoff, "card_snapshot": card_snap, "handoff_snapshot": handoff_snap,
+            "handoff_sha256": sha(&handoff_snap), "card_sha256": sha(&card_snap)}),
     );
     // Edited after ready: a newer card header and more text in the handoff.
     fs::write(&card, "# review card · review-0001 · 2026-11-22T06:00Z\n").unwrap();

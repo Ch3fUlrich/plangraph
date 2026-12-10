@@ -3,11 +3,10 @@
 //! alerts once when it cannot. The watchdog stays the safety net behind it.
 
 use super::lifecycle::{
-    claim_stamp, is_live, launch_spec, lock_role, read_json, row_role, session_id, start_role,
-    stop, Ctx, Host,
+    claim_stamp, launch_spec, lock_role, other_live, read_json, role_stopped, row_role, session_id,
+    sha256_of, start_role, stop, Ctx, Host,
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -30,16 +29,6 @@ fn resolved(base: &Path, value: &Value) -> Option<PathBuf> {
     } else {
         base.join(path)
     })
-}
-
-fn sha256_of(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    Some(
-        Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
 }
 
 /// The handoff to start from once its bytes match the hash the marker recorded at ready:
@@ -66,12 +55,6 @@ pub fn verified_handoff(marker: &Value) -> Result<PathBuf, String> {
     Err(problems.join("; "))
 }
 
-/// Another live session of the role, which the successor must not start beside.
-fn other_live<'a>(rows: &'a [Value], sid: &str, role: &str) -> Option<&'a Value> {
-    rows.iter()
-        .find(|r| session_id(r) != sid && row_role(r) == role && is_live(r))
-}
-
 pub fn run(host: &dyn Host, ctx: &Ctx, marker_path: &Path) -> Outcome {
     let Some(marker) = read_json(marker_path) else {
         return Outcome::Skipped("ready marker unreadable".to_owned());
@@ -88,7 +71,7 @@ pub fn run(host: &dyn Host, ctx: &Ctx, marker_path: &Path) -> Outcome {
     };
     let role = row_role(own).to_owned();
     // Another live session of the role (older or newer, interactive or resumed) already owns it.
-    if let Some(other) = other_live(&rows, sid, &role) {
+    if let Some(other) = other_live(host, &rows, &ctx.state, &role, sid) {
         return Outcome::Skipped(format!("live session {} of {role}", session_id(other)));
     }
     let handoff = match verified_handoff(&marker) {
@@ -114,10 +97,14 @@ pub fn run(host: &dyn Host, ctx: &Ctx, marker_path: &Path) -> Outcome {
     let Some(_lock) = lock_role(&ctx.state, &role) else {
         return Outcome::Skipped("another launcher holds the role lock".to_owned());
     };
+    // An operator stop that raced this ready keeps the role down.
+    if role_stopped(&ctx.state, &role) {
+        return Outcome::Skipped("role deliberately stopped".to_owned());
+    }
     // Under the lock the roster is read again: a launcher that held it before may have started one.
     match host.roster() {
         Ok(rows) => {
-            if let Some(other) = other_live(&rows, sid, &role) {
+            if let Some(other) = other_live(host, &rows, &ctx.state, &role, sid) {
                 return Outcome::Skipped(format!("live session {} of {role}", session_id(other)));
             }
         }

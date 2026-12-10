@@ -1,4 +1,4 @@
-use super::lifecycle::{Ctx, Host};
+use super::lifecycle::{row_is_live, Ctx, Host};
 use super::shutdown::{boot_resume, pre_shutdown, Resume};
 use super::successor::{self, Outcome};
 use serde_json::{json, Value};
@@ -50,6 +50,16 @@ impl Host for Fake {
     fn roster(&self) -> io::Result<Vec<Value>> {
         Ok(self.rows.borrow().clone())
     }
+    fn live(&self, row: &Value) -> bool {
+        // Every listed background row has a running worker unless it says `worker: false`.
+        let workers = json!({row["id"].as_str().unwrap_or("x"): {"pid": 1, "procStart": "7"}});
+        let row = if row["worker"] == json!(false) {
+            json!({"state": "gone"})
+        } else {
+            row.clone()
+        };
+        row_is_live(&row, &workers, &|_| Some("7".to_owned()))
+    }
     fn run(&self, argv: &[String]) -> io::Result<(i32, String)> {
         self.calls.borrow_mut().push(argv.join(" "));
         if argv.iter().any(|a| a == "--respawn") {
@@ -90,11 +100,12 @@ impl Host for Fake {
 }
 
 fn row(id: &str, name: &str, state: Option<&str>, started: u64) -> Value {
-    let mut r = json!({"sessionId": id, "name": name, "kind": "background", "startedAt": started});
+    let mut r = json!({"sessionId": id, "id": &id[..8], "name": name, "kind": "background", "startedAt": started});
     if let Some(state) = state {
         r["state"] = json!(state);
     } else {
         r["kind"] = json!("interactive");
+        r["status"] = json!("idle");
     }
     r
 }
@@ -556,4 +567,155 @@ fn a_shutdown_pair_older_than_the_newest_real_session_is_not_the_source() {
         restart.contains("/h.md."),
         "starts from the spec handoff: {restart}"
     );
+}
+
+#[test]
+fn a_background_row_is_live_only_with_a_running_worker_of_the_same_process() {
+    let row = json!({"id": "aaaaaaaa", "sessionId": OLD, "state": "working"});
+    let alive = |_: i64| Some("7".to_owned());
+    let workers = json!({"aaaaaaaa": {"pid": 5, "procStart": "7"}});
+    assert!(row_is_live(&row, &workers, &alive));
+    assert!(
+        !row_is_live(&row, &json!({}), &alive),
+        "no worker: a dead daemon record"
+    );
+    assert!(!row_is_live(&row, &workers, &|_| None), "worker pid gone");
+    assert!(
+        !row_is_live(&row, &workers, &|_| Some("8".to_owned())),
+        "pid reused by another process"
+    );
+    let by_session = json!({"zzzz": {"pid": 5, "procStart": "7", "sessionId": OLD}});
+    assert!(
+        row_is_live(&row, &by_session, &alive),
+        "found by session id"
+    );
+    assert!(!row_is_live(
+        &json!({"id": "aaaaaaaa", "state": "stopped"}),
+        &workers,
+        &alive
+    ));
+    assert!(row_is_live(
+        &json!({"status": "idle", "state": "waiting"}),
+        &json!({}),
+        &alive
+    ));
+    assert!(!row_is_live(
+        &json!({"status": "idle", "state": "done"}),
+        &json!({}),
+        &alive
+    ));
+}
+
+#[test]
+fn a_dead_daemon_record_of_the_role_does_not_block_a_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    let mut stale = row(OLD, "routing-0001", Some("working"), 1);
+    stale["worker"] = json!(false);
+    let host = Fake::new(vec![stale], vec![NEW1], vec![]);
+    assert_eq!(
+        boot_resume(&host, &ctx(dir.path()), "routing", "b"),
+        Resume::Started(NEW1.to_owned())
+    );
+}
+
+#[test]
+fn a_renamed_or_resumed_session_of_the_role_still_blocks_a_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = setup(dir.path());
+    let rows = vec![
+        row(OLD, "routing-0001", Some("working"), 1),
+        row(NEW1, "routing-0007 (resumed)", Some("working"), 2),
+    ];
+    let host = Fake::new(rows, vec![NEW2], vec![]);
+    let out = successor::run(&host, &ctx(dir.path()), &marker);
+    assert!(
+        matches!(&out, Outcome::Skipped(why) if why.contains(NEW1)),
+        "{out:?}"
+    );
+    // The session the launch record names counts even under a title-hook rename.
+    let mut spec: Value =
+        serde_json::from_slice(&fs::read(dir.path().join("state/launch/routing.json")).unwrap())
+            .unwrap();
+    spec["session_id"] = json!(NEW2);
+    fs::write(
+        dir.path().join("state/launch/routing.json"),
+        spec.to_string(),
+    )
+    .unwrap();
+    let rows = vec![
+        row(OLD, "routing-0001", Some("working"), 1),
+        row(NEW2, "renamed by a title hook", Some("working"), 2),
+    ];
+    let host = Fake::new(rows, vec![NEW1], vec![]);
+    assert!(matches!(
+        successor::run(&host, &ctx(dir.path()), &marker),
+        Outcome::Skipped(_)
+    ));
+    assert_eq!(host.launches(), 0);
+}
+
+#[test]
+fn a_deliberately_stopped_role_is_not_relaunched_by_a_ready_that_raced_the_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = setup(dir.path());
+    let stopped = dir.path().join("state/stopped-roles");
+    fs::create_dir_all(&stopped).unwrap();
+    fs::write(stopped.join("routing.json"), "{}").unwrap();
+    let host = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 1)],
+        vec![NEW1],
+        vec![],
+    );
+    assert!(matches!(
+        successor::run(&host, &ctx(dir.path()), &marker),
+        Outcome::Skipped(_)
+    ));
+    assert_eq!(host.launches(), 0);
+}
+
+#[test]
+fn a_missing_spec_handoff_alerts_before_the_boot_record_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    fs::remove_file(dir.path().join("work/h.md")).unwrap();
+    let host = Fake::new(
+        vec![row(OLD, "routing-0001", Some("stopped"), 1)],
+        vec![NEW1],
+        vec![],
+    );
+    let out = boot_resume(&host, &ctx(dir.path()), "routing", "b");
+    assert!(matches!(out, Resume::Failed(_)), "{out:?}");
+    assert_eq!((host.launches(), host.alerts.borrow().len()), (0, 1));
+    assert!(!dir.path().join("state/boot-resume/routing.json").exists());
+}
+
+#[test]
+fn the_shutdown_card_points_its_declared_handoff_at_the_fresh_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    let work = dir.path().join("work");
+    let card = format!(
+        "# routing card · routing-0001 · 2026-12-10T10:00Z\n## Goal\n- g\n## Keeper\n- none\n## Done\n- none\n## In flight\n- none\n## Planned\n- none\n## Open\n- none\n## Traps\n- none\n## Drill-down\n- handoff {}\n",
+        work.join("h.md").display()
+    );
+    // The role's card is named by the launch spec, not the sibling of the handoff.
+    fs::write(work.join("role.card.md"), card).unwrap();
+    let launch = dir.path().join("state/launch/routing.json");
+    let mut spec: Value = serde_json::from_slice(&fs::read(&launch).unwrap()).unwrap();
+    spec["card"] = json!(work.join("role.card.md"));
+    fs::write(&launch, spec.to_string()).unwrap();
+    let host = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 1)],
+        vec![],
+        vec![],
+    );
+    let done = pre_shutdown(&host, &ctx(dir.path()), &roles());
+    let handoff = done[0].1.as_ref().unwrap();
+    let text = fs::read_to_string(handoff.with_extension("card.md")).unwrap();
+    assert!(
+        text.contains(&format!("- handoff {}", handoff.display())),
+        "{text}"
+    );
+    assert!(!text.contains("h.md\n"), "{text}");
 }

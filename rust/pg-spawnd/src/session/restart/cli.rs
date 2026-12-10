@@ -1,7 +1,7 @@
 //! `pg-spawnd session-lifecycle successor <ready marker>|pre-shutdown|boot-resume`.
 
 use super::{
-    lifecycle::{Ctx, Host, CONFIRM_S},
+    lifecycle::{read_json, row_is_live, Ctx, Host, CONFIRM_S},
     shutdown::{boot_resume, pre_shutdown, Resume},
     successor::{self, Outcome},
 };
@@ -18,6 +18,13 @@ use std::{
 const USAGE: &str =
     "usage: session-lifecycle successor <ready-marker.json> | pre-shutdown | boot-resume";
 
+/// Field 22 of /proc/<pid>/stat, the process start time the daemon roster records.
+fn process_start(pid: i64) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, after_name) = stat.rsplit_once(')')?;
+    after_name.split_whitespace().nth(19).map(str::to_owned)
+}
+
 struct Machine {
     config: PathBuf,
     state: PathBuf,
@@ -26,6 +33,13 @@ struct Machine {
 impl Host for Machine {
     fn roster(&self) -> io::Result<Vec<Value>> {
         agent_roster()
+    }
+
+    fn live(&self, row: &Value) -> bool {
+        let roster = var("CLAUDE_DAEMON_ROSTER")
+            .map_or_else(|| self.config.join("daemon/roster.json"), PathBuf::from);
+        let workers = read_json(&roster).map_or(Value::Null, |r| r["workers"].clone());
+        row_is_live(row, &workers, &process_start)
     }
 
     fn run(&self, argv: &[String]) -> io::Result<(i32, String)> {
@@ -61,10 +75,9 @@ impl Host for Machine {
 
     fn alert(&self, line: &str) {
         eprintln!("session-lifecycle: {line}");
-        let path = var("CTX_WATCHDOG_INBOX").map_or_else(
-            || self.state.join("session-lifecycle-alerts.log"),
-            PathBuf::from,
-        );
+        // The L0 inbox the watchdog alerts to, unless the watchdog's own override is set.
+        let path =
+            var("CTX_WATCHDOG_INBOX").map_or_else(|| self.state.join("inbox/L0.md"), PathBuf::from);
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -72,7 +85,7 @@ impl Host for Machine {
         if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
             let _ = io::Write::write_all(&mut file, entry.as_bytes());
         }
-        if let Some(push) = var("ROUTER_LIVENESS_PUSH_CMD") {
+        if let Some(push) = push_command() {
             let mut words = push
                 .split_whitespace()
                 .map(str::to_owned)
@@ -141,7 +154,14 @@ pub fn main(args: &[String], ops: &Path) -> i32 {
             }
         }
         Some("pre-shutdown") if args.len() == 1 => {
-            let results = pre_shutdown(&host, &ctx, &required_roles(ops));
+            let roles = match required_roles(ops) {
+                Ok(roles) => roles,
+                Err(error) => {
+                    host.alert(&error);
+                    return 1;
+                }
+            };
+            let results = pre_shutdown(&host, &ctx, &roles);
             for (role, result) in &results {
                 match result {
                     Ok(path) => println!("session-lifecycle: {role} handoff {}", path.display()),
@@ -152,8 +172,15 @@ pub fn main(args: &[String], ops: &Path) -> i32 {
         }
         Some("boot-resume") if args.len() == 1 => {
             let id = boot_id();
+            let roles = match required_roles(ops) {
+                Ok(roles) => roles,
+                Err(error) => {
+                    host.alert(&error);
+                    return 1;
+                }
+            };
             let mut failed = false;
-            for role in required_roles(ops) {
+            for role in roles {
                 let outcome = boot_resume(&host, &ctx, &role, &id);
                 failed |= matches!(outcome, Resume::Failed(_));
                 println!("session-lifecycle: {role}: {outcome:?}");

@@ -1,4 +1,4 @@
-use super::handoff_paths;
+use super::{handoff_paths, lifecycle::sha256_of};
 use crate::session::{
     paths::{read_text, resolve, var, Paths},
     policy, role_of, Request,
@@ -115,15 +115,19 @@ pub(super) fn newest(request: &Request, paths: &Paths) -> Result<Option<Card>, S
         .filter(|p| p.is_file())
         .ok_or_else(|| format!("card {} has no readable handoff", path.display()))?;
     // A ready marker with a snapshot pair names the pair as it was at ready: a later edit of
-    // the original handoff or card must not change what the restart starts from.
-    let snapshot = |key: &str| ready[key].as_str().filter(|s| !s.is_empty()).map(absolute);
+    // the original handoff or card must not change what the restart starts from. The pair
+    // counts only while its bytes still match the hashes recorded at ready.
+    let marked = |key: &str| ready[key].as_str().filter(|s| !s.is_empty()).map(absolute);
     if let (Some(card), Some(handoff_snapshot)) =
-        (snapshot("card_snapshot"), snapshot("handoff_snapshot"))
+        (marked("card_snapshot"), marked("handoff_snapshot"))
     {
-        let original = snapshot("card");
-        if (original.as_ref() == Some(&path) || card == path)
-            && card.is_file()
-            && handoff_snapshot.is_file()
+        let matches = |file: &Path, key: &str| {
+            ready[key]
+                .as_str()
+                .is_some_and(|want| sha256_of(file).as_deref() == Some(want))
+        };
+        let selected = marked("card").as_ref() == Some(&path) || card == path;
+        if selected && matches(&handoff_snapshot, "handoff_sha256") && matches(&card, "card_sha256")
         {
             return Ok(Some(Card {
                 path: card,

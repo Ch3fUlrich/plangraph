@@ -4,7 +4,7 @@
 //! never ran a turn) is never the source.
 
 use super::lifecycle::{
-    claim_stamp, is_live, launch_spec, lock_role, read_json, role_stopped, row_role, session_id,
+    claim_stamp, in_role, launch_spec, lock_role, other_live, read_json, role_stopped, session_id,
     start_role, started_at, write_json, Ctx, Host,
 };
 use chrono::DateTime;
@@ -101,10 +101,21 @@ fn write_pair(
         &handoff,
         format!("# {role} shutdown handoff {when}\n\nWritten by the pre-shutdown hook before the claude daemon stopped.{from}\n\n{body}"),
     )?;
-    let previous = earlier
-        .as_ref()
-        .map(|p| p.with_extension("card.md"))
-        .and_then(|p| fs::read_to_string(p).ok());
+    // The role's own card (the spec names it; else the handoff's sibling), with the handoff
+    // paths it declares pointing at the fresh handoff so the restart resolves to it.
+    let previous = spec
+        .and_then(|s| {
+            s["card"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| earlier.as_ref().map(|p| p.with_extension("card.md")))
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|text| match &earlier {
+            Some(old) => text.replace(&old.display().to_string(), &handoff.display().to_string()),
+            None => text,
+        });
     fs::write(&card, fresh_card(previous.as_deref(), role, name, &when))?;
     write_json(
         &pair_record(&ctx.state, role),
@@ -122,7 +133,12 @@ pub fn pre_shutdown(
     let rows = host.roster().unwrap_or_default();
     let mut out = Vec::new();
     for role in roles {
-        let Some(row) = rows.iter().find(|r| row_role(r) == role && is_live(r)) else {
+        let record =
+            launch_spec(&ctx.state, role).and_then(|s| s["session_id"].as_str().map(str::to_owned));
+        let Some(row) = rows
+            .iter()
+            .find(|r| in_role(r, role, record.as_deref()) && host.live(r))
+        else {
             continue;
         };
         let name = row["name"].as_str().unwrap_or(role);
@@ -162,10 +178,15 @@ pub fn boot_resume(host: &dyn Host, ctx: &Ctx, role: &str, boot_id: &str) -> Res
             return Resume::Failed(alert(host, role, format!("agents roster unreadable: {e}")))
         }
     };
-    let role_rows: Vec<&Value> = rows.iter().filter(|r| row_role(r) == role).collect();
-    if role_rows.iter().any(|r| is_live(r)) {
+    if other_live(host, &rows, &ctx.state, role, "").is_some() {
         return Resume::Skipped("a live session of the role exists".to_owned());
     }
+    let record_session =
+        launch_spec(&ctx.state, role).and_then(|s| s["session_id"].as_str().map(str::to_owned));
+    let role_rows: Vec<&Value> = rows
+        .iter()
+        .filter(|r| in_role(r, role, record_session.as_deref()))
+        .collect();
     let Some(spec) = launch_spec(&ctx.state, role) else {
         return Resume::Failed(alert(
             host,

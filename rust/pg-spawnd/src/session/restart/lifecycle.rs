@@ -5,6 +5,7 @@
 use crate::session::role_of;
 use regex::Regex;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -14,6 +15,8 @@ use std::{
 /// What the lifecycle steps need from the machine; tests supply a scripted one.
 pub trait Host {
     fn roster(&self) -> io::Result<Vec<Value>>;
+    /// Whether a roster row is a running session (see `row_is_live`).
+    fn live(&self, row: &Value) -> bool;
     /// Run a command; (exit code, stdout).
     fn run(&self, argv: &[String]) -> io::Result<(i32, String)>;
     /// Whether the session's transcript holds an assistant turn.
@@ -43,16 +46,58 @@ static STARTED: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-/// A row of `claude agents --json --all` that is a running or waiting session: the listing
-/// keeps history, so every terminal state (as the spawner names them) is not live.
-pub fn is_live(row: &Value) -> bool {
-    match row["state"].as_str() {
-        Some(state) => !matches!(
-            state,
-            "done" | "finished" | "stopped" | "cancelled" | "failed" | "crashed" | ""
-        ),
-        None => row["kind"] == "interactive",
+/// One definition of "this `claude agents --json` row is a live session" (the fleet's
+/// `fleet_hosts.is_live_row`): an interactive row carries `status` and is live until `done`;
+/// a background row carries `state` only, and the daemon keeps its record after the worker
+/// died, so it is live only when the daemon roster has a running worker for it. `workers` is
+/// the daemon roster's worker map; `start_of` reads the start time of a process id.
+pub fn row_is_live(row: &Value, workers: &Value, start_of: &dyn Fn(i64) -> Option<String>) -> bool {
+    if row["status"].as_str().is_some_and(|s| !s.is_empty()) {
+        return row["state"] != "done";
     }
+    if !matches!(row["state"].as_str(), Some("working" | "blocked")) {
+        return false;
+    }
+    let by_id = row["id"].as_str().and_then(|id| workers.get(id));
+    let worker = by_id.or_else(|| {
+        let sid = row["sessionId"].as_str()?;
+        workers
+            .as_object()?
+            .values()
+            .find(|w| w["sessionId"] == sid)
+    });
+    let Some(pid) = worker.and_then(|w| w["pid"].as_i64()) else {
+        return false;
+    };
+    match (start_of(pid), worker.and_then(|w| w["procStart"].as_str())) {
+        (None, _) => false,
+        (Some(_), None | Some("")) => true,
+        (Some(found), Some(recorded)) => found == recorded,
+    }
+}
+
+/// Whether `row` belongs to `role`: by its counter name (a resumed or renamed session keeps
+/// the `<role>-NNNN` prefix) or as the session the role's launch record names.
+pub fn in_role(row: &Value, role: &str, record_session: Option<&str>) -> bool {
+    let name = row["name"].as_str().unwrap_or_default();
+    let counted = name
+        .strip_prefix(role)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|rest| rest.bytes().take_while(u8::is_ascii_digit).count() >= 4);
+    row_role(row) == role || counted || record_session.is_some_and(|sid| sid == session_id(row))
+}
+
+/// A live session of the role other than `except`, which a launch must not start beside.
+pub fn other_live<'a>(
+    host: &dyn Host,
+    rows: &'a [Value],
+    state: &Path,
+    role: &str,
+    except: &str,
+) -> Option<&'a Value> {
+    let record = launch_spec(state, role).and_then(|s| s["session_id"].as_str().map(str::to_owned));
+    rows.iter()
+        .find(|r| session_id(r) != except && in_role(r, role, record.as_deref()) && host.live(r))
 }
 
 pub fn session_id(row: &Value) -> &str {
@@ -65,6 +110,16 @@ pub fn started_at(row: &Value) -> f64 {
 
 pub fn row_role(row: &Value) -> &str {
     role_of(row["name"].as_str().unwrap_or_default())
+}
+
+pub fn sha256_of(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    Some(
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 pub fn read_json(path: &Path) -> Option<Value> {
@@ -210,7 +265,7 @@ pub fn confirm(host: &dyn Host, ctx: &Ctx, id: &str) -> bool {
     loop {
         let live = host
             .roster()
-            .is_ok_and(|rows| rows.iter().any(|r| session_id(r) == id && is_live(r)));
+            .is_ok_and(|rows| rows.iter().any(|r| session_id(r) == id && host.live(r)));
         if live && host.assistant_turn(id) {
             return true;
         }
