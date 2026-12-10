@@ -1,0 +1,1 @@
+A train part whose commits name an item both with and without its project (`plangraph:ITEM` and `ITEM`) no longer fails the push with "needs a Plan-Item": the bare twin is dropped. A bare key with no qualified twin is still refused.
