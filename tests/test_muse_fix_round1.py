@@ -14,12 +14,15 @@ def _reader(down=()):
 
 
 @pytest.mark.usefixtures("fixed_catalog_rows")
-@pytest.mark.parametrize("writers", [("claude",), ("anthropic",)])
-def test_a_smart_review_of_a_claude_writer_is_joined_by_a_muse_seat(writers):
+@pytest.mark.parametrize("writers", [("claude",), ("gemini",)])
+def test_a_smart_review_is_one_smart_seat_whose_fallback_pair_holds_the_muse_seat(writers):
+    """D-6652 f10 exemption: a smart seat stands alone; a bounded stop falls to the Muse + deepseek pair."""
+    from plangraph.planner.seats import complete_weak_review_pair
     plan = plan_spawn({"estimate_tokens": 1000}, role="review", writer_families=writers,
                       leg_reader=_reader(), catalog_rows=())
-    ids = [leg.id for leg in plan.review_seats]
-    assert len(ids) >= 2 and (REVIEW_MUSE in ids or REVIEW_MUSE_META in ids), ids
+    assert "smart_review_seat" in plan.reasons and len(plan.review_seats) == 1
+    pair = [leg.id for leg in complete_weak_review_pair(plan.legs)]
+    assert pair[0] in (REVIEW_MUSE, REVIEW_MUSE_META) and len(pair) == 2
 
 
 @pytest.mark.usefixtures("fixed_catalog_rows")

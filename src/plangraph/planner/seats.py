@@ -42,7 +42,7 @@ def uses_smart_review(card, writers, *, protected):
 
 def pick_native_review_seats(ordered, writers, *, high, smart_first):
     """Select the (f10) smart seat or pair after route admission has fenced the writers."""
-    from .legs import REVIEW_HYDROGEN, REVIEW_MUSE, REVIEW_MUSE_META, REVIEW_REQUIRED, REVIEW_SONNET
+    from .legs import REVIEW_HYDROGEN, REVIEW_REQUIRED, REVIEW_SONNET
 
     if smart_first:
         primary = REVIEW_HYDROGEN if "anthropic" in writers else REVIEW_SONNET
@@ -50,11 +50,6 @@ def pick_native_review_seats(ordered, writers, *, high, smart_first):
         smart = tuple(by_id[i] for i in (primary, *smart_review_legs()) if i in by_id)
         pair = complete_weak_review_pair(ordered)
         selected = smart[:1] if primary in by_id or not pair else pair
-        if selected is not pair:
-            muse = by_id.get(REVIEW_MUSE) or by_id.get(REVIEW_MUSE_META)
-            # D-7190: a smart primary seat is joined by the Muse seat, never replaces it (a Meta writer needs none).
-            if muse is not None and seat_family(muse.family) not in {seat_family(w) for w in writers}:
-                selected = (*selected, muse)
         if selected:
             order = tuple(dict.fromkeys(leg.id for leg in (*selected, *smart, *ordered)))
             coverage = tuple({"leg": leg.id, "covers": sorted(writers)} for leg in selected)
