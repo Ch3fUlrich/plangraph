@@ -1,0 +1,1 @@
+Increase the SQLite pytest step timeout headroom to 1485s, enforce the 70% shard bound in the shard split helper, record per-shard duration telemetry in bounded-step and CI artifacts, and print incremental in-flight and slowest test timings on shard timeouts (D-7183).

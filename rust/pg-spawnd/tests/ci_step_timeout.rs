@@ -8,9 +8,15 @@ use std::path::Path;
 #[cfg(unix)]
 #[cfg(unix)]
 fn python(source: &str, script: &str) {
+    python_with(source, script, &[]);
+}
+
+#[cfg(unix)]
+fn python_with(source: &str, script: &str, envs: &[(&str, &Path)]) {
     let output = test_python::command()
         .args(["-c", source])
         .env("BOUNDED_STEP_SCRIPT", script)
+        .envs(envs.iter().copied())
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .output()
         .unwrap();
@@ -79,9 +85,7 @@ fn every_pytest_step_has_a_timeout_below_its_job() {
 }
 
 #[cfg(unix)]
-#[test]
-fn bounded_step_keeps_logs_and_exit_status_without_inheriting_a_pipe() {
-    // The action's run script is read here, so the Python body needs no YAML module.
+fn bounded_step_script() -> String {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/actions/bounded-step/action.yml");
     let source = std::fs::read_to_string(path).unwrap();
@@ -93,6 +97,14 @@ fn bounded_step_keeps_logs_and_exit_status_without_inheriting_a_pipe() {
         .unwrap()[0];
     let script = text(step.as_mapping_get("run"));
     assert!(!script.is_empty(), "bounded-step action has no run script");
+    script.to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn bounded_step_keeps_logs_and_exit_status_without_inheriting_a_pipe() {
+    // The action's run script is read here, so the Python body needs no YAML module.
+    let script = bounded_step_script();
     python(
         r#"
 import os, pathlib, signal, subprocess, tempfile, time
@@ -123,6 +135,85 @@ with tempfile.TemporaryDirectory() as tmp:
         if pidfile.exists():
             os.killpg(int(pidfile.read_text()), signal.SIGKILL)
 "#,
-        script,
+        &script,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bounded_step_prints_slowest_tests_and_records_telemetry_on_timeout() {
+    let script = bounded_step_script();
+    python(
+        r#"
+import json, os, pathlib, subprocess, tempfile
+script = os.environ['BOUNDED_STEP_SCRIPT']
+with tempfile.TemporaryDirectory() as tmp:
+    slowest = pathlib.Path(tmp, 'slowest.txt')
+    slowest.write_text('Slowest completed tests:\n  12.34s tests/test_slow.py::test_a\n', encoding='utf-8')
+    telemetry = pathlib.Path(tmp, 'telemetry.json')
+    env = dict(
+        os.environ,
+        RUNNER_TEMP=tmp,
+        CI_STEP_SECONDS='0.2s',
+        CI_STEP_COMMAND='trap "" TERM; while :; do :; done',
+        PYTEST_SHARD='1/3',
+        PYTEST_SHARD_SLOWEST_OUT=str(slowest),
+        PYTEST_SHARD_TELEMETRY_OUT=str(telemetry),
+    )
+    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', script],
+                            env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 137, result
+    assert '12.34s tests/test_slow.py::test_a' in result.stdout, result.stdout
+    assert 'SHARD_TELEMETRY ' in result.stdout, result.stdout
+    data = json.loads(telemetry.read_text(encoding='utf-8'))
+    assert data['shard'] == '1/3'
+    assert data['exit_status'] == 137
+    assert data['bound_seconds'] == 0.2
+    assert data['wall_seconds'] >= 0.1
+    assert data['bound_fraction'] >= 0.5
+"#,
+        &script,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bounded_step_telemetry_falls_back_when_date_lacks_nanoseconds() {
+    let script = bounded_step_script();
+    let dir = tempfile::tempdir().unwrap();
+    // The shim comes from the shared writer; the Python side only runs the step against it.
+    let shim_dir = dir.path().join("bin");
+    std::fs::create_dir(&shim_dir).unwrap();
+    pg_worker_core::executable_test_support::write_executable(
+        shim_dir.join("date"),
+        "#!/bin/sh\nif [ \"$1\" = \"+%s%N\" ]; then echo \"1700000000N\"; else echo \"1700000000\"; fi\n",
+    );
+    python_with(
+        r#"
+import json, os, pathlib, subprocess
+script = os.environ['BOUNDED_STEP_SCRIPT']
+tmp = os.environ['STEP_TMP']
+if True:
+    shim_dir = pathlib.Path(tmp, 'bin')
+    telemetry = pathlib.Path(tmp, 'telemetry.json')
+    env = dict(
+        os.environ,
+        PATH=f'{shim_dir}:{os.environ["PATH"]}',
+        RUNNER_TEMP=tmp,
+        CI_STEP_SECONDS='2',
+        CI_STEP_COMMAND='true',
+        PYTEST_SHARD='0/3',
+        PYTEST_SHARD_TELEMETRY_OUT=str(telemetry),
+    )
+    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', script],
+                            env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result
+    data = json.loads(telemetry.read_text(encoding='utf-8'))
+    assert data['shard'] == '0/3'
+    assert data['exit_status'] == 0
+    assert data['wall_seconds'] == 0.0
+"#,
+        &script,
+        &[("STEP_TMP", dir.path())],
     );
 }
