@@ -278,6 +278,11 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
         if ok is None:
             async def launch():
                 OWNED.set(launch_state)
+                # The probe launch needs the admitted build target any spawn carries; without one the
+                # child environment raised disk_low although the probe builds nothing.
+                from .host_ready_source import CARGO_BUILD, build_target
+                if CARGO_BUILD.get() is None:
+                    CARGO_BUILD.set(await asyncio.to_thread(build_target, inherit=False))
                 # A Codex writer commits only where its sandbox may write the git dir (as pg-spawnd grants it).
                 return await runner.spawn(
                     prompt=REVIEW_PROMPT if review_mode else PROMPT,

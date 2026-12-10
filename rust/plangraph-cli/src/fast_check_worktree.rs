@@ -1,7 +1,11 @@
 use super::{output, Result, POOL_BUSY};
-use pg_worker_core::{fast_check_stamp as receipt, git::git, worktree};
+use pg_worker_core::{cargo_pool, fast_check_stamp as receipt, git::git, worktree};
 use std::process::ExitStatus;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 /// The child writes one `check` line per executed step into the file this variable names.
 pub(super) const RESULTS_ENV: &str = "PG_FAST_CHECK_RESULTS";
@@ -23,7 +27,59 @@ fn read_checks(path: &Path) -> Result<(Vec<receipt::Check>, Option<receipt::Budg
     Ok((checks, receipt::read_budget(&text)?))
 }
 
-/// Run committed checks in a disposable checkout and publish the stamp only after cleanup.
+/// The checkout a check runs in.
+enum Checkout {
+    /// Created for this run and removed after it.
+    Disposable(worktree::Detached),
+    /// The slot's own checkout, moved to the head in place and kept for the next run, so only
+    /// the changed crates rebuild in the slot's warm target.
+    Persistent(PathBuf),
+}
+
+impl Checkout {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Disposable(owned) => owned.path(),
+            Self::Persistent(path) => path,
+        }
+    }
+}
+
+/// Lease a pool slot before any checkout exists, for a head that builds with cargo.
+fn lease_slot(
+    root: &Path,
+    pin: &pg_worker_core::cargo_build_target::Placement,
+    head: &str,
+) -> Result<cargo_pool::SlotLease> {
+    #[cfg(target_os = "linux")]
+    let mount = pg_worker_core::cargo_cache::BuildMount::open(pin).map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    let mount = None;
+    let wait_value = std::env::var_os("PG_FAST_CHECK_SLOT_WAIT_S");
+    let wait = super::slot_wait(
+        wait_value
+            .as_deref()
+            .map(|value| value.to_str().unwrap_or("")),
+    )?;
+    super::target::resolve_cargo_target(
+        root,
+        &pin.primary,
+        &format!("fast-checks {}", &head[..12]),
+        wait,
+        &mount,
+    )
+}
+
+/// The persistent checkout of an exclusively leased slot: `slot-1` keeps `slot-1.src`.
+pub(super) fn slot_checkout(slot: &Path) -> Result<PathBuf> {
+    let name = slot
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("slot requires a directory name")?;
+    Ok(slot.with_file_name(format!("{name}.src")))
+}
+
+/// Run committed checks in a checkout and publish the stamp only after cleanup.
 pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let pin = super::resolve_placement()?;
     let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
@@ -34,7 +90,31 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let local_vars =
         git(root, &["rev-parse", "--local-env-vars"]).map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let owned = worktree::Detached::add(root, &head, "fast").map_err(|error| error.to_string())?;
+    // Lease first: the slot decides which persistent checkout this run uses. A shared lease of
+    // the writers' primary is no exclusive hold, so that run keeps a disposable checkout.
+    let lease = if super::gate::selector_at(root, &head)? {
+        let leased =
+            lease_slot(root, &pin, &head).map_err(|error| match error.split_once('\n') {
+                // The holders stay; the summary is the one a child without a slot always gave.
+                Some((summary, holders)) if summary.starts_with(POOL_BUSY) => {
+                    format!("{POOL_BUSY}: nothing checked; no receipt for {head}\n{holders}")
+                }
+                _ => error,
+            })?;
+        Some(leased).filter(|lease| lease.exclusive())
+    } else {
+        None
+    };
+    let owned = match &lease {
+        Some(lease) => {
+            let src = slot_checkout(&lease.path)?;
+            worktree::refresh_persistent(root, &src, &head).map_err(|error| error.to_string())?;
+            Checkout::Persistent(src)
+        }
+        None => Checkout::Disposable(
+            worktree::Detached::add(root, &head, "fast").map_err(|error| error.to_string())?,
+        ),
+    };
     let checkout = owned.path().to_path_buf();
     let results = state.join(format!("results-{}-{head}", std::process::id()));
     let mut check = Command::new(executable);
@@ -44,14 +124,21 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
         .current_dir(&checkout)
         .arg("fast-checks")
         .args(args.iter().filter(|arg| arg.as_str() != "--owned-worktree"));
+    match &lease {
+        Some(lease) => check.env(super::LEASED_SLOT_ENV, &lease.path),
+        None => check.env_remove(super::LEASED_SLOT_ENV),
+    };
     for variable in local_vars.lines() {
         check.env_remove(variable);
     }
     let checked = pin.revalidate().and_then(|()| check.status());
     // A checkout Git could not remove stays registered on disk for disk hygiene.
-    if let Err(error) = owned.remove() {
-        return Err(format!("owned worktree cleanup: {error}"));
+    if let Checkout::Disposable(owned) = owned {
+        if let Err(error) = owned.remove() {
+            return Err(format!("owned worktree cleanup: {error}"));
+        }
     }
+    drop(lease);
     let status = checked.map_err(|error| error.to_string())?;
     settle(root, &head, &results, status)
 }
@@ -114,4 +201,14 @@ pub(super) fn diff_paths(root: &Path, merge_base: &str) -> Result<Vec<String>> {
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect())
+}
+
+#[cfg(test)]
+#[test]
+fn a_slot_keeps_its_checkout_beside_it_outside_slot_discovery() {
+    let slot = Path::new("/cache/cargo-target-pool/slot-2");
+    let src = slot_checkout(slot).unwrap();
+    assert_eq!(src, Path::new("/cache/cargo-target-pool/slot-2.src"));
+    // A name with a dot is not a pool slot, so trim and discovery leave the checkout alone.
+    assert!(src.file_name().unwrap().to_str().unwrap().contains('.'));
 }
