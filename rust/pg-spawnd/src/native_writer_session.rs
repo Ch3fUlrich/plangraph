@@ -218,11 +218,11 @@ mod tests {
             )
             .unwrap();
             pg_worker_core::executable_test_support::write_executable(
-                &dir.path().join("codex"),
+                dir.path().join("codex"),
                 "#!/bin/sh\necho launched\n[ -d \"$CARGO_TARGET_DIR\" ] || exit 9\nprintf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"fixture\"}' '{\"type\":\"turn.completed\"}'\n",
             );
             pg_worker_core::executable_test_support::write_executable(
-                &dir.path().join("df"),
+                dir.path().join("df"),
                 "#!/bin/sh\necho 'fixture 10485760 0 10485760 0% /'\n",
             );
             host.tool_path = std::env::join_paths(
