@@ -199,8 +199,13 @@ impl Runs {
         group_meta: Option<(&str, usize, usize, &[String])>,
     ) -> Result<Value, ToolError> {
         let lab = crate::lab::Lab::load().map_err(crate::placement::parameter)?;
-        let repos = crate::prompt::repos();
-        crate::lab::guard_leg(&lab, crate::lab::repo(&args["card"], &repos), leg)?;
+        if lab.enabled {
+            let repos = crate::prompt::repos();
+            let repo = args
+                .get("card")
+                .and_then(|card| crate::lab::repo(card, &repos));
+            crate::lab::guard_leg(&lab, repo, leg)?;
+        }
         // The id is claimed before the prompt, the captured config or any record is written
         // into its directory: a refused id leaves every existing run of that id untouched.
         if !dry {

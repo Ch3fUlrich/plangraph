@@ -287,6 +287,9 @@ fn native_resume_cap_and_final_gates_fail_closed() {
 fn native_placement_uses_existing_ram_overflow_and_disk_floor() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = test_python::command().current_dir(&root).env("PYTHONPATH", root.join("src"))
+        // This preview starts before placement, even when the host running the test is already assigned.
+        .env_remove("PLANGRAPH_HOST_NAME")
+        .env_remove("PLANGRAPH_PLACED_HOST")
         .args(["-c", r#"
 from unittest.mock import patch
 from types import SimpleNamespace
