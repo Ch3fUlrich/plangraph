@@ -502,18 +502,13 @@ def _parse_ip(value):
     return addr
 
 
-def _local_ip(raw):
-    """Local IP address of the TCP socket backing *raw*, or ``None`` if unavailable."""
-    try:
-        fd = raw.fileno()
-        if not isinstance(fd, int) or fd < 0:
-            return None
-        with socket.socket(fileno=os.dup(fd)) as sock:
-            if sock.family not in (socket.AF_INET, socket.AF_INET6):
-                return None
-            return _parse_ip(sock.getsockname()[0])
-    except (AttributeError, OSError, ValueError, TypeError):
-        return None
+def _own_address(raw):
+    """This connection's client address as the database server sees it (``None`` over a Unix socket).
+
+    The server's view is the one to compare holders with: behind NAT or a container port mapping the
+    local socket address differs from the ``client_addr`` the server records."""
+    row = raw.execute("SELECT host(inet_client_addr())").fetchone()
+    return _parse_ip(str(row[0])) if row and row[0] else None
 
 
 def _try_advisory_lock(raw, name: str) -> bool:
@@ -526,13 +521,16 @@ def _terminate_preboot_holder(raw, name: str) -> bool:
     """Terminate once a same-role lock holder that is provably from this host and from an earlier boot.
 
     The holder's ``application_name`` carries ``<host tag>.<boot tag>``; it is terminated only when the host
-    tag is this host's, the boot tag is not this boot's and it connects from this host's address. No clock
+    tag is this host's, the boot tag is not this boot's and it connects from the same client address as this connection (as the server sees it). No clock
     is compared. Fails closed (``False``, nothing terminated) when this host cannot name itself or its boot,
     when the holder is untagged, from another host or from this boot, or when any query fails."""
-    host, boot, local = _host_tag(), _boot_tag(), _local_ip(raw)
-    if host is None or boot is None or local is None:
+    host, boot = _host_tag(), _boot_tag()
+    if host is None or boot is None:
         return False
     try:
+        local = _own_address(raw)
+        if local is None:
+            return False
         rows = raw.execute(
             "SELECT a.pid, host(a.client_addr), a.application_name"
             " FROM pg_locks l"

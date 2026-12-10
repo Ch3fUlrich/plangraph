@@ -1,4 +1,5 @@
 """Postgres backend units that need no server: translation, rows, selection, schema parity."""
+import ipaddress
 import re
 import sqlite3
 from pathlib import Path
@@ -511,23 +512,12 @@ def test_connect_sets_the_host_tag_as_application_name(monkeypatch):
     assert seen["application_name"].startswith(db_pg._host_tag())
 
 
-def test_local_ip_reads_socket_without_closing_it():
-    import ipaddress
-    import socket
-
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(1)
-    client = socket.create_connection(srv.getsockname())
-    accepted, _ = srv.accept()
-    try:
-        raw = type("SockRaw", (), {"fileno": lambda self: client.fileno()})()
-        assert db_pg._local_ip(raw) == ipaddress.ip_address("127.0.0.1")
-        assert client.getsockname()[0] == "127.0.0.1"
-    finally:
-        client.close()
-        accepted.close()
-        srv.close()
+def test_own_address_is_the_one_the_server_sees_and_none_over_a_unix_socket():
+    def raw(value):
+        return type("R", (), {"execute": lambda self, sql: type("C", (), {"fetchone": lambda s: (value,)})()})()
+    assert db_pg._own_address(raw("172.17.0.1")) == ipaddress.ip_address("172.17.0.1")
+    assert db_pg._own_address(raw("::ffff:192.0.2.1")) == ipaddress.ip_address("192.0.2.1")
+    assert db_pg._own_address(raw(None)) is None
 
 
 class _FakeLockRaw:
@@ -544,6 +534,8 @@ class _FakeLockRaw:
     def execute(self, sql, params=()):
         if self.fail_on and self.fail_on in sql:
             raise RuntimeError("probe failed")
+        if "inet_client_addr" in sql:
+            return type("R", (), {"fetchone": lambda _s: (getattr(self, "seen", None),)})()
         if "pg_try_advisory_lock" in sql:
             got = self._try_results.pop(0) if self._try_results else False
             return type("R", (), {"fetchone": lambda _s: (got,)})()
@@ -567,7 +559,7 @@ def _patch_lock(monkeypatch, raw, *, boot="b00000000001", local="192.0.2.10", ta
         connect=lambda dsn, **kw: raw, Error=RuntimeError))
     monkeypatch.setattr(db_pg, "_boot_tag", lambda *a: boot)
     monkeypatch.setattr(db_pg, "_host_tag", lambda: tag)
-    monkeypatch.setattr(db_pg, "_local_ip", lambda r: ipaddress.ip_address(local) if local else None)
+    raw.seen = local
 
 
 TAG = "pgk-aaaaaaaaaaaa"

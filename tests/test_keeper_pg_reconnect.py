@@ -849,7 +849,7 @@ def test_lock_pg_terminates_a_live_preboot_holder_through_the_real_pg_locks_quer
     schema = f"keeper_{uuid.uuid4().hex[:8]}"   # own lock: other tests share this database
     monkeypatch.setattr(db_pg, "_boot_tag", lambda *a: "b00000000000")
     first = db_pg.lock_pg(tmp_path / "k.db", dsn=DSN, schema=schema)
-    if db_pg._local_ip(first._raw) is None:       # a Unix-socket DSN has no client address to prove locality
+    if db_pg._own_address(first._raw) is None:    # a Unix-socket DSN has no client address to prove locality
         first.release()
         pytest.skip("the DSN is not TCP")
     monkeypatch.setattr(db_pg, "_boot_tag", lambda *a: "b00000000001")
