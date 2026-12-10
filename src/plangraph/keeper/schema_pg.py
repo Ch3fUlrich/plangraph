@@ -405,26 +405,47 @@ def registry_version(source):
     the Rust train gate (``plangraph land-train keeper-schema``, which embeds this function). ``ValueError``
     when the registry is missing, repeated, not a tuple of ``Migration(N, ...)`` calls numbered 1..n, written
     by anything but the one top-level assignment (``+=``, an annotated assignment, an import, a def,
-    ``global``, a loop target, a ``match`` capture), or when the source does not parse."""
+    ``global``, a loop target, a ``match`` capture), when the module rebinds names dynamically (``exec``,
+    ``globals``, ``setattr``, a star import, ...) or redefines ``Migration``, or when the source does not
+    parse."""
+    # Self-contained: the Rust train gate runs only this function, so its helpers live inside it.
+    dynamic_names = frozenset({"exec", "eval", "compile", "globals", "locals", "vars", "setattr", "delattr",
+                               "__import__", "__builtins__", "__dict__"})
+    def binding_writes(tree, name):
+        """How many places in *tree* bind *name* (assignment, loop, import, def, global, capture)."""
+        writes = 0
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load):
+                writes += 1
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
+                writes += node.name == name
+            elif isinstance(node, ast.alias):
+                writes += (node.asname or node.name.split(".")[0]) == name
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                writes += name in node.names
+            elif type(node).__name__ in ("MatchAs", "MatchStar"):  # pattern captures (3.10+)
+                writes += node.name == name
+            elif type(node).__name__ == "MatchMapping":
+                writes += node.rest == name
+        return writes
+
     try:
         tree = ast.parse(source)
         registry, = [node.value for node in tree.body if isinstance(node, ast.Assign)
                      and any(isinstance(target, ast.Name) and target.id == "MIGRATIONS"
                              for target in node.targets)]
-        writes = 0
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name) and node.id == "MIGRATIONS" and not isinstance(node.ctx, ast.Load):
-                writes += 1
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
-                writes += node.name == "MIGRATIONS"
-            elif isinstance(node, ast.alias):
-                writes += (node.asname or node.name.split(".")[0]) == "MIGRATIONS"
-            elif isinstance(node, (ast.Global, ast.Nonlocal)):
-                writes += "MIGRATIONS" in node.names
-            elif type(node).__name__ in ("MatchAs", "MatchStar"):  # pattern captures (3.10+)
-                writes += node.name == "MIGRATIONS"
-            elif type(node).__name__ == "MatchMapping":
-                writes += node.rest == "MIGRATIONS"
+        writes = binding_writes(tree, "MIGRATIONS")
+        if binding_writes(tree, "Migration") > 1:
+            raise ValueError("Migration is bound more than once")
+        dynamic = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
+                          and node.id in dynamic_names})
+        if dynamic or any(isinstance(node, ast.Attribute) and node.attr in ("__dict__", "modules")
+                          for node in ast.walk(tree)):
+            raise ValueError("the module rebinds names dynamically ("
+                             + ", ".join(dynamic or ["__dict__"]) + ")")
+        if any(isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)
+               for node in ast.walk(tree)):
+            raise ValueError("a star import can rebind MIGRATIONS")
         if writes != 1:
             raise ValueError("MIGRATIONS is written other than by its one top-level assignment")
         if not isinstance(registry, ast.Tuple):

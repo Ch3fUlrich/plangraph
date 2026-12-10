@@ -206,3 +206,28 @@ def test_a_schema_raising_train_requires_matching_migration_field(train_repo, ca
     assert cli.main(["go-row", "check", "--repo", str(train_repo), "--head", "train",
                      "--exclude", "0" * 40, "--row", good_row]) == 2
     assert "go_row_train_unreadable" in capsys.readouterr().out
+
+
+def test_a_train_built_before_main_raised_the_schema_is_not_a_regression(train_repo, capsys):
+    """main moved on to schema 2 after the train (schema 1) branched: the train raises nothing."""
+    schema = train_repo / "src/plangraph/keeper/schema_pg.py"
+    schema.parent.mkdir(parents=True, exist_ok=True)
+    _git(train_repo, "checkout", "-q", "main")
+    schema.write_text("MIGRATIONS = (Migration(1, 'a', X),)\n")
+    _git(train_repo, "add", "-A")
+    _git(train_repo, "commit", "-q", "-m", "v1\n\nPlan-Item: plangraph:BASE")
+    _git(train_repo, "checkout", "-q", "-B", "stale")
+    _git(train_repo, "checkout", "-q", "main")
+    schema.write_text("MIGRATIONS = (Migration(1, 'a', X), Migration(2, 'b', Y))\n")
+    _git(train_repo, "add", "-A")
+    _git(train_repo, "commit", "-q", "-m", "v2\n\nPlan-Item: plangraph:MAINMOVE")
+    from plangraph.keeper.evidence_git import GitAdapter
+    from plangraph.keeper.evidence_pr import train_migration_rise
+    assert train_migration_rise(GitAdapter(), str(train_repo), "stale", ["main"]) is None
+    # a head that really lowered the schema below its merge base is still refused
+    _git(train_repo, "checkout", "-q", "-B", "lowered", "main")
+    schema.write_text("MIGRATIONS = (Migration(1, 'a', X),)\n")
+    _git(train_repo, "add", "-A")
+    _git(train_repo, "commit", "-q", "-m", "down\n\nPlan-Item: plangraph:DOWN")
+    with pytest.raises(ValueError, match="regressed"):
+        train_migration_rise(GitAdapter(), str(train_repo), "lowered", ["main"])

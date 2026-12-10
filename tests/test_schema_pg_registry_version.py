@@ -51,3 +51,26 @@ def test_real_schema_pg_matches_runtime_latest():
     from pathlib import Path
     text = Path(schema_pg.__file__).read_text(encoding="utf-8")
     assert schema_pg.registry_version(text) == schema_pg.LATEST
+
+
+@pytest.mark.parametrize("source", [
+    REAL + "exec(\"MIGRATIONS = (Migration(1,'a',X), Migration(2,'b',Y), Migration(3,'c',Z))\")\n",
+    REAL + "globals()['MIGRATIONS'] = (Migration(1,'a',X), Migration(2,'b',Y), Migration(3,'c',Z))\n",
+    REAL + "vars()['MIGRATIONS'] = ()\n",
+    REAL + "setattr(__import__('sys').modules[__name__], 'MIGRATIONS', ())\n",
+    REAL + "import sys\nsys.modules[__name__].MIGRATIONS = ()\n",
+    REAL + "__builtins__.exec('MIGRATIONS = ()')\n",
+    REAL + "from other import *\n",
+    "class Migration:\n    pass\n" + REAL + "class Migration:\n    pass\n",
+    "def Migration(v, n, s):\n    return v\n" + REAL + "Migration = lambda v, n, s: v + 5\n",
+])
+def test_dynamic_rebinding_and_migration_redefinition_are_refused(source):
+    """The reader must refuse, not report the literal version, when the module can rebind the registry."""
+    with pytest.raises(ValueError):
+        schema_pg.registry_version(source)
+
+
+def test_the_exec_rebinding_really_changes_the_runtime_version():
+    """Why the refusal above matters: runtime LATEST is higher than the literal registry."""
+    source = REAL + "exec(\"MIGRATIONS = (Migration(1,'a',X), Migration(2,'b',Y), Migration(3,'c',Z))\")\n"
+    assert _runtime_latest(source) == 3

@@ -404,7 +404,16 @@ def train_migration_rise(git, repo, head, exclude=()):
             raise RuntimeError(f"cannot read {spec}")
         return registry_version(proc.stdout)
 
-    before = max(version_at(rev) for rev in exclude)
+    def base_of(rev):
+        """The commit of *rev* the train grew from: *rev* itself when the head contains it, else the merge
+        base, so a main that moved on after the train was built does not read as a regression."""
+        version_at(rev)                                      # refuses a ref that is not a commit
+        proc = git._run(repo, ["merge-base", head, rev])
+        if proc.returncode != 0 or not proc.stdout.strip():
+            raise ValueError(f"{head} and {rev} share no history")
+        return proc.stdout.strip()
+
+    before = max(version_at(base_of(rev)) for rev in exclude)
     after = version_at(head)
     if after < before:
         raise ValueError(f"keeper schema regressed from {before} to {after}")

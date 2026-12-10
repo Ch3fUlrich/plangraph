@@ -466,13 +466,35 @@ def test_keeper_connection_options_carry_keepalives(tmp_path, monkeypatch):
     assert idle + interval * count <= 60
 
 
-def test_boot_time_parses_proc_stat_and_fails_closed(tmp_path):
-    stat = tmp_path / "stat"
-    stat.write_text("cpu  1 2 3 4\nbtime 1700000000\nprocesses 42\n", encoding="utf-8")
-    assert db_pg._boot_time(stat) == 1700000000.0
-    stat.write_text("cpu  1 2 3 4\n", encoding="utf-8")
-    assert db_pg._boot_time(stat) is None
-    assert db_pg._boot_time(tmp_path / "missing") is None
+def test_uptime_parses_proc_uptime_and_fails_closed(tmp_path):
+    up = tmp_path / "uptime"
+    up.write_text("1234.56 9999.00\n", encoding="utf-8")
+    assert db_pg._uptime_s(up) == 1234.56
+    up.write_text("junk\n", encoding="utf-8")
+    assert db_pg._uptime_s(up) is None
+    assert db_pg._uptime_s(tmp_path / "missing") is None
+
+
+def test_application_name_carries_host_tag_and_keeps_pgappname(monkeypatch):
+    monkeypatch.delenv("PGAPPNAME", raising=False)
+    tag = db_pg._host_tag()
+    assert tag and db_pg._application_name() == tag
+    monkeypatch.setenv("PGAPPNAME", "svc")
+    assert db_pg._application_name() == f"svc {tag}"
+
+
+def test_connect_sets_the_host_tag_as_application_name(monkeypatch):
+    from types import SimpleNamespace
+    seen = {}
+
+    def fake_connect(dsn, **kw):
+        seen.update(kw)
+        return SimpleNamespace(execute=lambda *a, **k: None, close=lambda: None)
+
+    monkeypatch.setattr(db_pg, "_psycopg", lambda: SimpleNamespace(connect=fake_connect, Error=RuntimeError))
+    monkeypatch.delenv("PGAPPNAME", raising=False)
+    db_pg._connect("postgresql://192.0.2.1/db", 5000)
+    assert seen["application_name"] == db_pg._host_tag()
 
 
 def test_local_ip_reads_socket_without_closing_it():
@@ -495,9 +517,10 @@ def test_local_ip_reads_socket_without_closing_it():
 
 
 class _FakeLockRaw:
-    def __init__(self, try_results, holders):
+    def __init__(self, try_results, holders, fail_on=None):
         self._try_results = list(try_results)
         self._holders = list(holders)
+        self.fail_on = fail_on
         self.terminated = []
         self.closed = False
 
@@ -505,8 +528,10 @@ class _FakeLockRaw:
         return -1
 
     def execute(self, sql, params=()):
+        if self.fail_on and self.fail_on in sql:
+            raise RuntimeError("probe failed")
         if "pg_try_advisory_lock" in sql:
-            got = self._try_results.pop(0)
+            got = self._try_results.pop(0) if self._try_results else False
             return type("R", (), {"fetchone": lambda _s: (got,)})()
         if "pg_locks" in sql:
             holders = list(self._holders)
@@ -520,15 +545,24 @@ class _FakeLockRaw:
         self.closed = True
 
 
-def test_lock_pg_terminates_stale_preboot_holder_from_this_host_once(tmp_path, monkeypatch, capsys):
+def _patch_lock(monkeypatch, raw, *, uptime=1000.0, local="192.0.2.10", tag="pgk-aaaaaaaaaaaa"):
     import ipaddress
     from types import SimpleNamespace
 
-    raw = _FakeLockRaw([False, True], [(66755, "192.0.2.10", 1700000000.0 - 600)])
     monkeypatch.setattr(db_pg, "_psycopg", lambda: SimpleNamespace(
         connect=lambda dsn, **kw: raw, Error=RuntimeError))
-    monkeypatch.setattr(db_pg, "_boot_time", lambda: 1700000000.0)
-    monkeypatch.setattr(db_pg, "_local_ip", lambda r: ipaddress.ip_address("192.0.2.10"))
+    monkeypatch.setattr(db_pg, "_uptime_s", lambda: uptime)
+    monkeypatch.setattr(db_pg, "_host_tag", lambda: tag)
+    monkeypatch.setattr(db_pg, "_local_ip", lambda r: ipaddress.ip_address(local) if local else None)
+
+
+TAG = "pgk-aaaaaaaaaaaa"
+
+
+def test_lock_pg_terminates_stale_preboot_holder_from_this_host_once(tmp_path, monkeypatch, capsys):
+    # holder is 600 s older than the 1000 s uptime plus margin
+    raw = _FakeLockRaw([False, True], [(66755, "192.0.2.10", 1000.0 + 600, TAG)])
+    _patch_lock(monkeypatch, raw)
 
     lock = db_pg.lock_pg(tmp_path / "k.db", dsn="postgresql://192.0.2.1/db", schema="keeper")
     try:
@@ -543,26 +577,77 @@ def test_lock_pg_terminates_stale_preboot_holder_from_this_host_once(tmp_path, m
     assert raw.closed
 
 
-@pytest.mark.parametrize(("holders", "boot", "local"), [
-    ([(66755, "192.0.2.10", 1700000000.0 + 10)], 1700000000.0, "192.0.2.10"),
-    ([(66755, "192.0.2.10", 1700000000.0)], 1700000000.0, "192.0.2.10"),
-    ([(66755, "192.0.2.99", 1700000000.0 - 600)], 1700000000.0, "192.0.2.10"),
-    ([(66755, "192.0.2.10", 1700000000.0 - 600)], None, "192.0.2.10"),
-    ([(66755, "192.0.2.10", 1700000000.0 - 600)], 1700000000.0, None),
+@pytest.mark.parametrize(("holders", "uptime", "local"), [
+    # post-boot holder (younger than uptime), also when this host's clock and the database clock disagree:
+    # ages are database-clock durations, so skew cannot make a young holder old
+    ([(66755, "192.0.2.10", 1000.0 - 10, TAG)], 1000.0, "192.0.2.10"),
+    ([(66755, "192.0.2.10", 1000.0, TAG)], 1000.0, "192.0.2.10"),
+    ([(66755, "192.0.2.10", 1000.0 + 59, TAG)], 1000.0, "192.0.2.10"),      # inside the margin
+    # same egress address, other host (other tag, no tag, tag as a mere substring)
+    ([(66755, "192.0.2.10", 5000.0, "pgk-bbbbbbbbbbbb")], 1000.0, "192.0.2.10"),
+    ([(66755, "192.0.2.10", 5000.0, "")], 1000.0, "192.0.2.10"),
+    ([(66755, "192.0.2.10", 5000.0, None)], 1000.0, "192.0.2.10"),
+    ([(66755, "192.0.2.10", 5000.0, "x" + TAG)], 1000.0, "192.0.2.10"),
+    ([(66755, "192.0.2.99", 5000.0, TAG)], 1000.0, "192.0.2.10"),
+    ([(66755, "192.0.2.10", 5000.0, TAG)], None, "192.0.2.10"),
+    ([(66755, "192.0.2.10", 5000.0, TAG)], 1000.0, None),
 ])
 def test_lock_pg_never_terminates_postboot_or_other_host_holder(
-        tmp_path, monkeypatch, holders, boot, local):
-    import ipaddress
-    from types import SimpleNamespace
-
+        tmp_path, monkeypatch, holders, uptime, local):
     raw = _FakeLockRaw([False], holders)
-    monkeypatch.setattr(db_pg, "_psycopg", lambda: SimpleNamespace(
-        connect=lambda dsn, **kw: raw, Error=RuntimeError))
-    monkeypatch.setattr(db_pg, "_boot_time", lambda: boot)
-    monkeypatch.setattr(db_pg, "_local_ip",
-                        lambda r: ipaddress.ip_address(local) if local else None)
+    _patch_lock(monkeypatch, raw, uptime=uptime, local=local)
 
     with pytest.raises(db_pg.KeeperLocked, match="postgres schema keeper"):
         db_pg.lock_pg(tmp_path / "k.db", dsn="postgresql://192.0.2.1/db", schema="keeper")
     assert raw.terminated == []
     assert raw.closed
+
+
+def test_holder_tag_may_follow_a_pgappname_prefix(tmp_path, monkeypatch):
+    raw = _FakeLockRaw([False, True], [(7, "192.0.2.10", 9000.0, f"svc {TAG}")])
+    _patch_lock(monkeypatch, raw)
+    db_pg.lock_pg(tmp_path / "k.db", dsn="postgresql://192.0.2.1/db", schema="keeper").release()
+    assert raw.terminated == [7]
+
+
+def test_a_host_that_cannot_name_itself_terminates_nothing(tmp_path, monkeypatch):
+    raw = _FakeLockRaw([False], [(7, "192.0.2.10", 9000.0, TAG)])
+    _patch_lock(monkeypatch, raw)
+    monkeypatch.setattr(db_pg, "_host_tag", lambda: None)
+    with pytest.raises(db_pg.KeeperLocked):
+        db_pg.lock_pg(tmp_path / "k.db", dsn="postgresql://192.0.2.1/db", schema="keeper")
+    assert raw.terminated == []
+
+
+@pytest.mark.parametrize("fail_on", ["pg_locks", "pg_terminate_backend"])
+def test_a_failing_cleanup_probe_is_a_refusal_not_a_crash(tmp_path, monkeypatch, fail_on):
+    raw = _FakeLockRaw([False, False], [(7, "192.0.2.10", 9000.0, TAG)], fail_on=fail_on)
+    _patch_lock(monkeypatch, raw)
+    with pytest.raises(db_pg.KeeperLocked, match="postgres schema keeper"):
+        db_pg.lock_pg(tmp_path / "k.db", dsn="postgresql://192.0.2.1/db", schema="keeper")
+    assert raw.terminated == []
+
+
+def test_a_failing_cleanup_probe_does_not_break_a_blocking_wait(tmp_path, monkeypatch):
+    raw = _FakeLockRaw([False], [], fail_on="pg_locks")
+    _patch_lock(monkeypatch, raw)
+    lock = db_pg.lock_pg(tmp_path / "k.db", blocking=True, dsn="postgresql://192.0.2.1/db", schema="keeper")
+    lock.release()
+
+
+def test_a_failed_termination_is_not_logged_as_one(tmp_path, monkeypatch, capsys):
+    raw = _FakeLockRaw([False], [(7, "192.0.2.10", 9000.0, TAG)])
+    _patch_lock(monkeypatch, raw)
+    monkeypatch.setattr(raw, "execute", lambda sql, params=(), _o=raw.execute:
+                        type("R", (), {"fetchone": lambda _s: (False,)})()
+                        if "pg_terminate_backend" in sql else _o(sql, params))
+    with pytest.raises(db_pg.KeeperLocked):
+        db_pg.lock_pg(tmp_path / "k.db", dsn="postgresql://192.0.2.1/db", schema="keeper")
+    assert "terminated" not in capsys.readouterr().err
+
+
+def test_a_holder_that_vanished_is_retried_once_without_termination(tmp_path, monkeypatch):
+    raw = _FakeLockRaw([False, True], [])
+    _patch_lock(monkeypatch, raw)
+    db_pg.lock_pg(tmp_path / "k.db", dsn="postgresql://192.0.2.1/db", schema="keeper").release()
+    assert raw.terminated == []

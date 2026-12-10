@@ -800,8 +800,8 @@ def test_s2_daemon_exits_75_within_10s(tmp_path):
         admin = _admin(psycopg)
         try:
             admin.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = %s",
-                (app_name,))
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name LIKE %s",
+                (app_name + "%",))
         finally:
             admin.close()
 
@@ -841,3 +841,22 @@ def test_lock_pg_queries_live_pg_locks_and_keeps_postboot_holder(tmp_path):
         first.release()
     second = db_pg.lock_pg(tmp_path / "k.db", dsn=DSN, schema=schema)
     second.release()
+
+
+@needs_pg
+def test_lock_pg_terminates_a_live_preboot_holder_through_the_real_pg_locks_query(tmp_path, monkeypatch, capsys):
+    """The real query finds the holder; with uptime and margin forced to 0 the holder is 'older than boot'."""
+    schema = "keeper"
+    first = db_pg.lock_pg(tmp_path / "k.db", dsn=DSN, schema=schema)
+    time.sleep(0.3)
+    monkeypatch.setattr(db_pg, "_uptime_s", lambda: 0.0)
+    monkeypatch.setattr(db_pg, "_PREBOOT_MARGIN_S", 0.0)
+    try:
+        second = db_pg.lock_pg(tmp_path / "k.db", dsn=DSN, schema=schema)
+        try:
+            assert "terminated stale pre-boot lock holder" in capsys.readouterr().err
+            assert not first.alive()
+        finally:
+            second.release()
+    finally:
+        first.release()
