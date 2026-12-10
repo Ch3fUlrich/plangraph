@@ -1,5 +1,7 @@
 //! Target-host execution for the placed native-Codex run kind.
 use crate::native_writer::{self, Driver};
+#[path = "native_writer_lab.rs"]
+mod lab;
 use pg_worker_core::cargo_build_target::{Placement, PIN_ENV};
 use pg_worker_core::run::lifecycle;
 use serde_json::{json, Value};
@@ -66,6 +68,7 @@ fn model_args(effort: &str) -> [String; 6] {
 
 struct Host {
     repo: PathBuf,
+    lab: pg_worker_core::lab_profile::Lab,
     run_id: String,
     cwd: PathBuf,
     reviews: PathBuf,
@@ -236,9 +239,16 @@ impl Host {
             .args(["-c", "approval_policy=never"])
             .args(crate::native_writer_sandbox::sandbox_args(&roots).map_err(|e| e.to_string())?)
             .arg("-o")
-            .arg(directory.join("native.last"))
+            .arg(directory.join(if self.lab.enabled {
+                "lab-tmp/native.last"
+            } else {
+                "native.last"
+            }))
             .arg("-")
             .current_dir(&self.cwd);
+        if self.lab.enabled {
+            return self.lab_writer_command(command, roots, directory, &cargo_target);
+        }
         Ok(command)
     }
     fn ledger_row(&self, record: &Value) -> Result<Value, String> {
@@ -583,7 +593,12 @@ impl Driver for Host {
         self.review_run(head, previous)
     }
     fn gates(&mut self) -> Result<(), String> {
-        self.gates_with_scrub(review::scrub_words().as_deref())
+        self.gates_with_scrub(review::scrub_words().as_deref())?;
+        if self.lab.enabled {
+            self.run_lab_gate()?;
+            self.git(&["diff", "--exit-code", "HEAD", "--"])?;
+        }
+        Ok(())
     }
     fn push(&mut self, head: &str) -> Result<Option<String>, String> {
         let Some(target) = self.push_ref.clone() else {
@@ -591,6 +606,28 @@ impl Driver for Host {
         };
         let _guard = crate::writer_control::mutation_guard(&self.record_path)?;
         self.publish_head(head, &target)?;
+        if self.lab.enabled {
+            let branch = target
+                .strip_prefix("refs/heads/")
+                .ok_or("invalid lab lane ref")?;
+            let base = self
+                .base_ref
+                .strip_prefix("refs/heads/")
+                .ok_or("invalid lab base ref")?;
+            pg_spawnd::step_runner_shell::draft_pr(
+                branch,
+                Some(base),
+                &format!("Lab writer {}", self.run_id),
+                "Held-out checks passed. Human review and merge required.",
+                |args| {
+                    output(
+                        self.command(&args[0])
+                            .current_dir(&self.cwd)
+                            .args(&args[1..]),
+                    )
+                },
+            )?;
+        }
         Ok(Some(target))
     }
     fn record_quota(&mut self, limit: &crate::native_writer::quota::Limit) -> Result<(), String> {

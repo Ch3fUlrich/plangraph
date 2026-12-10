@@ -33,6 +33,7 @@ fn terminal_writer_appends_ledger_with_log_tokens_once() {
     let cwd = dir.path().join("worktree");
     fs::create_dir(&cwd).unwrap();
     let mut host = Host {
+        lab: Default::default(),
         repo: cwd.clone(),
         run_id: "run-fixture".into(),
         cwd,
@@ -151,6 +152,7 @@ fn ledger_report_sums_runs_per_utc_day_and_marks_unknowns() {
 fn successful_writer_measures_committed_lines_items_and_json_usage() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host {
+        lab: Default::default(),
         repo: dir.path().into(),
         cwd: dir.path().into(),
         run_id: "run-success".into(),
@@ -500,6 +502,7 @@ print(json.dumps({'run_id': 'run-rv1', 'status': 'completed', 'host': 'fixture-w
     )
     .unwrap();
     let mut host = Host {
+        lab: Default::default(),
         repo: cwd.clone(),
         run_id: "run-host".into(),
         cwd: cwd.clone(),
@@ -665,6 +668,7 @@ fn session_excerpt_is_per_head_and_absent_without_a_session_log() {
     let record_dir = dir.path().join("runs/run-x");
     fs::create_dir_all(&record_dir).unwrap();
     let host = Host {
+        lab: Default::default(),
         repo: dir.path().to_path_buf(),
         run_id: "run-x".into(),
         cwd: dir.path().to_path_buf(),
@@ -750,6 +754,7 @@ fn session_excerpt_of_a_fixed_head_omits_the_output_of_the_head_whose_gate_faile
     let run = dir.path().join("runs/run-x");
     fs::create_dir_all(&run).unwrap();
     let mut host = Host {
+        lab: Default::default(),
         repo: cwd.clone(),
         run_id: "run-x".into(),
         cwd: cwd.clone(),

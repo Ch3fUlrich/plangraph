@@ -83,6 +83,7 @@ fn native_class_search_uses_the_pinned_range_under_the_policy_lease() {
     git(&["commit", "-qm", "base"]);
     let base = git(&["rev-parse", "HEAD"]);
     let host = Host {
+        lab: Default::default(),
         repo: cwd.clone(),
         run_id: "run-policy-fixture".into(),
         cwd: cwd.clone(),

@@ -44,6 +44,7 @@ fn local_base_fixture(dir: &Path) -> Host {
         &["commit", "-q", "--allow-empty", "-m", "unpushed lane head"],
     );
     Host {
+        lab: Default::default(),
         repo,
         run_id: "run-local-base".into(),
         cwd: dir.join("worktrees/run-local-base"),

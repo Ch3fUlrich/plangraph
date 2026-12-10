@@ -135,3 +135,11 @@ Run the tool with Python:
 ```sh
 python tools/oc_lane_wake.py --help
 ```
+
+## Lab profile
+
+Enable `[lab]` in the [site config](docs/site-config.md#lab-profile) to use
+non-training routes for private repositories and refuse listed data paths during
+prompt assembly. Lab writers use the worker's Landlock jail and an independent
+held-out gate. After review and checks pass, the supervisor publishes a lane
+branch as a draft pull request for a human to review and merge.

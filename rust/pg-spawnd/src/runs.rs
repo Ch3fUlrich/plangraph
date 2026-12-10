@@ -54,6 +54,7 @@ impl Runs {
         plan: Value,
         mut launch_adapter: impl FnMut(&Path, &Value) -> Result<crate::launch::LaunchSpec, ToolError>,
     ) -> Result<Value, ToolError> {
+        crate::lab::guard_prompt(args)?;
         let (run_id, job_id) = (new_run_id(), new_job_id());
         let admission = match crate::round_progress::admit(state, args) {
             Ok(admission) => admission,
@@ -197,6 +198,9 @@ impl Runs {
         dry: bool,
         group_meta: Option<(&str, usize, usize, &[String])>,
     ) -> Result<Value, ToolError> {
+        let lab = crate::lab::Lab::load().map_err(crate::placement::parameter)?;
+        let repos = crate::prompt::repos();
+        crate::lab::guard_leg(&lab, crate::lab::repo(&args["card"], &repos), leg)?;
         // The id is claimed before the prompt, the captured config or any record is written
         // into its directory: a refused id leaves every existing run of that id untouched.
         if !dry {

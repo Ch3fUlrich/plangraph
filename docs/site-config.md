@@ -105,3 +105,23 @@ arguments) to `<state>/site-commands.jsonl`.
 
 The inventory of the site scripts these commands retire is
 [site-scripts-inventory.md](site-scripts-inventory.md).
+
+## Lab profile
+
+The `[lab]` table configures the Rust spawner and its native writer on each
+participating host. Enable the profile with `enabled = true`. The router treats
+repositories as private unless their canonical checkout paths occur in
+`public_repos`. Private routes require an explicit non-training catalog entry.
+
+`deny_paths` lists repository-relative file paths and directory prefixes.
+Prompt admission checks explicit file paths and the changed paths of registered
+diffs before reading their contents. Keep research datasets outside the writer
+checkout and its Git history.
+
+Lab writer hosts need Linux Landlock, a systemd user manager, `jail_bin` pointing
+to the worker's absolute `pg-jail` executable, and `heldout_gate` pointing to
+a trusted absolute executable outside the checkout. The gate runs in a separate
+jail against the checked head. `writer_home` identifies a dedicated Codex
+directory with the approved provider's credentials and settings. Configure the
+same profile on the dispatch and target hosts. The target refuses a lab request
+when its local profile is disabled.

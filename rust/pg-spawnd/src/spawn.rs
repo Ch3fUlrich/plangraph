@@ -269,6 +269,18 @@ pub(crate) fn spawn(
     host: &str,
     runs: &crate::runs::Runs,
 ) -> Result<Value, ToolError> {
+    let profile = crate::lab::Lab::load().map_err(parameter)?;
+    if profile.enabled && args.get("role").is_none_or(|role| role == "implement") {
+        crate::lab::guard_prompt(args)?;
+        let mut request = args.clone();
+        let card = request
+            .get_mut("card")
+            .filter(|card| card.is_object())
+            .ok_or_else(|| parameter("lab writer requires a card"))?;
+        card["run_kind"] = json!("native-codex");
+        card["lab_required"] = json!(true);
+        return placement::native_spawn(state, &request);
+    }
     if args
         .get("card")
         .is_some_and(|card| card["run_kind"] == "native-codex")

@@ -27,6 +27,7 @@ fn writer_ledger_uses_only_proven_clean_main_for_initial_line_attribution() {
     fs::create_dir(&repo).unwrap();
     fs::create_dir_all(&run).unwrap();
     let mut host = Host {
+        lab: Default::default(),
         repo: repo.clone(),
         cwd: repo.clone(),
         run_id: "run-ledgerbase".into(),

@@ -34,3 +34,6 @@ rust/plangraph-cli/src/lessons/** -> CONTRIBUTING.md
 rust/plangraph-cli/src/site/** -> docs/site-config.md
 rust/plangraph-cli/src/throughput/weekly* -> docs/weekly-five-numbers.md
 rust/plangraph-cli/tests/weekly_numbers.rs -> docs/weekly-five-numbers.md
+rust/pg-spawnd/src/lab*.rs -> docs/site-config.md
+rust/pg-spawnd/src/native_writer_lab.rs -> docs/site-config.md
+rust/worker-core/src/lab_profile.rs -> docs/site-config.md
