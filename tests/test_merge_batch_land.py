@@ -789,3 +789,27 @@ def test_an_approved_by_line_covers_parts_without_seat_runs(monkeypatch, tmp_pat
     else:
         with pytest.raises(mbl.MergeBatchError, match="lacks a keeper-bound review"):
             mbl.require_part_seats(st, str(approval))
+
+
+def test_go_req_carries_the_deploy_plan_and_files_its_blockers(env):
+    go_ready(env)
+    bin_dir = env.tmp / "pgbin"
+    bin_dir.mkdir()
+    log = env.tmp / "pg-calls.txt"
+    (bin_dir / "plangraph").write_text(
+        "#!/bin/sh\n"
+        f"echo \"$@\" >> {log}\n"
+        "if [ \"$1\" = land-train ]; then\n"
+        "  while [ $# -gt 0 ]; do [ \"$1\" = --blockers-out ] && echo '{\"items\":[]}' > \"$2\"; shift; done\n"
+        "  echo 'deploy: pg-a.service@alpha'\n"
+        "  echo 'blocker plangraph:LE-DEPLOY-BLOCKED-PG-B-BETA: dry run failed'\n"
+        "fi\n")
+    (bin_dir / "plangraph").chmod(0o755)
+    env.env.update(PATH=f"{bin_dir}:{env.env['PATH']}", PG_LAND_DEPLOY_HOSTS=str(env.tmp / "hosts.json"),
+                   PG_LAND_KEEPER_L1="plangraph keeper")
+    result = env.run("go-req", "--name", "g1")
+    assert result.returncode == 0, result.stderr
+    assert "deploy: pg-a.service@alpha blockers [plangraph:LE-DEPLOY-BLOCKED-PG-B-BETA]; " in result.stdout
+    calls = log.read_text()
+    assert "land-train deploy-plan --repo" in calls and "--probe hosts" in calls and "--blockers-out" in calls
+    assert "keeper define --file" in calls

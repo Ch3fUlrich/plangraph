@@ -790,6 +790,27 @@ def cmd_review(args):
     return 0
 
 
+def deploy_plan_report(st, head):
+    """The `deploy: ...` GO-REQ field from `land-train deploy-plan`, empty when no host registry is configured.
+
+    A target whose install dry run fails is filed as a blocker item (keeper define) and named here.
+    """
+    hosts = os.environ.get("PG_LAND_DEPLOY_HOSTS")
+    if not hosts:
+        return ""
+    with tempfile.TemporaryDirectory() as tmp:
+        blockers = Path(tmp) / "blockers.json"
+        result = run(["plangraph", "land-train", "deploy-plan", "--repo", st["worktree"], "--base", st["base_head"],
+                      "--head", head, "--hosts", hosts, "--probe", "hosts", "--blockers-out", str(blockers)], timeout=600)
+        lines = result.stdout.splitlines()
+        deploy = next((line for line in lines if line.startswith("deploy: ")), "deploy: none")
+        keys = [line[len("blocker "):].split(": ", 1)[0] for line in lines if line.startswith("blocker ")]
+        define = os.environ.get("PG_LAND_KEEPER_L1", "").split()
+        if keys and define and blockers.exists():
+            run([*define, "define", "--file", str(blockers)], timeout=120)
+    return deploy + (f" blockers [{','.join(keys)}]" if keys else "")
+
+
 def cmd_go_req(args):
     st = load_state(args.name)
     if st["status"] != "pushed" or not st.get("pr") or not st.get("base_head"):
@@ -825,7 +846,7 @@ def cmd_go_req(args):
     timeline = f"timeline: {summary}; " if summary else ""
     line = (f"GO-REQ #{st['pr']} {st['repo']} head {head}; diff stat: {stat}; parts: " + "; ".join(parts) +
             f"; CI run {ci['id']} state={ci['state']} conclusion={ci['conclusion']}; "
-            f"{go_key_block(active)}; {timeline}{migration}PLAN {plan} conforms={'no' if deviations else 'yes'} deviations={deviation}"
+            f"{go_key_block(active)}; {deploy_plan_report(st, head) + '; ' if os.environ.get('PG_LAND_DEPLOY_HOSTS') else ''}{timeline}{migration}PLAN {plan} conforms={'no' if deviations else 'yes'} deviations={deviation}"
             + (f"; {windows_report(st, head)}" if windows_report(st, head) else ""))
     if keeper_landing_configured() and st.get("go_requested_head") != head:
         st.update(go_requested_head=head, go_requested_at_ms=landing_now())
