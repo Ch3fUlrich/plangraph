@@ -4,6 +4,7 @@ import pytest
 from plangraph.keeper import schema_pg
 
 
+CLS = "from dataclasses import dataclass\n@dataclass(frozen=True)\nclass Migration:\n    version: int\n    name: str\n    sql: str\n"
 REAL = "MIGRATIONS = (Migration(1, 'a', X), Migration(2, 'b', Y))\n"
 
 
@@ -67,6 +68,13 @@ def test_real_schema_pg_matches_runtime_latest():
     REAL + "import sys\ngetattr(sys, 'modules')[__name__].MIGRATIONS = ()\n",
     REAL + "import importlib\nimportlib.import_module(__name__).MIGRATIONS = ()\n",
     REAL + "object.__setattr__(MIGRATIONS[-1], 'version', 99)\n",
+    REAL + "Migration.version = property(lambda self: 99)\n",
+    REAL + "MIGRATIONS[-1].version = 99\n",
+    REAL + "import pickle\npickle.loads(b'')\n",
+    REAL + "import marshal\n",
+    CLS.replace("@dataclass(frozen=True)", "@dataclass") + REAL,
+    CLS.replace("sql: str", "sql: str\n    def __post_init__(self):\n        pass") + REAL,
+    CLS.replace("sql: str", "sql: str\n    @property\n    def version(self):\n        return 99") + REAL,
     REAL + "def _f():\n    pass\n_f.__globals__['MIGRATIONS'] = ()\n",
     REAL + "(lambda: 0).__globals__['MIGRATIONS'] = (Migration(1, 'a', X), Migration(2, 'b', Y), Migration(3, 'c', Z))\n",
     "Migration = lambda v, n, s: v + 5\nMIGRATIONS = (Migration(1, 'a', X), Migration(2, 'b', Y))\n",

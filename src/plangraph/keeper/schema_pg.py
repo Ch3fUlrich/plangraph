@@ -411,8 +411,7 @@ def registry_version(source):
     # Self-contained: the Rust train gate runs only this function, so its helpers live inside it.
     dynamic_names = frozenset({"exec", "eval", "compile", "globals", "locals", "vars", "setattr", "delattr",
                                "getattr", "__import__", "__builtins__", "__dict__", "modules", "import_module"})
-    reflective_modules = frozenset({"builtins", "importlib", "sys", "types", "runpy", "ctypes", "gc", "inspect",
-                                    "operator", "functools"})
+    allowed_imports = frozenset({"__future__", "ast", "re", "dataclasses"})  # absolute imports; the rest is opaque
     def binding_writes(tree, name):
         """How many places in *tree* bind *name* (assignment, loop, import, def, global, capture)."""
         writes = 0
@@ -449,7 +448,7 @@ def registry_version(source):
                             for name in ([a.name for a in node.names] if isinstance(node, ast.Import)
                                          else [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level
                                          else [])
-                            if name.split(".")[0] in reflective_modules})
+                            if name.split(".")[0] not in allowed_imports})
         # every dunder attribute (__globals__, __setattr__, __dict__, ...) and dunder name but __all__ and __name__ reaches
         # module state reflectively
         dynamic = sorted(set(dynamic) | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
@@ -458,6 +457,21 @@ def registry_version(source):
                             and node.id.startswith("__") and node.id.endswith("__") and node.id not in ("__all__", "__name__")})
         if dynamic:
             raise ValueError("the module rebinds names dynamically (" + ", ".join(dynamic) + ")")
+        if any(isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) for node in ast.walk(tree)):
+            raise ValueError("an attribute is assigned or deleted")
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == "Migration":
+                frozen = [d for d in node.decorator_list if isinstance(d, ast.Call)
+                          and isinstance(d.func, ast.Name) and d.func.id == "dataclass"
+                          and [(k.arg, k.value.value) for k in d.keywords
+                               if isinstance(k.value, ast.Constant)] == [("frozen", True)]
+                          and len(d.keywords) == 1
+                          and not d.args]
+                if (len(node.decorator_list) != 1 or not frozen or node.bases or node.keywords
+                        or any(not isinstance(item, ast.AnnAssign) and not (
+                            isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant))
+                            for item in node.body)):
+                    raise ValueError("Migration must be a plain frozen dataclass of annotated fields")
         if binding_writes(tree, "Migration") > (1 if any(isinstance(node, ast.ClassDef) and node.name == "Migration"
                                                          for node in tree.body) else 0):
             raise ValueError("Migration must be bound at most once, and only by a top-level class")
