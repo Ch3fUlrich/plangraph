@@ -1,0 +1,241 @@
+//! Shared parts of the role lifecycle: roster reading, the one launch of a role from a
+//! handoff, its confirmation (an assistant turn and a live agents row) and the role lock.
+//! The successor step of `ready` and the boot resume both start a role through `start_role`.
+
+use crate::session::role_of;
+use regex::Regex;
+use serde_json::{json, Value};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+/// What the lifecycle steps need from the machine; tests supply a scripted one.
+pub trait Host {
+    fn roster(&self) -> io::Result<Vec<Value>>;
+    /// Run a command; (exit code, stdout).
+    fn run(&self, argv: &[String]) -> io::Result<(i32, String)>;
+    /// Whether the session's transcript holds an assistant turn.
+    fn assistant_turn(&self, session_id: &str) -> bool;
+    fn alert(&self, line: &str);
+    fn now(&self) -> f64;
+    fn wait(&self, seconds: f64);
+}
+
+pub struct Ctx {
+    /// The routing state directory (launch specs, role locks, boot records).
+    pub state: PathBuf,
+    /// Program and leading arguments of the session launcher (`pg-spawnd session`).
+    pub launcher: Vec<String>,
+    /// Longest wait for a started session to show a turn and a live row.
+    pub confirm_s: f64,
+    pub step_s: f64,
+}
+
+/// A launch confirmation that fails after this many seconds triggers the one retry.
+pub const CONFIRM_S: f64 = 180.0;
+/// One launch per role and handoff inside this window, as the watchdog keeps it.
+const QUIET_S: f64 = 180.0;
+
+static STARTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^fleet-launch: started ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*$")
+        .unwrap()
+});
+
+/// A row of `claude agents --json --all` that is a running or waiting session.
+pub fn is_live(row: &Value) -> bool {
+    match row["state"].as_str() {
+        Some(state) => !matches!(state, "done" | "stopped" | "failed" | ""),
+        None => row["kind"] == "interactive",
+    }
+}
+
+pub fn session_id(row: &Value) -> &str {
+    row["sessionId"].as_str().unwrap_or_default()
+}
+
+pub fn started_at(row: &Value) -> f64 {
+    row["startedAt"].as_f64().unwrap_or(0.0)
+}
+
+pub fn row_role(row: &Value) -> &str {
+    role_of(row["name"].as_str().unwrap_or_default())
+}
+
+pub fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+pub fn write_json(path: &Path, doc: &Value) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec(doc)?)?;
+    fs::rename(&tmp, path)
+}
+
+/// The launch spec of a role when it names a model, an effort and a prompt file.
+pub fn launch_spec(state: &Path, role: &str) -> Option<Value> {
+    let spec = read_json(&state.join("launch").join(format!("{role}.json")))?;
+    ["model", "effort", "prompt_file"]
+        .iter()
+        .all(|key| spec[key].as_str().is_some_and(|s| !s.is_empty()))
+        .then_some(spec)
+}
+
+pub fn role_stopped(state: &Path, role: &str) -> bool {
+    state
+        .join("stopped-roles")
+        .join(format!("{role}.json"))
+        .exists()
+}
+
+/// Holds the role lock the watchdog uses, so only one launcher acts on a role at a time.
+pub struct RoleLock(#[allow(dead_code)] fs::File);
+
+pub fn lock_role(state: &Path, role: &str) -> Option<RoleLock> {
+    let dir = state.join("role-locks");
+    fs::create_dir_all(&dir).ok()?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(format!("{role}.lock")))
+        .ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is owned by `file` for the whole call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return None;
+        }
+    }
+    Some(RoleLock(file))
+}
+
+/// Claims the role's launch stamp (the watchdog's `<role>.last.json`): None when this
+/// handoff was launched from a moment ago, else the stamp is written.
+pub fn claim_stamp(state: &Path, role: &str, handoff: &Path, now: f64) -> Result<(), String> {
+    let path = state.join("role-locks").join(format!("{role}.last.json"));
+    if let Some(last) = read_json(&path) {
+        let age = now - last["ts"].as_f64().unwrap_or(f64::NEG_INFINITY);
+        if last["handoff"].as_str() == handoff.to_str() && (0.0..QUIET_S).contains(&age) {
+            return Err(format!(
+                "role launched from this handoff {age:.0} s ago; no second launch"
+            ));
+        }
+    }
+    let doc = json!({"handoff": handoff, "ts": now, "name": role});
+    write_json(&path, &doc).map_err(|e| format!("role launch stamp unwritable: {e}; no launch"))
+}
+
+pub fn release_stamp(state: &Path, role: &str) {
+    let _ = fs::remove_file(state.join("role-locks").join(format!("{role}.last.json")));
+}
+
+/// The prompt a restart starts from: the launch spec's prompt file without an earlier
+/// restart line, behind a fresh one naming `handoff`.
+fn restart_prompt(spec: &Value, handoff: &Path) -> String {
+    let original = spec["prompt_file"]
+        .as_str()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let body = if original.starts_with("Restart from handoff ") {
+        original.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        original.as_str()
+    };
+    let body = body.strip_prefix('\n').unwrap_or(body);
+    format!(
+        "Restart from handoff {}. Run `resume-digest` first.\n\n{body}",
+        handoff.display()
+    )
+}
+
+/// Starts the role from `handoff` through the session launcher and returns the new session id.
+pub fn launch(
+    host: &dyn Host,
+    ctx: &Ctx,
+    role: &str,
+    spec: &Value,
+    handoff: &Path,
+) -> Result<String, String> {
+    let restart = ctx.state.join("launch").join(format!("{role}.restart.md"));
+    let write = fs::create_dir_all(restart.parent().unwrap())
+        .and_then(|()| fs::write(&restart, restart_prompt(spec, handoff)));
+    write.map_err(|e| format!("restart record unwritable: {e}"))?;
+    let cwd = spec["cwd"].as_str().unwrap_or("/");
+    let mut argv = ctx.launcher.clone();
+    argv.extend([
+        role.to_owned(),
+        cwd.to_owned(),
+        spec["model"].as_str().unwrap_or_default().to_owned(),
+        spec["effort"].as_str().unwrap_or_default().to_owned(),
+        restart.display().to_string(),
+        "--respawn".to_owned(),
+    ]);
+    for (flag, key) in [("--host", "host"), ("--mcp", "mcp")] {
+        if let Some(value) = spec[key].as_str().filter(|v| !v.is_empty()) {
+            argv.extend([flag.to_owned(), value.to_owned()]);
+        }
+    }
+    let (code, stdout) = host.run(&argv).map_err(|e| format!("launch failed: {e}"))?;
+    let id = STARTED
+        .captures_iter(&stdout)
+        .last()
+        .map(|m| m[1].to_owned());
+    match (code, id) {
+        (0, Some(id)) => Ok(id),
+        (0, None) => Err("launch output has no started session id".to_owned()),
+        (code, _) => Err(format!("launcher exit {code}")),
+    }
+}
+
+/// Waits until the session has an assistant turn and a live agents row; false at the deadline.
+pub fn confirm(host: &dyn Host, ctx: &Ctx, id: &str) -> bool {
+    let deadline = host.now() + ctx.confirm_s;
+    loop {
+        let live = host
+            .roster()
+            .is_ok_and(|rows| rows.iter().any(|r| session_id(r) == id && is_live(r)));
+        if live && host.assistant_turn(id) {
+            return true;
+        }
+        if host.now() >= deadline {
+            return false;
+        }
+        host.wait(ctx.step_s);
+    }
+}
+
+/// Starts the role and proves it ran; a start that is not proven in time is stopped
+/// and retried once. Returns the proven session id, or why none was.
+pub fn start_role(
+    host: &dyn Host,
+    ctx: &Ctx,
+    role: &str,
+    spec: &Value,
+    handoff: &Path,
+) -> Result<String, String> {
+    let mut last = String::new();
+    for _ in 0..2 {
+        match launch(host, ctx, role, spec, handoff) {
+            Ok(id) if confirm(host, ctx, &id) => return Ok(id),
+            Ok(id) => {
+                last = format!(
+                    "session {id} showed no assistant turn and live row in {} s",
+                    ctx.confirm_s
+                );
+                // An unproven start must not stay beside its retry: one live session per role.
+                let _ = host.run(&["claude".to_owned(), "stop".to_owned(), id]);
+            }
+            Err(error) => last = error,
+        }
+    }
+    // A failed start is not a launch: the next launcher must not meet the quiet window.
+    release_stamp(&ctx.state, role);
+    Err(last)
+}
