@@ -116,7 +116,12 @@ impl Held {
     /// lease record names that parent, so a stray variable never borrows a slot someone else uses.
     pub(super) fn inherited(primary: &Path, named: &Path) -> Result<Self> {
         #[cfg(unix)]
-        return Self::inherited_from(primary, named, std::os::unix::process::parent_id());
+        {
+            let parent = std::os::unix::process::parent_id();
+            let held = Self::inherited_from(primary, named, parent)?;
+            die_with_parent(parent)?;
+            Ok(held)
+        }
         #[cfg(not(unix))]
         Err(format!("{LEASED_SLOT_ENV} needs a unix host"))
     }
@@ -138,6 +143,26 @@ impl Held {
             _lease: None,
         })
     }
+}
+
+/// The child holds no lock of its own, so it must not outlive the parent that does: once the
+/// parent dies another run may reap the lease and rewrite the slot's checkout under a running child.
+#[cfg(target_os = "linux")]
+fn die_with_parent(parent: u32) -> Result<()> {
+    // SAFETY: PR_SET_PDEATHSIG only sets the signal this process gets when its parent exits.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 {
+        return Err("cannot tie the check to its parent process".into());
+    }
+    // The parent may have exited before the signal was armed.
+    if std::os::unix::process::parent_id() != parent {
+        return Err("the process holding the slot exited".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn die_with_parent(_: u32) -> Result<()> {
+    Ok(())
 }
 
 /// Run one step, echo its stderr unchanged, and for cargo steps record how long it
@@ -839,4 +864,24 @@ fn a_child_borrows_only_the_slot_its_parent_holds() {
         let unleased = Held::inherited_from(&primary, &other, me).unwrap_err();
         assert!(unleased.contains("names no leased slot"), "{unleased}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_of_a_leasing_parent_dies_with_it() {
+    let parent = std::os::unix::process::parent_id();
+    die_with_parent(parent).unwrap();
+    let mut armed: libc::c_int = 0;
+    // SAFETY: PR_GET_PDEATHSIG writes one int to the pointer.
+    assert_eq!(
+        unsafe { libc::prctl(libc::PR_GET_PDEATHSIG, &mut armed) },
+        0
+    );
+    assert_eq!(armed, libc::SIGKILL);
+    assert!(
+        die_with_parent(parent + 1).is_err(),
+        "a parent that is not ours is refused"
+    );
+    // SAFETY: clears the signal again so the test runner's own lifetime is unchanged.
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, 0) };
 }
