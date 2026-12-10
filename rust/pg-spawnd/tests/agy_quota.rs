@@ -66,7 +66,7 @@ print(json.dumps(dict(snapshot=snapshot, legacy=legacy_state, gemini_only=gemini
             .map(|leg| leg["model"].as_str().unwrap())
             .collect()
     };
-    // D-6652 / D-7190: the two required OpenCode seats lead, so a Hydrogen or Argon limit never changes the first leg.
+    // D-6652 / D-7190 / D-7192: the two required OpenCode seats (Muse, SubQ) lead, so a Hydrogen or Argon limit never changes the first leg.
     for stage in ["initial", "hydrogen", "argon"] {
         assert_eq!(
             result[stage]["first_leg"]["model"],
@@ -78,6 +78,7 @@ print(json.dumps(dict(snapshot=snapshot, legacy=legacy_state, gemini_only=gemini
         initial,
         [
             "opencode-go/muse-ember-1.1-free",
+            "opencode-go/subq-savant-1.4-free",
             "opencode-go/deepseek-v4.1-flash",
             "gemini-4-hydrogen-high",
             "mimo/mimo-v2.6-pro", // the MiMo Pro review leg with read-only tools
