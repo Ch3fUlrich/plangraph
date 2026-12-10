@@ -452,7 +452,8 @@ def registry_version(source):
         if isinstance(node, ast.GeneratorExp):     # comprehension variables are local to it
             return (plain(node.elt) and len(node.generators) == 1 and not node.generators[0].ifs
                     and not node.generators[0].is_async and plain(node.generators[0].iter)
-                    and all(isinstance(t, ast.Name) for t in ast.walk(node.generators[0].target)
+                    and all(isinstance(t, ast.Name) and t.id not in reserved | plain_calls and not dunder(t.id)
+                            for t in ast.walk(node.generators[0].target)
                             if not isinstance(t, (ast.Tuple, ast.Store))))
         if isinstance(node, ast.Attribute):
             return not dunder(node.attr) and plain(node.value)
