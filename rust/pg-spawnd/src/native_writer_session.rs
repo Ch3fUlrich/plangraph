@@ -227,7 +227,7 @@ mod tests {
             );
             host.tool_path = std::env::join_paths(
                 std::iter::once(dir.path().to_path_buf())
-                    .chain(std::env::split_paths(host.tool_path.as_ref())),
+                    .chain(std::env::split_paths(&host.tool_path)),
             )
             .unwrap()
             .into_string()
