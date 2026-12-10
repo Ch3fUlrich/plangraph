@@ -580,8 +580,9 @@ def test_review_probe_selects_routed_legs_and_excludes_failed_from_route(tmp_pat
     card = {'estimate_tokens': 1000, 'diff_ref': {'repo': str(tmp_path), 'base': 'a', 'head': 'b'}}
     plan = plan_spawn(card, role='review', writer_families=('openai',), leg_reader=store, catalog_rows=())
     assert not {'agy-gemini-4-argon-low', 'agy-gemini-4-argon-medium'} & {leg.id for leg in plan.legs}
-    assert [leg.id for leg in plan.legs[:3]] == [
-        'opencode-go-muse-ember', 'opencode-go-deepseek-v4-flash', 'agy-gemini-4-hydrogen-high']
+    assert [leg.id for leg in plan.legs[:4]] == [
+        'opencode-go-muse-ember', 'opencode-go-subq-savant', 'opencode-go-deepseek-v4-flash',
+        'agy-gemini-4-hydrogen-high']
     assert any(s['leg'] == 'agy-gemini-4-argon-low' and s['reason'] == 'down' for s in plan.skipped)
 
     # Shared LegAdapter must honor the stored down probe even when the gateway snapshot is healthy.
