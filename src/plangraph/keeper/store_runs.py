@@ -64,13 +64,14 @@ def go_key_scope(statement):
     return {key.strip() for key in block[1].split(",")}
 
 
-def go_row_check(text, *, delivered=None, deferred=(), plan_key=None):
+def go_row_check(text, *, delivered=None, deferred=(), plan_key=None, expected_migration=None):
     """``(accepted, reason)`` for one GO row's decision cell, by the grammar ``close_merged`` reads.
 
     The reason of a refusal starts with its code (``go_row_not_go``, ``go_row_key_token``,
-    ``go_row_keys_malformed``, and with a train's *delivered* keys ``go_row_keys_missing`` or
-    ``go_row_keys_unbacked``). ``plan_key`` (the batch item, trailered only on the landing merge)
-    may be named without a trailered commit; a *deferred* key must not be named.
+    ``go_row_keys_malformed``, and with a train's *delivered* keys ``go_row_keys_missing``,
+    ``go_row_keys_unbacked``, or ``go_row_migration_missing``). ``plan_key`` (the batch item,
+    trailered only on the landing merge) may be named without a trailered commit; a *deferred* key
+    must not be named.
     """
     from .store_waiver import _go_statement  # lazy: store_waiver imports this module
     statement = _go_statement(text)
@@ -84,6 +85,13 @@ def go_row_check(text, *, delivered=None, deferred=(), plan_key=None):
     scope = go_key_scope(statement)
     if scope is not None and not scope:
         return False, "go_row_keys_malformed: GO-KEYS must be one [project:KEY,project:KEY] block"
+    if expected_migration is not None:
+        markers = [field.strip() for field in statement.split(";")[1:]
+                   if field.strip().startswith("MIGRATION ")]
+        if markers != [f"MIGRATION {expected_migration}"]:
+            return False, (f"go_row_migration_missing: keeper schema rises to {expected_migration}; "
+                           f"GO row must include MIGRATION {expected_migration} and deploy uses "
+                           "plangraph keeper-restart")
     if delivered is None:
         return True, "accept"
     if scope is None:

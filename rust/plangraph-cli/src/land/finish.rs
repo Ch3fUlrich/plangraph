@@ -105,6 +105,14 @@ delivered, _deferred = train_trailer_keys(GitAdapter(), sys.argv[1], sys.argv[2]
 json.dump(delivered, sys.stdout)
 "#;
 
+/// The raised keeper Postgres schema version of `head` above `exclude`, or `null`.
+const TRAIN_MIGRATION: &str = r#"
+import json, sys
+from plangraph.keeper.evidence_git import GitAdapter
+from plangraph.keeper.evidence_pr import train_migration_rise
+json.dump(train_migration_rise(GitAdapter(), sys.argv[1], sys.argv[2], [sys.argv[3]]), sys.stdout)
+"#;
+
 fn git(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args);
@@ -140,6 +148,7 @@ struct Landed {
     merge: String,
     run: u64,
     keys: Vec<String>,
+    migration: Option<u32>,
 }
 
 fn read_landed(f: &Finish, host: &mut dyn Host) -> Result<Landed, String> {
@@ -179,16 +188,21 @@ fn read_landed(f: &Finish, host: &mut dyn Host) -> Result<Landed, String> {
         }
         None => return Err(format!("no tests run on head {head}")),
     };
-    let mut python = crate::base_fresh::python_command(Some(&f.repo));
-    python
-        .args(["-B", "-P", "-c", TRAIN_KEYS])
-        .arg(&f.repo)
-        .args([head, f.previous_main.as_str()]);
-    let keys: Vec<String> = serde_json::from_str(&host.run(python)?)
+    let run_py = |host: &mut dyn Host, script: &str| {
+        let mut python = crate::base_fresh::python_command(Some(&f.repo));
+        python
+            .args(["-B", "-P", "-c", script])
+            .arg(&f.repo)
+            .args([head, f.previous_main.as_str()]);
+        host.run(python)
+    };
+    let keys: Vec<String> = serde_json::from_str(&run_py(host, TRAIN_KEYS)?)
         .map_err(|_| "train keys: invalid keeper output".to_string())?;
     if keys.is_empty() {
         return Err(format!("no Plan-Item keys in {}..{head}", f.previous_main));
     }
+    let migration: Option<u32> = serde_json::from_str(&run_py(host, TRAIN_MIGRATION)?)
+        .map_err(|_| "train migration: invalid keeper output".to_string())?;
     Ok(Landed {
         slug,
         data_slug,
@@ -196,6 +210,7 @@ fn read_landed(f: &Finish, host: &mut dyn Host) -> Result<Landed, String> {
         merge: merge.into(),
         run,
         keys,
+        migration,
     })
 }
 
@@ -246,6 +261,7 @@ pub fn finish(f: &Finish, host: &mut dyn Host) -> Result<Vec<String>, String> {
                 ci_run: landed.run,
                 keys: &landed.keys,
                 note: f.note.as_deref(),
+                migration: landed.migration,
                 by: &f.by,
                 time: &time,
             };

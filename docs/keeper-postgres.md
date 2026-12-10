@@ -34,7 +34,7 @@ Dialect differences are handled in exactly these places:
 | JSON columns | stay TEXT holding the same canonical JSON, so event hashes are backend independent |
 | triggers | plpgsql functions + row triggers, same names and same `key is locked` / append-only messages, `ERRCODE 23000` |
 | authorizer (DDL deny) | adapter statement guard refuses DDL on a keeper connection; real enforcement is a runtime DB role without DDL rights |
-| `lock_keeper` flock | session advisory lock on a dedicated connection (one writer across hosts) |
+| `lock_keeper` flock | session advisory lock on a dedicated connection with TCP keepalives (one writer across hosts; pre-boot same-host holder terminated once on lock refusal) |
 
 ## Locking
 
@@ -119,7 +119,7 @@ and both of the remaining changes in schema v24. PostgreSQL migration 25 and SQL
 
 For a batch that advances the keeper schema, copy the GO request's standalone
 `MIGRATION <version>` field into the GO decision for the exact batch head.
-The landing command requires that field on the same GO statement.
+The landing commands (`tools/merge_batch.py land`, `pg go-row check`, `land-train go-verify`, `land-train finish`) and `ci-gate` (`land-train require-migration`) enforce or emit that field on the exact head.
 
 For the merged-unit restart, the access owner provisions a regular file owned by
 the deploy user with mode `0600`. It holds the migration role's DSN for the same
