@@ -599,7 +599,8 @@ def test_review_probe_selects_routed_legs_and_excludes_failed_from_route(tmp_pat
     svc = SpawnService(runner=runner, state=tmp_path, leg_reader=adapter)
     routed = svc.route(card, role='review', writer_families=('openai',), benchmark={})
     assert not {'agy-gemini-4-argon-low', 'agy-gemini-4-argon-medium'} & {leg.id for leg in routed.legs}
-    assert [leg.id for leg in routed.legs[:3]] == ['opencode-go-muse-ember', 'opencode-go-deepseek-v4-flash', 'agy-gemini-4-hydrogen-high']
+    assert [leg.id for leg in routed.legs[:4]] == ['opencode-go-muse-ember', 'opencode-go-subq-savant',
+                                                   'opencode-go-deepseek-v4-flash', 'agy-gemini-4-hydrogen-high']
 
     failing.clear()
     recovered = asyncio.run(leg_probe.probe_many(runner, all_reviewers=True, timeout=5))
