@@ -336,7 +336,7 @@ fn pre_shutdown_writes_a_fresh_pair_for_each_live_required_role_only() {
         card.contains("pre-shutdown hook") && !card.contains("## Traps\n- none"),
         "{card}"
     );
-    assert_eq!(card.matches("\n## ").count() + 1, 8, "eight sections kept");
+    assert_eq!(card.matches("\n## ").count(), 8, "eight sections kept");
     // The role without a spec still gets a pair, in the state directory, in the fixed format.
     let other = done[1].1.as_ref().unwrap();
     assert!(other.starts_with(dir.path().join("state/shutdown/plan-order")));
