@@ -13,13 +13,15 @@
 # key of the docker AI stack. The key goes to curl through a private 0600 config
 # file, never argv, and is never printed. A run that MUTATES the gateway needs
 # the same explicit GO as apply.sh (fleet rule D-825: --go <ref> --go-sha <sha>,
-# verified by infra/mcp-servers/scripts/_go_gate.py); --dry-run needs none and
+# verified by deploy/omniroute/lib/_go_gate.py); --dry-run needs none and
 # makes no write (it still reads the list when a manage key is available).
 # Requires python3 and curl.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "${PLANGRAPH_AUTOOS_ROOT:?set PLANGRAPH_AUTOOS_ROOT to the read-only AutoOS checkout}" && pwd)"
+# Since 2026-12-10 plangraph is the single home of the OmniRoute setup: the registry,
+# tools and keys file resolve from this checkout (catalog/, tools/, configuration/api-keys.yml).
+ROOT="$(cd "$HERE/../.." && pwd)"
 if [[ -z "${AUTOOS_OMNIROUTE_URL:-}${OMNIROUTE_PORT:-}" ]]; then
     echo 'Set AUTOOS_OMNIROUTE_URL or OMNIROUTE_PORT before applying.' >&2; exit 2
 fi
@@ -62,7 +64,7 @@ if [[ $DRY -ne 1 ]]; then
         echo "apply-custom-models.sh: --go-sha '$GO_SHA' is not this checkout's HEAD '${CHECKOUT_HEAD:-unreadable}'." >&2
         exit 2
     }
-    _go_gate="$ROOT/infra/mcp-servers/scripts/_go_gate.py"
+    _go_gate="$ROOT/deploy/omniroute/lib/_go_gate.py"
     _go_offline_arg=()
     [[ $GO_OFFLINE -eq 1 ]] && _go_offline_arg=(--offline)
     if [[ ! -f "$_go_gate" ]]; then
@@ -81,9 +83,14 @@ fi
 
 # The manage key, the way apply.sh finds it: an explicit OMNIROUTE_API_KEY, else
 # the host-only key file the docker AI stack's migrate step created.
+# ai_stack_active: the docker AI stack owns the gateway (the same test as AutoOS
+# ai-stack.sh is-active: stack.env and the stack.active marker in its config dir).
+ai_stack_active() {
+    local d="${AUTOOS_AI_STACK_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/autoos/ai-stack}"
+    [[ -f "$d/stack.env" && -f "$d/stack.active" ]]
+}
 REST_KEY="${OMNIROUTE_API_KEY:-}"
-if [[ -z "$REST_KEY" && -z "${AUTOOS_OMNIROUTE_URL:-}" ]] \
-        && bash "$ROOT/configuration/docker/ai-stack/ai-stack.sh" is-active >/dev/null 2>&1; then
+if [[ -z "$REST_KEY" && -z "${AUTOOS_OMNIROUTE_URL:-}" ]] && ai_stack_active; then
     MANAGE_KEY_FILE="${AUTOOS_AI_STACK_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/autoos/ai-stack}/manage.key"
     [[ -s "$MANAGE_KEY_FILE" ]] && REST_KEY="$(tr -d '\r\n' <"$MANAGE_KEY_FILE")"
 fi
@@ -145,15 +152,51 @@ for m in doc.get("models", []):
                      ("supportsVision", "supportsVision")):
         if src in m:
             body[dst] = m[src]
-    print("%s\t%s\t%s" % (m["provider"], m["id"], json.dumps(body, separators=(",", ":"))))
+    print("%s\t%s\t%s\t%s" % (m["provider"], m["id"], json.dumps(body, separators=(",", ":")),
+                             "node" if m.get("node") is True else ""))
 PY
 )" || { echo "apply-custom-models.sh: $MODELS_FILE is unreadable." >&2; exit 2; }
 
 echo "Custom models ($MODELS_FILE):"
 rc=0
 declare -A HELD=()   # provider -> newline-separated ids the gateway holds
-while IFS=$'\t' read -r provider model_id body; do
+# A row with "node": true names a compatible PROVIDER NODE by its prefix (the
+# registry's omniroute_id). The gateway keys a node's models by the node id
+# (openai-compatible-<type>-<uuid>), so the prefix is resolved through
+# GET /api/provider-nodes; apply.sh creates the node before it calls this script.
+NODES_READ=0
+NODES_JSON=""
+node_id_for() {
+    if [[ $NODES_READ -eq 0 ]]; then
+        NODES_READ=1
+        if [[ -n "$REST_KEY" ]] && omni_rest GET /api/provider-nodes; then NODES_JSON="$REST_BODY"; fi
+    fi
+    python3 -c 'import json,sys
+try:
+    d = json.loads(sys.stdin.read() or "{}")
+except Exception:
+    sys.exit(0)
+rows = (d.get("nodes") or d.get("items") or []) if isinstance(d, dict) else d
+for n in rows if isinstance(rows, list) else []:
+    if isinstance(n, dict) and n.get("prefix") == sys.argv[1] and n.get("id"):
+        print(n["id"]); break' "$1" <<<"$NODES_JSON"
+}
+while IFS=$'\t' read -r provider model_id body kind; do
     [[ -z "$provider" ]] && continue
+    if [[ "$kind" == node ]]; then
+        prefix="$provider"
+        provider="$(node_id_for "$prefix")"
+        if [[ -z "$provider" ]]; then
+            if [[ $DRY -eq 1 ]]; then
+                echo "  - would add $prefix/$model_id once apply has created the $prefix provider node"
+            else
+                echo "  ! $prefix/$model_id: the gateway has no provider node with prefix $prefix"
+                rc=1
+            fi
+            continue
+        fi
+        body="$(python3 -c 'import json,sys; b=json.loads(sys.argv[1]); b["provider"]=sys.argv[2]; print(json.dumps(b,separators=(",",":")))' "$body" "$provider")"
+    fi
     if [[ -z "${HELD[$provider]+x}" ]]; then
         HELD[$provider]=""
         if [[ -n "$REST_KEY" ]]; then

@@ -73,12 +73,16 @@ def test_files_paths_and_shapes():
         assert 'strategy' not in row
     plan = json.loads((HOME / 'combos.json').read_text())
     assert isinstance(plan, dict) and plan != {'combos': rows}
+    # Since 2026-12-10 (OMNIROUTE-HOME) plangraph is the single home: the scripts
+    # resolve the registry, tools and keys file from this checkout, never AutoOS.
     for name in ['apply.sh', 'apply-custom-models.sh']:
         text = (HOME / name).read_text()
-        assert 'PLANGRAPH_AUTOOS_ROOT' in text
-        assert '$HERE/' in text
+        assert 'PLANGRAPH_AUTOOS_ROOT' not in text
+        assert 'ROOT="$(cd "$HERE/../.." && pwd)"' in text
     for name in ['apply.ps1', 'apply-capability-overrides.ps1']:
-        assert 'PLANGRAPH_AUTOOS_ROOT' in (HOME / name).read_text()
+        text = (HOME / name).read_text()
+        assert 'PLANGRAPH_AUTOOS_ROOT' not in text
+        assert '$Root = Split-Path -Parent (Split-Path -Parent $Here)' in text
 
 
 @pytest.mark.parametrize('path', list(HOME.rglob('*.sh')))
@@ -86,18 +90,8 @@ def test_shell_syntax(path):
     subprocess.run(['bash', '-n', str(path)], check=True, capture_output=True)
 
 
-@pytest.mark.parametrize('name', sorted(set(COPIED) - CHANGED))
-def test_autoos_drift(name):
-    root = os.environ.get('PLANGRAPH_AUTOOS_ROOT')
-    if not root:
-        pytest.skip('AutoOS checkout not supplied')
-    data = subprocess.check_output(['git', '-C', root, 'show',
-                                    'ff2f7f97:configuration/omniroute/' + name])
-    if name == 'custom-models.json':
-        # Commit 1 deliberately scrubbed the vendor documentation domain.
-        import re
-        data = re.sub(rb'\S+\.com(?= model table)', b'<vendor-model-documentation>', data)
-    assert (HOME / name).read_bytes() == data
+# The AutoOS byte-drift check retired with the move (OMNIROUTE-HOME, 2026-12-10):
+# deploy/omniroute is the source now; AutoOS no longer carries these files.
 
 
 def test_allowlist():
