@@ -5,8 +5,8 @@ the last usable assistant usage record in a bounded tail; non-numeric records
 are stepped past. context_compaction incrementally scans transcript identity
 and compaction boundaries. Fleet compaction requires handoff even below cap.
 Stdlib-only and portable; hook mode fails silently, while ready reports errors.
-Ready v2 validates a handoff/card pair and persists their hashes before kicking
-the watchdog. fill_from_usage and resolve_thresholds are public shared helpers.
+Ready v2 validates a handoff/card pair, copies it to `<stem>.ready-snapshot.md` files and persists their
+hashes (the snapshot hashes, equal to the original's at ready) before starting the successor. fill_from_usage and resolve_thresholds are public shared helpers.
 
 Thresholds come from the environment: `AUTOOS_CTX_HANDOFF` (default 270000) and
 `AUTOOS_CTX_HARD` (default 300000); a non-integer or empty value falls back,
@@ -523,6 +523,44 @@ def run_hook() -> int:
     return 0
 
 
+def _successor_command() -> str | None:
+    """The launcher that starts the successor: AUTOOS_READY_SUCCESSOR_CMD (`0` disables), else pg-spawnd on PATH.
+
+    PATH is searched directly so a test that fakes `shutil.which` never starts a real launcher."""
+    configured = os.environ.get("AUTOOS_READY_SUCCESSOR_CMD")
+    if configured == "0":
+        return None
+    if configured:
+        return configured
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = Path(directory or ".") / "pg-spawnd"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _start_successor(marker: Path) -> bool:
+    """Start the role's successor directly from the ready marker (owner order 2026-12-10 a).
+
+    `pg-spawnd session-lifecycle successor` proves the start, retries once and alerts once; it runs detached
+    in its own scope so the stop of this session does not end it. False when no launcher is available or it
+    cannot be spawned: ready then kicks the watchdog as before."""
+    command = _successor_command()
+    if command is None:
+        return False
+    argv = [command, "session-lifecycle", "successor", str(marker)]
+    if shutil.which("systemd-run", path=os.environ.get("PATH", "")):
+        argv = ["systemd-run", "--user", "--scope", "--quiet", "--collect"] + argv
+    try:
+        log = open(marker.with_name(marker.name + ".successor.log"), "ab")
+        with log:
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    except OSError as exc:
+        print("context_guard: successor launcher not started, kicking the watchdog: %s" % exc, file=sys.stderr)
+        return False
+    return True
+
+
 def cmd_ready(args) -> int:
     """Validate ready <handoff-path> [--reason cap|router|operator|planned], then mark v2."""
     if not args or args[0].startswith("--"):
@@ -570,8 +608,15 @@ def cmd_ready(args) -> int:
         print("context_guard: ready validation failed: %s" % exc, file=sys.stderr)
         return 2
     try:
+        # The pair as it was at ready, next to the originals: a recycle starts from these verified copies, so a
+        # later edit of the handoff cannot stop it (the watchdog writes that edit to the late-note sidecar).
+        snap_handoff = handoff.with_name(handoff.stem + ".ready-snapshot.md")
+        snap_card = card.with_name(card.stem + ".ready-snapshot.md")
+        snap_handoff.write_bytes(raw_handoff)
+        snap_card.write_bytes(raw_card)
         marker = {"v": 2, "session_id": session_id, "handoff": args[0],
-                  "card": str(card), "handoff_sha256": hashlib.sha256(raw_handoff).hexdigest(),
+                  "card": str(card), "handoff_snapshot": str(snap_handoff), "card_snapshot": str(snap_card),
+                  "handoff_sha256": hashlib.sha256(raw_handoff).hexdigest(),
                   "card_sha256": hashlib.sha256(raw_card).hexdigest(),
                   "session_name": None, "role": None, "launched_at": None,
                   "ctx_tokens": None, "reason": reason, "agents": None,
@@ -590,6 +635,8 @@ def cmd_ready(args) -> int:
         print("context_guard: cannot write ready marker: %s" % exc, file=sys.stderr)
         return 2
     if os.environ.get("AUTOOS_READY_KICK") != "0":
+        if _start_successor(destination):
+            return 0  # the successor step owns the launch; the watchdog stays the safety net
         try:
             subprocess.run(["systemctl", "--user", "start", "--no-block", "ctx-watchdog.service"],
                            capture_output=True, timeout=5, check=True)
