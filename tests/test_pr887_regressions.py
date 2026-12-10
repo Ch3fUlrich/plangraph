@@ -13,6 +13,7 @@ import time
 
 import pytest
 import yaml
+from test_hooks_prepush import HOOK
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -238,7 +239,7 @@ def test_preflight_timeout_kills_pytest_descendants(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('ref,expected', [('refs/heads/main', 1), ('refs/heads/topic', 0), ('refs/tags/v1', 0)])
 def test_missing_preflight_refuses_only_main(tmp_path, monkeypatch, capsys, ref, expected):
-    hook = runpy.run_path(str(ROOT / 'tools/hooks/pre-push'))
+    hook = runpy.run_path(str(HOOK))
     scope = hook['push_main'].__globals__
     from types import SimpleNamespace
     monkeypatch.setattr(sys, 'stdin', __import__('io').StringIO(

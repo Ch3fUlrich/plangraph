@@ -772,3 +772,35 @@ def test_local_cap_never_drops_the_subprocess_guard_for_a_rust_test_change(tmp_p
     plan = selector().select_tests(tmp_path, changed, files_only=True, local=True, base="HEAD")
     assert len(plan["tests"]) == 39 and plan["ci_deferred"] > 0
     assert guard in plan["tests"]
+
+
+@pytest.mark.parametrize("extra", [[], ["--run"], ["--within", "tests/test_x.py"]])
+def test_full_flag_with_local_is_refused(tmp_path, monkeypatch, capsys, extra):
+    import sys
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_x.py").write_text("def test_x(): pass\n")
+    sel = selector()
+    monkeypatch.setattr(sys, "argv", [
+        "affected_tests.py", "--base", "HEAD", "--changed", "tests/test_x.py",
+        "--full", "--local", *extra,
+    ])
+    assert sel.main(root=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert err.strip()
+    assert "unrecognized arguments" not in err
+    assert "local" in err.lower()
+
+
+@pytest.mark.parametrize("base_args", [[], ["--base", ""]], ids=["absent-base", "empty-base"])
+def test_non_full_requires_nonempty_base(tmp_path, monkeypatch, capsys, base_args):
+    import sys
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_x.py").write_text("def test_x(): pass\n")
+    sel = selector()
+    monkeypatch.setattr(sys, "argv", ["affected_tests.py", *base_args])
+    with pytest.raises(SystemExit) as exc:
+        sel.main(root=tmp_path)
+    assert exc.value.code == 2
+    assert "--base" in capsys.readouterr().err

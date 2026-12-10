@@ -223,6 +223,8 @@ python tools/affected_tests.py --base origin/main --run -n auto  # writers / PR 
 python -m pytest -q -n auto tests            # full local Python suite
 ```
 
+`affected_tests.py --full` (also a `tools/pgtest.py` flag) runs the whole suite through the same runner as the main push run, with the per-test timeout records (`PYTEST_TIMEOUT_DIR`); the merge-candidate (full) CI jobs use it, so a green train run means the push run of the same tree is green too.
+
 `cargo test --manifest-path rust/Cargo.toml -p pg-spawnd --test benchmark_rows`
 checks the catalog schema and strict route admission. Both the schema and the
 legacy provenance fixture select Rust CI checks.

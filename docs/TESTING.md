@@ -86,7 +86,7 @@ Request full verification when changing behavior with those dependencies.
 CI runs the full suite on the **merge candidate into main** or reuses a verified dispatch for a same-repository default-branch pull request, not routinely in writer loops (docs/ci-gate.md):
 
 ```sh
-python3 -m pytest -n auto tests
+python3 tools/affected_tests.py --full --run -n auto --maxfail 10
 ```
 
 Conservative fallback is the exception for PR changes that cannot safely be mapped.

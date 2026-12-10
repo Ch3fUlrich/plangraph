@@ -274,7 +274,7 @@ jobs:
               echo '{"tests": ["tests"]}' > "$RUNNER_TEMP/plan.json"
             fi
             python -c 'import json, sys; plan = json.load(open(sys.argv[1])); print(json.dumps(plan), flush=True); sys.exit(0 if plan["tests"] else (print("Empty test selection", file=sys.stderr) or 5))' "$RUNNER_TEMP/plan.json"
-      - name: pytest
+      - name: pytest (affected_tests.py run)
         timeout-minutes: 15
         env:
           BASE_SHA: ${{ needs.select.outputs.base }}
@@ -285,7 +285,7 @@ jobs:
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
               python tools/affected_tests.py --base "$BASE_SHA" --run -n auto --maxfail 10
             else
-              python -m pytest -q -n auto --dist loadgroup --durations=30 tests
+              python tools/affected_tests.py --base "$BASE_SHA" --full --run -n auto --maxfail 10
             fi
 
     # UI-BROWSER-TESTS W1: headless Chromium only; CDN scripts are served from
@@ -534,7 +534,7 @@ jobs:
             else
               PYTEST_SHARD= python -m pytest -q --collect-only tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES
             fi
-      - name: pytest (contract suite + keeper storage tests on Postgres)
+      - name: pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)
         timeout-minutes: 30
         env:
           BASE_SHA: ${{ needs.select.outputs.base }}
@@ -550,8 +550,7 @@ jobs:
               exit $?
             fi
             # test_projector_ddl.py names sqlite3 (its SQLite cases) but also carries the Postgres cases
-            python -m pytest -q -n auto --dist loadgroup --durations=30 tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py \
-              tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES
+            python tools/affected_tests.py --base "$BASE_SHA" --full --within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES --run -n auto --maxfail 10
 
   # Builds every test binary once into a nextest archive (rust/.config/nextest.toml) that the job rust-test runs.
   rust:

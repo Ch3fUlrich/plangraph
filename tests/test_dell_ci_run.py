@@ -175,7 +175,7 @@ def test_exact_identity_and_commands(tmp_path):
     assert all(j["duration_s"] >= 0 for j in record["jobs"])
     assert any("--detach" in c and SHA in c for c in fake.calls)
     assert any("--setenv PYTHONPATH /work/src" in c for c in fake.calls)
-    assert any('python3 -m pytest -q -n auto --dist loadgroup --durations=30 tests' in c
+    assert any('python3 tools/affected_tests.py --full --run -n auto --maxfail 10' in c
                for c in fake.calls)
     commands = [c for c in fake.calls if c.startswith("timeout ")]
     assert len(commands) == 5
@@ -278,8 +278,8 @@ def test_default_jobs_success_lists_omissions(tmp_path):
         "scrub": "python3 tools/split/scrub_check.py .",
         "file-size": 'git show "$base:tools/check_file_size.py" > "$checker"',
         "changelog-docs": "python3 tools/check_changelog_docs.py",
-        "pytest": "python3 -m pytest -q -n auto --dist loadgroup --durations=30 tests",
-        "pytest-postgres": "tests/contract tests/test_keeper_pg_unit.py",
+        "pytest": "python3 tools/affected_tests.py --full --run -n auto --maxfail 10",
+        "pytest-postgres": "python3 tools/affected_tests.py --full --within tests/contract tests/test_keeper_pg_unit.py",
         "rust": "cargo check --target x86_64-pc-windows-gnu",
         "rust-worker": "PG_TEMPORAL_ADDR=http://127.0.0.1:$port",
         "rust-spike": "cargo test --manifest-path rust/spikes/temporal-spike/Cargo.toml --test replay",
@@ -440,3 +440,34 @@ def test_remote_home_expansion_and_scratch_cleanup(tmp_path, monkeypatch, exit_c
     result = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
     assert result.returncode == exit_code
     assert not (root / "rust-spike").exists()
+
+
+def test_dell_full_commands_match_workflow_full_branches():
+    import yaml
+
+    wf = yaml.safe_load((Path(__file__).parents[1] / ".github/workflows/tests.yml").read_text())
+
+    def full_branch(job_name):
+        cmd = next(
+            s["with"]["command"] for s in wf["jobs"][job_name]["steps"]
+            if s.get("name", "").startswith("pytest (affected_tests.py run")
+        )
+        marker = 'if [ "${{ needs.select.outputs.full }}" != "true" ]; then'
+        _, tail = cmd.split(marker, 1)
+        if "\nelse\n" in tail:
+            return tail.split("\nelse\n", 1)[1].rsplit("\nfi", 1)[0]
+        return tail.split("\nfi", 1)[1]
+
+    pytest_wf = full_branch("pytest")
+    pg_wf = full_branch("pytest-postgres")
+    pg_within_wf = re.search(r"--within\s+(.*?)\s+--run\b", pg_wf).group(1).split()
+    pg_dell_line = next(
+        line for line in ci.service_script.__globals__["POSTGRES"].splitlines()
+        if "tools/affected_tests.py" in line
+    )
+    pg_within_dell = re.search(r"--within\s+(.*?)\s+--run\b", pg_dell_line).group(1).split()
+
+    assert "tools/affected_tests.py --full --run -n auto --maxfail 10" in ci.JOBS["pytest"][0]
+    assert "--full --run -n auto --maxfail 10" in pytest_wf
+    assert "--full" in pg_dell_line and "--run -n auto --maxfail 10" in pg_dell_line
+    assert pg_within_dell == pg_within_wf

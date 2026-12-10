@@ -9,6 +9,7 @@ import sys
 
 import pytest
 
+from test_hooks_prepush import HOOK
 from test_preflight import fake_runner, preflight, repo
 
 
@@ -129,7 +130,7 @@ def test_hook_restores_user_cargo_path(repo, monkeypatch):
     cargo_bin.mkdir(parents=True)
     monkeypatch.setenv('PATH', '/usr/bin')
     monkeypatch.setattr(sys, 'stdin', io.StringIO(''))
-    hook = runpy.run_path(str(Path(preflight.__file__).with_name('hooks') / 'pre-push'))
+    hook = runpy.run_path(str(HOOK))
     assert hook['push_main']() == 0
     assert os.environ['PATH'].split(os.pathsep)[0] == str(cargo_bin)
 

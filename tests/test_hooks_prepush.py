@@ -1,17 +1,49 @@
 """Drive tools/hooks/pre-push as Git would: ref lines on stdin, exit code 0/1.
 Pin scrub_check's path:line:rule contract without exposing planted values.
 """
+import atexit
 import os
 import hashlib
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-HOOK = ROOT / "tools" / "hooks" / "pre-push"
+
+
+def fresh_hook_checkout():
+    """A private git checkout of this tree's tools/ whose origin/main is its own HEAD.
+
+    The hook judges the freshness of the checkout it lives in (more than a day behind
+    origin/main refuses every push). A test must not depend on how old the host
+    checkout is: a pull-request merge ref lacks the main commits of the last days and
+    would turn these tests red with the calendar. Returns the hook path inside the copy.
+    """
+    top = Path(tempfile.mkdtemp(prefix="pg-hook-checkout-"))
+    atexit.register(shutil.rmtree, top, ignore_errors=True)
+    shutil.copytree(ROOT / "tools", top / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+    # preflight.py imports the package next to tools/; it is read, never judged by the hook.
+    (top / "src").symlink_to(ROOT / "src", target_is_directory=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+
+    def run(*args):
+        return subprocess.run(["git", "-C", str(top), *args], env=env, check=True,
+                              capture_output=True, text=True, timeout=60).stdout.strip()
+
+    run("init", "-q", "-b", "main")
+    run("add", "-A")
+    run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "tools")
+    run("update-ref", "refs/remotes/origin/main", run("rev-parse", "HEAD"))
+    return top / "tools" / "hooks" / "pre-push"
+
+
+HOOK = fresh_hook_checkout()
 WORKFLOWS = ROOT / ".github" / "workflows" / "tests.yml"
 ZERO = "0" * 40
 

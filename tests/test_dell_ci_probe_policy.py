@@ -31,5 +31,5 @@ def test_dell_pytest_marker_inside_sandbox(tmp_path):
     assert code == 0
     commands = [c for c in fake.calls if c.startswith("timeout ")]
     assert "--clearenv" in commands[0]
-    assert "PG_DELL_CI_HOST=1 python3 -m pytest" in commands[0]
+    assert "PG_DELL_CI_HOST=1 python3 tools/affected_tests.py --full --run" in commands[0]
     assert "PG_DELL_CI_HOST" not in commands[1]

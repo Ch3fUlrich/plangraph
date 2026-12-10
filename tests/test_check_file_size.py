@@ -9,9 +9,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_hooks_prepush import HOOK  # a private fresh checkout: the host checkout's age must not decide these tests
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "tools" / "check_file_size.py"
-HOOK = ROOT / "tools" / "hooks" / "pre-push"
 ZERO = "0" * 40
 
 
@@ -379,7 +380,7 @@ class GateHookTests(RepoFixture):
                       (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8"))
         self.assertIsNotNone(m, "CONTRIBUTING.md lost the hook install line")
         self.assertEqual((ROOT / m.group(1) / "pre-push").resolve(),
-                         HOOK.resolve())
+                         (ROOT / "tools" / "hooks" / "pre-push").resolve())
         self.assertTrue(os.access(HOOK, os.X_OK), "pre-push not executable")
         self.assertIn("file_size_gate(local_sha)", HOOK.read_text(encoding="utf-8"))
 

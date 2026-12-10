@@ -85,7 +85,7 @@ def _shape_finder():
         return find_shapes
     except Exception:  # standalone use outside a checkout
         shape, word = re.compile(r"\w+/\w{6,}"), re.compile(
-            r"credential|password|passwd|pwd|login", re.IGNORECASE)
+            r"credential|password|passwd|login|pwd(?![a-z])", re.IGNORECASE)
 
         def find_shapes(text):
             words = [m.span() for m in word.finditer(text)]

@@ -138,3 +138,21 @@ def test_pg_render_masks_and_counts_on_stderr(w, tmp_path, monkeypatch):
     html = out_file.read_text(encoding="utf-8")
     assert "[redacted]" in html and "Zq9xk2" not in html
     assert "masked 1" in err.getvalue() and "Zq9xk2" not in err.getvalue()
+
+
+def test_basetemp_random_pwd_substring_survives_while_real_credential_masks():
+    basetemp_cwd = (
+        "/tmp/pg-affected-pwdq_7du/pytest-0/popen-gw2/"
+        "test_remote_prompt_bytes_newli0/repo"
+    )
+    assert find_shapes(basetemp_cwd) == []
+    assert mask(basetemp_cwd) == (basetemp_cwd, 0)
+    # Prefixed and suffixed credential keys still count; only `pwd` needs a non-letter after it.
+    for key in ("db_password", "DB_PWD", "login2", "newpassword", "userpassword", "mycredential"):
+        masked, count = mask(f"{key}: admin/{SECRET}")
+        assert count == 1 and SECRET not in masked, key
+    mixed = f'{{"cwd": "{basetemp_cwd}", "padding": "{"x" * 130}", "note": "pwd={SECRET}"}}'
+    masked, count = mask(mixed)
+    assert count == 1
+    assert basetemp_cwd in masked
+    assert SECRET not in masked and "pwd=[redacted]" in masked
