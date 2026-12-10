@@ -4,10 +4,14 @@
 
 use super::lifecycle::{
     claim_stamp, is_live, launch_spec, lock_role, read_json, release_stamp, row_role, session_id,
-    start_role, started_at, Ctx, Host,
+    start_role, stop, Ctx, Host,
 };
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Outcome {
@@ -28,19 +32,58 @@ fn resolved(base: &Path, value: &Value) -> Option<PathBuf> {
     })
 }
 
-/// The handoff a successor starts from: the marker's verified snapshot, else the handoff.
+fn sha256_of(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    Some(
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// The handoff a successor starts from: the marker's snapshot, else the handoff.
 pub fn marker_handoff(marker: &Value) -> Option<PathBuf> {
     let base = resolved(Path::new("/"), &marker["cwd"]).unwrap_or_else(|| PathBuf::from("/"));
     resolved(&base, &marker["handoff_snapshot"]).or_else(|| resolved(&base, &marker["handoff"]))
+}
+
+/// The handoff to start from once its bytes match the hash the marker recorded at ready:
+/// the snapshot, else the original while it still has that hash. Err names why neither does.
+pub fn verified_handoff(marker: &Value) -> Result<PathBuf, String> {
+    let base = resolved(Path::new("/"), &marker["cwd"]).unwrap_or_else(|| PathBuf::from("/"));
+    let expected = marker["handoff_sha256"].as_str();
+    let mut problems = Vec::new();
+    for key in ["handoff_snapshot", "handoff"] {
+        let Some(path) = resolved(&base, &marker[key]) else {
+            continue;
+        };
+        match (sha256_of(&path), expected) {
+            (None, _) => problems.push(format!("{key} {} unreadable", path.display())),
+            (Some(_), None) if key == "handoff" => return Ok(path), // a marker with no hash: unverified original
+            (Some(_), None) => problems.push(format!("{key} has no handoff_sha256")),
+            (Some(found), Some(want)) if found == want => return Ok(path),
+            (Some(_), Some(_)) => problems.push(format!(
+                "{key} {} does not match handoff_sha256",
+                path.display()
+            )),
+        }
+    }
+    Err(problems.join("; "))
+}
+
+/// Another live session of the role, which the successor must not start beside.
+fn other_live<'a>(rows: &'a [Value], sid: &str, role: &str) -> Option<&'a Value> {
+    rows.iter()
+        .find(|r| session_id(r) != sid && row_role(r) == role && is_live(r))
 }
 
 pub fn run(host: &dyn Host, ctx: &Ctx, marker_path: &Path) -> Outcome {
     let Some(marker) = read_json(marker_path) else {
         return Outcome::Skipped("ready marker unreadable".to_owned());
     };
-    let (Some(sid), Some(handoff)) = (marker["session_id"].as_str(), marker_handoff(&marker))
-    else {
-        return Outcome::Skipped("ready marker names no session or handoff".to_owned());
+    let Some(sid) = marker["session_id"].as_str() else {
+        return Outcome::Skipped("ready marker names no session".to_owned());
     };
     let rows = match host.roster() {
         Ok(rows) => rows,
@@ -50,18 +93,20 @@ pub fn run(host: &dyn Host, ctx: &Ctx, marker_path: &Path) -> Outcome {
         return Outcome::Skipped(format!("session {sid} is not in the agents roster"));
     };
     let role = row_role(own).to_owned();
-    // A newer live session of the role already owns it: never start a second one.
-    if let Some(newer) = rows.iter().find(|r| {
-        session_id(r) != sid
-            && row_role(r) == role
-            && is_live(r)
-            && started_at(r) >= started_at(own)
-    }) {
-        return Outcome::Skipped(format!(
-            "newer live session {} of {role}",
-            session_id(newer)
-        ));
+    // Another live session of the role (older or newer, interactive or resumed) already owns it.
+    if let Some(other) = other_live(&rows, sid, &role) {
+        return Outcome::Skipped(format!("live session {} of {role}", session_id(other)));
     }
+    let handoff = match verified_handoff(&marker) {
+        Ok(path) => path,
+        Err(why) => {
+            return fail(
+                host,
+                &role,
+                format!("no verified handoff, no launch: {why}"),
+            )
+        }
+    };
     let Some(spec) = launch_spec(&ctx.state, &role) else {
         return fail(
             host,
@@ -75,24 +120,30 @@ pub fn run(host: &dyn Host, ctx: &Ctx, marker_path: &Path) -> Outcome {
     let Some(_lock) = lock_role(&ctx.state, &role) else {
         return Outcome::Skipped("another launcher holds the role lock".to_owned());
     };
+    // Under the lock the roster is read again: a launcher that held it before may have started one.
+    match host.roster() {
+        Ok(rows) => {
+            if let Some(other) = other_live(&rows, sid, &role) {
+                return Outcome::Skipped(format!("live session {} of {role}", session_id(other)));
+            }
+        }
+        Err(e) => return fail(host, &role, format!("agents roster unreadable: {e}")),
+    }
     if let Err(reason) = claim_stamp(&ctx.state, &role, &handoff, host.now()) {
         return Outcome::Skipped(reason);
     }
     match start_role(host, ctx, &role, &spec, &handoff) {
         Ok(id) => {
-            // The ready session has handed the role over; stopping it is the watchdog's job
-            // too, so a failure here is not an error.
-            let _ = host.run(&["claude".to_owned(), "stop".to_owned(), sid.to_owned()]);
+            // The ready session has handed the role over; the watchdog stops it too, so a
+            // failed stop here is not an error.
+            stop(host, sid);
             Outcome::Started(id)
         }
-        Err(reason) => {
-            release_stamp(&ctx.state, &role);
-            fail(
-                host,
-                &role,
-                format!("successor not started from {}: {reason}", handoff.display()),
-            )
-        }
+        Err(reason) => fail(
+            host,
+            &role,
+            format!("successor not started from {}: {reason}", handoff.display()),
+        ),
     }
 }
 

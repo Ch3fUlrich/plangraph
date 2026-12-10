@@ -43,10 +43,14 @@ static STARTED: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-/// A row of `claude agents --json --all` that is a running or waiting session.
+/// A row of `claude agents --json --all` that is a running or waiting session: the listing
+/// keeps history, so every terminal state (as the spawner names them) is not live.
 pub fn is_live(row: &Value) -> bool {
     match row["state"].as_str() {
-        Some(state) => !matches!(state, "done" | "stopped" | "failed" | ""),
+        Some(state) => !matches!(
+            state,
+            "done" | "finished" | "stopped" | "cancelled" | "failed" | "crashed" | ""
+        ),
         None => row["kind"] == "interactive",
     }
 }
@@ -155,6 +159,12 @@ fn restart_prompt(spec: &Value, handoff: &Path) -> String {
     )
 }
 
+/// Stops a session: `claude stop` takes the short job id, the first eight characters.
+pub fn stop(host: &dyn Host, session_id: &str) {
+    let short: String = session_id.chars().take(8).collect();
+    let _ = host.run(&["claude".to_owned(), "stop".to_owned(), short]);
+}
+
 /// Starts the role from `handoff` through the session launcher and returns the new session id.
 pub fn launch(
     host: &dyn Host,
@@ -230,7 +240,7 @@ pub fn start_role(
                     ctx.confirm_s
                 );
                 // An unproven start must not stay beside its retry: one live session per role.
-                let _ = host.run(&["claude".to_owned(), "stop".to_owned(), id]);
+                stop(host, &id);
             }
             Err(error) => last = error,
         }

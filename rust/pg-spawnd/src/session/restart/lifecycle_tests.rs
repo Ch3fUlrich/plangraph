@@ -2,6 +2,7 @@ use super::lifecycle::{Ctx, Host};
 use super::shutdown::{boot_resume, pre_shutdown, Resume};
 use super::successor::{self, marker_handoff, Outcome};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{cell::RefCell, fs, io, path::Path};
 
 const OLD: &str = "11111111-1111-1111-1111-111111111111";
@@ -117,13 +118,19 @@ fn setup(dir: &Path) -> std::path::PathBuf {
         "Restart from handoff /old.md. Run `resume-digest` first.\n\nrole prompt\n",
     )
     .unwrap();
-    fs::write(work.join("h.md"), "handoff body\n").unwrap();
+    fs::write(work.join("h.md"), "snapshot body\n").unwrap();
     fs::write(work.join("h.ready-snapshot.md"), "snapshot body\n").unwrap();
     let spec = json!({"model": "m", "effort": "e", "prompt_file": work.join("prompt.md"),
         "cwd": "/work", "handoff": work.join("h.md"), "host": "box"});
     fs::write(launch.join("routing.json"), spec.to_string()).unwrap();
     let marker = dir.join("marker.json");
-    let doc = json!({"session_id": OLD, "handoff": work.join("h.md"),
+    let sha = |text: &str| {
+        Sha256::digest(text)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let doc = json!({"session_id": OLD, "handoff": work.join("h.md"), "handoff_sha256": sha("snapshot body\n"),
         "handoff_snapshot": work.join("h.ready-snapshot.md"), "cwd": "/work"});
     fs::write(&marker, doc.to_string()).unwrap();
     marker
@@ -146,7 +153,9 @@ fn ready_starts_the_successor_from_the_snapshot_proves_it_and_stops_the_old_sess
         calls[0].contains("routing /work m e") && calls[0].contains("--host box"),
         "{calls:?}"
     );
-    assert!(calls.iter().any(|c| c == &format!("claude stop {OLD}")));
+    assert!(calls
+        .iter()
+        .any(|c| c == &format!("claude stop {}", &OLD[..8])));
     let restart = fs::read_to_string(dir.path().join("state/launch/routing.restart.md")).unwrap();
     assert!(
         restart.starts_with("Restart from handoff ") && restart.contains("h.ready-snapshot.md")
@@ -219,7 +228,7 @@ fn an_unproven_start_is_stopped_and_retried_once() {
         .calls
         .borrow()
         .iter()
-        .any(|c| c == &format!("claude stop {NEW1}")));
+        .any(|c| c == &format!("claude stop {}", &NEW1[..8])));
     assert!(host.alerts.borrow().is_empty());
 }
 
@@ -245,7 +254,7 @@ fn two_unproven_starts_raise_exactly_one_alert_and_release_the_stamp() {
             .calls
             .borrow()
             .iter()
-            .any(|c| c == &format!("claude stop {OLD}")),
+            .any(|c| c == &format!("claude stop {}", &OLD[..8])),
         "old session kept"
     );
 }
@@ -434,4 +443,128 @@ fn boot_resume_takes_the_newest_real_session_not_the_newest_row() {
     )
     .unwrap();
     assert_eq!(record["from"], OLD);
+}
+
+#[test]
+fn terminal_states_of_the_listing_are_not_live() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    for state in [
+        "done",
+        "finished",
+        "stopped",
+        "cancelled",
+        "failed",
+        "crashed",
+    ] {
+        let rows = vec![row(OLD, "routing-0001", Some(state), 1)];
+        let host = Fake::new(rows, vec![NEW1], vec![]);
+        let out = boot_resume(&host, &ctx(dir.path()), "routing", state);
+        assert_eq!(out, Resume::Started(NEW1.to_owned()), "{state}");
+        fs::remove_file(dir.path().join("state/role-locks/routing.last.json")).unwrap();
+    }
+}
+
+#[test]
+fn an_older_live_session_of_the_role_also_blocks_the_successor() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = setup(dir.path());
+    let rows = vec![
+        row(OLD, "routing-0002", Some("working"), 2000),
+        row(NEW1, "routing-0001", None, 1000),
+    ];
+    let host = Fake::new(rows, vec![NEW2], vec![]);
+    let out = successor::run(&host, &ctx(dir.path()), &marker);
+    assert!(
+        matches!(&out, Outcome::Skipped(why) if why.contains(NEW1)),
+        "{out:?}"
+    );
+    assert_eq!(host.launches(), 0);
+}
+
+#[test]
+fn an_edited_snapshot_falls_back_to_the_original_and_two_bad_files_launch_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = setup(dir.path());
+    let work = dir.path().join("work");
+    fs::write(work.join("h.ready-snapshot.md"), "corrupted\n").unwrap();
+    let host = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 1)],
+        vec![NEW1],
+        vec![],
+    );
+    assert_eq!(
+        successor::run(&host, &ctx(dir.path()), &marker),
+        Outcome::Started(NEW1.to_owned())
+    );
+    let restart = fs::read_to_string(dir.path().join("state/launch/routing.restart.md")).unwrap();
+    assert!(
+        restart.starts_with("Restart from handoff ") && restart.contains("/h.md."),
+        "{restart}"
+    );
+    // Both files differ from the recorded hash: no launch and one alert.
+    fs::write(work.join("h.md"), "also edited\n").unwrap();
+    let host = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 1)],
+        vec![NEW2],
+        vec![],
+    );
+    let out = successor::run(&host, &ctx(dir.path()), &marker);
+    assert!(matches!(out, Outcome::Failed(_)));
+    assert_eq!((host.launches(), host.alerts.borrow().len()), (0, 1));
+}
+
+#[test]
+fn shutdown_pairs_of_two_roles_in_one_directory_do_not_overwrite_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    let launch = dir.path().join("state/launch");
+    let spec = fs::read_to_string(launch.join("routing.json")).unwrap();
+    fs::write(launch.join("plan-order.json"), spec).unwrap();
+    let rows = vec![
+        row(OLD, "routing-0001", Some("working"), 1),
+        row(NEW1, "plan-order-0003", Some("working"), 2),
+    ];
+    let host = Fake::new(rows, vec![], vec![]);
+    let done = pre_shutdown(
+        &host,
+        &ctx(dir.path()),
+        &["routing".into(), "plan-order".into()],
+    );
+    let paths: Vec<_> = done
+        .iter()
+        .map(|(_, r)| r.as_ref().unwrap().clone())
+        .collect();
+    assert_ne!(paths[0], paths[1]);
+    assert!(paths
+        .iter()
+        .all(|p| p.is_file() && p.with_extension("card.md").is_file()));
+}
+
+#[test]
+fn a_shutdown_pair_older_than_the_newest_real_session_is_not_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    let live = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 1)],
+        vec![],
+        vec![],
+    );
+    pre_shutdown(&live, &ctx(dir.path()), &roles());
+    // A later session of the role started after that pair was written and then died.
+    let started = 1_900_000_000_000u64;
+    let host = Fake::new(
+        vec![row(NEW1, "routing-0002", Some("stopped"), started)],
+        vec![NEW2],
+        vec![],
+    );
+    assert_eq!(
+        boot_resume(&host, &ctx(dir.path()), "routing", "b"),
+        Resume::Started(NEW2.to_owned())
+    );
+    let restart = fs::read_to_string(dir.path().join("state/launch/routing.restart.md")).unwrap();
+    assert!(
+        restart.contains("/h.md."),
+        "starts from the spec handoff: {restart}"
+    );
 }

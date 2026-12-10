@@ -85,7 +85,7 @@ fn write_pair(
         .map_or_else(|| ctx.state.join("shutdown").join(role), Path::to_owned);
     fs::create_dir_all(&dir)?;
     let when = stamp(now);
-    let stem = format!("shutdown-{}", when.replace([':', '-'], ""));
+    let stem = format!("shutdown-{role}-{}", when.replace([':', '-'], ""));
     let (handoff, card) = (
         dir.join(format!("{stem}.md")),
         dir.join(format!("{stem}.card.md")),
@@ -186,7 +186,10 @@ pub fn boot_resume(host: &dyn Host, ctx: &Ctx, role: &str, boot_id: &str) -> Res
             format!("no real session of {role} to resume (empty respawn records only)"),
         ));
     };
+    // The shutdown pair counts when it was written after the real session started; an older
+    // pair belongs to an earlier session and the spec's handoff is the newer truth.
     let handoff = read_json(&pair_record(&ctx.state, role))
+        .filter(|p| p["ts"].as_f64().unwrap_or(0.0) * 1000.0 >= started_at(real))
         .and_then(|p| p["handoff"].as_str().map(PathBuf::from))
         .filter(|p| p.is_file())
         .or_else(|| spec["handoff"].as_str().map(PathBuf::from));

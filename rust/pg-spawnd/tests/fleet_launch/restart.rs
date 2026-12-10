@@ -134,6 +134,7 @@ pub fn check(launcher: &Launcher) {
     assert!(s.normalize(&out.stderr).contains("PROMPT-STALE"));
     assert!(!s.path("child.json").exists());
     check_ready_card(launcher);
+    check_ready_snapshot(launcher);
     check_forward(launcher);
     check_policy_caps(launcher);
     check_explicit_guard(launcher);
@@ -171,6 +172,55 @@ fn check_ready_card(launcher: &Launcher) {
         .unwrap();
     assert!(prompt.starts_with(&format!("Restart from handoff {}.", handoff.display())));
     assert_eq!(s.json("state/launch/review.json")["card"], json!(card));
+}
+
+/// A ready marker with a snapshot pair restarts from the pair as it was at ready, even when the
+/// original handoff and card were edited afterwards.
+fn check_ready_snapshot(launcher: &Launcher) {
+    let s = sandbox(launcher);
+    let mut saved = s.json("state/launch/review.json");
+    saved["session_id"] = json!(SID);
+    s.write_json("state/launch/review.json", saved);
+    let dir = s.path("handoffs");
+    fs::create_dir(&dir).unwrap();
+    let card_text = "# review card · review-0001 · 2026-11-22T05:00Z\n";
+    let (card, handoff) = (dir.join("cur.card.md"), dir.join("cur.md"));
+    let (card_snap, handoff_snap) = (
+        dir.join("cur.card.ready-snapshot.md"),
+        dir.join("cur.ready-snapshot.md"),
+    );
+    for (path, text) in [
+        (&card, card_text),
+        (&card_snap, card_text),
+        (&handoff, "# Fixture handoff\n"),
+        (&handoff_snap, "# Fixture handoff\n"),
+    ] {
+        fs::write(path, text).unwrap();
+    }
+    s.write_json(
+        &format!("guard/{SID}.ready.json"),
+        json!({"card": card, "handoff": handoff, "card_snapshot": card_snap, "handoff_snapshot": handoff_snap}),
+    );
+    // Edited after ready: a newer card header and more text in the handoff.
+    fs::write(&card, "# review card · review-0001 · 2026-11-22T06:00Z\n").unwrap();
+    fs::write(&handoff, "# Fixture handoff\nlate note\n").unwrap();
+    let out = launch(&s)
+        .env("AUTOOS_CTX_STATE", s.path("guard"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", s.normalize(&out.stderr));
+    let child = s.json("child.json");
+    let prompt = child["argv"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert!(
+        prompt.starts_with(&format!("Restart from handoff {}.", handoff_snap.display())),
+        "{prompt}"
+    );
 }
 
 fn check_forward(launcher: &Launcher) {

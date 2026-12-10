@@ -114,6 +114,23 @@ pub(super) fn newest(request: &Request, paths: &Paths) -> Result<Option<Card>, S
         .or_else(|| associated.filter(|p| p.is_file()))
         .filter(|p| p.is_file())
         .ok_or_else(|| format!("card {} has no readable handoff", path.display()))?;
+    // A ready marker with a snapshot pair names the pair as it was at ready: a later edit of
+    // the original handoff or card must not change what the restart starts from.
+    let snapshot = |key: &str| ready[key].as_str().filter(|s| !s.is_empty()).map(absolute);
+    if let (Some(card), Some(handoff_snapshot)) =
+        (snapshot("card_snapshot"), snapshot("handoff_snapshot"))
+    {
+        let original = snapshot("card");
+        if (original.as_ref() == Some(&path) || card == path)
+            && card.is_file()
+            && handoff_snapshot.is_file()
+        {
+            return Ok(Some(Card {
+                path: card,
+                handoff: handoff_snapshot,
+            }));
+        }
+    }
     Ok(Some(Card { path, handoff }))
 }
 
