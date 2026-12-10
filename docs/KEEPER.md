@@ -467,16 +467,23 @@ Use `pg claim-batch KEY...` to claim up to 200 distinct keys with a shared lease
 Ready lists stale premises under `needs_reconcile`. Claims, including worker
 leases, refuse a later decision that changes the item's scope. The premise
 watermark uses the newest decision cited in the title, description, done
-criteria or a source that names the item. An uncited item uses the decision
-clock at creation or its last recorded premise edit. A rehome inherits that
-anchor. Definition edits record before and after premise values for replay.
-Note citations can still appear in `show` as context.
+criteria, explicitly supplied creation note, or a source that names the item.
+An uncited item uses the decision clock at creation or its last recorded
+premise edit. A rehome inherits that anchor. Definition edits record before and
+after premise values for replay. Later note edits and metadata folded into
+notes can appear in `show` as context.
+
+A router can run `pg reconfirm KEY D-NNN` or post `{"key":"project:ID","decision":"D-NNN"}`
+to `/v1/reconfirm`. Keeper verifies the decision exists, appends a
+`premise_reconfirmed` event, and raises the item's confirmation floor. Ready,
+claims and worker leases accept scope decisions and replacements for retired
+premises through that decision. Later decisions can still block the item.
 
 A clause that says the item stays as planned or its scope is unchanged keeps
 the existing premise. Independent scope changes still count. Keeper handles
 key mentions in `Closes:`, `Waives:` and `Supersedes:` under their own clauses.
 Keeper uses the newest active `Supersedes: KEY` across decision rows to block
-claims on the retired item. A superseded premise needs its replacement cited.
+claims on the retired item. A superseded premise needs its replacement cited or confirmed.
 An authorized `--force-stale` claim records the override reason.
 
 Ready orders eligible items by descending [effective priority](#effective-priority-priority-inherit-effective)
