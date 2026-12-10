@@ -52,7 +52,7 @@ impl Host for Fake {
     }
     fn live(&self, row: &Value) -> bool {
         // Every listed background row has a running worker unless it says `worker: false`.
-        let workers = json!({row["id"].as_str().unwrap_or("x"): {"pid": 1, "procStart": "7"}});
+        let workers = json!({"w": {"pid": 1, "procStart": "7", "sessionId": row["sessionId"]}});
         let row = if row["worker"] == json!(false) {
             json!({"state": "gone"})
         } else {

@@ -7,10 +7,7 @@ use super::lifecycle::{
     sha256_of, start_role, stop, Ctx, Host,
 };
 use serde_json::Value;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Outcome {
