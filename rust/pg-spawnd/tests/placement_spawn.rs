@@ -127,12 +127,13 @@ fn held_fixture(extra: &[&str]) -> Fixture {
     let path = std::ffi::OsStr::from_bytes(resolved.stdout.strip_suffix(b"\n").unwrap());
     let path = std::fs::canonicalize(path).unwrap();
     // Use the fixture's working directory so the daemon's PATH cannot change the selection.
+    // The link keeps the tool's own name: a multi-call binary refuses any other.
     let fixture = Fixture::new(
-        r#"exec ./fixture-timeout 30 /bin/sh -c ": > held; while ! test -f release; do sleep .02; done""#,
+        r#"exec ./timeout 30 /bin/sh -c ": > held; while ! test -f release; do sleep .02; done""#,
         Value::Null,
         extra,
     );
-    std::os::unix::fs::symlink(path, fixture.state.path().join("fixture-timeout")).unwrap();
+    std::os::unix::fs::symlink(path, fixture.state.path().join("timeout")).unwrap();
     fixture
 }
 

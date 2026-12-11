@@ -341,6 +341,8 @@ hook = runpy.run_path('tools/hooks/pre-push')
 f = hook['commit_gate']
 g = f.__globals__
 clean = SimpleNamespace(returncode=0, stdout='', stderr='')
+whitespace_clean = SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
+g['git'] = lambda *a: whitespace_clean
 for response, expected in [(SimpleNamespace(returncode=1, stdout='', stderr='offline'), 0), (SimpleNamespace(returncode=0, stdout='invalid json', stderr=''), 1), (SimpleNamespace(returncode=0, stdout='[{"headRefOid": "bad"}]', stderr=''), 1)]:
     with patch.dict(g, git_out=lambda *a: 'b' * 40), patch.object(g['subprocess'], 'run', side_effect=[clean, response]):
         assert f('a' * 40) == expected

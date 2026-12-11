@@ -91,7 +91,7 @@ fn queued_holders(primary: &Path, count: usize) -> Result<Vec<cargo_pool::CheckQ
     slots
         .into_iter()
         .zip(holders)
-        .skip(1)
+        .skip(cargo_pool::first_check_slot(count))
         .map(|(slot, (_, hold))| {
             let lock_path =
                 pg_worker_core::cargo_cache::lease_lock_path(&slot).map_err(|e| e.to_string())?;

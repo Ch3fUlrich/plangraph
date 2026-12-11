@@ -131,7 +131,9 @@ impl Host {
         command
             .args(["fast-checks", "--owned-worktree"])
             .env("PLANGRAPH_STATE_DIR", &self.state)
-            .env("PG_FAST_CHECK_RUN_ID", &self.run_id);
+            .env("PG_FAST_CHECK_RUN_ID", &self.run_id)
+            // A busy pool is a queue, not a failed check: the longest wait the checks accept.
+            .env("PG_FAST_CHECK_SLOT_WAIT_S", "7200");
         self.apply_cargo_build(&mut command)?;
         Ok(command)
     }
