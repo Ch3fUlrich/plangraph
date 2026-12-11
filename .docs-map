@@ -93,6 +93,7 @@ rust/plangraph-cli/src/land/tick_forge.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/tick_tests.rs -> docs/landing-train.md
 deploy/systemd/pg-land-train-tick.service -> docs/landing-train.md
 deploy/systemd/pg-fleet-lifecycle.service -> docs/SESSION-LIFECYCLE.md
+rust/pg-spawnd/tests/session_lifecycle.rs -> docs/SESSION-LIFECYCLE.md
 deploy/systemd/pg-land-train-tick.timer -> docs/landing-train.md
 rust/plangraph-cli/src/land/driver.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/driver_tests.rs -> docs/landing-train.md

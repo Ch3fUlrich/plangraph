@@ -1,0 +1,1 @@
+- Report an unavailable fleet ops directory by name during lifecycle recovery and honor an explicit required-role file.

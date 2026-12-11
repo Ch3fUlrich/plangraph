@@ -123,6 +123,9 @@ The installed `pg-spawnd` needs the router ops directory, including
 `required-roles.json`. Put the ops directory beside the user `bin` directory or
 set `PLANGRAPH_FLEET_OPS` in a drop-in for `pg-fleet-lifecycle.service`. With user
 linger enabled, enable the lifecycle unit so the daemon pulls it in at boot.
+When using the default role file, the lifecycle command alerts if the ops
+directory is unavailable and names the path it tried. `ROUTING_REQUIRED_ROLES`
+selects an explicit role file.
 After a planned daemon restart, collect the unit journal and compare the
 required roles in `claude agents --json` before and after the restart. A failed
 recovery pass exits nonzero and records role failures through the lifecycle

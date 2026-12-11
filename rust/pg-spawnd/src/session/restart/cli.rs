@@ -175,10 +175,18 @@ fn parse_alert_cmd(text: &str) -> Option<Vec<String>> {
     (!argv.is_empty()).then_some(argv)
 }
 
-/// The required roles; an unreadable or malformed list is an error, never an empty one.
+/// Read required roles from an explicit file or a configured fleet ops directory.
 fn required_roles(ops: &Path) -> Result<Vec<String>, String> {
-    let path = var("ROUTING_REQUIRED_ROLES")
-        .map_or_else(|| ops.join("required-roles.json"), PathBuf::from);
+    let path = match var("ROUTING_REQUIRED_ROLES") {
+        Some(path) => PathBuf::from(path),
+        None if ops.is_dir() => ops.join("required-roles.json"),
+        None => {
+            return Err(format!(
+                "fleet ops directory {} unavailable. Set PLANGRAPH_FLEET_OPS to the router ops directory",
+                ops.display()
+            ));
+        }
+    };
     let bytes = fs::read(&path)
         .map_err(|e| format!("required roles {} unreadable: {e}", path.display()))?;
     serde_json::from_slice::<Vec<String>>(&bytes)
