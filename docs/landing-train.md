@@ -14,8 +14,8 @@
   `cap`, a failed merge as `conflict`, a part below a left-out part as `descendant`. Conflicts are not resolved here.
 - **Manifest** (`build.rs`): base, parts in stack order with their own-commit digest, dependency graph, Git version, the merge
   attributes used, the merge commit and review receipt of each part, every READY head left out with its reason. The READY
-  snapshot names the previously checked seat as `receipt: {run_id, head}`. The builder requires its exact part head and
-  replay checks that the manifest carries the receipt from the independently supplied READY snapshot. Merges run in a private shared
+  snapshot names the previously checked seat as `receipt: {run_id, head}`. The builder checks the review on its exact part head.
+  Replay checks that the manifest carries the receipt from the independently supplied READY snapshot. Merges run in a private shared
   clone with no user, system or repository configuration and no `info/attributes`; attributes come only from the recorded file.
 - **Verification** (`verify_manifest`, `verify_result`): the registered head and parent of every part, the whole first-parent
   chain (one merge per part with exactly the two expected parents), a clean replay of every merge under the recorded inputs, and
@@ -42,6 +42,13 @@ is the `--base`; it writes the build record (`<name>.open.json`: policy version,
 Adopted resolutions come from the replay of `--resolution-log`, bound to the build and to the part's position in the
 snapshot order. `plangraph land-train verify` repeats the proof with `--manifest`, `--parts` (the selection the verifier
 recomputed), `--open`, `--freeze` and `--result`.
+
+Pass `build --accept-dir DIR` the launcher's review answers. The build requires a completed
+`VERDICT: ACCEPT` with `FILES READ:` and one full `HEAD:` for each receipt. A run belongs to exactly
+one answer across the directory, including answers on older heads. Unreadable answers refuse the
+check. The default single-seat leg is Hydrogen. Use `--single-seat LEGS` with an approved list of
+exact leg IDs to override it. The two required OpenCode legs can qualify together on distinct runs
+at the same head. The build prints one line per part with its review run and answer filename.
 
 To combine waiting trains, pass `build --combine MANIFESTS.json` with a JSON array of their manifests
 and `--parts` with the current READY selection. The selection must match the union of source parts,

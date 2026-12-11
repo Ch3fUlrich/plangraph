@@ -52,11 +52,13 @@ fn completed_build_warns_with_the_paths_and_parts_that_overlap() {
         "line 1\nline 2\nline 3\nline 4\nline 5\nsecond\n",
     );
     let out = tempfile::tempdir().unwrap();
+    let parts = vec![part(10, &first, None), part(20, &second, None)];
     let job = Build {
         repo: fx.path().to_owned(),
         base: base.clone(),
         name: "fixture".into(),
-        parts: vec![part(10, &first, None), part(20, &second, None)],
+        accept: super::super::accept_tests::fixture_gate(&out.path().join("answers"), &parts),
+        parts,
         attributes: String::new(),
         cap: None,
         out: out.path().to_owned(),
@@ -104,6 +106,7 @@ fn three_waiting_trains_use_one_new_build_and_keep_their_review_receipts() {
         base: base.clone(),
         name: "combined".into(),
         parts: ready.clone(),
+        accept: super::super::accept_tests::fixture_gate(&output.path().join("answers"), &ready),
         attributes: String::new(),
         cap: None,
         out: output.path().to_owned(),

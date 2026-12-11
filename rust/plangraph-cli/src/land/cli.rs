@@ -8,7 +8,7 @@ use super::train::{check_freeze, require_open_main, BuildOpen, Freeze, Manifest,
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
+const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
   plangraph land-train check-chain --repo DIR --head SHA --heads FILE\n\
   plangraph land-train deploy-plan --repo DIR (--manifest FILE | --base SHA --head SHA) [--role-hosts H=R+R,..] [--hosts FILE] [--authorized-hosts A,B] [--probe-cmd CMD | --probe hosts] [--declared FILE] [--blockers-out FILE] [--plan-out FILE]\n\
   plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
@@ -32,6 +32,7 @@ pub struct Build {
     pub base: String,
     pub name: String,
     pub parts: Vec<PartIn>,
+    pub accept: super::accept::AcceptGate,
     pub attributes: String,
     pub cap: Option<usize>,
     pub out: PathBuf,
@@ -108,6 +109,7 @@ fn build_train_inner(
         build::check_combined_parts(&b.repo, &b.base, &b.name, sources, &b.parts)?;
     }
     let combined = sources.is_some();
+    let accepted = super::accept::require(&b.accept, &b.parts)?;
     std::fs::create_dir_all(&b.out).map_err(|e| e.to_string())?;
     write(&b.out.join(format!("{}.open.json", b.name)), &b.open)?;
     let outcome = build::build(&BuildInput {
@@ -164,6 +166,13 @@ fn build_train_inner(
         lines.push(format!("left out #{} ({}) {:?}", l.pr, l.head, l.reason));
     }
     lines.extend(warnings);
+    lines.extend(
+        b.parts
+            .iter()
+            .zip(accepted)
+            .filter(|(part, _)| outcome.result.merged.contains(&part.pr))
+            .map(|(_, line)| line),
+    );
     Ok(lines)
 }
 
@@ -305,6 +314,12 @@ pub(super) fn run_inner(
     match cmd.as_str() {
         "build" => {
             let repo_dir = PathBuf::from(need("repo")?);
+            let accept = super::accept::AcceptGate::new(
+                PathBuf::from(need("accept-dir")?),
+                flags
+                    .get("single-seat")
+                    .map_or(super::accept::DEFAULT_SINGLE_SEAT, String::as_str),
+            );
             // Main is read for the repository this checkout belongs to.
             let origin = super::git::out(&repo_dir, &["remote", "get-url", "origin"])?;
             let slug = crate::ci_watch::github::repository(&origin)?;
@@ -321,6 +336,7 @@ pub(super) fn run_inner(
                 repo: repo_dir,
                 base: base.clone(),
                 parts,
+                accept,
                 attributes: flags
                     .get("attributes")
                     .map(|p| std::fs::read_to_string(p).map_err(|e| e.to_string()))
