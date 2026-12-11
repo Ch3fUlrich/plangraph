@@ -51,7 +51,7 @@ def cargo_child_env(env, *, pin_configured=False, target=None):
     if target is None:
         check_build_pin(pin)
     actual = str(target if target is not None else shared_cargo_target())
-    result = dict(_cargo_cache_env(env), CARGO_TARGET_DIR=actual, CARGO_BUILD_BUILD_DIR=actual)
+    result = dict(_cargo_cache_env(env, actual), CARGO_TARGET_DIR=actual, CARGO_BUILD_BUILD_DIR=actual)
     if target is None and pin:
         result[BUILD_PIN] = json.dumps(pin)
     if pin_configured:
@@ -62,9 +62,16 @@ def cargo_child_env(env, *, pin_configured=False, target=None):
     return result
 
 
-def _cargo_cache_env(env):
+def _rust_build_env(env, primary=''):
+    """The cargo settings of `plangraph rust-build env`, the one builder (CI-safe off if it is absent)."""
+    tool = find_host_tool('plangraph', path=env.get('PATH', os.defpath))[0] or find_host_tool(str(Path.home() / '.local/bin/plangraph'))[0]
+    done = subprocess.run([tool, 'rust-build', 'env', *([str(primary)] if primary else [])], env=env, capture_output=True, text=True, check=False) if tool else None
+    return dict(line.split('=', 1) for line in done.stdout.splitlines() if '=' in line) if done and not done.returncode else {'CARGO_INCREMENTAL': '0'}
+
+
+def _cargo_cache_env(env, primary=''):
     global _sccache_missing_warned
-    result = dict(env, CARGO_INCREMENTAL="0")
+    result = dict(env, **_rust_build_env(env, primary))
     home = Path.home()
     search = env.get('PATH', os.defpath)
     inherited = env.get('RUSTC_WRAPPER')

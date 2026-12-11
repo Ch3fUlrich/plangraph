@@ -126,11 +126,19 @@ fn the_cli_fails_on_findings_and_passes_a_clean_home() {
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert_eq!(
         stdout,
-        "UNMANAGED script ~/.local/bin/a.sh\nUNMANAGED script ~/.local/bin/b.sh\n... +1 more\nsite-check: unmanaged=3 (script=3) installed=0 allowed=0 dirs=1 missing_dirs=0\n"
+        "UNMANAGED script ~/.local/bin/a.sh\nUNMANAGED script ~/.local/bin/b.sh\n... +1 more\nsite-check: unmanaged=3 (script=3) installed=0 allowed=0 dirs=1 missing_dirs=0\nRUST-BUILD rust-build .config/plangraph/rust-build.env drift manifest\n"
     );
     for name in ["a.sh", "b.sh", "c.sh"] {
         fs::remove_file(home.join(".local/bin").join(name)).unwrap();
     }
+    // A host that never ran `setup apply` has no Rust build settings; the first run named the drift.
+    let (code, _) = plangraph_cli::setup::run_selected(
+        home,
+        plangraph_cli::setup::MANIFEST,
+        plangraph_cli::setup::Mode::Apply,
+        Some("rust-build"),
+    );
+    assert_eq!(code, 0);
     let clean = doctor(home);
     assert_eq!(clean.status.code(), Some(0));
     let log = fs::read_to_string(home.join("xdg/plangraph/site-commands.jsonl")).unwrap();

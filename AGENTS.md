@@ -60,6 +60,8 @@ skill text names the role in its first lines: follow that role's skill.
 
 ## Other skills, and when to read them
 
+- `skills/rust-builds/SKILL.md`: before you run cargo build, check, clippy or test, and when a build
+  is slow: check first, one package, one build at a time, no target or incremental setting of your own.
 - `skills/plangraph-spawn/SKILL.md`: before you dispatch an agent to a host with a card.
 - `skills/structured-memory/SKILL.md`: at session start, before a decision and when a durable
   fact appears or changes: recall, remember and supersede in the shared memory graph via `og-memory`.

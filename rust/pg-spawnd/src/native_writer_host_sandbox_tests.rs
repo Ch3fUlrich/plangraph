@@ -71,14 +71,16 @@ fn writer_and_fast_checks_use_admitted_build_target() {
     for session in [None, Some("session-1")] {
         let command = host.writer_command("codex", session, run).unwrap();
         let vars: std::collections::HashMap<_, _> = command.get_envs().collect();
-        for key in [
-            "PLANGRAPH_CARGO_TARGET_DIR",
-            "CARGO_TARGET_DIR",
-            "CARGO_BUILD_BUILD_DIR",
-        ] {
+        let own =
+            pg_worker_core::cargo_run_target::run_target_path(&pin.primary, "run-sandbox").unwrap();
+        assert_eq!(
+            vars.get(std::ffi::OsStr::new("PLANGRAPH_CARGO_TARGET_DIR")),
+            Some(&Some(pin.primary.as_os_str()))
+        );
+        for key in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
             assert_eq!(
                 vars.get(std::ffi::OsStr::new(key)),
-                Some(&Some(pin.primary.as_os_str()))
+                Some(&Some(own.as_os_str()))
             );
         }
         for key in [BUILD_MOUNTS, PIN_ENV] {
@@ -90,8 +92,9 @@ fn writer_and_fast_checks_use_admitted_build_target() {
             .find_map(|arg| arg.strip_prefix("sandbox_workspace_write.writable_roots="))
             .unwrap();
         let roots: Vec<PathBuf> = serde_json::from_str(roots).unwrap();
-        assert!(roots.contains(&pin.primary));
-        assert!(!roots.contains(&pin.primary.parent().unwrap().to_path_buf()));
+        assert!(roots.contains(&own), "the sandbox writes its run's target");
+        assert!(!roots.contains(&pin.primary), "and not the shared primary");
+        assert!(!roots.contains(&own.parent().unwrap().to_path_buf()));
     }
     let checks = host.fast_checks_command().unwrap();
     assert_eq!(checks.get_program(), "plangraph");
