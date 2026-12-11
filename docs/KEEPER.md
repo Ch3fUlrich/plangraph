@@ -48,7 +48,7 @@ priority, source, note, description, host, corrects, state, epoch, claimed_by, d
 
 Committed snapshot readers use an independent PostgreSQL read-only transaction
 at repeatable-read isolation. Oversight checks inspect the PostgreSQL catalog for
-optional tables. Keeper storage error groups report PostgreSQL driver errors.
+optional tables. Keeper storage error groups report PostgreSQL driver errors. The PostgreSQL adapter supports portable store queries and returns rows addressable by index or column name.
 
 The one-time SQLite copy command was removed after the cutover. Use the
 [keeper backup procedure](keeper-backup.md) for the live schema. Quota alarms
