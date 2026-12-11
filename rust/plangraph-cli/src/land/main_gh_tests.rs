@@ -34,19 +34,19 @@ fn the_matrix_file_names_every_job_of_the_workflow() {
             "the README job is not required in tier {tier}"
         );
     }
-    for (tier, general_shards) in [("self", 4), ("hosted", 3)] {
-        for (suite, name, shards) in [
-            ("python", "general", general_shards),
-            ("postgres", "Postgres keeper: contract and storage", 3),
+    for tier in ["self", "hosted"] {
+        for (suite, name) in [
+            ("python", "general"),
+            ("postgres", "Postgres keeper: contract and storage"),
         ] {
             let jobs = &matrix.tiers[tier];
             assert_eq!(
                 jobs.values().filter(|value| *value == suite).count(),
-                shards,
+                4,
                 "{suite} in tier {tier}"
             );
-            for shard in 1..=shards {
-                let job = format!("Python tests, {name} (shard {shard} of {shards})");
+            for shard in 1..=4 {
+                let job = format!("Python tests, {name} (shard {shard} of 4)");
                 assert_eq!(jobs.get(&job).map(String::as_str), Some(suite), "{job}");
             }
         }
@@ -64,8 +64,8 @@ impl Github for Fixture {
         self.calls.push(endpoint.to_owned());
         let failed = endpoint.contains("/attempts/1/");
         let mut jobs = vec![];
-        for n in 1..=3 {
-            jobs.push(json!({"name": format!("Python tests, general (shard {n} of 3)"), "conclusion": "success"}));
+        for n in 1..=4 {
+            jobs.push(json!({"name": format!("Python tests, general (shard {n} of 4)"), "conclusion": "success", "labels": ["ubuntu-24.04"]}));
         }
         jobs.push(
             json!({"name": "Rust workspace on Linux: fmt, clippy, tests",
@@ -148,7 +148,12 @@ fn the_recorded_listing_becomes_runs_with_their_attempts_and_tier() {
     assert_eq!(runs[0].attempts.len(), 2);
     assert_eq!(runs[0].attempts[0].tier, "hosted");
     assert_eq!(
-        runs[0].attempts[0].jobs[3].conclusion.as_deref(),
+        runs[0].attempts[0]
+            .jobs
+            .last()
+            .unwrap()
+            .conclusion
+            .as_deref(),
         Some("failure")
     );
     assert_eq!(s.green_push_durations().unwrap(), vec![1200]);

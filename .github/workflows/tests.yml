@@ -367,11 +367,13 @@ jobs:
           overwrite: true
 
   pytest:
-    name: "Python tests, general (shard ${{ fromJSON('[1,2,3,4]')[matrix.shard] }} of ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 4 || 3 }})"
+    name: "Python tests, general (shard ${{ fromJSON('[1,2,3,4]')[matrix.shard] }} of ${{ strategy.job-total }})"
     strategy:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '[0,1,2,3]' || '[0,1,2]') }}
+        # An include matching shard 3 on self-hosted runners leaves their four cells intact.
+        include: ${{ fromJSON(needs.select.outputs.full == 'true' && '[{"shard":3}]' || '[]') }}
     env:
       PYTEST_SHARD: ${{ matrix.shard }}/${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 4 || 3 }}
     needs: select
@@ -498,6 +500,7 @@ jobs:
         timeout-minutes: 25
         env:
           BASE_SHA: ${{ needs.select.outputs.base }}
+          PYTEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           PYTEST_SHARD_SLOWEST_OUT: ${{ runner.temp }}/pytest-slowest.txt
           PYTEST_SHARD_TELEMETRY_OUT: ${{ runner.temp }}/pytest-shard-telemetry.json
           PYTEST_SHARD_DURATIONS_OUT: ${{ runner.temp }}/pytest-durations.json
@@ -681,11 +684,12 @@ jobs:
           if-no-files-found: warn
 
   pytest-postgres:
-    name: "Python tests, Postgres keeper: contract and storage (shard ${{ fromJSON('[1,2,3]')[matrix.shard] }} of 3)"
+    name: "Python tests, Postgres keeper: contract and storage (shard ${{ fromJSON('[1,2,3,4]')[matrix.shard] }} of ${{ strategy.job-total }})"
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2]
+        include: ${{ fromJSON(needs.select.outputs.full == 'true' && '[{"shard":3}]' || '[]') }}
     needs: select
     if: needs.select.outputs.pytest-postgres == 'true'
     runs-on: ubuntu-24.04
@@ -819,6 +823,7 @@ jobs:
         timeout-minutes: 30
         env:
           BASE_SHA: ${{ needs.select.outputs.base }}
+          PYTEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           PYTEST_SHARD_DURATIONS_OUT: ${{ runner.temp }}/pytest-durations.json
           SHARD_DURATIONS_INPUT: ${{ github.workspace }}/deploy/ci-watch/pytest-durations-postgres.json
           DURATIONS_ARTIFACT: ${{ needs.select.outputs.pytest-durations }}

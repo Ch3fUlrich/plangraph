@@ -129,10 +129,14 @@ fn a_skipped_windows_job_and_a_missing_shard_are_refused_by_name() {
     e.ci.jobs.retain(|j| j.name != shard);
     let r = verify(&e, &pins());
     assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", shard));
-    // The three-shard hosted matrix does not satisfy the self-hosted tier.
+    // The hosted tier also requires the fourth Postgres shard.
     let mut e = green();
+    e.ci.tier = "hosted".into();
     e.ci.jobs = jobs(&pins(), "hosted", 2);
-    assert!(codes(&e).contains(&"job_missing"));
+    let shard = "Python tests, Postgres keeper: contract and storage (shard 4 of 4)";
+    e.ci.jobs.retain(|j| j.name != shard);
+    let r = verify(&e, &pins());
+    assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", shard));
 }
 
 #[test]

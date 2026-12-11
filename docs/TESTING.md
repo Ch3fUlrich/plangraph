@@ -50,6 +50,8 @@ Pytest CI environment (read by `tests/conftest.py`, implemented in `tests/_split
   The selector publishes one pair of maps from a green landed run with all timing
   artifacts for both backends from the same attempt. Without a retained pair, the
   shards use the committed maps if present or hash sharding.
+  Full runs use four shards per backend. Affected runs keep their smaller matrices
+  where the hosted or Postgres job already uses three shards.
 - `PYTEST_SHARD_SLOWEST_OUT`: path updated incrementally with in-flight and slowest completed
   tests so `bounded-step` prints them when a shard hits `CI_STEP_SECONDS`.
 - `PYTEST_SHARD_TELEMETRY_OUT`: path where `bounded-step` writes per-shard wall duration, bound,
