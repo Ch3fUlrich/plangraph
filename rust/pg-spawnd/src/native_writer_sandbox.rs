@@ -45,6 +45,8 @@ pub(crate) const ENV_ALLOW: &[&str] = &[
     "CODEX_HOME",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
+    "OG_MEMORY_BASE_URL",
+    "OG_MEMORY_TOKEN_FILE",
     "CARGO_HOME",
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",

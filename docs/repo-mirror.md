@@ -1,5 +1,9 @@
 # Repository mirrors (REPO-MIRROR slice 1)
 
+`pg-ctx nav-build --commit <rev> --default` publishes an explicit commit's
+index as the default for plain `pg-ctx nav` queries in the current worktree.
+Use it when a worktree should navigate its admitted base as HEAD advances.
+
 `pg-ctx::mirror::Mirror::from_repos(config, root)` reads `repos.json` as a JSON
 object, e.g. `{"demo":"https://example.invalid/demo.git"}`. Names start with an
 ASCII letter/digit and contain only letters/digits, `.`, `_`, `-`; use absolute

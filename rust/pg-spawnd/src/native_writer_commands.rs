@@ -62,6 +62,9 @@ impl Host {
             .map(PathBuf::from)
             .unwrap_or_else(|| cwd.join("reviews"));
         Ok(Self {
+            cargo_slot: Default::default(),
+            #[cfg(test)]
+            fixture_build: Default::default(),
             repo: PathBuf::from(record["repo"].as_str().ok_or("repo missing")?),
             run_id: record["run_id"]
                 .as_str()

@@ -30,6 +30,10 @@ pub(crate) trait Driver {
     fn prepare_context(&mut self, _commit: &str) -> Result<Option<Value>, String> {
         Ok(None)
     }
+    /// Finish build admission before opening the writer turn interval.
+    fn prepare_turn(&mut self, _record: &mut Value) -> Result<(), String> {
+        Ok(())
+    }
     fn execute(&mut self, session: Option<&str>, prompt: &str) -> Result<String, String>;
     fn head(&mut self) -> Result<String, String>;
     fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String>;

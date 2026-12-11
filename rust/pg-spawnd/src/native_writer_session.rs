@@ -52,19 +52,7 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
         .map_err(|e| e.to_string())?;
     let log_start = log.metadata().map_err(|e| e.to_string())?.len();
     let mut command = host.writer_command(codex, session, directory)?;
-    let configured = command
-        .get_envs()
-        .find_map(|(key, value)| (key == "CARGO_TARGET_DIR").then_some(value).flatten());
     let pin = host.cargo_build()?;
-    let target =
-        pg_worker_core::cargo_cache::require_writer_target(&host.cwd, configured, &pin.primary)
-            .map_err(|error| error.to_string())?;
-    command
-        .env("CARGO_TARGET_DIR", &target)
-        .env("CARGO_BUILD_BUILD_DIR", &target);
-    #[cfg(target_os = "linux")]
-    let (_mount, cargo_lease) = pg_worker_core::cargo_cache::build_writer_lease(&pin, &target)
-        .map_err(|error| error.to_string())?;
     command
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log);
@@ -79,6 +67,22 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            let supervisor = std::process::id();
+            // SAFETY: the child calls only kernel operations before exec.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != supervisor {
+                        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                    }
+                    Ok(())
+                });
+            }
+        }
     }
     pin.revalidate().map_err(|e| e.to_string())?;
     let mut child = command.spawn().map_err(|e| e.to_string())?;
@@ -153,21 +157,6 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
         }
         let _ = child.kill();
         let _ = child.wait();
-    }
-    #[cfg(target_os = "linux")]
-    drop(cargo_lease);
-    #[cfg(target_os = "linux")]
-    if let Ok(mut log) = fs::OpenOptions::new().append(true).open(&log_path) {
-        let trim = pg_worker_core::disk_runtime::post_run_cargo(&host.cwd, &pin)
-            .and_then(|report| serde_json::to_string(&report).map_err(std::io::Error::other));
-        match trim {
-            Ok(report) => {
-                let _ = writeln!(log, "cargo post-run trim: {report}");
-            }
-            Err(error) => {
-                let _ = writeln!(log, "cargo post-run trim skipped: {error}");
-            }
-        }
     }
     result
 }

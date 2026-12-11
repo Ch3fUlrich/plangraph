@@ -502,6 +502,8 @@ mod tests {
 
     fn ledger_host(root: &Path, run: &Path) -> Host {
         Host {
+            cargo_slot: Default::default(),
+            fixture_build: Default::default(),
             repo: root.into(),
             run_id: "run-fixture".into(),
             cwd: root.into(),

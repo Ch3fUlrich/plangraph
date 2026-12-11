@@ -82,7 +82,7 @@ impl SlotRef for cargo_pool::SlotLease {
     }
 }
 
-/// Names the slot an `--owned-worktree` parent already leased for its child.
+/// The slot an owned-worktree check names for its child.
 pub(super) const LEASED_SLOT_ENV: &str = "PG_FAST_CHECK_LEASED_SLOT";
 
 /// The cargo target a check builds in: leased by this process, or leased by the parent that
@@ -114,13 +114,32 @@ impl Held {
         }
     }
 
-    /// The slot the parent process holds, named by [`LEASED_SLOT_ENV`]. Refused unless the pool's
-    /// lease record names that parent, so a stray variable never borrows a slot someone else uses.
+    /// An owned check can use CARGO_TARGET_DIR when its direct supervisor holds that slot.
+    pub(super) fn from_supervisor(primary: &Path) -> Result<Option<Self>> {
+        #[cfg(unix)]
+        if let Some(named) = std::env::var_os("CARGO_TARGET_DIR") {
+            let parent = std::os::unix::process::parent_id();
+            if let Ok(held) = Self::inherited_from(primary, Path::new(&named), parent) {
+                die_with_parent(parent)?;
+                return Ok(Some(held));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = primary;
+        Ok(None)
+    }
+
+    /// Borrow a slot from the parent or from the supervisor of an owned-worktree check.
     pub(super) fn inherited(primary: &Path, named: &Path) -> Result<Self> {
         #[cfg(unix)]
         {
             let parent = std::os::unix::process::parent_id();
-            let held = Self::inherited_from(primary, named, parent)?;
+            let held = Self::inherited_from(primary, named, parent).or_else(|error| {
+                if let Some(supervisor) = super::owned::supervisor_of_owning_check(parent) {
+                    return Self::inherited_from(primary, named, supervisor);
+                }
+                Err(error)
+            })?;
             die_with_parent(parent)?;
             Ok(held)
         }
@@ -137,6 +156,12 @@ impl Held {
             return Err(format!(
                 "{LEASED_SLOT_ENV} slot is not held by the parent process"
             ));
+        }
+        if pg_worker_core::cargo_cache::try_shared_lease(named)
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
+            return Err(format!("{LEASED_SLOT_ENV} slot has no exclusive lease"));
         }
         Ok(Self {
             path: named.to_path_buf(),
@@ -798,6 +823,18 @@ fn a_child_borrows_only_the_slot_its_parent_holds() {
         let unleased = Held::inherited_from(&primary, &other, me).unwrap_err();
         assert!(unleased.contains("names no leased slot"), "{unleased}");
     }
+    let record = cargo_pool::slot_lease(&primary, &primary)
+        .unwrap()
+        .unwrap()
+        .1;
+    drop(leases);
+    std::fs::write(
+        cargo_pool::lease_file_path(&primary).unwrap(),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let stale = Held::inherited_from(&primary, &primary, me).unwrap_err();
+    assert!(stale.contains("no exclusive lease"), "{stale}");
 }
 
 #[cfg(target_os = "linux")]

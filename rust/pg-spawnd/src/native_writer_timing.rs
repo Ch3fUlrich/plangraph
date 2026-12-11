@@ -9,6 +9,7 @@ pub(crate) fn execute_turn(
     session: Option<&str>,
     prompt: &str,
 ) -> Result<String, (i32, String)> {
+    driver.prepare_turn(record).map_err(|e| (6, e))?;
     let values = record.as_object_mut().unwrap();
     let turns = values.entry("writer_turns").or_insert_with(|| json!([]));
     let turns = turns
