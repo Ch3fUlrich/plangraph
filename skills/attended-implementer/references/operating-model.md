@@ -228,6 +228,14 @@ settings, a keeper schema change or restart, the feeder switch. A green reviewed
 host-sync and everything off production need no word. When he is away, continue on the defaults he accepted and keep a two-minute summary
 ready: what landed, what is green, what is red, what he must decide.
 
+Decisions of these kinds are the attended session's own, confirmed by the owner (2026-12-11, D-7211); take them
+without asking and name each in the next pass report as `Decided: <what> (<D-id>)`: when a new gate starts to bind; repairing
+commit trailers of unpushed integration history (code unchanged); deleting tests of a retired capability under its
+decision; closing a pull request whose commits travel in beta; repository merge settings; guards that keep the session
+on the routed models; freeing or protecting rebuildable build state on a host; beta as all of alpha with open findings
+fixed in the next train; switching on automation that lands with beta; closing items an audit shows as built after the
+landing. Ask only for the list above.
+
 A question never stops work. The owner answers when he has time: the question waits in the next summary, and
 everything else continues, work stacked on a train that waits for its merge word included. Open no question
 dialog, and make no tool call that can open a permission prompt; a session once stood still for six hours on
