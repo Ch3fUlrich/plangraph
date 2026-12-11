@@ -105,6 +105,9 @@ Every invocation with a usable state destination replaces
 Collection failures write `alarm:true` and `error` and exit nonzero, replacing
 stale healthy reports. `--state DIR` overrides the destination. An unwritable
 state directory is a hard error. `--apply --dry-run` is refused.
+The report lists active remote run receipts in `skipped`. These receipts
+describe checkouts owned by another host. A local run with missing protection
+data still stops cleanup.
 
 Install the service and 30-minute timer under `~/.config/systemd/user/` and the
 binary under `~/.local/bin`. Set `PG_REPO`, `PG_WORKTREES`, `PG_PINS` in

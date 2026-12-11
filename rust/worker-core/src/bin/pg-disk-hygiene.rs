@@ -137,7 +137,12 @@ fn execute_with(
             report.keep_boundary(root, "root_unavailable");
         }
     }
-    Guards::load(&pins, state)?;
+    Guards::load_reporting(&pins, state, |run| {
+        report
+            .summary
+            .skipped
+            .push(format!("{}: remote run receipt", run.to_string_lossy()));
+    })?;
     let fast_checks =
         pg_worker_core::worktree::fast_check_state_dir(&repo).map_err(io::Error::other)?;
     roots.extend(

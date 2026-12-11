@@ -370,6 +370,15 @@ impl Guards {
     /// Pinned worktrees exported by md-sync plus authoritative active run records.
     /// Missing or malformed protection data aborts the check.
     pub fn load(pins: &Path, state: &Path) -> io::Result<Self> {
+        Self::load_reporting(pins, state, |_| ())
+    }
+
+    /// Load local protections and report each unfinished receipt owned by another host.
+    pub fn load_reporting(
+        pins: &Path,
+        state: &Path,
+        mut remote: impl FnMut(&std::ffi::OsStr),
+    ) -> io::Result<Self> {
         let mut guards = Self {
             pinned: serde_json::from_slice(&fs::read(pins)?).map_err(io::Error::other)?,
             live: vec![],
@@ -383,13 +392,18 @@ impl Guards {
             Err(e) => return Err(e),
         };
         for entry in entries {
-            let path = entry?.path().join("record.json");
+            let entry = entry?;
+            let path = entry.path().join("record.json");
             if !path.is_file() {
                 return Err(io::Error::other("run record unavailable"));
             }
             let row: serde_json::Value =
                 serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)?;
             if !crate::sweep_runs::finished(&row)? {
+                if crate::run::review_signal::is_origin_copy(&row) {
+                    remote(&entry.file_name());
+                    continue;
+                }
                 let paths = crate::sweep_runs::paths(&row)?;
                 if paths.is_empty() {
                     return Err(io::Error::other("active run checkout unavailable"));
