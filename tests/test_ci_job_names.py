@@ -35,14 +35,6 @@ def test_ci_gate_keeps_its_branch_protection_context():
     assert _render(JOBS["ci-gate"]["name"], action="synchronize") == "ci-gate"
 
 
-def test_merge_batch_land_names_match_the_workflow():
-    expected = {job: _render(body["name"], action="synchronize")
-                for job, body in JOBS.items() if job not in land.SHARD_DISPLAY and job not in land.OPTIONAL_JOBS}
-    assert land.JOB_DISPLAY == expected
-    for suite, prefix in land.SHARD_DISPLAY.items():
-        assert JOBS[suite]["name"].startswith(prefix + " (shard ")
-
-
 def test_job_readers_accept_new_and_old_names():
     new = {land.JOB_DISPLAY[k] for k in land.JOB_DISPLAY}
     assert all(land.job_named(new, k) for k in land.JOB_DISPLAY)

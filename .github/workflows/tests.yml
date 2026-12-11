@@ -724,28 +724,29 @@ jobs:
           retention-days: 7
 
   # Builds every test binary once into a nextest archive (rust/.config/nextest.toml) that the job rust-test runs.
+  # Builds every test binary once into a nextest archive (rust/.config/nextest.toml) that the job rust-test runs. Lint and the
+  # cross check with the doc tests are the jobs rust-lint and rust-cross beside it; ci-gate needs all three.
   rust:
     name: 'Rust workspace on Linux: fmt, clippy, tests'
     needs: select
     if: needs.select.outputs.rust == 'true'
-    runs-on: ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_LINUX_RUNNER_LABELS) || 'ubuntu-24.04' }}
+    runs-on: &rust-linux-runner ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_LINUX_RUNNER_LABELS) || 'ubuntu-24.04' }}
     defaults:
       run:
         working-directory: rust
-    env:
+    env: &rust-linux-env
       CI_SELF_HOSTED_RUN: ${{ (vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '0' }}
       CI_CARGO_TARGET_CAP_GB: ${{ vars.CI_CARGO_TARGET_CAP_GB || '40' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-rust
-        with:
-          components: rustfmt, clippy
-          targets: x86_64-pc-windows-gnu
-      - name: Hosted cargo build settings
+      - &rust-hosted-settings
+        name: Hosted cargo build settings
         if: env.CI_SELF_HOSTED_RUN != '1'
         run: |
           echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
-      - name: Self-hosted cargo build settings
+      - &rust-self-hosted-settings
+        name: Self-hosted cargo build settings
         if: env.CI_SELF_HOSTED_RUN == '1'
         working-directory: ${{ github.workspace }}
         env:
@@ -756,7 +757,7 @@ jobs:
           cap="${CI_CARGO_TARGET_CAP_GB:-40}"
           case "$cap" in ''|*[!0-9]*) cap=40 ;; esac
           if [ "$CI_CARGO_PERSIST" = "1" ]; then
-            root="$HOME/cargo-target/$GITHUB_REPOSITORY/rust"
+            root="$HOME/cargo-target/$GITHUB_REPOSITORY/${GITHUB_JOB:-rust}"
             key=$(for f in rust/Cargo.toml rust/Cargo.lock rust/*/Cargo.toml; do if [ -f "$f" ]; then cat "$f"; fi; done | sha256sum | cut -c1-16)
             mkdir -p "$root"
             find "$root" -mindepth 1 -maxdepth 1 ! -name "$key" -exec rm -rf {} +
@@ -783,18 +784,6 @@ jobs:
           # A changed lock file restores the newest cache of the same toolchain: only changed dependencies rebuild.
           key: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
           restore-keys: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: cargo fmt --check
-        run: cargo fmt --check
-      # RUST_PACKAGES names the changed crates and their dependents; empty runs the whole workspace.
-      - name: cargo clippy
-        env:
-          RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
-        run: |
-          packages=(); for p in $RUST_PACKAGES; do packages+=(-p "$p"); done
-          cargo clippy "${packages[@]}" --all-targets -- -D warnings
-      - name: cargo check (windows-gnu)
-        if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd ') || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')
-        run: cargo check --target x86_64-pc-windows-gnu -p pg-worker-core -p pg-spawnd --all-targets
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - uses: ./.github/actions/setup-nextest
@@ -895,6 +884,102 @@ jobs:
           export PG_JAIL_BIN="${CARGO_TARGET_DIR:-$PWD/rust/target}/debug/pg-jail"
           cargo run --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- fast-checks --rust-test-plan --base "$BASE_SHA" |
             python3 tools/ci_select.py run-affected-rust --family workspace
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && env.CI_SELF_HOSTED_RUN != '1' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
+
+  # fmt and clippy of the Linux workspace: a job of its own, so the test archive does not wait for them.
+  rust-lint:
+    name: 'Rust lint: fmt and clippy'
+    needs: select
+    if: needs.select.outputs.rust == 'true'
+    runs-on: *rust-linux-runner
+    defaults:
+      run:
+        working-directory: rust
+    env: *rust-linux-env
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+      - *rust-hosted-settings
+      - *rust-self-hosted-settings
+      # Restore only. The cache is saved at the end of the job and only by a push to the default branch: an entry
+      # saved on a pull request ref can be restored by that pull request alone, and every train is a new one.
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        if: env.CI_SELF_HOSTED_RUN != '1'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          # The dev profile lives in rust/Cargo.toml: a profile change must not reuse a target directory built with the old one.
+          # A changed lock file restores the newest cache of the same toolchain: only changed dependencies rebuild.
+          key: rust-lint-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-lint-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: cargo fmt --check
+        run: cargo fmt --check
+      # RUST_PACKAGES names the changed crates and their dependents; empty runs the whole workspace.
+      - name: cargo clippy
+        env:
+          RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
+        run: |
+          packages=(); for p in $RUST_PACKAGES; do packages+=(-p "$p"); done
+          cargo clippy "${packages[@]}" --all-targets -- -D warnings
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && env.CI_SELF_HOSTED_RUN != '1' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-lint-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
+
+  # The Windows cross check and the doc tests of the Linux workspace, beside the archive job.
+  rust-cross:
+    name: 'Rust cross check and doc tests'
+    needs: select
+    if: needs.select.outputs.rust == 'true'
+    runs-on: *rust-linux-runner
+    defaults:
+      run:
+        working-directory: rust
+    env: *rust-linux-env
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: x86_64-pc-windows-gnu
+      - *rust-hosted-settings
+      - *rust-self-hosted-settings
+      # Restore only. The cache is saved at the end of the job and only by a push to the default branch: an entry
+      # saved on a pull request ref can be restored by that pull request alone, and every train is a new one.
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        if: env.CI_SELF_HOSTED_RUN != '1'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          # The dev profile lives in rust/Cargo.toml: a profile change must not reuse a target directory built with the old one.
+          # A changed lock file restores the newest cache of the same toolchain: only changed dependencies rebuild.
+          key: rust-cross-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-cross-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: cargo check (windows-gnu)
+        if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd ') || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')
+        run: cargo check --target x86_64-pc-windows-gnu -p pg-worker-core -p pg-spawnd --all-targets
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
       # Nextest runs no doc tests: they run here, for the selected crates that have a library.
       - name: cargo test --doc
         if: needs.select.outputs.affected != 'true'
@@ -912,7 +997,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             rust/target
-          key: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          key: rust-cross-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
           prune: ${{ github.workspace }}/rust/target/debug/incremental
 
   # The archive of the job rust in three slices of the whole test list; each slice is a required leg of ci-gate.
@@ -1218,7 +1303,7 @@ jobs:
   ci-gate:
     name: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && 'ci-pr-description' || 'ci-gate' }}
     runs-on: ubuntu-24.04
-    needs: [select, scrub, file-size, new-code-lang, changelog-docs, pytest, pytest-postgres, rust, rust-test, rust-worker, rust-spike, rust-windows, browser]
+    needs: [select, scrub, file-size, new-code-lang, changelog-docs, pytest, pytest-postgres, rust, rust-lint, rust-cross, rust-test, rust-worker, rust-spike, rust-windows, browser]
     if: ${{ always() }}
     permissions:
       contents: read
@@ -1244,6 +1329,33 @@ jobs:
         run: |
           python3 tools/ci_select.py gate --needs "$NEEDS_JSON" --event "$EVENT" \
             --base-ref "$PR_BASE_REF" --head-ref "$PR_HEAD_REF" --labels "$PR_LABELS"
+      # The jobs ci_select.py gate does not list: each must have succeeded whenever its own `if` holds; a missing or
+      # skipped one fails here. deploy/ci-watch/matrix.toml names them for the computed GO as well.
+      - name: Gate (jobs added beside the suites)
+        if: *run-suites
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          SELECT_RESULT: ${{ needs.select.result }}
+          DUPLICATE: ${{ needs.select.outputs.duplicate }}
+          FULL: ${{ needs.select.outputs.full }}
+          AFFECTED: ${{ needs.select.outputs.affected }}
+          RUST: ${{ needs.select.outputs.rust }}
+          RUST_WORKER: ${{ needs.select.outputs.rust-worker }}
+          PYTEST: ${{ needs.select.outputs.pytest }}
+          PYTEST_PG: ${{ needs.select.outputs.pytest-postgres }}
+        run: |
+          set -euo pipefail
+          if [ "$SELECT_RESULT" != success ] || [ -n "$DUPLICATE" ]; then exit 0; fi
+          status=0
+          require() {
+            result=$(jq -r --arg job "$1" '.[$job].result // "missing"' <<< "$NEEDS_JSON")
+            if [ "$result" != success ]; then echo "$1: $result" >&2; status=1; fi
+          }
+          if [ "$RUST" = true ]; then
+            require rust-lint
+            require rust-cross
+          fi
+          exit "$status"
       # Use BASE: a PR cannot weaken the gate that judges it; L1 needs green ci-gate at merge.
       - name: Commit trailers
         if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'push') && (!(github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'lane/') && !github.event.changes.base) || (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title))) }}

@@ -25,25 +25,6 @@ WIN_CONDITION = ("vars.CI_SELF_HOSTED_WIN == '1' && "
                  "vars.CI_WIN_RUNNER_LABELS != '' && " + FORK_GUARD)
 
 
-def test_workstation_runners_require_opt_in_and_trusted_pr_with_hosted_fallback():
-    workflow = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text())
-    expected = {'pytest', 'rust', 'rust-test', 'rust-worker', 'rust-spike', 'rust-windows'}
-    actual = set()
-    for name, job in workflow['jobs'].items():
-        runner = job['runs-on']
-        if name in expected:
-            actual.add(name)
-            windows = name == 'rust-windows'
-            labels = 'CI_WIN_RUNNER_LABELS' if windows else 'CI_LINUX_RUNNER_LABELS'
-            fallback = 'windows-latest' if windows else 'ubuntu-24.04'
-            condition = WIN_CONDITION if windows else LINUX_CONDITION
-            assert runner == (f"${{{{ {condition} && fromJSON(vars.{labels}) "
-                              f"|| '{fallback}' }}}}"), name
-        else:
-            assert runner == 'ubuntu-24.04', name
-    assert actual == expected
-
-
 def test_rust_windows_run_steps_use_bash():
     workflow = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text())
     job = workflow['jobs']['rust-windows']

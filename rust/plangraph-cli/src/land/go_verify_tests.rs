@@ -420,3 +420,28 @@ fn a_failed_or_missing_job_that_hosts_the_early_policy_checks_is_refused_by_name
         assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", name));
     }
 }
+
+/// The jobs that run beside the suites and that ci-gate reads on top of the Python job list: the pinned matrix
+/// names them, so a run without one, or with one that did not succeed, is refused by name in every full tier.
+const ADDED_JOBS: [&str; 2] = ["Rust lint: fmt and clippy", "Rust cross check and doc tests"];
+
+#[test]
+fn a_failed_or_missing_added_job_is_refused_by_name() {
+    for tier in ["self", "hosted"] {
+        for name in ADDED_JOBS {
+            let mut e = green();
+            e.ci.tier = tier.into();
+            e.ci.jobs = jobs(&pins(), tier, 2);
+            e.ci.jobs
+                .iter_mut()
+                .find(|j| j.name == name)
+                .unwrap_or_else(|| panic!("{name} is not in tier {tier}"))
+                .conclusion = Some("failure".into());
+            let r = verify(&e, &pins());
+            assert_eq!((r[0].code, r[0].detail.as_str()), ("job_not_green", name));
+            e.ci.jobs.retain(|j| j.name != name);
+            let r = verify(&e, &pins());
+            assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", name));
+        }
+    }
+}

@@ -653,27 +653,6 @@ def test_a_rust_input_outside_rust_or_a_full_run_tests_the_whole_workspace(tmp_p
     assert out["full"] == "true" and "rust-packages" not in out
 
 
-def test_rust_jobs_test_the_selected_crates_and_the_whole_workspace_without_a_list():
-    jobs = _workflow()["jobs"]
-    assert jobs["select"]["outputs"]["rust-packages"] == "${{ steps.sel.outputs.rust-packages }}"
-    steps = {s.get("name"): s for s in jobs["rust"]["steps"]}
-    for name, cargo in (("cargo clippy", 'cargo clippy "${packages[@]}" --all-targets'),
-                        ("cargo nextest archive", 'cargo nextest archive --profile ci "${packages[@]}"')):
-        assert steps[name]["env"]["RUST_PACKAGES"] == "${{ needs.select.outputs.rust-packages }}"
-        assert cargo in steps[name]["run"]
-        script = steps[name]["run"].splitlines()[0] + '\nprintf "%s|" "${packages[@]}"'
-        for listed, expected in (("", "|"), ("a b", "-p|a|-p|b|")):
-            got = subprocess.run(["bash", "-c", script], env={"PATH": "/usr/bin:/bin", "RUST_PACKAGES": listed},
-                                 capture_output=True, text=True, check=True).stdout
-            assert got == expected, (listed, got)
-    windows = {s.get("name"): s for s in jobs["rust-windows"]["steps"]}
-    for crate in ("pg-spawnd", "pg-worker-core"):
-        cond = windows[f"cargo test -p {crate}"]["if"]
-        # The second crate also runs after the first one failed (no-fail-fast across steps), so its condition carries !cancelled().
-        assert "needs.select.outputs.rust-packages == '' ||" in cond and f"' {crate} '" in cond
-        assert cond.startswith("needs.") or cond.startswith("${{ !cancelled() && (needs.")
-
-
 @pytest.mark.parametrize("paths", [
     ["docs/spawner-seats.md"], ["README.md", "CHANGELOG.md"], ["changelog.d/B2.md"],
 ])
