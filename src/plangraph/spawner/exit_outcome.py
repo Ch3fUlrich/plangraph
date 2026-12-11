@@ -52,7 +52,10 @@ def is_opencode(job):
 
 
 def failure_reason(job, stop=None, *, harness=None):
+    """Report the leg's structured failure before falling back to its output."""
     for event in getattr(job, 'events', ()):
+        if event.get('event') == 'seat_env_failed':
+            return 'seat_env_failed'
         if event.get('event') == 'inline_review_no_verdict':
             return 'no_verdict: ' + event['reason']
     opencode = harness == 'opencode' or is_opencode(job)
@@ -334,6 +337,9 @@ def fallthrough_reason(service, chosen, job, record, *, card=None):
             e.get('event') in TERMINAL_REASONS
             for e in (*record.get('events', ()), *getattr(job, 'events', ()))):
         return None   # terminal verdicts must stop dispatch, not merely keep their name
+    if any(event.get('event') == 'seat_env_failed' for event in getattr(job, 'events', ())):
+        job._dead_leg = 'seat_env_failed'
+        return job._dead_leg
     streams = (job.stdout, job.stderr)
     if record.get('role') == 'review':
         # A diagnostic label alone is not quota evidence; validate its payload.
