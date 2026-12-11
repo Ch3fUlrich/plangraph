@@ -213,6 +213,23 @@ def _close_queue(service, queued, **fields):
     service._save(record)
     return record
 
+def admit_writer_batch(card, options):
+    """Run the shared Rust policy for an explicit writer batch before placement."""
+    if not card or ('item_keys' not in card and 'batch_reason' not in card):
+        return
+    import subprocess
+    command = ['plangraph', 'batch', 'admit']
+    if repo := options.get('cwd') or card.get('cwd') or card.get('repo'):
+        command.extend(['--repo', str(repo)])
+    try:
+        result = subprocess.run(command, input=json.dumps(card), capture_output=True,
+                                text=True, encoding='utf-8', errors='replace', timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SpawnRefused('batch_size: batch admission unavailable') from error
+    if result.returncode:
+        raise SpawnRefused(result.stderr.strip() or 'batch_size: batch admission failed')
+
+
 def admit(service, options, *, card=None, preview=False):
     """Find an eligible host, including the selected leg's measured readiness."""
     """Enforce disk and RAM admission even without overflow configuration."""
@@ -229,6 +246,8 @@ def admit(service, options, *, card=None, preview=False):
         if not preview and review_workspace:
             options['_placement'] = admit(service, dict(options, dry_run=False), card=card, preview=True) or {}
         return None
+    if role == 'implement':
+        admit_writer_batch(card, options)
     from . import overflow
     from .item_key import native_writer_review
     from .remote_ps import native_receipt

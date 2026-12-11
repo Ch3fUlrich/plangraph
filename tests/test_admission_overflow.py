@@ -15,6 +15,23 @@ from plangraph.spawner.seat_spawn import SeatSpawnMixin
 pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
 
 
+@pytest.mark.parametrize('kind', ['native-codex', 'agy'])
+def test_writer_batch_refusal_precedes_placement(monkeypatch, kind):
+    """Both writer paths stop before any placement when the batch policy refuses."""
+    import subprocess
+    from plangraph.routing_errors import SpawnRefused
+    message = 'batch_size: 1 items, 5 to 20 required'
+    run = Mock(return_value=SimpleNamespace(returncode=2, stderr=message))
+    monkeypatch.setattr(subprocess, 'run', run)
+    registry = Mock(side_effect=AssertionError('placement ran before batch admission'))
+    monkeypatch.setattr(overflow, 'registry_caps', registry)
+    card = {'run_kind': kind, 'item_keys': ['demo:BATCH-0']}
+    with pytest.raises(SpawnRefused, match=message):
+        a.admit(None, {'role': 'implement'}, card=card)
+    assert run.call_args.args[0] == ['plangraph', 'batch', 'admit']
+    assert json.loads(run.call_args.kwargs['input']) == card
+    registry.assert_not_called()
+
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):

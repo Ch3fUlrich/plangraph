@@ -1,6 +1,8 @@
 //! Timer-driven activity boundaries. Selection/admission/briefs are pure;
 //! spawn is an effectful activity behind `Launch` (including compensating release).
 mod adapters;
+mod batch_admission;
+pub use batch_admission::run as admit_batch;
 mod attempts;
 pub use attempts::Fleet;
 mod capacity;

@@ -72,11 +72,15 @@ fn options(home: &Path, args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
+/// Load the configured feeder policy for both launches and manual proposals.
+pub(super) fn load_policy(path: &Path) -> Result<Policy, String> {
+    toml::from_str(&fs::read_to_string(path).map_err(|_| "policy unreadable")?)
+        .map_err(|_| "invalid policy".into())
+}
+
 fn decision(home: &Path, env: &Env, o: &Options, state: &Path) -> Result<Value, String> {
     let off = feeder_off(home);
-    let mut policy: Policy =
-        toml::from_str(&fs::read_to_string(&o.policy).map_err(|_| "policy unreadable")?)
-            .map_err(|_| "invalid policy")?;
+    let mut policy = load_policy(&o.policy)?;
     if !o.repo.is_absolute() {
         return Err("repo must be an absolute checkout path".into());
     }

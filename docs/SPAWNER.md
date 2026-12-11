@@ -655,6 +655,11 @@ head against the worktree. If cancellation interrupted the final head write,
 it resumes from the recorded worktree's current HEAD. Surviving processes
 prevent a resume. See the [native writer run contract](native-codex-writer.md).
 
+Implement and native writer cards with an explicit batch roster pass through
+`plangraph batch admit` before placement. The check uses the same key and file scope
+matching as the feeder for the no-related-work exception. The spawner returns the
+admission refusal if it cannot run the CLI or verify that exception. See [writer feeder](writer-feeder.md).
+
 Native agy CLI reviews (D-6054) use a disposable `git clone --shared` at the
 stamped HEAD with origin removed. Commands are pre-approved inside that checkout
 so headless plan mode can inspect callers and run bounded tests without a

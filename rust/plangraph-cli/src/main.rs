@@ -200,6 +200,9 @@ fn run() -> i32 {
     if matches!(args.as_slice(), [batch, form, ..] if batch == "batch" && form == "form") {
         return feeder::form_batches(&home, &effective, &args[2..]);
     }
+    if matches!(args.as_slice(), [batch, admit, ..] if batch == "batch" && admit == "admit") {
+        return feeder::admit_batch(&effective, &args[2..]);
+    }
     if args.first().is_some_and(|s| s == "feed") {
         return feeder::run(&home, &effective, &args[1..]);
     }

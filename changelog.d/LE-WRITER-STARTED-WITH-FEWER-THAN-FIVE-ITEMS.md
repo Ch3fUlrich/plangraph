@@ -1,1 +1,1 @@
-`plangraph batch form` proposes related batches of five to twenty eligible items from Keeper and the live writer inventory, with their spawn cards. Install the updated plangraph CLI to use the command.
+`plangraph batch form` uses the configured feeder policy to propose related batches of five to twenty eligible items. Spawn validates explicit writer batch rosters before placement, including the reason for an undersized batch. Deploy the updated CLI and spawner adapter together.

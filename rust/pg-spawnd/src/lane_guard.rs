@@ -130,16 +130,7 @@ fn statement_key(line: &str) -> Option<String> {
 
 /// A key as run records keep it: a repeated project prefix of the id part is dropped, so
 /// `demo:demo:ITEM` and `demo:ITEM` are one key. The id part keeps every later colon.
-pub fn normalize(key: &str) -> String {
-    let Some((project, mut id)) = key.split_once(':') else {
-        return key.to_owned();
-    };
-    let prefix = format!("{project}:");
-    while id.len() > prefix.len() && id.starts_with(&prefix) {
-        id = &id[prefix.len()..];
-    }
-    format!("{project}:{id}")
-}
+pub use pg_worker_core::run::record::normalize_item_key as normalize;
 
 /// The run records of a state directory that hold their keys (by directory name), and the names of
 /// those whose liveness cannot be decided: they hold every key. A record that vanished
