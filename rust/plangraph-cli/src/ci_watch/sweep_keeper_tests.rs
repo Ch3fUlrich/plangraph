@@ -139,6 +139,7 @@ fn keeper_conflict_is_quarantined_and_missing_successor_counts_as_closed() {
 
 #[test]
 fn merged_legacy_pr_head_closes_with_the_merge_go_decision() {
+    const MERGE_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     struct Merged;
     impl Github for Merged {
         fn pages(&mut self, _: &str, _: Option<&str>) -> Result<Vec<Value>> {
@@ -157,9 +158,9 @@ fn merged_legacy_pr_head_closes_with_the_merge_go_decision() {
             match endpoint {
                 "pulls/5" => Ok(json!({
                     "state": "closed", "merged": true,
-                    "merge_commit_sha": "0123456789abcdef0123456789abcdef01234567"
+                    "merge_commit_sha": MERGE_SHA
                 })),
-                "commits/0123456789abcdef0123456789abcdef01234567" => {
+                route if route.strip_prefix("commits/") == Some(MERGE_SHA) => {
                     Ok(json!({"commit": {"message": "Fix train (GO D-1234) (#5)\n\nD-9876"}}))
                 }
                 _ => panic!("{endpoint}"),
