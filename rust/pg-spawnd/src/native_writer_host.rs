@@ -150,6 +150,15 @@ impl Host {
     /// Push `head` to `target` with its receipt in one push (a lane gets its designated receipt
     /// ref, any other branch is pushed alone). The caller holds the mutation guard.
     fn publish_head(&mut self, head: &str, target: &str) -> Result<(), String> {
+        // Resolve the target on the owning host, outside the Codex .git masks.
+        if !cfg!(test)
+            || commands::read_record(&self.record_path)
+                .is_ok_and(|record| record.get("cargo_build").is_some())
+        {
+            let pin = self.cargo_build()?;
+            pg_worker_core::disk_runtime::pre_push_cargo(&self.cwd, &pin)
+                .map_err(|error| format!("cargo push preflight: {error}"))?;
+        }
         pg_worker_core::fast_check_stamp::push_with_receipt(&self.cwd, head, target, |args| {
             let mut command = self.command("git");
             self.apply_cargo_build(&mut command)?;

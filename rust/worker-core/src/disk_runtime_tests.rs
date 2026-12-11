@@ -470,15 +470,29 @@ fn post_run_caps_identified_debug_only_when_idle() {
     )
     .unwrap();
 
-    let run =
-        |building| post_run_cargo_using(&checkout, &target, 80, || Ok((vec![], building))).unwrap();
+    let run = |building| {
+        post_run_cargo_using(&checkout, &target, 80, true, || Ok((vec![], building))).unwrap()
+    };
     let lease = crate::cargo_cache::try_exclusive_lease(&target)
         .unwrap()
         .unwrap();
     assert!(run(false).actions.is_empty());
     drop(lease);
-    assert!(run(true).actions.is_empty());
+    let busy = run(true);
+    assert!(busy.actions.is_empty());
+    assert!(busy
+        .skipped
+        .iter()
+        .any(|line| line.contains("active build")));
     assert!(profile.exists());
+
+    let git = target.join(".git");
+    fs::create_dir(&git).unwrap();
+    let protected = run(false);
+    assert!(protected.actions.is_empty());
+    assert!(protected.skipped.iter().any(|line| line.contains(".git")));
+    assert!(profile.exists());
+    fs::remove_dir(&git).unwrap();
 
     assert_eq!(run(false).freed_bytes, 100);
     assert!(crate::disk_hygiene::scan(&target).unwrap().0 <= 80);
@@ -527,12 +541,15 @@ fn post_run_trims_fifty_stale_build_variants_under_the_watermark_keeping_live_on
     let lease = crate::cargo_cache::try_exclusive_lease(&target)
         .unwrap()
         .unwrap();
-    let held = post_run_cargo_using(&checkout, &target, cap, || Ok((vec![], false))).unwrap();
+    let held =
+        post_run_cargo_using(&checkout, &target, cap, false, || Ok((vec![], false))).unwrap();
     assert!(held.actions.is_empty() && stale.iter().all(|p| p.exists()));
     drop(lease);
-    let building = post_run_cargo_using(&checkout, &target, cap, || Ok((vec![], true))).unwrap();
+    let building =
+        post_run_cargo_using(&checkout, &target, cap, false, || Ok((vec![], true))).unwrap();
     assert!(building.actions.is_empty() && stale.iter().all(|p| p.exists()));
-    let report = post_run_cargo_using(&checkout, &target, cap, || Ok((vec![], false))).unwrap();
+    let report =
+        post_run_cargo_using(&checkout, &target, cap, false, || Ok((vec![], false))).unwrap();
     assert!(
         size() <= crate::cargo_pool::watermark_bytes(cap),
         "{}",

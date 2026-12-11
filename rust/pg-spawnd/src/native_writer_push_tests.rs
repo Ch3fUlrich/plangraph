@@ -1,5 +1,79 @@
 use super::*;
 
+/// A host cache refusal leaves the accepted head eligible for push-only resume.
+#[test]
+fn accepted_head_retries_host_cargo_preflight_without_a_writer_or_review() {
+    let mut driver = Fake {
+        push_failures: 1,
+        push_error: Some("cargo push preflight: cache lease held"),
+        ..fake()
+    };
+    let blocked = run(&mut driver, json!({}), "brief");
+    assert_eq!(blocked["push_pending"], "final-head", "{blocked}");
+    assert_eq!(driver.calls, [None]);
+    assert_eq!(driver.reviews.len(), 1);
+
+    let mut stale = blocked.clone();
+    stale["push_pending"] = json!("other-head");
+    let refused = run_resume(&mut driver, stale, "same-session", "retry");
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert_eq!(driver.pushed, ["final-head"]);
+    assert_eq!(driver.calls, [None]);
+
+    let done = run_resume(&mut driver, blocked, "same-session", "retry");
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["pushed"], "refs/heads/lane/fixture");
+    assert!(done["push_pending"].is_null());
+    assert_eq!(driver.pushed, ["final-head", "final-head"]);
+    assert_eq!(driver.calls, [None]);
+    assert_eq!(driver.reviews.len(), 1);
+}
+
+/// Reopening an accepted request preserves it through a missing stamp and another cap refusal.
+#[test]
+fn saved_push_retry_requires_the_stamp_and_preserves_the_accepted_head() {
+    let mut driver = Fake {
+        push_failures: 2,
+        push_error: Some("protected push refused:\n  cargo_target_cap: fixture cache is full"),
+        ..fake()
+    };
+    let blocked = run(&mut driver, json!({}), "brief");
+    assert_eq!(blocked["push_pending"], "final-head", "{blocked}");
+    let review = blocked["review"].clone();
+
+    let stamps = std::mem::take(&mut driver.stamped);
+    let unstamped = run(&mut driver, blocked, "retry");
+    assert_eq!(unstamped["status"], "failed", "{unstamped}");
+    assert_eq!(unstamped["push_pending"], "final-head");
+    assert!(unstamped["reason"]
+        .as_str()
+        .unwrap()
+        .contains("green stamp"));
+    assert_eq!(driver.pushed, ["final-head"]);
+
+    driver.stamped = stamps;
+    let still_blocked = run(&mut driver, unstamped, "retry");
+    assert_eq!(
+        still_blocked["push_pending"], "final-head",
+        "{still_blocked}"
+    );
+    assert_eq!(still_blocked["review"], review);
+    assert_eq!(still_blocked["push_failures"].as_array().unwrap().len(), 2);
+    assert!(still_blocked["reason"]
+        .as_str()
+        .unwrap()
+        .contains("cargo_target_cap"));
+
+    let done = run(&mut driver, still_blocked, "retry");
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["pushed"], "refs/heads/lane/fixture");
+    assert_eq!(done["review"], review);
+    assert!(done["push_pending"].is_null());
+    assert_eq!(driver.pushed, ["final-head"; 3]);
+    assert_eq!(driver.calls, [None]);
+    assert_eq!(driver.reviews.len(), 1);
+}
+
 #[test]
 fn push_gate_fix_turn_without_new_commit_keeps_the_refusal() {
     let mut driver = Fake {

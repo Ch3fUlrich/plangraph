@@ -18,7 +18,7 @@ pub(crate) struct Request {
     host: String,
     session_id: String,
     cwd: String,
-    final_head: String,
+    final_head: Option<String>,
     resume_number: u64,
     pub(crate) prompt: String,
 }
@@ -51,6 +51,7 @@ impl Request {
         format!("{:x}", Sha256::digest(self.prompt.as_bytes()))
     }
 
+    /// Verify the caller's pins, or return the acknowledgement of an identical retry.
     pub(crate) fn check(&self, id: &str, record: &Value) -> Result<Option<Value>, String> {
         if record["run_id"] != id
             || record["run_kind"] != "native-codex"
@@ -73,13 +74,20 @@ impl Request {
             None => 0,
             Some(value) => value.as_u64().ok_or("invalid writer resume round")?,
         };
+        let requested_head = json!(self.final_head);
+        let previous = &record["resume_from"];
         if self.resume_number.checked_add(1) == Some(round)
-            && record["resume_from"]["head"] == self.final_head
+            && previous.get("requested_head").unwrap_or(&previous["head"]) == &requested_head
             && record["resume_prompt_sha256"] == self.digest()
         {
             return Ok(Some(acknowledged(record)));
         }
-        if self.final_head.is_empty() || record["final_head"] != self.final_head {
+        if record["final_head"] != requested_head
+            || match self.final_head.as_deref() {
+                Some(head) => head.is_empty(),
+                None => record["status"] != "cancelled",
+            }
+        {
             return Err("resume head differs from the ended writer".into());
         }
         if self.resume_number != round {
@@ -88,8 +96,12 @@ impl Request {
         Ok(None)
     }
 
+    /// Persist enough of the original request to acknowledge an identical retry.
     pub(crate) fn remember(&self, record: &mut Value) {
         record["resume_prompt_sha256"] = json!(self.digest());
+        if self.final_head.is_none() {
+            record["resume_from"]["requested_head"] = Value::Null;
+        }
     }
 }
 

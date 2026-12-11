@@ -5,6 +5,8 @@
 mod binary;
 #[path = "native_writer_fixture/codex.rs"]
 mod codex_fixture;
+#[path = "../../test_support/python.rs"]
+mod test_python;
 
 use pg_worker_core::{executable_test_support::write_executable, git_test_support};
 use serde_json::{json, Value};
@@ -179,7 +181,11 @@ fn resumes_same_session_and_produces_new_commit() {
     assert_eq!(ack["resume_number"], 1, "{ack:#}");
     let retry = fixture.resume(&pins);
     assert_eq!(retry, ack, "{retry:#}");
+    assert_resumed(&fixture, &prior);
+}
 
+/// Check that the saved session continued from the worktree's previous head.
+fn assert_resumed(fixture: &Fixture, prior: &Value) {
     let deadline = Instant::now() + Duration::from_secs(30);
     let end = loop {
         let row = fixture.record();
@@ -194,11 +200,83 @@ fn resumes_same_session_and_produces_new_commit() {
         assert_eq!(end[key], prior[key], "{key}");
     }
     assert_eq!(end["resume_from"]["head"], prior["final_head"]);
+    assert_eq!(end["resume_from"]["status"], prior["status"]);
     let cwd = Path::new(end["cwd"].as_str().unwrap());
     assert!(cwd.join(".git").is_file(), "expected a linked worktree");
     assert_eq!(git(cwd, &["rev-parse", "HEAD^"]), prior["final_head"]);
     assert_eq!(git(cwd, &["rev-parse", "HEAD"]), end["final_head"]);
     assert_eq!(git(cwd, &["log", "-1", "--format=%s"]), "fix");
+}
+
+#[test]
+fn resumes_cancelled_run_through_the_python_control_route() {
+    resume_cancelled(true);
+}
+
+#[test]
+fn resumes_cancelled_run_before_it_records_a_final_head() {
+    resume_cancelled(false);
+}
+
+/// Exercise coordinator routing and the target's persisted resume pins.
+fn resume_cancelled(has_saved_head: bool) {
+    let fixture = Fixture::new();
+    let mut prior = fixture.record();
+    let record_path = fixture.directory.join("record.json");
+    prior["status"] = json!("cancelled");
+    prior["reason"] = json!("cancelled");
+    prior["exit_code"] = json!(1);
+    let mut cancelled = prior.clone();
+    if !has_saved_head {
+        cancelled.as_object_mut().unwrap().remove("final_head");
+    }
+    cancelled["survivors"] = json!([123]);
+    fs::write(&record_path, cancelled.to_string()).unwrap();
+    let unsafe_resume = fixture.resume(&fixture.request());
+    assert_eq!(unsafe_resume["ok"], false, "{unsafe_resume:#}");
+    assert_eq!(fixture.record(), cancelled);
+    cancelled.as_object_mut().unwrap().remove("survivors");
+    fs::write(&record_path, cancelled.to_string()).unwrap();
+
+    let mut command = test_python::command();
+    command.env_clear();
+    for (key, value) in fixture.command().get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    let output = command
+        .arg("-c")
+        .arg(
+            r#"
+import sys
+from plangraph import fleet_snapshot
+from plangraph.spawner.remote_ps import resume_run
+from plangraph.spawner.service import SpawnService
+
+fleet_snapshot._projection_binary = lambda: sys.argv[1]
+result = resume_run(SpawnService(state=sys.argv[2]), sys.argv[3], 'brief marker external fix')
+assert result['resume_number'] == 1, result
+"#,
+        )
+        .arg(binary::spawnd())
+        .arg(fixture.root.path().join("state"))
+        .arg(RUN)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let retry = fixture.resume(&json!({
+        "host": cancelled["host"], "session_id": cancelled["session_id"],
+        "cwd": cancelled["cwd"], "final_head": cancelled["final_head"],
+        "resume_number": 0, "prompt": "brief marker external fix",
+    }));
+    assert_eq!(retry["ok"], true, "{retry:#}");
+    assert_eq!(retry["resume_number"], 1);
+    assert_resumed(&fixture, &prior);
 }
 
 #[test]
@@ -215,6 +293,7 @@ fn refuses_mismatched_pins_before_start() {
         ("host", Value::Null),
         ("session_id", Value::Null),
         ("cwd", Value::Null),
+        ("final_head", Value::Null),
     ] {
         let mut request = fixture.request();
         request[field] = value;

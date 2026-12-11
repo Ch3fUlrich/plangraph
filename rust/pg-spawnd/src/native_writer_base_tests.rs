@@ -166,6 +166,10 @@ fn base_ref_that_exists_only_in_the_host_repo_starts_and_pushes_its_result() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[path = "native_writer_base_push_tests.rs"]
+mod push_tests;
+
 #[test]
 fn base_ref_on_neither_remote_nor_host_repo_is_refused_by_name_before_a_worktree() {
     let dir = tempfile::tempdir().unwrap();

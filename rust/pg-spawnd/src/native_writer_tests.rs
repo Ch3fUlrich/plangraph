@@ -36,6 +36,7 @@ struct Fake {
     fail_first_review: bool,
     pushed: Vec<String>,
     push_failures: usize,
+    push_error: Option<&'static str>,
     /// Turns from this call number on return the Codex usage-limit error.
     quota_from: Option<usize>,
     quota_booked: Vec<crate::native_writer::quota::Limit>,
@@ -182,7 +183,10 @@ impl Driver for Fake {
     fn push(&mut self, head: &str) -> Result<Option<String>, String> {
         self.pushed.push(head.into());
         if self.pushed.len() <= self.push_failures {
-            return Err("pre-push: fixture scrub hit".into());
+            return Err(self
+                .push_error
+                .unwrap_or("pre-push: fixture scrub hit")
+                .into());
         }
         Ok(Some("refs/heads/lane/fixture".into()))
     }

@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 pub(crate) mod nav;
 #[path = "native_writer_prompt.rs"]
 mod prompt_text;
+#[path = "native_writer_push.rs"]
+mod push;
 #[path = "native_writer_quota.rs"]
 pub(crate) mod quota;
 #[path = "native_writer_review_record.rs"]
@@ -196,6 +198,9 @@ pub(crate) fn high_med(text: &str) -> u64 {
         .count() as u64
 }
 pub(crate) fn run(driver: &mut impl Driver, mut record: Value, brief: &str) -> Value {
+    if let Some(result) = push::retry(driver, &mut record) {
+        return finish(driver, record, result);
+    }
     record["manifest"] = json!({
         "name":record["run_id"], "host":record["host"], "worktree":record["cwd"],
         "brief":brief, "effort":record["effort"].as_str().unwrap_or("medium"), "try_count":0
@@ -212,8 +217,10 @@ pub(crate) fn run_resume(
     session: &str,
     prompt: &str,
 ) -> Value {
-    let result = writer_attempt(driver, &mut record, prompt, Some(session))
-        .or_else(|failure| quota_stop(driver, &mut record, failure));
+    let result = push::retry(driver, &mut record).unwrap_or_else(|| {
+        writer_attempt(driver, &mut record, prompt, Some(session))
+            .or_else(|failure| quota_stop(driver, &mut record, failure))
+    });
     finish(driver, record, result)
 }
 
@@ -698,19 +705,14 @@ fn writer_attempt(
             if record_head_acceptance(record, &head) {
                 driver.save(record).map_err(|error| (7, error))?;
             }
-            let started = stage::now();
-            let pushed = driver.push(&head);
-            if !matches!(pushed, Ok(None)) {
-                stage::record(record, "push", &head, started);
-            }
-            match pushed {
-                Ok(target) => {
-                    record["pushed"] = json!(target);
-                    record["status_line"] = json!("DONE");
-                    return Ok(0);
-                }
+            match push::accepted(driver, record, &head) {
+                Ok(()) => return Ok(0),
                 Err(failure) => {
                     let failures = push_failure(record, &head, &failure);
+                    if push::cargo_refusal(&failure) {
+                        record["push_pending"] = json!(head);
+                        return Err((7, format!("push deferred on {head}: {failure}")));
+                    }
                     if failures > PUSH_FIXES || round_cap(record) || session.is_empty() {
                         return Err((7, format!("push failed on {head}: {failure}")));
                     }

@@ -183,11 +183,21 @@ message and reset time); a resume clears these fields.
 
 Run `pg-spawnd resume RUN_ID --prompt-file PATH` on the writer's host for an
 external fix round. Use `--state PATH` when the run has a custom state root.
-The run must have ended and its worktree must still match its recorded head.
+The run must have ended, and its worktree must still match any saved final head.
+A cancelled run with a saved session and no final head resumes from the current
+HEAD of its recorded worktree. A run with surviving processes cannot resume.
 The command reuses the recorded Codex session, tool PATH, worktree and review
 directory. It runs the same gates and exact-head review before publishing the
 new result. The record keeps the previous outcome in `resume_from` and the
 ledger appends a row for the fix round's usage.
+
+Before a native push, the owning host checks its admitted shared Cargo target
+against the cap. If needed it reclaims identified Cargo output under the target's
+exclusive lease. A Git directory, active build or held lease can leave the
+target over cap. The run reports the refusal with `push_pending` set to the
+accepted head. On resume the worker verifies the same HEAD, ACCEPT and green
+stamp, reruns final gates and retries publication without another writer turn
+or review.
 
 For a numbered fleet writer, `fleet-launch --respawn --session writer-NNNN`
 uses the saved session on the selected host. See the [fleet launcher contract](SPAWNER.md).

@@ -157,7 +157,11 @@ esac"#,
     git(&repo, &["push", "-q", "origin", "main"]);
     let next_main = git(&repo, &["rev-parse", "HEAD"]);
     git(&repo, &["reset", "--hard", &main]);
-    script(&bin.join("systemctl"), "exit 0");
+    pg_worker_core::executable_test_support::write_ready_script(
+        &bin,
+        "systemctl",
+        "#!/bin/sh\nexit 0\n",
+    );
     let out = Command::new(env!("CARGO_BIN_EXE_pg-repo-sync"))
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join(".config"))

@@ -283,6 +283,7 @@ impl ResumeMode<'_> {
     }
 }
 
+/// Resume the saved session once the owning supervisor has ended and its worktree is available.
 fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String> {
     let directory = run_dir(state, id).map_err(|_| "unknown run id")?;
     let path = directory.join("record.json");
@@ -304,8 +305,10 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
             return Ok(record);
         }
     }
-    if !matches!(record["status"].as_str(), Some("completed" | "failed"))
-        || !record["ended"].is_number()
+    if !matches!(
+        record["status"].as_str(),
+        Some("completed" | "failed" | "cancelled")
+    ) || !record["ended"].is_number()
         || record["survivors"]
             .as_array()
             .is_some_and(|rows| !rows.is_empty())
@@ -328,7 +331,9 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
     let mut host = Host::from_request(&request, &record, path)?;
     host.configure(&request)?;
     let head = host.head()?;
-    if record["final_head"] != head {
+    // Cancellation can stop the supervisor before it records the worktree's HEAD.
+    let cancelled_without_head = record["status"] == "cancelled" && record["final_head"].is_null();
+    if !cancelled_without_head && record["final_head"] != head {
         return Err("native worktree HEAD differs from the ended run".into());
     }
     let placement = cargo_admission(record.get("cargo_build"), true)?;
