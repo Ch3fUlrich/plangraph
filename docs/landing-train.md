@@ -408,14 +408,15 @@ exact heads. Use the parallel driver when the one-train timer is off.
 from the local native writer journal for the repository. It reports train
 membership, draft PRs, the required context holding up a red PR, conflicts and
 their paths when the local objects are available, pending gates, and missing
-PRs. Heads outside a train show an alarm after one hour. The same observation
-feeds the `pr.ready` oversight check.
+PRs. A still-counted head outside a train shows an alarm after one hour. The
+same observation feeds the `pr.ready` oversight check.
 
 Provide `--accept-dir DIR` and optionally `--single-seat LEGS` to compare the
 historical receipt with the current train seat policy. The oversight runner
 takes the corresponding settings from `PG_LAND_ACCEPT_DIR` and
-`PG_LAND_SINGLE_SEAT`. A historically accepted head with an available answer
-that no longer counts under the current policy is named for follow-up.
+`PG_LAND_SINGLE_SEAT`. When a historical ACCEPT no longer counts under the
+current policy, `pr.ready` signals immediately and queues a fresh seat if the
+owning writer run is available.
 
 ## Rebuild a red train
 

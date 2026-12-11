@@ -282,10 +282,12 @@ mod tests {
 
     #[test]
     fn forge_train_ownership_is_case_insensitive_without_accepting_forks() {
+        let home = tempfile::tempdir().unwrap();
         let forge = Forge {
             gh: Gh {
                 repo: "owner/repo".into(),
             },
+            check_home: home.path().to_owned(),
         };
         let head = "a".repeat(40);
         let mut row = json!({
