@@ -60,7 +60,7 @@ esac
     )
     .unwrap();
     payload(fixture.call("spawn", json!({
-        "prompt":"review","card":{"x":1},"role":"review","writer_families":["openai"],"wait_seconds":10
+        "prompt":"review","card":{"x":1},"role":"review","writer_families":["openai"],"wait_seconds":10,"verbose":true
     })))
 }
 
