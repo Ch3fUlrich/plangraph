@@ -88,6 +88,13 @@ credential ID. This selection also applies to mixed legacy/v2 stores. A failed q
 
 See [doctor checks](operations/spawner-doctor.md). To check Omnigraph health and read the plangraph project hub, run `python3 -m plangraph.spawner.doctor --memory-probe` with `og-memory` on PATH, `OG_MEMORY_BASE_URL` set to the graph route, and `OG_MEMORY_TOKEN_FILE` set to a private token file. See [queue](operations/spawner-admission-queue.md) for session names and the admission window, and [land-go](operations/spawner-land-go.md) for landing a batch on a GO row.
 
+On Linux, doctor and MCP skip Windows-mounted PATH entries. The spawner MCP
+server stops on EOF or Linux reparenting. Readiness allows one transient
+doctor timeout after a clean sample. From an orchestration-only host, native
+Codex placement waits for a worker and reports its retry time if none is ready.
+See [doctor checks](operations/spawner-doctor.md) and
+[admission timing](operations/spawner-admission-queue.md).
+
 ## Spawn by card
 Fleet sessions disable Superpowers with launch-local `--settings` on Linux and Windows; attended argv and user config stay unchanged. See [session stop and Linux tool cleanup](spawner-sessions.md).
 
