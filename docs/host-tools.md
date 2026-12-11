@@ -183,6 +183,13 @@ Running service WorkingDirectory, ExecStart executable and FragmentPath
 checkouts are also listed as `UNIT` lines; existing live-unit protection still prevents their automatic fast-forward.
 Pinned and excluded checkouts are not inspected for hook targets.
 
+During host recovery, run `pg-repo-sync --repo PATH --preserve-tracked` on the
+specific checkout. It prints a `RECOVERY` branch that retains the original HEAD,
+index, and tracked working files before a fast-forward. The command refuses
+divergence, missing recovery evidence, and concurrent tracked changes. Use
+`git show RECOVERY_REF:PATH` to inspect saved working content, or
+`git show RECOVERY_REF^2:PATH` for its staged version.
+
 Pre-push prints its own checkout HEAD before evaluating pushed refs. If its
 locally fetched `origin/main` contains a missing commit older than 24 hours,
 it refuses with a stale-checkout diagnostic and the `pg-repo-sync --repo PATH`
