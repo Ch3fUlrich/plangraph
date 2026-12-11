@@ -120,6 +120,19 @@ Audit of what a full run executes (no job was merged or re-wired; that needs a r
 | `ci-gate` | ci-gate | aggregates the jobs above | none |
 
 
+## Language policy comparison base
+
+The Rust language gate uses the first available base in this order.
+
+1. The `--base` argument.
+2. `NEWCODE_BASE`, set explicitly by CI and preflight.
+3. `CLASS_SEARCH_BASE`, the range pin supplied by the native writer and fast checks.
+4. `origin/main`.
+
+The gate reads operator grants from the merge base of the selected range. This
+keeps the native writer's language and Class-Search checks on the same admitted
+range even when the train has moved ahead of public main.
+
 ## Changed-test replay for the Python batch builder
 
 `python3 tools/merge_batch.py build` requires five consistent observations of each applicable changed test in addition

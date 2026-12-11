@@ -130,12 +130,17 @@ fn entries(text: &str) -> impl Iterator<Item = (usize, &str)> {
         .filter(|(_, s)| !s.is_empty() && !s.starts_with('#'))
 }
 
+/// Check language policy over the caller's range using the base's operator index.
 fn run() -> Result<Vec<String>, String> {
     if env::args().nth(1).as_deref() == Some("--test-sources") {
         let root = env::args().nth(2).unwrap_or_else(|| ".".into());
         return test_sources::check(Path::new(&root));
     }
-    let mut base = env::var("NEWCODE_BASE").unwrap_or_else(|_| "origin/main".into());
+    // Native writers provide the admitted base through the wrapper's Class-Search pin.
+    // An explicit language-policy base still controls CI and direct invocations.
+    let mut base = env::var("NEWCODE_BASE")
+        .or_else(|_| env::var("CLASS_SEARCH_BASE"))
+        .unwrap_or_else(|_| "origin/main".into());
     let mut head = String::from("HEAD");
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
