@@ -9,6 +9,7 @@ fn joined_requires_both_families_on_every_exact_part() {
         head: "head".into(),
         parts: (0..2)
             .map(|n| ReviewPart {
+                name: Some(format!("integration-{n}")),
                 dependency_digest: String::new(),
                 paths: vec![format!("src/{n}.rs")],
                 hunks: vec![],
@@ -69,6 +70,7 @@ fn fix_round_reuses_only_unchanged_scopes_and_preserves_original_runs() {
         .map(|index| {
             let path = format!("src/{index}.rs");
             ReviewPart {
+                name: (index == 2).then(|| "integration".into()),
                 dependency_digest: format!("dependency-{index}"),
                 paths: vec![path.clone()],
                 hunks: (index != 2)

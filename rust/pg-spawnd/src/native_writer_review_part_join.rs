@@ -52,7 +52,12 @@ pub(crate) fn verdict(
         SeatVerdict::Pass if seats.iter().all(|seat| seat["verdict"] == "ACCEPT") => "ACCEPT",
         _ => "no_verdict",
     };
-    let mut result = seats.first().cloned().unwrap_or_else(|| json!({}));
+    let mut result = seats
+        .iter()
+        .find(|seat| seat["run_id"] == group["receipt_run_id"])
+        .or_else(|| seats.first())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     result["head"] = json!(head);
     result["verdict"] = json!(review);
     result["status"] = json!(if review == "no_verdict" {

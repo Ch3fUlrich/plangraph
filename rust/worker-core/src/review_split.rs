@@ -156,6 +156,10 @@ pub use part_acceptance::{
 mod part_client;
 pub use part_client::{configured_review_parts, dispatch_review_parts, needs_review_parts};
 
+#[path = "review_part_integration.rs"]
+mod integration;
+pub use integration::add_integration_parts;
+
 #[path = "review_part_git.rs"]
 mod git_plan;
 #[path = "review_part_plan.rs"]

@@ -119,7 +119,7 @@ pub(crate) fn dispatch(
     let mut result = json!({
         "seat_group": groups[0]["seat_group"],
         "manifest":manifest, "manifest_digest":groups[0]["manifest_digest"],
-        "receipt_run_id":seats.first().map(|seat| &seat["run_id"]),
+        "receipt_run_id":seats.iter().find(|seat| seat["review_group"]["name"] == "integration").map(|seat| &seat["run_id"]),
         "family_groups":groups, "seats":seats, "reused":reused,
         "status":"failed", "passed":false, "verdict":"FAIL",
         "reason":"review_parts_incomplete"
@@ -142,6 +142,7 @@ pub(crate) fn dispatch(
     core::save_review_history(state, &result, head).map_err(parameter)?;
     if verdict == core::SeatVerdict::Pass {
         core::publish_review_join(state, &result, head).map_err(parameter)?;
+        crate::review_part_keeper::publish_anchor(state, &result)?;
         result["status"] = json!("completed");
         result["passed"] = json!(true);
         result["reason"] = Value::Null;
