@@ -134,15 +134,17 @@ class CreateMixin:
     """Create, import and edit item definitions."""
 
     # -------------------------------------------------------- create/import
-    def create_items(self, principal, items):
+    def create_items(self, principal, items, *, check=False):
         """Router (any project) or L1 (own project): create definitions.
 
         An optional per-item ``under: <key>`` also writes the gate -> new edge
         (the gate ``depends_on`` the new item) in the same transaction, so the
         new item reaches the goal without a router edit afterwards.
+        A check authorises and validates the batch without any writes.
         """
         return self._run(principal, "create_items", None,
-                         lambda now: self._create(principal, items, now, False))
+                         lambda now: self._create(principal, items, now, False, check=check),
+                         audit=not check)
 
     def import_items(self, principal, items):
         """Router only: create legacy rows whose ``state`` is honoured."""
@@ -159,9 +161,12 @@ class CreateMixin:
         return fold_checked(raw.get("note"), unknown, key) if unknown \
             else raw.get("note")
 
-    def _create(self, principal, items, now, legacy):
+    def _create(self, principal, items, now, legacy, *, check=False):
+        """Validate the candidate graph before writing, or return the checked keys."""
         if len(items) > _MAX_BATCH:
             raise Refused("validation", f"batch exceeds {_MAX_BATCH} items")
+        if check:
+            self._check_create_rows(principal, items)
         if legacy and any(isinstance(raw, dict) and raw.get("under") is not None
                           for raw in items):
             # ``under`` is a create-only attachment; a legacy import may not
@@ -204,10 +209,7 @@ class CreateMixin:
                 raise Refused("conflict", f"{definition['key']} already exists")
         if not legacy:
             for definition in defs:
-                if definition["kind"] == "lane" and _blank(definition.get("done_criteria")):
-                    raise Refused("done_criteria_missing",
-                                  f"{definition['key']}: a lane needs done_criteria "
-                                  "(a 'Done when:' sentence in the description is not enough)")
+                self._check_create_criteria(definition)
         if not legacy and (error := creation_error(
                 [d for d in defs if d["kind"] == "decision"])):
             raise Refused(*error.split(": ", 1))
@@ -247,11 +249,11 @@ class CreateMixin:
                 if gate["key"] not in blocked:
                     affected.add(gate["key"])
         self._validate_change(candidate, before, affected=affected)
+        if check:
+            self._check_create_limits(principal, defs, attach)
+            return {"checked": keys}
         with self._write():
-            self._check_definition_dependency_caps(defs, attach)
-            for definition in defs:
-                if parent := definition["slice_parent"]:
-                    self._check_slice_parent(principal, parent)
+            self._check_create_limits(principal, defs, attach)
             for definition in defs:
                 self._insert_item(principal, definition, now)
             for definition, gate in attach:
@@ -285,6 +287,54 @@ class CreateMixin:
             result.setdefault("warnings", []).append(
                 f"imported {conflicts} stored item(s) with decision-only evidence and review_tier != 'none'")
         return result
+
+    @staticmethod
+    def _check_create_criteria(definition):
+        """Require a dedicated done criterion on a new lane."""
+        if definition["kind"] == "lane" and _blank(definition.get("done_criteria")):
+            raise Refused("done_criteria_missing",
+                          f"{definition['key']}: a lane needs done_criteria "
+                          "(a 'Done when:' sentence in the description is not enough)")
+
+    def _check_create_limits(self, principal, definitions, attachments):
+        """Validate dependency caps and slice parent eligibility."""
+        self._check_definition_dependency_caps(definitions, attachments)
+        for definition in definitions:
+            if parent := definition["slice_parent"]:
+                self._check_slice_parent(principal, parent)
+
+    def _check_create_rows(self, principal, items):
+        """Collect independent row refusals before checking the batch graph."""
+        errors = []
+        for index, raw in enumerate(items, 1):
+            def record(error):
+                errors.append(f"item {index}: {error}")
+
+            if not isinstance(raw, dict):
+                record("validation: item must be an object")
+                continue
+            if error := creation_error([raw]):
+                record(error)
+            try:
+                definition = self._normalise_create(raw, principal)
+                self._may_manage(principal, definition["project"])
+            except Refused as exc:
+                record(exc)
+                continue
+            for validate in (
+                lambda: self._check_create_criteria(definition),
+                lambda: check_definition_inputs(definition),
+                lambda: check_named_review_model(definition, definition["key"]),
+                lambda: check_seat_clause_tier(definition.get("done_criteria"),
+                                               definition["review_tier"]),
+                lambda: self._under_gate(principal, definition),
+            ):
+                try:
+                    validate()
+                except Refused as exc:
+                    record(exc)
+        if errors:
+            raise Refused("validation", "\n".join(errors))
 
     def _under_gate(self, principal, definition):
         """The gate ``definition['under']`` names, or ``None`` for no attach.

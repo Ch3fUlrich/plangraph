@@ -553,8 +553,7 @@ def _load_tool(name: str):
 
 
 def _rust_plan(root, base: str, head: str):
-    """(cargo test commands, workspace packages) for the crates base...head changes plus every crate that
-    depends on them (tools/preflight.py rust_commands); both empty when no Rust path changed."""
+    """Return Cargo test commands and packages selected by preflight for base...head."""
     preflight = _load_tool("preflight")
     try:
         commands = preflight.rust_commands(Path(root), base, head)
@@ -577,8 +576,10 @@ def entry_set(root, base: str, head: str) -> dict:
     suites = select(paths)
     python_tests = _load_tool("affected_tests").select_tests(root, paths, local=True, base=base, head=head)["tests"]
     fallback = "tests" in python_tests or suites["full"]
-    rust = any(p.startswith("rust/") or p == "rust-toolchain.toml" for p in paths)
+    rust = any(p.startswith("rust/") or p.endswith(".py") or p == "rust-toolchain.toml" for p in paths)
     rust_tests, packages = _rust_plan(root, base, head) if rust else ([], [])
+    if rust_tests:
+        suites["rust"] = True
     return {"paths": paths, "suites": {k: v for k, v in suites.items()}, "python_tests": python_tests,
             "rust_packages": packages, "rust_tests": rust_tests, "fallback": fallback, "windows": bool(suites["rust"])}
 

@@ -184,7 +184,8 @@ class KeeperHandler(BaseHTTPRequestHandler):
                     as_text = query.get("fmt", ["json"])[0] == "text"
                     receipt_read = name == "write_receipt" and (
                         payload.get("result") == "duplicate" or payload.get("http_replayed"))
-                    preview = name == "close_merged" and body.get("dry_run") is True
+                    preview = ((name == "close_merged" and body.get("dry_run") is True)
+                               or self._create_preview(name, body))
                     merge_preview = name == "close_merged_auto" and (
                         "refresh" in body or body.get("repos_only") or body.get("apply") is False)
                     if not (replayed or receipt_read or preview or merge_preview):
@@ -463,7 +464,7 @@ class KeeperHandler(BaseHTTPRequestHandler):
     @timing.measured(part="query_ms")
     def _request_write(self, name, body, principal, extra):
         request_key = self.headers.get("Idempotency-Key") if hasattr(self, "headers") else None
-        if request_key is None:
+        if request_key is None or self._create_preview(name, body):
             return self._write(name, body, principal, extra), False
         if name not in api_routes.RETRYABLE_WRITES:
             raise Refused("validation", "idempotency key is unsupported for this write verb")
@@ -471,6 +472,11 @@ class KeeperHandler(BaseHTTPRequestHandler):
         return self.server.store.retry_http_write(
             principal, auth.hash_token(self._token()), request_key, name, extra, body,
             lambda: self._write(name, body, principal, extra))
+
+    @staticmethod
+    def _create_preview(name, body):
+        """Identify a create validation request, which never stores a receipt."""
+        return name == "create_items" and isinstance(body, dict) and body.get("check") is True
 
     def _write(self, name, body, principal, extra=""):
         if name == "close_merged_auto":
@@ -510,6 +516,10 @@ class KeeperHandler(BaseHTTPRequestHandler):
             items = body.get("items")
             if not isinstance(items, list):
                 raise Refused("validation", "items must be a list")
+            if "check" in body:
+                if name != "create_items" or type(body["check"]) is not bool:
+                    raise Refused("validation", "check must be a boolean on create_items")
+                return store.create_items(principal, items, check=body["check"])
             return getattr(store, name)(principal, items)
         if name == "edit_definition":
             return store.edit_definition(principal, self._need(body, "key"),

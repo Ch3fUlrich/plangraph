@@ -72,6 +72,21 @@ mod tests {
         assert!(text.contains("Codex") && !text.contains("AutoOS") && !text.contains("opencode"));
         assert!(header("codex", "review").contains("read-only"));
     }
+
+    #[test]
+    fn a_native_writer_can_commit_to_its_detached_worktree() {
+        let prompt = compose("codex", "# Batch writer brief", None);
+        assert!(prompt.contains("Git commit is allowed and required in the assigned worktree"));
+        assert!(!prompt.contains("on your own lane branch"));
+        assert!(prompt.contains("Do not push. Commit your work and end your turn"));
+    }
+
+    #[test]
+    fn the_writer_header_respects_push_authorisation_in_run_values() {
+        let prompt = compose("claude", "# Batch writer brief", None);
+        assert!(prompt.contains("never push without explicit authorization in the brief"));
+        assert!(!prompt.contains("Do not push. Commit your work and end your turn"));
+    }
     #[test]
     fn skill_comes_once_after_header() {
         let skill = "---\nname: batch-writer\n---\nbody\n";

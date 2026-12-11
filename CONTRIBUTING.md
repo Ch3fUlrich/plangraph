@@ -286,6 +286,12 @@ Include paths passed through read helpers too: `pg-hook` reads `.docs-map`,
 Run `cargo test -p <crate>` from `rust/` for each affected crate. Documentation
 mapping for a crate covers its own paths, not shared workspace manifests or locks.
 
+Run `plangraph brief-tests --repo CHECKOUT -- FILE ...` to find Python and
+Rust test files naming any path in a writer or review brief. Pass
+`--check LIST` before `--` to validate the brief's existing JSON array of test
+paths. A refusal lists every missing path. Rust preflight uses the same lookup
+to select integration tests for a Python-only tool change.
+
 ### Rust builds and toolchain bumps
 
 The repository-root `rust-toolchain.toml` is the single Rust release pin shared

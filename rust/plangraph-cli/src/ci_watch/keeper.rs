@@ -51,6 +51,32 @@ pub(crate) struct Http {
     token: String,
 }
 impl Http {
+    /// Preview a create request with the same Keeper endpoint as a normal definition.
+    pub(crate) fn check_items(&self, items: &[Value]) -> Result<Vec<String>> {
+        let mut response = self
+            .agent
+            .post(format!("{}/v1/create_items?fmt=json", self.base))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_json(serde_json::json!({"items": items, "check": true}))
+            .map_err(|_| "keeper define check request failed")?;
+        let status = response.status();
+        let answer: Value = response
+            .body_mut()
+            .read_json()
+            .map_err(|_| format!("invalid keeper define check response (HTTP {status})"))?;
+        if !status.is_success() {
+            return Err(match (answer["error"].as_str(), answer["msg"].as_str()) {
+                (Some(code), Some(message)) => format!("{code}: {message}"),
+                _ => format!("keeper define check returned HTTP {status}"),
+            });
+        }
+        serde_json::from_value(answer["checked"].clone())
+            .map_err(|_| "keeper define check response missing checked items".into())
+    }
+
     fn cancel(&mut self, key: &str, reason: &str) -> Result<Cancellation> {
         let mut response = self
             .agent

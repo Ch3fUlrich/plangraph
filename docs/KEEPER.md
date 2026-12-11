@@ -575,6 +575,10 @@ The generated brief embeds the selected files verbatim and reports the
 reference if a file cannot be read. If a plangraph lane's How names external
 code, it must also name the plangraph implementation target.
 
+Use `pg define --check --file FILE` or `plangraph keeper define --check --file FILE`
+to validate a create batch before submission. Keeper reports row errors and
+validates the candidate graph in preview mode. [Keeper API contract](contract/keeper-contract-v1-routes.md#post-v1create_items)
+
 When running `pg define --file slices.json`, each entry must set `slice_parent`
 to the Keeper key of the item being sliced. Use
 `under: plangraph:LESSONS-ENFORCE` to attach writer slices to the lessons gate.

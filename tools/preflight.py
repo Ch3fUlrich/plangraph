@@ -190,22 +190,96 @@ def rust_path_dependencies(manifest, data, workspace_dir, workspace):
     return dependencies
 
 
-def changed_rust_paths(root, base, head):
+def changed_paths(root, base, head):
+    """List changed paths relative to the merge base used by preflight."""
     try:
-        changed = subprocess.check_output(
+        return subprocess.check_output(
             ["git", "diff", "--name-only", "--no-renames", f"{base}...{head}"],
             cwd=root, text=True, stderr=subprocess.DEVNULL,
             timeout=CHECK_TIMEOUT).splitlines()
     except subprocess.CalledProcessError as exc:
         raise SkipFamily("revision baseline unavailable or no merge-base") from exc
-    return [p for p in changed if p.startswith("rust/") or p == "rust-toolchain.toml"]
+
+
+def changed_rust_paths(root, base, head):
+    """List changed sources and configuration owned by the Rust check family."""
+    return [p for p in changed_paths(root, base, head)
+            if p.startswith("rust/") or p == "rust-toolchain.toml"]
+
+
+def brief_test_files(root, paths):
+    """Find tracked Python and Rust test files naming a supplied path or stem."""
+    needles = {needle for path in paths for needle in (path, Path(path).stem) if needle}
+    if not needles:
+        return []
+    expressions = [arg for needle in sorted(needles) for arg in ("-e", needle)]
+    result = subprocess.run(
+        ["git", "grep", "-lzF", *expressions, "--", ":(glob)rust/*/tests/**/*.rs",
+         ":(glob)tests/**/*.py"],
+        cwd=root, capture_output=True, timeout=CHECK_TIMEOUT)
+    if result.returncode not in (0, 1):
+        raise FailFamily("cannot find test files naming the supplied paths")
+    return sorted(os.fsdecode(path) for path in result.stdout.split(b"\0") if path)
+
+
+def require_brief_test_files(required, listed):
+    """Refuse a brief that omits a required test file, listing all omissions."""
+    missing = sorted(set(required) - set(listed))
+    if missing:
+        raise FailFamily(f"missing required test files: {', '.join(missing)}")
+
+
+def brief_tests_command(root, argv):
+    """Print the required test paths, or check a previously rendered JSON list."""
+    parser = argparse.ArgumentParser(prog="plangraph brief-tests")
+    parser.add_argument("--check", type=Path, metavar="LIST")
+    parser.add_argument("paths", nargs="+")
+    args = parser.parse_args(argv)
+    try:
+        required = brief_test_files(root, args.paths)
+        if args.check is not None:
+            listed = json.loads(args.check.read_text(encoding="utf-8"))
+            if not isinstance(listed, list) or not all(isinstance(path, str) for path in listed):
+                raise FailFamily("the test list must be a JSON array of path strings")
+            require_brief_test_files(required, listed)
+        print(json.dumps(required))
+    except (FailFamily, ValueError, OSError, subprocess.SubprocessError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    return 0
+
+
+def rust_tool_test_commands(paths, manifests, standalone):
+    """Build test commands for referenced targets, using the package for nested sources."""
+    by_owner = {}
+    for name in paths:
+        owner = "/".join(name.split("/")[:2])
+        by_owner.setdefault(owner, set()).add(Path(name).relative_to(Path(owner) / "tests"))
+    commands = []
+    for owner, tests in sorted(by_owner.items()):
+        if owner in manifests:
+            package = ["-p", manifests[owner]]
+        elif owner in standalone:
+            package = ["--manifest-path", str(standalone[owner])]
+        else:
+            raise FailFamily(f"cannot find the Cargo package owning {owner}/tests")
+        if any(test.parent != Path(".") for test in tests):
+            commands.append(["cargo", "test", *package])
+        else:
+            commands.extend(["cargo", "test", *package, "--test", test.stem]
+                            for test in sorted(tests))
+    return commands
 
 
 def rust_commands(root, base, head, env=None, doctests=False):
     root = root.resolve()
     changed = changed_rust_paths(root, base, head)
+    referenced = []
     if not changed:
-        raise SkipFamily("no rust changes")
+        python_tools = [path for path in changed_paths(root, base, head) if path.endswith(".py")]
+        referenced = [path for path in brief_test_files(root, python_tools) if path.endswith(".rs")]
+        if not referenced:
+            raise SkipFamily("no rust changes")
     if "rust/.config/nextest.toml" in changed and not (root / "rust/.config/nextest.toml").is_file():
         raise FailFamily("cannot remove the shared nextest deadline config")
     available = shutil.which("cargo") if env is None else shutil.which("cargo", path=env.get('PATH', ''))
@@ -240,6 +314,8 @@ def rust_commands(root, base, head, env=None, doctests=False):
         crates[owner] = rust_path_dependencies(
             manifest, data, manifest.parent if owner in standalone else workspace_file.parent,
             data.get('workspace') if owner in standalone else workspace)
+    if referenced:
+        return rust_tool_test_commands(referenced, manifests, standalone)
     selected = set()
     for path in changed:
         owners = [p for p in crates if path.startswith(p + "/")]
@@ -795,4 +871,6 @@ def _main(argv, root, cleanup):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["brief-tests"]:
+        sys.exit(brief_tests_command(Path(__file__).resolve().parents[1], sys.argv[2:]))
     sys.exit(main())
