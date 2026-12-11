@@ -287,6 +287,11 @@ def _utf8(stream, errors):
 
 
 def main(argv=None):
+    """Serve stdio requests with a Linux-only subprocess PATH on WSL."""
+    import os
+    from plangraph._loaded_identity import linux_tool_path
+
+    os.environ['PATH'] = linux_tool_path(os.environ.get('PATH', os.defpath))
     # cp1252 stdout would raise UnicodeEncodeError on any non-ASCII title and
     # drop the MCP client; utf-8 in, utf-8 out, with the reader never fatal
     # ("replace") and the writer never fatal ("backslashreplace").

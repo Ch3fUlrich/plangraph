@@ -71,6 +71,7 @@ fn state_dir() -> Option<PathBuf> {
 pub(super) trait SlotRef {
     fn run_id(&self) -> &str;
     fn slot_index(&self) -> usize;
+    fn primary(&self) -> &Path;
 }
 
 impl SlotRef for cargo_pool::SlotLease {
@@ -79,6 +80,10 @@ impl SlotRef for cargo_pool::SlotLease {
     }
     fn slot_index(&self) -> usize {
         self.slot_index
+    }
+
+    fn primary(&self) -> &Path {
+        &self.primary
     }
 }
 
@@ -90,6 +95,7 @@ pub(super) const LEASED_SLOT_ENV: &str = "PG_FAST_CHECK_LEASED_SLOT";
 #[derive(Debug)]
 pub(super) struct Held {
     pub path: PathBuf,
+    primary: PathBuf,
     slot_index: usize,
     run_id: String,
     _lease: Option<cargo_pool::SlotLease>,
@@ -102,12 +108,17 @@ impl SlotRef for Held {
     fn slot_index(&self) -> usize {
         self.slot_index
     }
+
+    fn primary(&self) -> &Path {
+        &self.primary
+    }
 }
 
 impl Held {
     pub(super) fn leased(lease: cargo_pool::SlotLease) -> Self {
         Self {
             path: lease.path.clone(),
+            primary: lease.primary.clone(),
             slot_index: lease.slot_index,
             run_id: lease.run_id.clone(),
             _lease: Some(lease),
@@ -165,6 +176,7 @@ impl Held {
         }
         Ok(Self {
             path: named.to_path_buf(),
+            primary: primary.to_path_buf(),
             slot_index,
             run_id: record.run_id,
             _lease: None,
@@ -238,6 +250,7 @@ fn run_step_with_state(
     if tests {
         command.stdout(Stdio::piped());
     }
+    cargo_pool::configure_build_command(command, lease.primary(), cargo_pool::host_cores(), None)?;
     let started = Instant::now();
     let mut child = spawn_retrying(command.stderr(Stdio::piped()))?;
     let stdout = child

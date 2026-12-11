@@ -50,8 +50,8 @@ fn script_fetches_the_bundle_runs_each_command_and_counts_failures() {
         "git fetch -q '/tmp/b.bundle' +HEAD:'refs/host-run/wt'\n",
         "W=\"$HOME/.cache/plangraph/host-run-wt\"\n",
         "git worktree add -q --detach \"$W\" 'refs/host-run/wt'\n",
-        "export CARGO_TARGET_DIR=\"$HOME/.cache/plangraph/cargo-target\" CARGO_BUILD_JOBS=16 PATH=\"$HOME/.cargo/bin:$PATH\"\n",
-        "echo '== cargo test -p x'\n( cargo test -p x\n) >\"$L\" 2>&1\n",
+        "export CARGO_TARGET_DIR=\"$HOME/.cache/plangraph/cargo-target\" PATH=\"$HOME/.cargo/bin:$PATH\"\n",
+        "echo '== cargo test -p x'\nplangraph host-run --build-step 16 'cargo test -p x' >\"$L\" 2>&1\n",
         "tail -n 45 \"$L\"\n",
         "echo '== echo '\\''hi'\\'''\n",
         "rm -f '/tmp/b.bundle'\n",
@@ -161,6 +161,8 @@ mod e2e {
             fs::write(p.join("hosts.json"), registry.to_string()).unwrap();
             let bin = p.join("bin");
             fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_plangraph"), bin.join("plangraph"))
+                .unwrap();
             // ssh joins its remote words into one command line for the remote shell.
             pg_worker_core::executable_test_support::write_executable(
                 bin.join("ssh"),

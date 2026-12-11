@@ -456,6 +456,30 @@ def python_test_tools(measure, fail, prefix, repo, unit=None, spawner=None):
     return not missing
 
 
+def doctor_timeout(report):
+    """Name a doctor timeout eligible for retry and readiness grace."""
+    ok, rows = report
+    failed = [row for row in rows if row['status'] == 'fail']
+    if not ok and len(failed) == 1:
+        row = failed[0]
+        detail = row.get('detail')
+        if (row['name'] in ('mcp_spawner', 'mcp_keeper') and isinstance(detail, str)
+                and detail.startswith('TimeoutError:')):
+            return 'doctor.' + row['name'] + ': timeout'
+    return None
+
+
+def recent_clean_readiness(path, name):
+    """Grace requires a clean sample from this host in the preceding five minutes."""
+    try:
+        previous = json.loads(path.read_text())
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(previous['checked_at'])).total_seconds()
+        return (previous['host'] == name and previous['ok'] is True and
+                not previous.get('soft_failures') and 0 <= age <= 300)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def probe_host(name, config, state, runner, timeout, *, persist):
     record = dict(host=name, ok=False, checked_at=None, failures=[], reachable=False,
                   mem_available_mb=None, disk_free_gb=None, checkout_sha=None,
@@ -465,6 +489,8 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                   sandbox_ok=None, sandbox_error=None)
     deadline = time.monotonic() + timeout
     reachability_failed = False
+    readiness_path = Path(state) / (name + '.json')
+    soft_timeout = None
 
     def fail(check, reason):
         if check == 'startup-writability':
@@ -652,7 +678,15 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                         fail('doctor', f'unknown_status {label}')
                         return None
                 return ok, rows
-            doctor = measure('doctor', prefix + 'doctor --json', parse_doctor, **spawner('doctor --json'))
+            def read_doctor():
+                return measure('doctor', prefix + 'doctor --json', parse_doctor, **spawner('doctor --json'))
+
+            doctor = read_doctor()
+            timeout_detail = doctor_timeout(doctor) if doctor is not None else None
+            if timeout_detail:
+                doctor = read_doctor()
+                if doctor is not None and doctor_timeout(doctor) == timeout_detail:
+                    soft_timeout = timeout_detail
             if doctor is not None:
                 ok, rows = doctor
                 record['doctor_ok'] = ok and not any(r['status'] == 'fail' for r in rows)
@@ -660,8 +694,9 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                 for row in rows:
                     if row['status'] == 'fail':
                         label = row['name'] if re.fullmatch(r'[a-z_]+', row['name']) else 'check'
-                        fail('doctor.' + label, 'failed')
-                if not record['doctor_ok']:
+                        if soft_timeout is None:
+                            fail('doctor.' + label, 'failed')
+                if not record['doctor_ok'] and soft_timeout is None:
                     fail('doctor', 'failed')
                 if not record['keeper_ok']:
                     fail('keeper', 'whoami_failed')
@@ -701,9 +736,14 @@ def probe_host(name, config, state, runner, timeout, *, persist):
     record['checked_at'] = datetime.now(timezone.utc).isoformat()
     if reachability_failed:
         fail('unreachable', 'other_checks_unknown')
+    if soft_timeout:
+        if not record['failures'] and recent_clean_readiness(readiness_path, name):
+            record['soft_failures'] = [soft_timeout]
+        else:
+            record['failures'].append(soft_timeout)
     record['ok'] = not record['failures']
     try:
-        persist(Path(state) / (name + '.json'), json.dumps(record))
+        persist(readiness_path, json.dumps(record))
     except (MemoryError, RecursionError):
         raise
     except Exception:

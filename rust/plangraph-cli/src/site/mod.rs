@@ -40,6 +40,12 @@ fn home() -> Option<PathBuf> {
 /// Some(exit code) when `args` is one of this module's commands.
 pub fn cli(args: &[String]) -> Option<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["host-run", "--build-step", limit, script] = words.as_slice() {
+        return Some(host_run::build_step(limit, script).unwrap_or_else(|error| {
+            eprintln!("host-run: {error}");
+            2
+        }));
+    }
     let command = match words.as_slice() {
         ["host-run", ..] => "host-run",
         ["host-profile", ..] => "host-profile",

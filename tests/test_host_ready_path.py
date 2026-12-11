@@ -133,3 +133,54 @@ esac
         assert 'HOST-NOT-READY host-a unreachable other_checks_unknown' in result.stderr
         assert all(r['behind_main'] is None and r['doctor_ok'] is None
                    and r['src_ok'] is None and r['spawner_session'] is None for r in rows)
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux mount table')
+def test_doctor_skips_9p_entries_without_probing_them(tmp_path, monkeypatch):
+    import asyncio
+
+    from plangraph import _loaded_identity
+    from plangraph.spawner import doctor
+    from plangraph.spawner import host_ready
+
+    windows = tmp_path / 'windows drive'
+    linux = tmp_path / 'bin'
+    linux.mkdir()
+    tool = linux / 'codex'
+    tool.write_text('#!/bin/sh\nprintf "fixture codex\\n"\n')
+    tool.chmod(0o755)
+    windows_bin = windows / 'bin'
+    windows_bin.mkdir(parents=True)
+    windows_only = windows_bin / 'windows-only'
+    windows_only.write_bytes(tool.read_bytes())
+    windows_only.chmod(0o755)
+    escaped = str(windows).replace(' ', r'\040')
+    mount_reads = []
+    original = Path.read_text
+
+    def read_text(path, *args, **kwargs):
+        if path == Path('/proc/mounts'):
+            mount_reads.append(path)
+            return f'fixture {escaped} 9p rw 0 0\n'
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', read_text)
+    # Scope the cache reset to this test so the fixture cannot affect other lookups.
+    _loaded_identity.windows_tool_mounts.cache_clear()
+    original_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if not isinstance(path, int):
+            assert not Path(os.fsdecode(path)).is_relative_to(windows)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'stat', stat)
+    monkeypatch.setenv('PATH', os.pathsep.join([str(windows / 'bin'), str(linux)]))
+    try:
+        assert asyncio.run(doctor.harness('codex')) == (doctor.DoctorStatus.PASS, 'fixture codex')
+        assert host_ready.harness_path(os.environ) == str(linux)
+        assert asyncio.run(doctor.harness('windows-only')) == (
+            doctor.DoctorStatus.SKIP, 'not on Linux PATH (drvfs/9p entries excluded)')
+        assert len(mount_reads) == 1
+    finally:
+        _loaded_identity.windows_tool_mounts.cache_clear()

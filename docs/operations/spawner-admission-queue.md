@@ -23,3 +23,15 @@ owner process is gone (or that has none, as records written before this change) 
 A review reserves its role's registry ramp (`warmup.ramp_mb.review`), not the implement reservation, and a
 refusal with no overflow host configured carries a `hint` naming `fleet_sync genconfig write`
 (LE-REVIEW-RUNS-QUEUE-ON-CODING-VM-DEFAULT-CAPS).
+
+A native Codex writer on an orchestration-only host waits up to five minutes for
+a ready worker when the repository can be forwarded to a configured worker.
+It polls at the same interval as local admission. If placement is exhausted
+without a target receipt, the refusal reports `no_ready_host` and a Unix
+timestamp in `retry_at`.
+
+Host readiness repeats the doctor probe once when its sole failed check is a
+timed-out MCP handshake. After a clean readiness sample in the last five
+minutes, a repeated timeout for that check is recorded in `soft_failures` for
+one sample. A second readiness sample with the same timeout makes the host
+unready. Other failing checks still make the host unready immediately.

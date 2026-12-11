@@ -18,6 +18,10 @@ pub use crate::cargo_pool_telemetry::{
     LockWaitSample, LockWaitSummary, LockWaitTracker,
 };
 
+#[path = "cargo_pool_command.rs"]
+mod command;
+pub use command::{configure_build_command, host_cores};
+
 pub use crate::cargo_pool_trim::{enforce_pool_cap, enforce_review_slots};
 use crate::cargo_pool_trim::{note_incomplete, slot_size};
 
@@ -39,6 +43,7 @@ pub struct SlotLeaseRecord {
 
 #[derive(Debug)]
 pub struct SlotLease {
+    pub primary: PathBuf,
     pub slot_index: usize,
     pub path: PathBuf,
     pub run_id: String,
@@ -595,6 +600,7 @@ fn lease_idle_slot(
         let payload = serde_json::to_vec(&record).map_err(io::Error::other)?;
         atomic_write_private(&lease_file, &payload)?;
         return Ok(Some(SlotLease {
+            primary: slots[0].clone(),
             slot_index,
             path: slot.clone(),
             run_id: run_id.to_owned(),

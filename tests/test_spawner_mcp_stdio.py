@@ -175,6 +175,9 @@ def test_stdio_open_pipe_tool_round_trip(tmp_path):
         assert reply['id'] == 1 and 'error' not in reply
         assert json.loads(reply['result']['content'][0]['text'])['total'] == 0
         assert proc.poll() is None
+        proc.stdin.close()
+        proc.stdin = None
+        assert proc.wait(timeout=5) == 0
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -223,4 +226,39 @@ def test_stdio_eof_exits_zero(tmp_path):
         assert proc.returncode == 0, err
         assert out == b''
     finally:
+        reap_stdio(proc)
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux parent reparenting')
+def test_stdio_exits_when_parent_changes_with_stdin_open(tmp_path):
+    proc = stdio_process(tmp_path, script='''
+import asyncio
+import os
+from plangraph.spawner import mcp
+
+original = mcp.MCPSpawnerServer
+parent = os.getppid()
+departed = False
+
+def server():
+    global departed
+    result = original()
+    print('ready', flush=True)
+    departed = True
+    return result
+
+mcp.MCPSpawnerServer = server
+os.getppid = lambda: 1 if departed else parent
+asyncio.run(mcp.run_stdio_server())
+''')
+    ready = queue.Queue()
+    reader = threading.Thread(target=lambda: ready.put(proc.stdout.readline()), daemon=True)
+    reader.start()
+    try:
+        assert ready.get(timeout=STDIO_STARTUP_TIMEOUT) == b'ready\n'
+        assert proc.wait(timeout=5) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        reader.join(timeout=10)
         reap_stdio(proc)

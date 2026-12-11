@@ -76,7 +76,7 @@ def test_path_restored_on_check_exception(tmp_path, monkeypatch, present):
     def crash(name):
         assert os.environ['PATH'] == 'candidate-path'
         raise RuntimeError('check aborted')
-    monkeypatch.setattr(doctor.shutil, 'which', crash)
+    monkeypatch.setattr(doctor, 'find_host_tool', crash)
     with pytest.raises(RuntimeError, match='check aborted'):
         asyncio.run(doctor.diagnose())
     assert (os.environ.get('PATH') == ('inherited-path' if present else None)) is True
