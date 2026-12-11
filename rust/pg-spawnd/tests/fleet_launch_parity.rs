@@ -1,5 +1,8 @@
 //! Black-box fixtures for the fleet launcher CLI.
 #[cfg(target_os = "linux")]
+#[path = "../../test_support/keeper_postgres.rs"]
+mod keeper_postgres;
+#[cfg(target_os = "linux")]
 #[path = "../../test_support/python.rs"]
 mod test_python;
 

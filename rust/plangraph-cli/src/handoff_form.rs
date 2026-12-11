@@ -141,7 +141,11 @@ fn retired_reasons(lines: &[&str], reasons: &mut Vec<String>) {
     let retired = Regex::new(r"side-main|train-\d{4}[A-Za-z]").expect("static pattern");
     let mut fenced = false;
     for (index, line) in lines.iter().enumerate() {
-        if line.trim_start().trim_start_matches("- ").starts_with("```") {
+        if line
+            .trim_start()
+            .trim_start_matches("- ")
+            .starts_with("```")
+        {
             fenced = !fenced;
             continue;
         }
