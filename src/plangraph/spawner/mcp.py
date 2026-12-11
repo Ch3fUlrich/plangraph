@@ -515,24 +515,44 @@ async def keep_current(server, interval) -> None:
             server._reload_error = f'{type(exc).__name__}: {exc}'[:300]
 
 
-async def run_stdio_server() -> None:
-    """Run MCP server over standard input and output."""
-    server = MCPSpawnerServer()
+async def parent_departed(parent):
+    """Wait for Linux to reparent a server whose client process exited."""
     import os
+    while os.getppid() == parent:
+        await asyncio.sleep(0.5)
+
+
+async def run_stdio_server() -> None:
+    """Run MCP server until standard input closes or the Linux parent exits."""
+    import os
+
+    parent = os.getppid() if sys.platform == 'linux' else None
+    server = MCPSpawnerServer()
     refresher = asyncio.create_task(keep_current(server, float(os.environ.get('PLANGRAPH_MCP_RELOAD_S', '60'))))
-    # connect_read_pipe cannot serve an inherited stdin on Windows: the Proactor loop fails inside
-    # a transport callback and the awaiting reader hangs forever. A private reader, not
-    # sys.stdin.buffer, because a daemon thread holding that lock can abort interpreter shutdown.
+    # A private reader lets the process exit even when the daemon thread is
+    # blocked on an inherited stdin, including on Windows.
     stdin = open(sys.stdin.fileno(), 'rb', closefd=False)
 
-    try:
+    async def serve():
         while line := await _read_line(stdin):
             reply = await stdio_reply(server, line)
             if reply is not None:
                 sys.stdout.write(reply + '\n')
                 sys.stdout.flush()
+
+    reader = asyncio.create_task(serve())
+    watcher = asyncio.create_task(parent_departed(parent)) if parent is not None else None
+    try:
+        if watcher is None:
+            await reader
+        else:
+            done, _ = await asyncio.wait({reader, watcher}, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
     finally:
-        refresher.cancel()
+        for task in (refresher, reader, watcher):
+            if task is not None:
+                task.cancel()
 
 
 def served_main(state=None, report=None) -> int:
@@ -558,4 +578,7 @@ def served_main(state=None, report=None) -> int:
 if __name__ == "__main__":
     if '--served-sha' in sys.argv[1:]:
         raise SystemExit(served_main())
+    import os
+    from plangraph._loaded_identity import linux_tool_path
+    os.environ['PATH'] = linux_tool_path(os.environ.get('PATH', os.defpath))
     asyncio.run(run_stdio_server())

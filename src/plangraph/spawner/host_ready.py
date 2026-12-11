@@ -14,6 +14,8 @@ import subprocess
 import sys
 import time
 
+from plangraph._loaded_identity import find_host_tool, is_windows_tool_path, linux_tool_path
+
 from .private_io import atomic_write_private
 from .probe_cleanup import LEASE_REQUEST, SHARED_WAIT_S, LeaseWait, LocalLaunchFault
 from .host_ready_source import (
@@ -44,7 +46,7 @@ def _node_version(entry):
 
 def harness_path(env, *, native_writer=False):
     """Find user-installed tools for systemd, a bare PATH, or native Codex admission."""
-    inherited = env.get('PATH', os.defpath)
+    inherited = linux_tool_path(env.get('PATH', os.defpath))
     system_dirs = {'/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'}
     path = inherited.split(os.pathsep)
     if os.name != 'posix':
@@ -52,18 +54,18 @@ def harness_path(env, *, native_writer=False):
     custom_path = any(entry and entry not in system_dirs for entry in path)
     if custom_path and not native_writer and not env.get('INVOCATION_ID'):
         return inherited
-    if custom_path and native_writer and shutil.which('codex', path=inherited):
+    if custom_path and native_writer and find_host_tool('codex', path=inherited)[0]:
         return inherited
     home = Path(env.get('HOME') or Path.home())
     versions = Path(env.get('NVM_DIR') or home / '.nvm') / 'versions/node'
     try:
-        node = [entry / 'bin' for entry in sorted(
+        node = [] if is_windows_tool_path(versions) else [entry / 'bin' for entry in sorted(
             (entry for entry in versions.iterdir() if not entry.name.startswith('.')),
             key=_node_version, reverse=True)]
     except OSError:
         node = []
     installed = [home / '.local/bin', *node, home / '.qoder/entry']
-    added = [str(entry) for entry in installed if entry.is_dir() and str(entry) not in path]
+    added = [str(entry) for entry in installed if not is_windows_tool_path(entry) and entry.is_dir() and str(entry) not in path]
     if custom_path and not native_writer:
         # A service may inherit manager additions or an EnvironmentFile PATH.
         # Keep the inherited lookup order and fill in the user installs.
@@ -71,11 +73,11 @@ def harness_path(env, *, native_writer=False):
     else:
         system_start = next((i for i, entry in enumerate(path) if entry in system_dirs), len(path))
         path[system_start:system_start] = added
-    if native_writer and not shutil.which('cargo', path=os.pathsep.join(path)):
+    if native_writer and not find_host_tool('cargo', path=os.pathsep.join(path))[0]:
         cargo_bin = home / '.cargo/bin'
-        if cargo_bin.is_dir() and str(cargo_bin) not in path:
+        if not is_windows_tool_path(cargo_bin) and cargo_bin.is_dir() and str(cargo_bin) not in path:
             path.append(str(cargo_bin))
-    return os.pathsep.join(path)
+    return linux_tool_path(os.pathsep.join(path))
 
 
 def cargo_build():
@@ -112,11 +114,11 @@ def _cargo_cache_env(env):
     named = env.get('PLANGRAPH_SCCACHE') or os.environ.get('PLANGRAPH_SCCACHE')
     inherited_sccache = inherited and Path(inherited).name.lower() in ('sccache', 'sccache.exe')
     if named:
-        wrapper = shutil.which(named, path=search)
+        wrapper = find_host_tool(named, path=search)[0]
     else:
-        wrapper = ((shutil.which(inherited, path=search) if inherited_sccache else None)
-                   or shutil.which(str(home / '.local/bin/sccache'))
-                   or shutil.which('sccache', path=search))
+        wrapper = ((find_host_tool(inherited, path=search)[0] if inherited_sccache else None)
+                   or find_host_tool(str(home / '.local/bin/sccache'))[0]
+                   or find_host_tool('sccache', path=search)[0])
     if inherited and not inherited_sccache and (
             not wrapper or Path(inherited).absolute() != Path(wrapper).absolute()):
         result.pop('SCCACHE_DIR', None)
@@ -693,7 +695,7 @@ def pre_push_report(repo, unit=None, environ=None):
         # The hook runs in the checkout: a relative or empty PATH entry means a directory there.
         entries = [entry if os.path.isabs(entry) else str(root / (entry or '.'))
                    for entry in environ.get('PATH', os.defpath).split(os.pathsep)]
-        interpreter = shutil.which('python3', path=os.pathsep.join(entries)) or 'python3'
+        interpreter = find_host_tool('python3', path=os.pathsep.join(entries))[0] or 'python3'
     missing = []
     for module in ('pytest', 'xdist'):
         try:

@@ -413,11 +413,12 @@ class SpawnService(SeatSpawnMixin):
         """
         from . import overflow
         from .host_ready import cargo_child_env, harness_path
+        from plangraph._loaded_identity import find_host_tool
         from .item_key import annotate_item
         from .notify import annotate_native
         from plangraph.fleet_snapshot import _projection_binary
         from plangraph.planner.routing import SpawnRefused
-        import shutil, subprocess
+        import subprocess
         head = card.get('sha') if isinstance(card, dict) else None
         record = dict(run_id='run-' + uuid.uuid4().hex, role='check', run_kind='check',
                       head_sha=head, status='running', exit_code=None,
@@ -458,9 +459,9 @@ class SpawnService(SeatSpawnMixin):
                 env = dict(os.environ)
                 env['PATH'] = harness_path(env, native_writer=True)
                 env = cargo_child_env(env, pin_configured=True)
-                plangraph = shutil.which('plangraph', path=env['PATH'])
+                plangraph, missing = find_host_tool('plangraph', path=env['PATH'])
                 if not plangraph:
-                    refuse('cli', 'plangraph is missing from PATH')
+                    refuse('cli', f'plangraph is missing ({missing})')
                 argv = [binary, 'check', '--repo', str(repo), '--python', python, '--plangraph', plangraph]
                 timeout = float(os.environ.get('PLANGRAPH_CHECK_TIMEOUT', '0') or 0) or None
                 done = await asyncio.to_thread(
