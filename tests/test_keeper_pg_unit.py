@@ -131,6 +131,9 @@ def test_config_carries_backend_options(tmp_path, monkeypatch):
                               "schema": "keeper"}
     assert "127.0.0.1" not in repr(cfg)                      # values never in repr
 
+    with pytest.raises(config_mod.ConfigError, match="backend must be 'postgres'"):
+        config_mod.Config({"backend": "sqlite"}, tmp_path)
+
 
 def test_config_rejects_a_non_string_dsn(tmp_path):
     with pytest.raises(config_mod.ConfigError):
