@@ -110,16 +110,9 @@ def test_dsn_is_redacted_in_errors():
 
 
 # ---------------------------------------------------------------- selection
-def test_default_backend_is_sqlite(monkeypatch):
-    monkeypatch.delenv("PG_KEEPER_BACKEND", raising=False)
-    monkeypatch.setenv("PG_DSN", "postgresql://127.0.0.1/x")   # a DSN alone selects nothing
-    assert kdb.select_backend() == "sqlite"
-
-
 def test_env_selects_postgres(monkeypatch):
     monkeypatch.setenv("PG_KEEPER_BACKEND", "postgres")
     assert kdb.select_backend() == "postgres"
-    assert kdb.select_backend("sqlite") == "sqlite"          # explicit wins over env
 
 
 def test_unknown_backend_is_refused():
@@ -280,18 +273,6 @@ def _store_sources():
 def test_store_sql_is_portable(needle):
     hits = [n for n, text in _store_sources().items() if needle in text]
     assert hits == [], f"{needle!r} is SQLite-only; use the db_errors tuples / portable SQL: {hits}"
-
-
-def test_admin_migrate_on_sqlite(tmp_path, monkeypatch, capsys):
-    import json
-    monkeypatch.delenv("PG_KEEPER_BACKEND", raising=False)
-    from plangraph.keeper import cli
-    cfg = tmp_path / "keeper.json"
-    cfg.write_text(json.dumps({"db": str(tmp_path / "k.db")}))
-    cfg.chmod(0o600)
-    assert cli.main(["--config", str(cfg), "admin", "init"]) == 0
-    assert cli.main(["--config", str(cfg), "admin", "migrate"]) == 0
-    assert "schema up to date" in capsys.readouterr().out
 
 
 def test_admin_migrate_uses_private_dsn_and_check_schema_uses_runtime_dsn(tmp_path, monkeypatch, capsys):

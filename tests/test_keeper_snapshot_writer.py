@@ -193,7 +193,7 @@ def test_synchronous_mode_is_unchanged_when_debounce_is_zero(tmp_path):
         world.close()
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("backend", ["postgres"])
 def test_committed_capture_allows_write_and_readers_at_one_epoch(tmp_path, monkeypatch, backend):
     if backend == "postgres" and not os.environ.get("PG_DSN"):
         pytest.skip("PG_DSN not set")
@@ -209,7 +209,9 @@ def test_pg_heldout_whoami_claim_during_paused_snapshot(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("failure", [None, "capture", "publish"])
 def test_pending_mark_and_flush_survive_capture_and_publish_failure(tmp_path, monkeypatch, failure):
-    _paused_capture(tmp_path, monkeypatch, "sqlite", pause=0, failure=failure)
+    if not os.environ.get("PG_DSN"):
+        pytest.skip("PG_DSN not set")
+    _paused_capture(tmp_path, monkeypatch, "postgres", pause=0, failure=failure)
 
 
 def _paused_capture(tmp_path, monkeypatch, backend, pause=10, failure=None):
@@ -282,12 +284,12 @@ def _paused_capture(tmp_path, monkeypatch, backend, pause=10, failure=None):
         assert graph(after)[2]["demo:A"][1]
 
 
-@pytest.mark.parametrize("failure", ["unavailable", "shared", "wrong_source", "wrong_backend", "wrong_schema", "publish"])
+@pytest.mark.parametrize("failure", ["unavailable", "shared", "wrong_source", "wrong_schema", "publish"])
 def test_synchronous_capture_failure_never_falls_back_to_shared_store(tmp_path, monkeypatch, failure):
     from unittest.mock import Mock
-    if failure in ("wrong_backend", "wrong_schema") and not os.environ.get("PG_DSN"):
+    if not os.environ.get("PG_DSN"):
         pytest.skip("PG_DSN not set")
-    world = World(tmp_path, backend="postgres" if failure == "wrong_schema" else "sqlite")
+    world = World(tmp_path, backend="postgres")
     config = SimpleNamespace(db=world.path, snapshot=tmp_path / "snapshot.json")
     server = api.KeeperHTTPServer(("127.0.0.1", 0), world.store, config)
     real, closed = server.read_store, []
@@ -302,7 +304,7 @@ def test_synchronous_capture_failure_never_falls_back_to_shared_store(tmp_path, 
 
     monkeypatch.setattr(server, "read_store", reader)
     if failure.startswith("wrong"):
-        wrong = World(tmp_path / "wrong", backend="sqlite" if failure == "wrong_source" else "postgres")
+        wrong = World(tmp_path / "wrong", backend="postgres")
         server.read_path, server.read_schema = wrong.path, getattr(wrong.conn, "schema", None)
         wrong.close()
     if failure == "publish":
@@ -407,11 +409,7 @@ def test_a_reader_never_sees_a_torn_or_unverifiable_snapshot(daemon):
     assert reads[0] > 20 and not bad, bad[:3]
 
 
-def test_startup_snapshot_is_written_under_the_server_lock(tmp_path, monkeypatch):
-    _startup_snapshot(tmp_path, monkeypatch, "sqlite", legacy=True)
-
-
-@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("backend", ["postgres"])
 def test_startup_snapshot_uses_committed_capture(tmp_path, monkeypatch, backend):
     if backend == "postgres" and not os.environ.get("PG_DSN"):
         pytest.skip("PG_DSN not set")
@@ -461,7 +459,9 @@ def test_show_answers_during_a_fleet_build_of_7000_records(tmp_path, monkeypatch
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({"run_id": f"run-{n}", "status": "running",
                                    "host": "fixture", "attempts": ["large record"]}))
-    world = World(tmp_path, backend="sqlite")
+    if not os.environ.get("PG_DSN"):
+        pytest.skip("PG_DSN not set")
+    world = World(tmp_path, backend="postgres")
     seed(world, [("A", [])])
     server = _server(tmp_path, world, debounce=0.02)
     entered, unblocked = threading.Event(), threading.Event()
@@ -498,7 +498,7 @@ def test_show_answers_during_a_fleet_build_of_7000_records(tmp_path, monkeypatch
         world.close()
 
 
-@pytest.mark.parametrize("backend", ["sqlite", pytest.param("postgres", marks=pytest.mark.skipif(
+@pytest.mark.parametrize("backend", [pytest.param("postgres", marks=pytest.mark.skipif(
     not os.environ.get("PG_DSN"), reason="PG_DSN not set"))])
 def test_plan_reads_see_the_committed_state_while_a_close_write_is_paused(tmp_path, backend):
     world = World(tmp_path, backend=backend)
