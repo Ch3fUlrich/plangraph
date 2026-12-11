@@ -25,7 +25,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train cut --repo DIR --base REV --branch NAME --commits A,B\n\
   plangraph land-train cut-check --repo DIR --base REV --head REV\n\
   plangraph land-train join-check --repo DIR --train-head REV --batch-base REV --batch-head REV\n\
-  plangraph land-train finish --pr N --previous-main SHA --data-repo DIR [--deploy host=H,unit=U]... [--apply]   (GO row, data PR, deploy evidence, close-merged; see land/finish.rs)\n\
+  plangraph land-train finish --pr N --previous-main SHA --data-repo DIR [--deploy host=H,unit=U]... [--apply]   (GO row, data PR, deploy evidence, merge-close; see land/finish.rs)\n\
 parts FILE: JSON array of {pr, head, parent: {pr, head} | null, receipt: {run_id, head}} in selection order (the registrar's READY entries)\n\
 resolution log FILE: {\"writers\": {build: writer}, \"log\": [[append, result], ...]}; adopted results come from its replay";
 

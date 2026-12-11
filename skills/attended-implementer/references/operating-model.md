@@ -152,7 +152,7 @@ After a landing, main is merged into alpha and `beta` is cut anew. While the bat
   8. At the start of a session and of every pass: merge unmerged heads, fill every writer place, then read reviews
      and CI. "Waiting for train X" is never a reason for an empty place, and never stands in a handoff.
 - The keeper never stops work: items close when production lands; nothing waits for a keeper state. The close
-  is one scripted step after the rollout (GO row, deploy rows, `close-merged`; `references/landing.md`).
+  is one product command after the rollout (GO row, deploy rows, `merge-close`; `references/landing.md`).
 - Exactly one full CI run per production candidate: the pull request into the production branch, opened
   first; never a manual dispatch on the same commit.
 - Closing items after a landing is the keeper's own automatic job; no session spends turns on it.

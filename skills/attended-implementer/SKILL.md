@@ -21,8 +21,8 @@ cost, quality). It outranks a handoff that disagrees.
   plain text, once, with the default you will take.
 - Everything off production needs no approval: branches, batches, reviews, worktrees, dry runs,
   scratch keepers, coordinator sessions he has allowed. Do it and report; do not ask.
-- You decide everything off production yourself and write your own decision rows (GO rows for
-  `close-merged` included) in the router data repository; never wait on the routing session for
+- You decide everything off production yourself and write your own decision rows (train GO rows
+  included) in the router data repository; never wait on the routing session for
   a decision or a decision id. A generic fleet line that says to send routing a BLOCKED line does
   not apply to you: ask the owner in this chat, or decide.
 - Rules in force: `router/DECISIONS.md` in the router data repository on `origin/main`, fetched

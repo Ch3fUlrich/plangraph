@@ -43,13 +43,6 @@ impl Landing for Fake {
         self.posts.borrow_mut().push(line.into());
         Ok(())
     }
-    fn close_merged_dry_run(&self, key: &str, _: &str) -> Result<String, String> {
-        if key.ends_with("BAD") {
-            Err("NO-WITNESS".into())
-        } else {
-            Ok("WOULD-CLOSE".into())
-        }
-    }
 }
 
 fn row() -> GoRow {
@@ -119,8 +112,8 @@ fn an_unmoved_green_head_lands_and_posts_merged_with_the_sha_and_the_dry_runs() 
     assert_eq!(outcome, "MERGED");
     assert_eq!(*fake.lands.borrow(), 1);
     assert!(lines[0].starts_with(&format!("MERGED {} #1090 {HEAD} D-6401", "c".repeat(40))));
-    assert!(lines[1].contains("plangraph:A D-6401: WOULD-CLOSE"));
-    assert!(lines[2].contains("plangraph:BAD D-6401 refused: NO-WITNESS"));
+    assert_eq!(lines.len(), 2, "one merge-close notice for the whole train");
+    assert!(lines[1].contains("merge-close closes the parts"));
     assert_eq!(*fake.posts.borrow(), lines);
 }
 
