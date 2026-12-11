@@ -174,8 +174,37 @@ fn local(
         eprintln!("fleet-launch: cwd {} is not a directory", args.cwd);
         return Ok(2);
     }
+    let mut admitted = if args.respawn {
+        match external_run::spawner_state()
+            .and_then(|state| external_run::restart_admitted(&state, &request.spec))
+        {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                log("refused", None);
+                eprintln!("fleet-launch: original fleet run: {error}");
+                return Ok(2);
+            }
+        }
+    } else {
+        json!({})
+    };
+    if let Some(cwd) = admitted["cwd"].as_str() {
+        if resolve(Path::new(&args.cwd)) != Path::new(cwd) {
+            log("refused", None);
+            eprintln!("fleet-launch: respawn checkout differs from the admitted checkout");
+            return Ok(2);
+        }
+    }
     let prompt_path = Path::new(&args.prompt);
-    let supplied = || read_writer_prompt(prompt_path);
+    let supplied = || {
+        if args.respawn {
+            return read_writer_prompt(prompt_path);
+        }
+        external_run::fresh_prompt(prompt_path, Path::new(&args.cwd)).map(|(prompt, fields)| {
+            admitted = fields;
+            prompt
+        })
+    };
     let prompt = match request
         .restart
         .as_ref()
@@ -184,10 +213,12 @@ fn local(
         Ok(prompt) => prompt,
         Err(error) => {
             log("refused", None);
-            eprintln!(
-                "fleet-launch: prompt file: {}",
-                io_text(&error, prompt_path)
-            );
+            let message = io_text(&error, prompt_path);
+            if message.starts_with("lane_base:") {
+                eprintln!("fleet-launch: {message}");
+            } else {
+                eprintln!("fleet-launch: prompt file: {message}");
+            }
             return Ok(2);
         }
     };
@@ -333,7 +364,7 @@ fn local(
         eprintln!("fleet-launch: fallback ledger unavailable; not starting");
         return Ok(2);
     }
-    let mut lifecycle = external_run::register(args, admission, &name, host)?;
+    let mut lifecycle = external_run::register(args, admission, &name, host, &admitted)?;
     let launched_ms = storage::epoch_millis();
     if let Some(pin) = &pin {
         pin.revalidate()?;
@@ -409,9 +440,12 @@ fn read_writer_prompt(path: &Path) -> io::Result<String> {
     let text = read_text(path)?;
     match crate::batch_writer_brief::render(&text).map_err(io::Error::other)? {
         Cow::Borrowed(_) => Ok(text),
-        Cow::Owned(brief) => {
-            const SKILL: &str = include_str!("../../../../skills/batch-writer/SKILL.md");
-            Ok(crate::role_header::compose("claude", &brief, Some(SKILL)))
-        }
+        Cow::Owned(brief) => Ok(compose_batch(&brief)),
     }
+}
+
+/// Add the Claude role instructions to a rendered batch brief.
+fn compose_batch(brief: &str) -> String {
+    const SKILL: &str = include_str!("../../../../skills/batch-writer/SKILL.md");
+    crate::role_header::compose("claude", brief, Some(SKILL))
 }
