@@ -108,3 +108,22 @@ and its retry eligibility intact.
 The context guard's `ready` step also runs `plangraph handoff-form check <handoff>`
 (`rust/plangraph-cli/src/handoff_form.rs`): exit 1 prints one reason per line and refuses
 ready; a missing `plangraph` or one that does not know the command (exit 2) skips the check.
+
+## Controller startup and shutdown
+
+`pg-fleet-lifecycle.service` runs `pg-spawnd session-lifecycle boot-resume` after
+`claude-daemon.service` and `network-online.target`. The unit stays active after a
+successful recovery pass. Stopping the daemon stops the lifecycle unit first,
+so `pre-shutdown` can collect the required roles' handoffs while the daemon is
+available. The Rust recovery path leaves live roles in place and records each
+boot recovery attempt before it launches a replacement.
+
+On the controller, install the lifecycle unit beside the daemon's user unit.
+The installed `pg-spawnd` needs the router ops directory, including
+`required-roles.json`. Put the ops directory beside the user `bin` directory or
+set `PLANGRAPH_FLEET_OPS` in a drop-in for `pg-fleet-lifecycle.service`. With user
+linger enabled, enable the lifecycle unit so the daemon pulls it in at boot.
+After a planned daemon restart, collect the unit journal and compare the
+required roles in `claude agents --json` before and after the restart. A failed
+recovery pass exits nonzero and records role failures through the lifecycle
+alert path.
