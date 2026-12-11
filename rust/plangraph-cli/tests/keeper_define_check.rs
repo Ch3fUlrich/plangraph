@@ -1,12 +1,18 @@
+#[path = "../../test_support/keeper_postgres.rs"]
+mod keeper_postgres;
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
 #[test]
 fn define_check_reports_batch_errors_without_creating_items_or_events() {
-    let output = test_python::command()
-        .args(["-c", CASE, env!("CARGO_BIN_EXE_plangraph")])
+    let output = keeper_postgres::command()
+        .args([CASE, env!("CARGO_BIN_EXE_plangraph")])
         .output()
         .expect("run the Keeper CLI against a temporary store");
+    if output.status.code() == Some(77) {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -40,7 +46,7 @@ def lane(id, **changes):
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     database = root / 'keeper.db'
-    conn = db.open_db(database, create=True, backend='sqlite')
+    conn = db.open_db(database, create=True)
     token = auth.add_principal(conn, 'router', 'router', [])
     principal = auth.authenticate(conn, token)
     store = Store(conn)
@@ -51,7 +57,13 @@ with tempfile.TemporaryDirectory() as directory:
     def create(items, **flags):
         return handler._write('create_items', {'items': items, **flags}, principal)
     def state():
-        return '\n'.join(conn.iterdump())
+        from psycopg import sql
+        names = conn.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname=current_schema() ORDER BY tablename"
+        ).fetchall()
+        return {row[0]: conn._raw.execute(sql.SQL(
+            "SELECT to_jsonb(entry)::text FROM {} AS entry ORDER BY 1"
+        ).format(sql.Identifier(row[0]))).fetchall() for row in names}
     before = state()
     try:
         create([lane('TITLE', title='x' * 201), lane('BODY', description='Why: short'),

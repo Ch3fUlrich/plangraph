@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+#[path = "../../test_support/keeper_postgres.rs"]
+mod keeper_postgres;
 #[cfg(test)]
 #[path = "../../test_support/python.rs"]
 mod test_python;
@@ -19,7 +21,7 @@ from unittest.mock import patch
 import merge_batch_build as land
 
 with TemporaryDirectory() as tmp:
-    conn = open_db(Path(tmp) / 'stage.db', create=True, backend='sqlite')
+    conn = open_db(Path(tmp) / 'stage.db', create=True)
     add_principal(conn, 'lander', 'router', [])
     principal = Principal('lander', 'router', [])
     store = Store(conn)
@@ -37,12 +39,16 @@ with TemporaryDirectory() as tmp:
         assert land.exclude_consumed(repo, [frozen, dropped]) == [dropped]
         assert land.exclude_consumed(repo, [moved, dropped]) == [moved, dropped]
 "#;
-    let output = test_python::command()
+    let output = keeper_postgres::command()
         .env("PYTHONPATH", repo.join("src"))
         .current_dir(repo.join("tools"))
-        .args(["-c", fixture])
+        .args([fixture])
         .output()
         .unwrap();
+    if output.status.code() == Some(77) {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
     assert!(
         output.status.success(),
         "{}",

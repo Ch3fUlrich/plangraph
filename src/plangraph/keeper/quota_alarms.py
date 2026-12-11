@@ -23,7 +23,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..routing_support.quota_snapshots import quota_history_rows
+from ..routing_support.quota_snapshots import quota_container_script, quota_history_rows
 
 THRESHOLDS = (50, 75, 90)
 BURN_HOURS = 6
@@ -35,9 +35,7 @@ SQL = ("SELECT provider,connection_id,window_key,remaining_percentage,is_exhaust
        "next_reset_at,created_at FROM quota_snapshots WHERE julianday(created_at)>=julianday(?) OR id IN "
        "(SELECT max(id) FROM quota_snapshots GROUP BY provider,connection_id,window_key) "
        "ORDER BY id")
-JS = ('const D=require("better-sqlite3");'
-      'const d=new D("/app/data/storage.sqlite",{readonly:true});'
-      f'console.log(JSON.stringify(d.prepare({json.dumps(SQL)}).all(process.argv[2]||"")));')
+JS = quota_container_script(SQL)
 
 
 def fetch_rows(since_iso, container=CONTAINER):

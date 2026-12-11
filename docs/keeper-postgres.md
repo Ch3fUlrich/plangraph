@@ -1,24 +1,21 @@
 # Keeper on Postgres (RT-P1-KEEPER-PG-CODE, W1)
 
-Scope of W1: a Postgres storage backend next to SQLite, behind one seam, proven by the frozen black-box contract suite
-(`tests/contract`) and the storage-facing keeper tests running against a Postgres service container in GitHub Actions.
-SQLite stays the default. Not in W1: the design-3 tables/states (done in W2, below) and the SQLite -> Postgres copy tool (W3, below).
+The keeper uses PostgreSQL. The contract, storage, and migration tests exercise
+that backend, with its own PostgreSQL service in CI.
 
 ## Selecting the backend
 
-* `keeper.json` `"backend": "postgres"` (or env `PG_KEEPER_BACKEND=postgres`) selects Postgres; anything else is SQLite.
-  Selection is explicit on purpose: a stray `PG_DSN` must never silently repoint a running SQLite keeper.
-* DSN: `keeper.json` `"dsn"`, else env `PG_DSN`. It is never printed, logged or put in an error message.
-* Namespace: `keeper.json` `"pg_schema"` (else env `PG_SCHEMA`, else `k_<sha1 of the resolved db path>`). The `db` path still
-  exists in the config: it anchors the schema name, the `keeper.alive` outage file and the config-relative files. The derived
-  name lets many throw-away keepers (tests, contract runs) share one Postgres server without touching each other.
+* Existing configurations can keep `"backend": "postgres"`. PostgreSQL is
+  also the default when the backend setting is absent.
+* Set the DSN in `keeper.json` or in `PG_DSN`. The client keeps the DSN out of logs.
+* Set the namespace with `pg_schema` or `PG_SCHEMA`. Otherwise the schema name
+  derives from the configured `db` path. That path anchors local files such as
+  the keeper liveness marker and gives test keepers distinct schemas.
 
 ## Seam
 
 `src/plangraph/keeper/db.py` stays the only way the keeper opens a database. `open_db(path, create=, backend=, dsn=, schema=)`
-returns either a `sqlite3.Connection` or a `db_pg.PgConnection`. `PgConnection` is a thin wrapper that presents the small
-part of the sqlite3 connection API the store uses (`execute`, `close`, `in_transaction`, rows addressable by index and by
-name, `rowcount`), so the 130 existing `conn.execute` call sites stay portable SQL with `?` placeholders.
+returns a `db_pg.PgConnection`. The adapter accepts the store’s portable SQL with `?` placeholders and returns rows addressable by index and by name.
 Dialect differences are handled in exactly these places:
 
 | Difference | Handling |
@@ -151,41 +148,24 @@ or runtime schema-check failure leaves the existing keeper process running.
 
 ## Hash chain
 
-`events.hash` is computed in Python from canonical JSON (sorted keys, no whitespace, ASCII) over text values; nothing in it
-depends on the database. `tests/test_keeper_pg_parity.py` replays one operation sequence on SQLite and Postgres and compares
-every `(seq, hash)` pair and the head.
+The keeper hashes canonical JSON (sorted keys, no whitespace, ASCII) over
+text values. The PostgreSQL replay tests pin the historical event hashes.
+The HTTP tests recompute the expected head after each write. PostgreSQL
+triggers reject event mutations, and `pg admin verify` checks the stored chain
+and cache integrity.
 
 ## CI
 
-Job `pytest-postgres` (`.github/workflows/tests.yml`): `services: postgres:16`, env `PG_DSN`, `PG_KEEPER_BACKEND=postgres`;
-runs `tests/contract` plus the keeper modules that exercise storage. The existing `pytest` job is unchanged.
-
-## Open questions
-
-(Answered conservatively; revisit in W2.)
-
-* Three contract tests read the SQLite file directly (`test_events.py` chain export and tamper check). They cannot run on
-  Postgres without editing the frozen suite; the PG job deselects them (`tests/conftest.py`, list unchanged). Answered in W2:
-  `tests/test_keeper_http_events.py` is the HTTP-level replacement (no database driver imported). It starts its own keeper
-  through the contract harness, reads the chain head from `/v1/snapshot` after each write and requires
-  `head == sha256(previous head + canonical(expected event))` (type, actor, role, key, payload; the `ts` is searched in the
-  request window), checks that reads, refusals and heartbeats leave the head alone, and runs `admin verify` (the adapter, so
-  it is backend independent) for full chain and cache integrity. The keeper still serves no event export over HTTP, so the
-  tamper check (forge a row, expect `hash_mismatch`) stays SQLite-only in the frozen suite; on Postgres tampering is refused
-  by the triggers (`test_keeper_pg_parity.py::test_triggers_refuse_tampering`,
-  `::test_design3_triggers_refuse_tampering`), and `test_keeper_pg_parity.py` compares every `(seq, hash)` pair and the head
-  against SQLite. Two storage tests that inspect the SQLite file (`brief_stats` read-only open, `admin init`
-  file check) and every test module importing `sqlite3` are likewise left out of the PG job.
-* The runtime role must lack DDL rights; creating that role is deployment (RT-P1-PG-DEPLOY), not W1.
-* Connection pooling: one connection behind the existing API lock, as with SQLite.
+The PostgreSQL service job runs the contract and keeper storage tests, plus
+integration fixtures that use a real keeper database. The general Python
+shards exclude the keeper set. PostgreSQL skips are recorded by individual
+pytest node ID with a reason in `tests/keeper-postgres-skips.json`.
 
 ## W2: design-3 tables, states, store verbs
 
-SQLite schema v10 (`schema.DESIGN3_DDL`, `IF NOT EXISTS`, installed by `create=True` and by `db._upgrade` when an older file is
-opened) and Postgres migration 2 (`schema_pg`, logical twin: `BIGINT`/`DOUBLE PRECISION`/`TEXT COLLATE "C"`, plpgsql triggers
-with the same messages). `test_keeper_pg_unit.py` compares tables, columns, indexes and trigger names over all migrations.
-Only `TEXT`/`INTEGER`/`REAL` columns; list-valued columns hold canonical JSON text. Ids of `attempts` and `questions` are
-assigned as `MAX(id)+1` inside the write lock (like `run_tokens`), so both backends number rows alike.
+PostgreSQL migration 2 installs design-3 tables and their guards. Text-valued
+lists use canonical JSON. The keeper assigns attempt and question IDs under
+the write lock.
 
 | Table | Columns / rules |
 |---|---|

@@ -1,7 +1,6 @@
 """Postgres backend units that need no server: translation, rows, selection, schema parity."""
 import ipaddress
 import re
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -110,21 +109,15 @@ def test_dsn_is_redacted_in_errors():
 
 
 # ---------------------------------------------------------------- selection
-def test_default_backend_is_sqlite(monkeypatch):
-    monkeypatch.delenv("PG_KEEPER_BACKEND", raising=False)
-    monkeypatch.setenv("PG_DSN", "postgresql://127.0.0.1/x")   # a DSN alone selects nothing
-    assert kdb.select_backend() == "sqlite"
-
-
 def test_env_selects_postgres(monkeypatch):
     monkeypatch.setenv("PG_KEEPER_BACKEND", "postgres")
     assert kdb.select_backend() == "postgres"
-    assert kdb.select_backend("sqlite") == "sqlite"          # explicit wins over env
 
 
-def test_unknown_backend_is_refused():
+@pytest.mark.parametrize("backend", ["mysql", "sqlite", ""])
+def test_unknown_backend_is_refused(backend):
     with pytest.raises(ValueError):
-        kdb.select_backend("mysql")
+        kdb.select_backend(backend)
 
 
 def test_config_carries_backend_options(tmp_path, monkeypatch):
@@ -138,6 +131,9 @@ def test_config_carries_backend_options(tmp_path, monkeypatch):
                               "schema": "keeper"}
     assert "127.0.0.1" not in repr(cfg)                      # values never in repr
 
+    with pytest.raises(config_mod.ConfigError, match="backend must be 'postgres'"):
+        config_mod.Config({"backend": "sqlite"}, tmp_path)
+
 
 def test_config_rejects_a_non_string_dsn(tmp_path):
     with pytest.raises(config_mod.ConfigError):
@@ -145,42 +141,8 @@ def test_config_rejects_a_non_string_dsn(tmp_path):
 
 
 # ------------------------------------------------------ schema parity (no server)
-def _sqlite_tables():
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(schema.SCHEMA + projector_ddl.SQLITE)
-    out = {}
-    for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"
-                                " AND name NOT LIKE 'sqlite_%'"):
-        out[name] = [(r[1], r[3]) for r in conn.execute(f"PRAGMA table_info({name})")]
-    idx = {r[0] for r in conn.execute("SELECT name, tbl_name FROM sqlite_master WHERE type='index'"
-                                      " AND name NOT LIKE 'sqlite_%'")}
-    trg = {r[0] for r in conn.execute("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger'")}
-    return out, idx, trg
-
-
 def _all_pg_ddl():
     return "\n".join(m.sql for m in schema_pg.MIGRATIONS)
-
-
-def test_pg_ddl_has_the_same_tables_columns_indexes_and_triggers():
-    tables, indexes, triggers = _sqlite_tables()
-    ddl = _all_pg_ddl()
-    pg_tables = schema_pg.parse_tables(ddl)
-    for name, cols in tables.items():
-        assert name in pg_tables, name
-        # These columns were appended in later Postgres migrations.
-        floating = {"exec_workflow_id", "exec_run_id", "exec_attempt",
-                    "exec_principal", "exec_retired_runs", "design_ref"} if name == "items" else set()
-        assert [c for c, _ in cols if c not in floating] == [
-            c for c, _ in pg_tables[name] if c not in floating], name
-        assert dict(cols) == dict(pg_tables[name]), name
-        assert [c for c, _ in cols if c in floating] == [
-            c for c, _ in pg_tables[name] if c in floating], name
-    assert set(pg_tables) == set(tables) | set(schema_pg_spawner.TABLES) | set(store_host_samples.TABLES)
-    for name in indexes:
-        assert re.search(rf"\b{name}\b", ddl), f"missing index {name}"
-    for name in triggers:
-        assert re.search(rf"CREATE TRIGGER {name}\b", ddl), f"missing trigger {name}"
 
 
 def test_migrations_are_versioned_contiguously():
@@ -219,45 +181,6 @@ def test_changelog_migration_numbering_is_postgres_7():
     assert "exec_principal" in text and "exec_retired_runs" in text
 
 
-def test_design3_tables_are_in_both_schemas():
-    tables, _, triggers = _sqlite_tables()
-    new = {"cards", "attempts", "decisions", "questions", "answers", "budget"}
-    assert new <= set(tables)
-    assert new <= set(schema_pg.parse_tables(schema_pg.MIGRATIONS[1].sql))
-    assert not new & set(schema_pg.parse_tables(schema_pg.MIGRATIONS[0].sql))
-    for table in ("attempts", "decisions", "answers"):
-        for verb in ("update", "delete"):
-            assert f"trg_{table}_append_only_{verb}" in triggers
-
-
-def test_metrics_table_is_in_both_schemas():
-    tables, _, _ = _sqlite_tables()
-    assert "metrics" in tables
-    mig = schema_pg.MIGRATIONS[3]
-    assert mig.version == 4
-    assert "metrics" in schema_pg.parse_tables(mig.sql)
-    for earlier in schema_pg.MIGRATIONS[:3]:
-        assert "metrics" not in schema_pg.parse_tables(earlier.sql)
-
-
-def test_jev_shadow_table_is_in_both_schemas():
-    tables, _, _ = _sqlite_tables()
-    assert "jev_shadow" in tables
-    mig = schema_pg.MIGRATIONS[5]
-    assert mig.version == 6
-    assert "jev_shadow" in schema_pg.parse_tables(mig.sql)
-    for earlier in schema_pg.MIGRATIONS[:5]:
-        assert "jev_shadow" not in schema_pg.parse_tables(earlier.sql)
-    for value in schema.JEV_KINDS + schema.JEV_STATUSES:
-        assert f"'{value}'" in mig.sql and f"'{value}'" in schema.JEV_DDL
-
-
-def test_pg_exit_and_window_checks_match_sqlite():
-    sql = schema_pg.MIGRATIONS[1].sql
-    for value in schema.EXIT_CLASSES + schema.WINDOW_CLASSES:
-        assert f"'{value}'" in sql and f"'{value}'" in schema.DESIGN3_DDL
-
-
 def test_pg_text_columns_use_binary_collation():
     ddl = _all_pg_ddl()
     for name, body in schema_pg.table_bodies(ddl).items():
@@ -280,18 +203,6 @@ def _store_sources():
 def test_store_sql_is_portable(needle):
     hits = [n for n, text in _store_sources().items() if needle in text]
     assert hits == [], f"{needle!r} is SQLite-only; use the db_errors tuples / portable SQL: {hits}"
-
-
-def test_admin_migrate_on_sqlite(tmp_path, monkeypatch, capsys):
-    import json
-    monkeypatch.delenv("PG_KEEPER_BACKEND", raising=False)
-    from plangraph.keeper import cli
-    cfg = tmp_path / "keeper.json"
-    cfg.write_text(json.dumps({"db": str(tmp_path / "k.db")}))
-    cfg.chmod(0o600)
-    assert cli.main(["--config", str(cfg), "admin", "init"]) == 0
-    assert cli.main(["--config", str(cfg), "admin", "migrate"]) == 0
-    assert "schema up to date" in capsys.readouterr().out
 
 
 def test_admin_migrate_uses_private_dsn_and_check_schema_uses_runtime_dsn(tmp_path, monkeypatch, capsys):
@@ -411,30 +322,6 @@ def test_commit_and_rollback_only_when_a_transaction_is_open():
     busy.commit()
     busy.rollback()
     assert busy._raw.sent == ["COMMIT", "ROLLBACK"]
-
-
-@pytest.mark.parametrize("mutation", ["reorder", "floating_reorder", "missing", "extra"])
-def test_parity_rejects_column_drift(monkeypatch, mutation):
-    original = schema_pg.parse_tables
-
-    def changed(ddl):
-        tables = original(ddl)
-        cols = tables["items"]
-        if mutation == "reorder":
-            cols[0], cols[1] = cols[1], cols[0]
-        elif mutation == "floating_reorder":
-            a, b = [i for i, (c, _) in enumerate(cols)
-                    if c in ("exec_workflow_id", "exec_run_id")]
-            cols[a], cols[b] = cols[b], cols[a]
-        elif mutation == "missing":
-            cols.pop(0)
-        else:
-            cols.append(("unexpected_column", 0))
-        return tables
-
-    monkeypatch.setattr(schema_pg, "parse_tables", changed)
-    with pytest.raises(AssertionError):
-        test_pg_ddl_has_the_same_tables_columns_indexes_and_triggers()
 
 
 # --------------------------------------------------------------- lock_pg / keepalives

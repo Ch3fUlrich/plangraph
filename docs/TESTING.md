@@ -281,3 +281,13 @@ Git-internal lock files; it retains metadata/object bytes, modes, symlinks and
 working-tree contents. Missing non-lock entries remain mutation evidence.
 Mutation probes cover HEAD, refs, index, config, reachable objects, tracked and
 untracked worktree files (including worktree files named with a `.lock` suffix).
+
+### Rust keeper fixtures on PostgreSQL
+
+The landing and keeper CLI integration tests use the same disposable PostgreSQL fixture
+as Python affected checks. The PostgreSQL CI job supplies its disposable
+service through `PLANGRAPH_TEST_PG_DSN`. A local run can discover PostgreSQL
+server tools through `PG_BIN` or use an explicitly designated test database
+through that variable. When the test interpreter needs a separate directory
+for the pinned psycopg package, set `PLANGRAPH_TEST_PG_PYTHONPATH`.
+The same service also covers watchdog delivery and hand-run attempt fixtures.

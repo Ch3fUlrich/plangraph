@@ -1,4 +1,5 @@
 """Unreadable claim authority refuses without changing best-effort reads."""
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,7 @@ from plangraph.keeper.evidence_decisions import DecisionsAdapter
 
 @pytest.fixture
 def scenario(tmp_path):
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     path = tmp_path / "decisions.md"
     path.write_text("| D-1 | scope | initial |\n")
     adapter = DecisionsAdapter(path)
@@ -26,6 +27,7 @@ def scenario(tmp_path):
 
 @pytest.mark.parametrize("failure", ["directory", "encoding", "missing", "read"])
 @pytest.mark.parametrize("force", [None, "checked"])
+@pytest.mark.skipif(not os.environ.get("PG_DSN"), reason="PG_DSN not set")
 def test_unreadable_refuses_without_writes(scenario, monkeypatch, failure, force):
     world, path, adapter = scenario
     if failure == "read":
@@ -45,11 +47,15 @@ def test_unreadable_refuses_without_writes(scenario, monkeypatch, failure, force
             path.write_bytes(b"PRIVATE FILE CONTENT\xff")
 
     def state():
-        telemetry = ('INSERT INTO "audit_log"', 'INSERT INTO "alerts"',
-                     'INSERT INTO "sqlite_sequence" VALUES(\'audit_log\'',
-                     'INSERT INTO "sqlite_sequence" VALUES(\'alerts\'')
-        return [row for row in world.conn.iterdump()
-                if not row.startswith(telemetry)]
+        from psycopg import sql
+
+        names = world.conn.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname=current_schema()"
+            " AND tablename NOT IN ('audit_log', 'alerts') ORDER BY tablename"
+        ).fetchall()
+        return {row[0]: world.conn._raw.execute(sql.SQL(
+            "SELECT to_jsonb(entry)::text FROM {} AS entry ORDER BY 1"
+        ).format(sql.Identifier(row[0]))).fetchall() for row in names}
 
     before = state()
     with pytest.raises(Refused) as exc:

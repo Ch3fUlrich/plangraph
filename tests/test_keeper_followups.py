@@ -274,7 +274,9 @@ def test_known_item_fields_cover_every_items_column(w):
                  "updated_at", "writer_model", "seat_models", "run_ids",
                  "exec_workflow_id", "exec_run_id", "exec_attempt",
                  "exec_principal", "exec_retired_runs"}
-    columns = {row[1] for row in w.conn.execute("PRAGMA table_info(items)")}
+    columns = {row[0] for row in w.conn.execute(
+        "SELECT column_name FROM information_schema.columns"
+        " WHERE table_schema=current_schema() AND table_name='items'")}
     assert columns - lifecycle <= KNOWN_ITEM_FIELDS, (
         "a new items column must be a known create field or a lifecycle column")
     assert {"depends_on", "owner_family"} <= KNOWN_ITEM_FIELDS

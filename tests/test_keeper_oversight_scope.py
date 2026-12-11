@@ -1112,31 +1112,6 @@ def test_schema_is_v14_and_carries_the_oversight_ddl():
         assert trigger in schema.OVERSIGHT_DDL
 
 
-def test_pg_migration_7_matches_the_sqlite_ddl():
-    # Merge note: the name keeps its old number (the CI trailer gate treats a
-    # renamed test as a removal).  Main's #140 took Migration 7 for the exec
-    # ownership columns of ``items``, so the oversight twin is Migration 8.
-    from plangraph.keeper import schema, schema_pg
-
-    sqlite_tables = schema_pg.parse_tables(schema.SCHEMA)
-    pg_sql = "\n".join(m.sql for m in schema_pg.MIGRATIONS)
-    pg_tables = schema_pg.parse_tables(pg_sql)
-    for table in ("oversight_tokens", "oversight_ops"):
-        assert table in sqlite_tables and table in pg_tables, table
-        assert [c for c, _ in sqlite_tables[table]] == \
-            [c for c, _ in pg_tables[table]], table
-        assert [bool(nn) for _, nn in sqlite_tables[table]] == \
-            [bool(nn) for _, nn in pg_tables[table]], table
-    assert schema_pg.LATEST >= 8
-    eight = [m for m in schema_pg.MIGRATIONS if m.version == 8]
-    assert eight, "Postgres Migration 8 must carry the oversight tables"
-    eight_tables = schema_pg.parse_tables(eight[0].sql)
-    assert {"oversight_tokens", "oversight_ops"} <= set(eight_tables)
-    earlier = schema_pg.parse_tables(
-        "\n".join(m.sql for m in schema_pg.MIGRATIONS if m.version < 8))
-    assert not {"oversight_tokens", "oversight_ops"} & set(earlier)
-
-
 def test_all_pg_migrations_apply_in_order_exec_7_oversight_8_bus_9():
     """The full migration list is contiguous and preserves the original steps.
 
@@ -1709,105 +1684,6 @@ _OVERSIGHT_OBJECTS = sorted(
     + [("trigger", t) for t in _OVERSIGHT_TRIGGERS])
 
 
-def _oversight_objects(conn):
-    """The pinned oversight objects, a sorted list of every matching row.
-
-    A list, never a set: an install that ran twice would repeat an entry and
-    fail the ``== _OVERSIGHT_OBJECTS`` comparison, so duplicates cannot hide.
-    """
-    marks = ",".join("?" for _ in _OVERSIGHT_TRIGGERS)
-    return sorted(
-        (row["type"], row["name"]) for row in conn.execute(
-            "SELECT type, name FROM sqlite_master WHERE"
-            " (type='table' AND name IN ('oversight_tokens','oversight_ops'))"
-            f" OR (type='trigger' AND name IN ({marks}))",
-            _OVERSIGHT_TRIGGERS))
-
-
-def _assert_oversight_trigger_refusals(conn):
-    """Seed one probe row per table; the guard triggers refuse every mutation."""
-    now, later = "2026-01-01T00:00:00+00:00", "2027-01-01T00:00:00+00:00"
-    conn.execute(
-        "INSERT INTO oversight_tokens(id,token_sha256,principal,generation,"
-        "created_at,expires_at) VALUES(?,?,?,?,?,?)",
-        (1, "f" * 64, "probe", 1, now, later))
-    conn.execute(
-        "INSERT INTO oversight_ops(id,ts,token_id,principal,generation,"
-        "batch_ref,op_index,op,outcome) VALUES(?,?,?,?,?,?,?,?,?)",
-        (1, now, 1, "probe", 1, "batch-probe", 0, "edit", "applied"))
-    for sql, reason in (
-            # a DELETE on oversight_tokens ...
-            ("DELETE FROM oversight_tokens", "revoke-only"),
-            # ... a non-revoke UPDATE on it ...
-            ("UPDATE oversight_tokens SET mint_reason='tampered'",
-             "revoke-only"),
-            # ... and any UPDATE / DELETE on the append-only audit table
-            ("UPDATE oversight_ops SET reason='rewritten'", "append-only"),
-            ("DELETE FROM oversight_ops", "append-only")):
-        with pytest.raises(db_errors.INTEGRITY, match=reason):
-            conn.execute(sql)
-    # every refusal aborted its whole statement: one probe row each, unchanged
-    assert conn.execute("SELECT COUNT(*) FROM oversight_tokens"
-                        ).fetchone()[0] == 1
-    assert conn.execute("SELECT mint_reason FROM oversight_tokens"
-                        ).fetchone()["mint_reason"] is None
-    assert conn.execute("SELECT COUNT(*) FROM oversight_ops"
-                        ).fetchone()[0] == 1
-    assert conn.execute("SELECT reason FROM oversight_ops"
-                        ).fetchone()["reason"] == ""
-
-
-def test_oversight_ddl_is_installed_at_open_fresh_and_upgraded_from_v13(
-        tmp_path):
-    """The open path owns the oversight schema: fresh files AND main's v13.
-
-    FRESH -- ``open_db(create=True)`` leaves both oversight tables and the
-    three guard triggers in ``sqlite_master``, and the guards refuse a DELETE
-    on ``oversight_tokens``, a non-revoke UPDATE on it, and any UPDATE or
-    DELETE on ``oversight_ops``.
-
-    UPGRADED -- the same file stripped to main's shipped v13 shape (oversight
-    tables and triggers dropped, ``PRAGMA user_version = 13``) gains exactly
-    the same objects back through ``open_db(create=False)`` (``db._upgrade``'s
-    presence-based ``OVERSIGHT_DDL``), refuses the same mutations, keeps
-    ``user_version = 13``, and reopens twice with no error and no duplicate.
-    """
-    path = tmp_path / "keeper.db"
-
-    # FRESH: a brand-new file through the normal open path.
-    conn = kdb.open_db(path, create=True, backend="sqlite")
-    assert _oversight_objects(conn) == _OVERSIGHT_OBJECTS
-    _assert_oversight_trigger_refusals(conn)
-
-    # Test surgery: build main's v13 shape on this very file -- drop every
-    # oversight guard trigger, drop both tables, stamp user_version = 13.
-    # The DDL authorizer is lifted only on this connection, which is closed
-    # and replaced by a fresh ``open_db`` right after.
-    conn.set_authorizer(None)
-    for trigger in (*_OVERSIGHT_TRIGGERS,
-                    "trg_oversight_tokens_append_only_delete"):
-        conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
-    for table in ("oversight_tokens", "oversight_ops"):
-        conn.execute(f"DROP TABLE {table}")
-    conn.execute("PRAGMA user_version=13")
-    assert _oversight_objects(conn) == []
-    conn.close()
-
-    # UPGRADED: the same open path re-installs what v13 never had.
-    conn = kdb.open_db(path, backend="sqlite")
-    assert _oversight_objects(conn) == _OVERSIGHT_OBJECTS
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
-    _assert_oversight_trigger_refusals(conn)
-    conn.close()
-
-    # Idempotent: two more opens neither fail nor add a duplicate row.
-    for _ in range(2):
-        again = kdb.open_db(path, backend="sqlite")
-        assert _oversight_objects(again) == _OVERSIGHT_OBJECTS
-        assert again.execute("PRAGMA user_version").fetchone()[0] == 13
-        again.close()
-
-
 def test_oversight_triggers_persist_across_reopens_and_concurrent_open(tmp_path):
     """build-L1 MED: triggers are create-if-absent (NO DROP on open), in one transaction.
 
@@ -2215,56 +2091,6 @@ def test_read_project_guard_runs_after_the_token_recheck(w, monkeypatch):
     rows = _denied_rows(w)
     assert len(rows) == 2
     assert "not scoped" in rows[-1]["reason"]
-
-
-def test_weakened_oversight_guard_triggers_are_repaired_on_open(tmp_path):
-    """LOW: ``CREATE TRIGGER IF NOT EXISTS`` never repaired a weakened guard.
-
-    Every oversight guard trigger is dropped and re-created from
-    ``OVERSIGHT_DDL`` on each open (``db._upgrade``), so a permissive body --
-    the finding's replacement of ``trg_oversight_ops_append_only_update`` --
-    cannot survive a close/reopen, and the same holds for the token guards.
-    """
-    path = tmp_path / "keeper.db"
-    conn = kdb.open_db(path, create=True, backend="sqlite")
-    conn.set_authorizer(None)                  # test surgery: DDL for the probe
-    for name, table, when in (("trg_oversight_tokens_revoke_only_update",
-                               "oversight_tokens", "UPDATE"),
-                              ("trg_oversight_tokens_append_only_delete",
-                               "oversight_tokens", "DELETE"),
-                              ("trg_oversight_ops_append_only_update",
-                               "oversight_ops", "UPDATE"),
-                              ("trg_oversight_ops_append_only_delete",
-                               "oversight_ops", "DELETE")):
-        conn.execute(f"DROP TRIGGER {name}")
-        conn.execute(f"CREATE TRIGGER {name} BEFORE {when} ON {table}"
-                     " BEGIN SELECT 1; END;")
-    conn.execute(
-        "INSERT INTO oversight_ops(id,ts,token_id,principal,generation,"
-        "batch_ref,op_index,op,outcome) VALUES(1,?,?,1,1,?,?,?,'applied')",
-        ("2026-01-01T00:00:00+00:00", 1, "b", 0, "edit"))
-    conn.execute("UPDATE oversight_ops SET reason='tampered'")   # weak guard
-    assert conn.execute("SELECT reason FROM oversight_ops WHERE id=1"
-                        ).fetchone()[0] == "tampered"
-    conn.close()
-
-    conn = kdb.open_db(path, backend="sqlite")  # reopen -> db._upgrade repairs
-    conn.execute(
-        "INSERT INTO oversight_tokens(id,token_sha256,principal,generation,"
-        "created_at,expires_at) VALUES(?,?,?,?,?,?)",
-        (1, "f" * 64, "probe", 1, "2026-01-01T00:00:00+00:00",
-         "2027-01-01T00:00:00+00:00"))
-    for sql, why in (("UPDATE oversight_ops SET reason='x'", "append-only"),
-                     ("DELETE FROM oversight_ops", "append-only"),
-                     ("UPDATE oversight_tokens SET mint_reason='x'", "revoke-only"),
-                     ("DELETE FROM oversight_tokens", "revoke-only")):
-        with pytest.raises(db_errors.INTEGRITY, match=why):
-            conn.execute(sql)
-    body = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type='trigger'"
-        " AND name='trg_oversight_ops_append_only_update'").fetchone()[0]
-    assert "append-only" in body                # the CURRENT body, not mine
-    conn.close()
 
 
 def test_rate_limited_denial_row_carries_a_human_readable_reason(w, monkeypatch):

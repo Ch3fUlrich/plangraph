@@ -15,80 +15,12 @@ TABLES = {"projector_applied", "projector_watermark", "projector_alarms"}
 NOW = "2026-10-15T10:00:00Z"
 
 
-def tables(conn):
-    return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-
-
-def open_sqlite(path, **kw):
-    return kdb.open_db(path, backend="sqlite", **kw)
-
-
-def open_upgraded(path):
-    """Create the keeper, then re-open it the way every later process does (runs ``_upgrade``)."""
-    open_sqlite(path, create=True).close()
-    return open_sqlite(path)
-
-
 def add_alarm(conn, kind="state_drift", workflow_id="card:A", key="k", cleared_at=None):
     conn.execute("INSERT INTO projector_alarms(kind, workflow_id, key, detail, raised_at, cleared_at)"
                  " VALUES(?,?,?,?,?,?)", (kind, workflow_id, key, "d", NOW, cleared_at))
 
 
 # ---------------------------------------------------------------------- sqlite
-def test_fresh_sqlite_keeper_has_the_projector_tables(tmp_path):
-    conn = open_upgraded(tmp_path / "keeper.db")
-    assert TABLES <= tables(conn)
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(projector_applied)")}
-    assert cols == {"workflow_id", "run_id", "activity_id", "attempt", "kind", "key", "n",
-                    "applied_at"}
-    conn.close()
-
-
-def test_old_sqlite_keeper_gains_the_tables_at_open(tmp_path):
-    path = tmp_path / "keeper.db"
-    open_upgraded(path).close()
-    raw = sqlite3.connect(str(path), isolation_level=None)
-    for name in TABLES:
-        raw.execute(f"DROP TABLE {name}")
-    assert not TABLES & tables(raw)
-    raw.close()
-    conn = open_sqlite(path)
-    assert TABLES <= tables(conn)
-    conn.close()
-    conn = open_sqlite(path)                      # idempotent
-    assert TABLES <= tables(conn)
-    conn.close()
-
-
-def test_applied_kind_is_checked_and_key_is_unique(tmp_path):
-    conn = open_upgraded(tmp_path / "keeper.db")
-    row = ("wf", "r1", "1", 1, "attempt", "p:A", 1, NOW)
-    sql = ("INSERT INTO projector_applied(workflow_id, run_id, activity_id, attempt, kind, key,"
-           " n, applied_at) VALUES(?,?,?,?,?,?,?,?)")
-    conn.execute(sql, row)
-    with pytest.raises(sqlite3.IntegrityError):
-        conn.execute(sql, row)
-    conn.execute(sql, row[:4] + ("state",) + row[5:])        # same ids, other kind
-    with pytest.raises(sqlite3.IntegrityError):
-        conn.execute(sql, row[:4] + ("bogus",) + row[5:])
-    conn.close()
-
-
-def test_alarm_dedupe_index_refuses_a_second_open_alarm(tmp_path):
-    conn = open_upgraded(tmp_path / "keeper.db")
-    add_alarm(conn)
-    with pytest.raises(sqlite3.IntegrityError):
-        add_alarm(conn)
-    add_alarm(conn, key="other")                              # other key
-    add_alarm(conn, kind="orphan_running")                    # other kind
-    add_alarm(conn, workflow_id="card:B")                     # other workflow
-    conn.execute("UPDATE projector_alarms SET cleared_at=? WHERE key='k' AND workflow_id='card:A'"
-                 " AND kind='state_drift'", (NOW,))
-    add_alarm(conn)                                           # allowed once the first is cleared
-    add_alarm(conn, cleared_at=NOW)                           # any number of cleared ones
-    conn.close()
-
-
 # ----------------------------------------------------------------------- models
 def _attempt():
     return AttemptRec("wf", "r1", "5", 1, 5, 8, "p:A", "ok", "h", "m", "h/m", "256k",

@@ -631,7 +631,7 @@ def test_train_part_merge_commit_own_unit_counts_for_the_part_key(env):  # noqa:
     assert ("A", "deploy/systemd/resolved.service") in env.store._deploy_changes(pinned)[1]
 
 
-@pytest.mark.parametrize("env", ["sqlite", pytest.param("postgres", marks=pytest.mark.skipif(
+@pytest.mark.parametrize("env", [pytest.param("postgres", marks=pytest.mark.skipif(
     not os.environ.get("PG_DSN"), reason="PG_DSN not set"))], indirect=True)
 def test_merge_close_reports_the_age_of_unproven_unit_and_live_work(env):
     from plangraph.keeper.evidence_types import as_epoch
@@ -791,7 +791,7 @@ def test_close_uses_the_latest_item_landing(env, monkeypatch):  # noqa: F811
     assert [c["key"] for c in auto(env, require_seats=False, project="demo")["closed"]] == ["demo:A"]
 
 
-@pytest.mark.parametrize("env", ["sqlite", pytest.param("postgres", marks=pytest.mark.skipif(
+@pytest.mark.parametrize("env", [pytest.param("postgres", marks=pytest.mark.skipif(
     not os.environ.get("PG_DSN"), reason="PG_DSN not set"))], indirect=True)
 def test_the_automatic_close_waits_for_deploy_proof_in_preview_and_apply(env, monkeypatch):  # noqa: F811
     key = "demo:A"

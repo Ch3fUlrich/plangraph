@@ -1,3 +1,6 @@
+#[cfg(unix)]
+#[path = "../../test_support/keeper_postgres.rs"]
+mod keeper_postgres;
 #[cfg(test)]
 #[path = "../../test_support/python.rs"]
 mod test_python;
@@ -173,7 +176,9 @@ from plangraph.keeper.auth import Principal, add_principal
 from plangraph.keeper.db import open_db
 from plangraph.keeper.store import Store
 
-db = open_db(':memory:', create=True, backend='sqlite')
+from tempfile import TemporaryDirectory
+fixture_db = TemporaryDirectory()
+db = open_db(fixture_db.name + '/keeper.db', create=True)
 add_principal(db, 'lander', 'router', [])
 principal = Principal('lander', 'router', [])
 store = Store(db)
@@ -276,12 +281,16 @@ assert output.getvalue().splitlines() == [
 #[cfg(unix)]
 fn run_keeper_fixture(fixture: &str) {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command()
+    let output = keeper_postgres::command()
         .env("PYTHONPATH", repo.join("src"))
         .current_dir(repo.join("tools"))
-        .args(["-c", fixture])
+        .args([fixture])
         .output()
         .unwrap();
+    if output.status.code() == Some(77) {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
     assert!(
         output.status.success(),
         "{}",

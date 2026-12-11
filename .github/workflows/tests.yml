@@ -445,7 +445,7 @@ jobs:
             if [ -f "$durations" ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/$durations"; fi
             explicit_pg=(tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py)
             mapfile -t keeper_files < <({
-              printf '%s\n' "${explicit_pg[@]}"
+              printf '%s\n' "${explicit_pg[@]}" tests/test_keeper_*.py
               grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
             } | sort -u)
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
@@ -711,6 +711,18 @@ jobs:
             PG_TELEMETRY_TEST_DSN="$PG_DSN" cargo test -j 2 --manifest-path rust/Cargo.toml --locked \
               -p pg-telemetry --test postgres -- --ignored 2>&1 | tee "$RUNNER_TEMP/pg-telemetry.log"
             grep -q 'test keeper_queries_share_the_full_graph_and_report_unknown_idle ... ok' "$RUNNER_TEMP/pg-telemetry.log"
+      - name: Keeper integration fixture on PostgreSQL
+        if: matrix.shard == 0
+        timeout-minutes: 10
+        uses: ./.github/actions/bounded-step
+        with:
+          seconds: 585
+          command: |
+            export PLANGRAPH_TEST_PG_DSN="$PG_DSN"
+            cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli \
+              --test landing_stages --test landing_consumed --test landing_report --test landing_settlement \
+              --test keeper_define_check --test keeper_priority_range --test host_link_bridge
+            cargo test --locked --manifest-path rust/Cargo.toml -p pg-spawnd --test hand_run
       - name: Check nonempty collection
         timeout-minutes: 10
         if: matrix.shard == 0
@@ -721,7 +733,7 @@ jobs:
           seconds: 585
           command: |
             mapfile -t FILES < <({
-              printf '%s\n' tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
+              printf '%s\n' tests/test_keeper_*.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
               grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
             } | sort -u)
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
@@ -741,7 +753,7 @@ jobs:
             durations=deploy/ci-watch/pytest-durations-postgres.json
             if [ -f "$durations" ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/$durations"; fi
             mapfile -t FILES < <({
-              printf '%s\n' tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
+              printf '%s\n' tests/test_keeper_*.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
               grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
             } | sort -u)
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
