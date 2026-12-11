@@ -67,3 +67,13 @@ hosts = ["worker", "keeper"]
 dedup = "alpha.intake:<host>:<normalized reason>"
 to = ["orchestrator", "overseer"]
 clear_after = 1
+
+[[check]]
+id = "retirement.overdue"
+signal = "verified operator work never started or retired code still present"
+algorithm = "absence"
+period = 1800
+hosts = ["keeper"]
+dedup = "retirement.overdue:<host>:<subject>"
+to = ["attended-impl"]
+clear_after = 1

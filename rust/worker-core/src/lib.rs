@@ -108,6 +108,8 @@ pub const GITHUB_TOKEN_BODY_FLOOR: usize = redact_tokens::SPECS[1].floor;
 pub mod fast_check_stamp;
 mod redact_wrapped;
 pub mod reset;
+pub mod retired;
+pub mod retired_orders;
 pub mod review_completion;
 pub mod review_run;
 pub mod review_split;
