@@ -31,6 +31,13 @@ impl Paths {
         }
     }
 
+    /// Locate the launch record for one validated numbered session name.
+    pub fn session_spec(&self, name: &str) -> PathBuf {
+        self.state
+            .join("launch/sessions")
+            .join(format!("{name}.json"))
+    }
+
     pub fn remote_router(&self) -> Result<String, &'static str> {
         let configured = var("PLANGRAPH_FLEET_REMOTE_ROUTER");
         let router = resolve(&self.ops);

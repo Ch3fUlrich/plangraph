@@ -31,9 +31,13 @@ under `would_start`. A live tick lists accepted launches under `started`.
 Both lists report `slots` and the `stopped` reason. The feeder stops claiming
 and starting launches after 60 seconds from service entry. A launch already
 started can return a receipt through second 80. Compensation shares the time
-through second 100 among held claims. If the spawner may have started, the feeder
-keeps the claims. A later refusal preserves the
+through second 100 among held claims. If the launch receipt is unreadable and
+time remains in the launch window, the feeder uses `plangraph-spawn ps --local`
+to adopt a unique admission that names the status file reserved for that attempt. If the listing is
+empty, unavailable or ambiguous, the feeder keeps the claims until their leases
+expire. A later refusal preserves the
 successful decision and its earlier launches.
+Set `PLANGRAPH_PYTHON` to choose the adapter interpreter. The default is `python3`.
 There is no LLM in scheduling. Claims never update priority.
 
 ## Activity boundaries

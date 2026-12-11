@@ -305,8 +305,10 @@ def main(argv=None):
             p.add_argument('--seats', action='store_true', help='role review: spawn every seat route picks (per writer part)')
             p.add_argument('--parent-session', type=_session_name,
                            help='session (<role>-NNNN) whose fleet inbox gets the run end; default FLEET_SESSION_NAME')
-    commands.add_parser('ps').add_argument('--all-hosts', action='store_true',
-                                           help='no-op alias: plain ps already includes configured SSH hosts')
+    p = commands.add_parser('ps')
+    p.add_argument('--all-hosts', action='store_true',
+                   help='no-op alias: plain ps already includes configured SSH hosts')
+    p.add_argument('--local', action='store_true', help="read only this host's run records")
     p = commands.add_parser('runs', help='read host lifecycle transitions')
     p.add_argument('--changed-since', required=True, type=json.loads, metavar='CURSOR_JSON')
     p.add_argument('--review-fleet', action='store_true', help=argparse.SUPPRESS)
@@ -651,7 +653,9 @@ raise SystemExit(code)
                 _wait_runs(service, result, args.wait)
         elif args.verb == 'ps':
             from .remote_ps import list_runs
-            result = {'runs': list_runs(service.ps()['runs'])}
+            result = service.ps()
+            if not args.local:
+                result = {'runs': list_runs(result['runs'])}
         elif args.verb == 'runs':
             from .remote_ps import changed_runs
             result = changed_runs(service.state, args.changed_since, review_fleet=args.review_fleet)

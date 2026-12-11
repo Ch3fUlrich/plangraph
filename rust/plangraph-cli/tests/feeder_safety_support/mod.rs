@@ -111,7 +111,14 @@ printf '%s\n%s\n%s\n%s' "$body" "$status" "$content_type" "${#body}"
             "python3",
             r#"
 case "$*" in
-    *'cli ps'*) /bin/cat "$HOME/runs.json" ;;
+    *'cli ps'*)
+        if [ -f "$HOME/spawns" ] && [ -f "$HOME/list-after-spawn" ]; then
+            [ "$4" = --local ] || exit 1
+            set -- "$HOME"/.local/share/plangraph/handoffs/plan-order/reviews/status-*.txt
+            printf '{"runs":[{"role":"implement","run_id":"run-recovered","status":"running","writer_status_path":"%s"}]}' "$1"
+        else
+            /bin/cat "$HOME/runs.json"
+        fi ;;
     *'cli spawn'*)
         printf 'spawn\n' >> "$HOME/spawns"
         printf '%s\n' "$FIXTURE_RECEIPT"

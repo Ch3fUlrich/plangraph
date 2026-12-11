@@ -163,6 +163,28 @@ fn pending_receipt_is_unchanged_while_marker_is_present_or_unreadable() {
 }
 
 #[test]
+fn a_matching_spawner_listing_recovers_an_unreadable_launch_receipt() {
+    let f = Feeder::new("atlas");
+    f.write("list-after-spawn", "");
+    let (exit, row) = f.feed("truncated receipt", FIXED_FACTS);
+    assert_eq!(exit, 0, "{row}");
+    assert_eq!(row["decision"], "spawned", "{row}");
+    assert!(!f.at("releases").exists());
+    let path = fs::read_dir(f.at(STATE))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path().join("receipt.json"))
+        .find(|path| path.is_file())
+        .expect("the adopted run must retain its claim association");
+    let receipt: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(receipt["run_id"], "run-recovered");
+    assert_eq!(
+        receipt["claim_epochs"],
+        json!({"plangraph:AAA-1":11,"plangraph:AAA-2":22})
+    );
+}
+
+#[test]
 fn spawn_release_requires_definitive_outcome_and_uses_owned_batch_epochs() {
     for (receipt, definitive) in [
         (
