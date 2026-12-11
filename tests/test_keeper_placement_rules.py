@@ -68,38 +68,30 @@ def edit(revision=0, value='4', scope='Fleet', **extra):
                 rollback_of=None) | extra
 
 
-@pytest.fixture(params=['sqlite', 'postgres'])
-def backend(request, tmp_path, monkeypatch, rules_binary):
+@pytest.fixture
+def backend(monkeypatch, rules_binary):
     monkeypatch.setattr(placement_rules_bridge, '_bin_env',
                         lambda: {'PG_PLACEMENT_RULES_BIN': str(rules_binary)})
     connections = []
-    if request.param == 'sqlite':
-        def connect():
-            path = tmp_path / 'keeper.db'
-            conn = db.open_db(path, create=not path.exists(), backend='sqlite')
-            connections.append(conn)
-            return conn
-        cleanup = lambda: None
-    else:
-        if not os.environ.get('PG_DSN'):
-            pytest.skip('ephemeral PG fixture not enabled')
-        import psycopg
-        schema_name = 't_c4_' + uuid.uuid4().hex[:12]
-        raw = psycopg.connect(os.environ['PG_DSN'], autocommit=True)
-        db_pg.migrate(raw, schema_name)
+    if not os.environ.get('PG_DSN'):
+        pytest.skip('ephemeral PG fixture not enabled')
+    import psycopg
+    schema_name = 't_c4_' + uuid.uuid4().hex[:12]
+    raw = psycopg.connect(os.environ['PG_DSN'], autocommit=True)
+    db_pg.migrate(raw, schema_name)
 
-        def connect():
-            from psycopg import sql
-            session = psycopg.connect(os.environ['PG_DSN'], autocommit=True)
-            session.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema_name)))
-            conn = db_pg.PgConnection(session, schema_name)
-            connections.append(conn)
-            return conn
+    def connect():
+        from psycopg import sql
+        session = psycopg.connect(os.environ['PG_DSN'], autocommit=True)
+        session.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema_name)))
+        conn = db_pg.PgConnection(session, schema_name)
+        connections.append(conn)
+        return conn
 
-        def cleanup():
-            from psycopg import sql
-            raw.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(schema_name)))
-            raw.close()
+    def cleanup():
+        from psycopg import sql
+        raw.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(schema_name)))
+        raw.close()
     conn = connect()
     for name, role in [('router', 'router'), ('reader', 'worker'), ('manager', 'l1')]:
         auth.add_principal(conn, name, role, ['project'])

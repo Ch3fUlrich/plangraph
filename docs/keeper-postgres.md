@@ -1,24 +1,21 @@
 # Keeper on Postgres (RT-P1-KEEPER-PG-CODE, W1)
 
-Scope of W1: a Postgres storage backend next to SQLite, behind one seam, proven by the frozen black-box contract suite
-(`tests/contract`) and the storage-facing keeper tests running against a Postgres service container in GitHub Actions.
-SQLite stays the default. Not in W1: the design-3 tables/states (done in W2, below) and the SQLite -> Postgres copy tool (W3, below).
+The keeper uses PostgreSQL. The contract, storage, and migration tests exercise
+that backend, with its own PostgreSQL service in CI.
 
 ## Selecting the backend
 
-* `keeper.json` `"backend": "postgres"` (or env `PG_KEEPER_BACKEND=postgres`) selects Postgres; anything else is SQLite.
-  Selection is explicit on purpose: a stray `PG_DSN` must never silently repoint a running SQLite keeper.
-* DSN: `keeper.json` `"dsn"`, else env `PG_DSN`. It is never printed, logged or put in an error message.
-* Namespace: `keeper.json` `"pg_schema"` (else env `PG_SCHEMA`, else `k_<sha1 of the resolved db path>`). The `db` path still
-  exists in the config: it anchors the schema name, the `keeper.alive` outage file and the config-relative files. The derived
-  name lets many throw-away keepers (tests, contract runs) share one Postgres server without touching each other.
+* Existing configurations can keep `"backend": "postgres"`. PostgreSQL is
+  also the default when the backend setting is absent.
+* Set the DSN in `keeper.json` or in `PG_DSN`. The client keeps the DSN out of logs.
+* Set the namespace with `pg_schema` or `PG_SCHEMA`. Otherwise the schema name
+  derives from the configured `db` path. That path anchors local files such as
+  the keeper liveness marker and gives test keepers distinct schemas.
 
 ## Seam
 
 `src/plangraph/keeper/db.py` stays the only way the keeper opens a database. `open_db(path, create=, backend=, dsn=, schema=)`
-returns either a `sqlite3.Connection` or a `db_pg.PgConnection`. `PgConnection` is a thin wrapper that presents the small
-part of the sqlite3 connection API the store uses (`execute`, `close`, `in_transaction`, rows addressable by index and by
-name, `rowcount`), so the 130 existing `conn.execute` call sites stay portable SQL with `?` placeholders.
+returns a `db_pg.PgConnection`. The adapter accepts the store’s portable SQL with `?` placeholders and returns rows addressable by index and by name.
 Dialect differences are handled in exactly these places:
 
 | Difference | Handling |
