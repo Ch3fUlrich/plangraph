@@ -5,6 +5,10 @@ use plangraph_cli::deploy_manifest::{
 };
 use serde_json::json;
 
+#[cfg(unix)]
+#[path = "../../test_support/python.rs"]
+mod test_python;
+
 #[test]
 fn guard_fixture_uses_the_shared_classified_view() {
     let mut registry = pg_worker_core::hosts::HostRegistry::from_json_str(include_str!(
@@ -176,4 +180,133 @@ fn deploy_guard_refresh_reads_a_production_status_ledger() {
             .contains("deploy_not_live: fixture binary:fixture-tool/fixture-tool"),
         "{refused:?}"
     );
+    assert_landing_modes_refuse_overdue_release(home, &repo, &release.head, &path);
+}
+
+/// Drive the batch land entry point with a green forge fixture and the real overdue ledger.
+#[cfg(unix)]
+fn assert_landing_modes_refuse_overdue_release(
+    home: &std::path::Path,
+    repo: &std::path::Path,
+    base: &str,
+    path: &std::ffi::OsStr,
+) {
+    use pg_worker_core::{executable_test_support::write_executable, git_test_support};
+    use std::{env, fs, path::Path};
+
+    let git = |args: &[&str]| {
+        let output = git_test_support::command(repo).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let tree = git(&["rev-parse", "HEAD^{tree}"]);
+    let mut head = base.to_owned();
+    let parts: Vec<_> = (1..=2)
+        .map(|pr| {
+            let key = format!("plangraph:PART-{pr}");
+            let part = git(&[
+                "commit-tree",
+                &tree,
+                "-p",
+                base,
+                "-m",
+                "part",
+                "-m",
+                &format!("Plan-Item: {key}"),
+            ]);
+            head = git(&[
+                "commit-tree",
+                &tree,
+                "-p",
+                &head,
+                "-p",
+                &part,
+                "-m",
+                "merge part",
+                "-m",
+                &format!("Land-Base: {base}"),
+            ]);
+            json!({"pr": pr, "head": part, "merge": head, "items": [key]})
+        })
+        .collect();
+    git(&["update-ref", "refs/heads/main", base]);
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let git_dir = repo.join(".git");
+    let batch_dir = git_dir.join("merge-batch");
+    fs::create_dir_all(&batch_dir).unwrap();
+    let forge = home.join("forge");
+    fs::create_dir_all(&forge).unwrap();
+    write_executable(
+        forge.join("gh"),
+        include_str!("../../../tests/merge_batch_gh_stub.py"),
+    );
+    fs::write(
+        forge.join("state.json"),
+        json!({
+            "repo": "example/repo", "origin": git_dir,
+            "prs": {"100": {
+                "number": 100, "title": "train", "state": "OPEN", "headRefOid": head,
+                "headRefName": "batch/fixture", "baseRefName": "main", "isDraft": false,
+                "statusCheckRollup": [{"conclusion": "SUCCESS"}]
+            }},
+            "checks": {"100": [{"name": "ci-gate", "bucket": "pass"}]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let approval = home.join("approval");
+    fs::write(
+        &approval,
+        format!("APPROVED-BY: fixture\nHEAD: {head}\nVERDICT: PASS\n"),
+    )
+    .unwrap();
+
+    let tool_path =
+        env::join_paths(std::iter::once(forge.clone()).chain(env::split_paths(path))).unwrap();
+    for mode in ["train-pr-merge", "tested-ff"] {
+        fs::write(
+            batch_dir.join("fixture.json"),
+            json!({
+                "name": "fixture", "repo": "example/repo", "pr": 100, "status": "pushed",
+                "base": "main", "base_head": base, "head": head, "branch": "batch/fixture",
+                "worktree": repo, "merged": parts, "landing_attempt": {"head": head, "mode": mode}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut python = test_python::command();
+        python.env_clear();
+        git_test_support::configure(&mut python, repo);
+        let output = python
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_STATE_HOME", home.join(".local/state"))
+            .env("PATH", &tool_path)
+            .env("PYTHONPATH", source.join("src"))
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "remote.origin.url")
+            .env("GIT_CONFIG_VALUE_0", repo)
+            .env("GH_STUB_DIR", &forge)
+            .env("PG_HOST_ROLES", "worker")
+            .env("PG_MERGE_CLOSE_REQUIRE_SEATS", "off")
+            .args([
+                source.join("tools/merge_batch.py").as_os_str(),
+                "land".as_ref(),
+            ])
+            .args(["--name", "fixture", "--batch-pr", "100", "--approval"])
+            .arg(&approval)
+            .args(["--wait", "0"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{mode}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("deploy_not_live: fixture binary:fixture-tool/fixture-tool"),
+            "{mode}: {stderr}"
+        );
+        assert_eq!(git(&["rev-parse", "refs/heads/main"]), base, "{mode}");
+    }
+    let calls = fs::read_to_string(forge.join("calls.jsonl")).unwrap();
+    assert!(!calls.contains("\"pr\", \"merge\""), "{calls}");
 }
