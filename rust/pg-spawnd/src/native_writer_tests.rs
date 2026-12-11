@@ -319,7 +319,7 @@ with patch.object(o, 'registry_caps', return_value={'self':'primary','hosts':[]}
         row.pop('disk_free_gb')
         refused = s.admit(SimpleNamespace(runner=SimpleNamespace(), ps=lambda: {'runs': []}), opts, card=card, preview=True)
         assert row['refusal'] == 'stale readiness', row
-        assert refused['host'] != 'other' and refused['reason'] == 'disk_low: measurement or configuration unavailable', refused
+        assert refused['host'] is None and refused['reason'] == 'no_ready_host: local host is orchestration-only', refused
 "#]).output().unwrap();
     assert!(
         output.status.success(),
