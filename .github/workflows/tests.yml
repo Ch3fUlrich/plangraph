@@ -50,6 +50,7 @@ jobs:
       evidence: ${{ steps.sel.outputs.evidence }}
       rust-packages: ${{ steps.sel.outputs.rust-packages }}
       base: ${{ steps.sel.outputs.base }}
+      pytest-durations: ${{ steps.durations.outputs.artifact }}
     permissions:
       actions: read
       contents: read
@@ -105,6 +106,60 @@ jobs:
             --base-ref "$PR_BASE_REF" --head-ref "$PR_HEAD_REF" --labels "$PR_LABELS" \
             --base "$BASE_SHA" --head "$HEAD_SHA" "${extra[@]}"
           echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
+      # Resolve the source once so every shard uses the same weights even if another train lands mid-run.
+      - name: Select timings from the latest green full run landed on main
+        id: durations
+        if: steps.sel.outputs.full == 'true' && (steps.sel.outputs.pytest == 'true' || steps.sel.outputs.pytest-postgres == 'true')
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          main="refs/remotes/origin/$DEFAULT_BRANCH"
+          dir="$RUNNER_TEMP/pytest-durations-pin"
+          mkdir -p "$dir"
+          runs=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs?status=success&per_page=30" \
+            --jq '.workflow_runs[] | [.id, .run_attempt, .head_sha] | @tsv') || runs=
+          while read -r run attempt head; do
+            if (( SECONDS > 30 )); then break; fi
+            [ -n "$run" ] || continue
+            git merge-base --is-ancestor "$head" "$main" || continue
+            source=$(mktemp -d "$RUNNER_TEMP/pytest-durations-source.XXXXXX")
+            if ! timeout 8 gh run download "$run" --repo "$GITHUB_REPOSITORY" \
+                --pattern "pytest-durations-*-$attempt-*" --dir "$source"; then
+              continue
+            fi
+            for suite in general postgres; do
+              files=("$source"/pytest-durations-"$suite"-"$attempt"-*-of-*/pytest-durations.json)
+              count=${#files[@]}
+              if [ "$count" -lt 3 ] || [ "$count" -gt 4 ]; then continue 2; fi
+              for ((shard=0; shard<count; shard++)); do
+                [ -s "$source/pytest-durations-$suite-$attempt-$shard-of-$count/pytest-durations.json" ] || continue 3
+              done
+              # Each shard must have emitted a nonempty map and each ID must occur only once.
+              if ! jq -es --argjson count "$count" 'if length == $count and
+                  all(.[]; type == "object" and length > 0 and
+                  all(.[]; type == "number" and . >= 0 and isfinite)) and
+                  ((map(keys_unsorted | length) | add) == (add | length))
+                then add else error("invalid or overlapping pytest durations") end' \
+                  "${files[@]}" > "$dir/pytest-durations-$suite.json"; then
+                continue 2
+              fi
+            done
+            echo "pytest timings: green landed run $run attempt $attempt head $head"
+            echo "artifact=pytest-durations-pin-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+            exit 0
+          done <<< "$runs"
+          echo "::notice::No complete pytest timings from a green landed run; using the checked-in pin or hash sharding"
+      - uses: actions/upload-artifact@v4
+        if: steps.durations.outputs.artifact != ''
+        with:
+          name: ${{ steps.durations.outputs.artifact }}
+          path: ${{ runner.temp }}/pytest-durations-pin
+          if-no-files-found: error
+          retention-days: 1
 
   # D-1751: public-pattern scrub over the whole tree. No --words and no private rules:
   # the private word list never enters CI; output is path:line:rule only. Runs on every change.
@@ -272,7 +327,7 @@ jobs:
             ! grep -qE "Traceback|Fleet snapshot projection failed" .keeper-demo/daemon.err
           '
 
-  # One release build of the fleet projection helper per full run. The six Python jobs take it (the action
+  # One release build of the fleet projection helper per full run. The Python jobs take it (the action
   # fleet-helper) when it is there, and build it themselves when it is not; it carries the id of the tree it was built from.
   helper:
     name: 'Fleet projection helper (one release build)'
@@ -309,6 +364,7 @@ jobs:
           path: ${{ runner.temp }}/fleet-helper
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   pytest:
     name: "Python tests, general (shard ${{ fromJSON('[1,2,3,4]')[matrix.shard] }} of ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 4 || 3 }})"
@@ -401,7 +457,7 @@ jobs:
         id: fleet
         uses: ./.github/actions/fleet-helper
         with:
-          shared: ${{ needs.select.outputs.full == 'true' && !(vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) }}
+          shared: ${{ needs.select.outputs.full == 'true' }}
       - uses: ./.github/actions/cache-save
         timeout-minutes: 3
         if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
@@ -433,6 +489,11 @@ jobs:
               echo '{"tests": ["tests"]}' > "$RUNNER_TEMP/plan.json"
             fi
             python -c 'import json, sys; plan = json.load(open(sys.argv[1])); print(json.dumps(plan), flush=True); sys.exit(0 if plan["tests"] else (print("Empty test selection", file=sys.stderr) or 5))' "$RUNNER_TEMP/plan.json"
+      - uses: actions/download-artifact@v4
+        if: needs.select.outputs.pytest-durations != ''
+        with:
+          name: ${{ needs.select.outputs.pytest-durations }}
+          path: ${{ runner.temp }}/pytest-durations-pin
       - name: pytest (affected_tests.py run)
         timeout-minutes: 25
         env:
@@ -441,13 +502,14 @@ jobs:
           PYTEST_SHARD_TELEMETRY_OUT: ${{ runner.temp }}/pytest-shard-telemetry.json
           PYTEST_SHARD_DURATIONS_OUT: ${{ runner.temp }}/pytest-durations.json
           SHARD_DURATIONS_INPUT: ${{ github.workspace }}/deploy/ci-watch/pytest-durations-general.json
+          DURATIONS_ARTIFACT: ${{ needs.select.outputs.pytest-durations }}
         uses: ./.github/actions/bounded-step
         with:
           seconds: 1485
           command: |
-            # With a committed durations file the shards are cut by measured time: the same file in every shard, so
-            # each test id still runs in exactly one. The artifact below is the next input; without the file the cut is by hash.
-            if [ -f "$SHARD_DURATIONS_INPUT" ]; then
+            if [ -n "$DURATIONS_ARTIFACT" ]; then
+              export PYTEST_SHARD_DURATIONS_FILE="$RUNNER_TEMP/pytest-durations-pin/pytest-durations-general.json"
+            elif [ -f "$SHARD_DURATIONS_INPUT" ]; then
               export PYTEST_SHARD_DURATIONS_FILE="$SHARD_DURATIONS_INPUT"
             fi
             explicit_pg=(tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py)
@@ -463,7 +525,7 @@ jobs:
             else
               printf -v ignores ' --ignore=%s' "${keeper_files[@]}"
               export PYTEST_ADDOPTS="--ignore=tests/contract$ignores"
-              python tools/affected_tests.py --base "$BASE_SHA" --full --run -n auto --maxfail 10
+              python tools/affected_tests.py --base "$BASE_SHA" --full --run -n auto --maxfail 10 --require-tests
             fi
       - name: Upload general Python shard telemetry
         if: always()
@@ -475,13 +537,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Upload general Python per-test durations
-        if: always()
+        if: success() && needs.select.outputs.full == 'true'
         timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
-          name: pytest-durations-general-${{ matrix.shard }}
+          name: pytest-durations-general-${{ github.run_attempt }}-${{ matrix.shard }}-of-${{ strategy.job-total }}
           path: ${{ runner.temp }}/pytest-durations.json
-          if-no-files-found: ignore
+          if-no-files-found: warn
           retention-days: 7
 
     # UI-BROWSER-TESTS W1: headless Chromium only; CDN scripts are served from
@@ -748,17 +810,25 @@ jobs:
             else
               PYTEST_SHARD= python -m pytest -q --collect-only tests/contract "${FILES[@]}"
             fi
+      - uses: actions/download-artifact@v4
+        if: needs.select.outputs.pytest-durations != ''
+        with:
+          name: ${{ needs.select.outputs.pytest-durations }}
+          path: ${{ runner.temp }}/pytest-durations-pin
       - name: pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)
         timeout-minutes: 30
         env:
           BASE_SHA: ${{ needs.select.outputs.base }}
           PYTEST_SHARD_DURATIONS_OUT: ${{ runner.temp }}/pytest-durations.json
           SHARD_DURATIONS_INPUT: ${{ github.workspace }}/deploy/ci-watch/pytest-durations-postgres.json
+          DURATIONS_ARTIFACT: ${{ needs.select.outputs.pytest-durations }}
         uses: ./.github/actions/bounded-step
         with:
           seconds: 1785
           command: |
-            if [ -f "$SHARD_DURATIONS_INPUT" ]; then
+            if [ -n "$DURATIONS_ARTIFACT" ]; then
+              export PYTEST_SHARD_DURATIONS_FILE="$RUNNER_TEMP/pytest-durations-pin/pytest-durations-postgres.json"
+            elif [ -f "$SHARD_DURATIONS_INPUT" ]; then
               export PYTEST_SHARD_DURATIONS_FILE="$SHARD_DURATIONS_INPUT"
             fi
             mapfile -t FILES < <({
@@ -769,15 +839,15 @@ jobs:
               python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract "${FILES[@]}" --run -n auto --maxfail 10
               exit $?
             fi
-            python tools/affected_tests.py --base "$BASE_SHA" --full --within tests/contract "${FILES[@]}" --run -n auto --maxfail 10
+            python tools/affected_tests.py --base "$BASE_SHA" --full --within tests/contract "${FILES[@]}" --run -n auto --maxfail 10 --require-tests
       - name: Upload Postgres per-test durations
-        if: always()
+        if: success() && needs.select.outputs.full == 'true'
         timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
-          name: pytest-durations-postgres-${{ matrix.shard }}
+          name: pytest-durations-postgres-${{ github.run_attempt }}-${{ matrix.shard }}-of-${{ strategy.job-total }}
           path: ${{ runner.temp }}/pytest-durations.json
-          if-no-files-found: ignore
+          if-no-files-found: warn
           retention-days: 7
 
   # Builds every test binary once into a nextest archive (rust/.config/nextest.toml) that the job rust-test runs.
