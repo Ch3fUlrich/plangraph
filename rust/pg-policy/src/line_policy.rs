@@ -21,7 +21,7 @@ impl Edit<'_> {
 }
 
 /// Find the introduction of the policy in the proposed history, including through merges.
-fn installation(head: &str) -> Result<Option<String>, String> {
+fn installation(revision: &str) -> Result<Option<String>, String> {
     Ok(git(&[
         "log",
         "--reverse",
@@ -29,7 +29,7 @@ fn installation(head: &str) -> Result<Option<String>, String> {
         "--full-history",
         "--diff-filter=A",
         "--format=%H",
-        head,
+        revision,
         "--",
         INSTALL_PATH,
     ])?
@@ -182,7 +182,8 @@ pub(super) fn check(
     operators: &[&str],
     operator_patterns: &[&str],
 ) -> Result<Vec<String>, String> {
-    let Some(installed) = installation(head)? else {
+    // The gate binds from the base that holds it; the train that installs it is not judged by it.
+    let Some(installed) = installation(base)? else {
         return Ok(Vec::new());
     };
     let ancestry = git(&["rev-list", "--parents", "-n", "1", &installed])?;
