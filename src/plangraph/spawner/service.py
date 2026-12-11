@@ -766,6 +766,8 @@ class SpawnService(SeatSpawnMixin):
                     bounded_stop = bounded_seat and bounded_review_stop(
                         job.status, job.exit_code, reason, job.events, getattr(job, 'survivors', ()), job.stdout)
                     refused = refusal_record(record, job)
+                    from .exit_outcome import review_auth_required
+                    auth_failed = role == 'review' and not refused and review_auth_required(self, record, chosen, job)
                     dirt = None
                     if (lease is not None and not refused and job.status != 'cancelled'
                             and not getattr(job, 'survivors', ())):
@@ -778,10 +780,13 @@ class SpawnService(SeatSpawnMixin):
                             raise
                         if dirt:
                             record.update(status='failed', exit_code=1, chosen_leg=None,
-                                          reason=REVIEW_CHECKOUT_DIRTY,
+                                          reason='auth_required' if auth_failed else REVIEW_CHECKOUT_DIRTY,
                                           error='review checkout verification failed: ' + dirt,
                                           events=record.get('events', []) + job.events)
-                    terminal = refused or dirt or terminal_record(record, job)
+                    if auth_failed and not dirt:
+                        record.update(status='failed', exit_code=job.exit_code or 1, chosen_leg=None,
+                                      reason='auth_required', events=record.get('events', []) + job.events)
+                    terminal = refused or dirt or auth_failed or terminal_record(record, job)
                     if terminal or bounded_stop:
                         if not terminal:
                             record.update(status=job.status, exit_code=job.exit_code, reason=reason,

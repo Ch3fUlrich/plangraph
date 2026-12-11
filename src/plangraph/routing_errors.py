@@ -5,9 +5,10 @@ import re
 
 
 # Credit and auth require a diagnostic phrase. A bare 401, 402 or 403 may be prose.
+AUTH_MARKER = re.compile(r'unauthori[sz]ed|authentication (?:failed|error|required)|invalid api key', re.I)
 CREDIT_AUTH_MARKER = re.compile(
     r'credits? (?:exhausted|depleted|exceeded|ran out)|out of credits|insufficient (?:credits?|balance|quota)'
-    r'|payment required|unauthori[sz]ed|authentication (?:failed|error|required)|invalid api key', re.I)
+    r'|payment required|' + AUTH_MARKER.pattern, re.I)
 _BUSY_LINE = re.compile(
     r'\s*(?:error:\s*(?:server busy|too busy|overloaded)|HTTP 503: Service Unavailable)\s*$', re.I)
 

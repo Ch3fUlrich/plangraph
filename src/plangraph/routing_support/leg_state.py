@@ -306,6 +306,19 @@ class LegStateStore:
                        (leg, account, combo, 429, _redact(line),
                         None if reset is None else reset - now, reset, now, caller, 'harness-stderr'))
 
+    def record_auth_required(self, leg):
+        """Block this host's leg until a successful probe and report the first refusal."""
+        leg = agy_model_key(leg)
+        with self._connect() as db:
+            result = db.execute(
+                "INSERT INTO leg_events"
+                " SELECT NULL,?,NULL,NULL,401,'auth_required',NULL,NULL,?,'spawner:harness','harness-auth'"
+                " WHERE COALESCE((SELECT source FROM leg_events WHERE leg_key=? AND"
+                " source IN ('harness-auth','provider-probe') ORDER BY ts DESC,id DESC LIMIT 1),'')"
+                " <> 'harness-auth'",
+                (leg, time.time(), leg))
+            return result.rowcount == 1
+
     def leg_status(self, leg, now=None, account=None, combo=None, *, harness=None):
         is_agy_harness = harness in (None, "agy")
         model_key = agy_model_key(leg) if is_agy_harness else leg
@@ -323,6 +336,10 @@ class LegStateStore:
                     "SELECT * FROM leg_events WHERE leg_key IN (" + ",".join("?" for _ in keys) + ") AND " + _SCOPE + " AND ts<=? ORDER BY ts DESC,id DESC",
                     (*keys, account, combo, now))
                 rows = list(rows)
+                auth = next((r for r in rows if r['leg_key'] == model_key and
+                             r['source'] in ('harness-auth', 'provider-probe')), None)
+                if auth is not None and auth['source'] == 'harness-auth':
+                    return {'state': 'down', 'reason': 'auth_required', 'evidence': _event_evidence(auth)}
                 if agy and leg == "agy:" + _AGY_GEMINI_POOL[0]:
                     # A real success can clear the pool's limit. Probe failures
                     # and other liveness evidence still belong to the model probed.
@@ -473,6 +490,10 @@ def record_probe_pass(leg, caller, now=None, account=None, combo=None):
 def record_harness_limit(leg, line, caller, now=None, account=None, combo=None, down_s=None, *, harness=None):
     return _default_store().record_harness_limit(leg, line, caller, now, account, combo, down_s, harness=harness)
 
+def record_auth_required(leg):
+    """Record the first login failure in this host's leg store."""
+    return _default_store().record_auth_required(leg)
+
 
 def leg_status(leg, now=None, account=None, combo=None, *, harness=None):
     return _default_store().leg_status(leg, now, account, combo, harness=harness)
@@ -577,9 +598,12 @@ class LegAdapter:
             self.leg_status(leg)
             self._quarantined.add(self.identity(leg))
     def leg_status(self, leg, **kwargs):
+        stored = self.store.leg_status(leg, **kwargs) if self.store is not None else None
+        if stored and stored.get('reason') == 'auth_required':
+            return stored
         if (not self.enabled or kwargs.get('harness') == 'codex' or leg.startswith((
                 "agy:", "agy/", "gemini-4-hydrogen-", "gemini-4-argon-", "gemini-4-neon-", "claude-sonnet-5-5"))):
-            return self.store.leg_status(leg, **kwargs)
+            return stored
         from .resolver import OPERATOR_REMOVED_MODELS
         if leg in OPERATOR_REMOVED_MODELS:
             return dict(state='unavailable', evidence=None)
@@ -608,9 +632,9 @@ class LegAdapter:
                         evidence=dict(self._auth_error) if self._auth_error else None)
         identity = self.identity(leg)
         if identity in self._quarantined and self.store is not None:
-            stored = routing_status(self.store.leg_status(leg, **kwargs))
-            if stored['state'] in ('limited', 'down'):
-                return stored
+            quarantined = routing_status(stored)
+            if quarantined['state'] in ('limited', 'down'):
+                return quarantined
         if identity not in self._served or identity in self._quarantined:
             return dict(state='down', reason='not_listed', evidence=None)
         from .catalog_seed import omniroute_provider_id
@@ -628,8 +652,7 @@ class LegAdapter:
                 if reset is not None and reset > (time.time() if wall_now is None else wall_now):
                     return dict(state='limited', reason='rate_limited', evidence=dict(reset_at=reset))
             return dict(state='down', reason='provider_inactive', evidence=None)
-        if self.store is not None:
-            stored = self.store.leg_status(leg, **kwargs)
+        if stored is not None:
             # Only a scheduled review-probe down booking overrides a healthy snapshot.
             if stored.get('state') == 'down' and (stored.get('evidence') or {}).get('caller') == 'review-probe':
                 return dict(stored, reason=stored.get('reason') or 'down')

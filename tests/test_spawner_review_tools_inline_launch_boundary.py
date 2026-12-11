@@ -191,7 +191,7 @@ _PREFLIGHT_REFUSALS = {
 
 @pytest.mark.parametrize('outcome', [
     'completed', 'sonnet_completed', 'launch_failed', 'cancelled', 'ordinary_review', 'orchestration_only',
-    'disk_low', 'memory_low', 'clean_fallthrough', *_DIRTY_REVIEW_OUTCOMES,
+    'disk_low', 'memory_low', 'clean_fallthrough', 'auth_dirty', *_DIRTY_REVIEW_OUTCOMES,
     'archive_verified', *_PREFLIGHT_REFUSALS,
 ])
 def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkeypatch, outcome):
@@ -238,6 +238,8 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
     for name in ('PG_URL', 'PG_TOKEN_FILE', 'PLANGRAPH_PLACED_HOST', 'PLANGRAPH_SPAWN_NOTIFY_CMD'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv('PLANGRAPH_HOST_NAME', 'worker')
+    if outcome == 'auth_dirty':
+        monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'host-state'))
     monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '0')
     monkeypatch.setattr(overflow, 'registry_caps', lambda: {'hosts': []})
     monkeypatch.setattr(overflow, 'placement_config', lambda *_: {
@@ -332,6 +334,10 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
             (checkout / 'review-output').touch()
         elif outcome == 'unreadable_checkout':
             (checkout / '.git').rename(checkout / 'git-disabled')
+        if outcome == 'auth_dirty':
+            (checkout / 'review-output').touch()
+            return JobInfo('fixture-auth', 'failed', 'review', chosen.model, role='review', exit_code=1,
+                           cwd=cwd, stderr='Error: authentication required. Run login to log in.')
         if fallthrough and chosen.id == primary.id:
             return JobInfo('fixture-first', 'failed', 'review', chosen.model, role='review', exit_code=1,
                            cwd=cwd, stderr='not_served_on_host: fixture')
@@ -396,7 +402,17 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
         assert git('rev-parse', 'HEAD') == base
         assert git('status', '--porcelain=v1', '--untracked-files=all') == ''
         artifacts = [journal.with_name(name) for name in ('evidence.json', 'review.txt')]
-        if outcome in _DIRTY_REVIEW_OUTCOMES:
+        if outcome == 'auth_dirty':
+            assert (final['status'], final['reason'], final['host']) == ('failed', 'auth_required', 'worker')
+            assert 'working tree is not clean' in final['error']
+            from plangraph.spawner import leg_state
+            model = final['attempts'][0]['leg']['model']
+            assert leg_state.leg_status(model)['reason'] == 'auth_required'
+            assert not leg_state.record_auth_required(model)
+            leg_state.record_probe_pass(model, 'review-probe')
+            assert leg_state.leg_status(model)['state'] == 'ok'
+            assert not any(path.exists() for path in artifacts)
+        elif outcome in _DIRTY_REVIEW_OUTCOMES:
             assert final['status'] == 'failed', final.get('error')
             assert (final['reason'], final['exit_code']) == ('review_checkout_dirty', 1)
             assert not any(path.exists() for path in artifacts)

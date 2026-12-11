@@ -15,6 +15,22 @@ from .probe_cleanup import LocalLaunchFault
 
 REVIEW_CHECKOUT_DIRTY = 'review_checkout_dirty'
 
+def review_auth_required(service, record, chosen, job):
+    """Book a failed seat's login diagnostic and surface the login step once."""
+    from plangraph.routing_errors import AUTH_MARKER, normalize_output
+    from .leg_probe import key
+    stderr = without_progress(job.stderr) if is_opencode(job) else job.stderr
+    if (job.status != 'failed' or getattr(job, 'survivors', ())
+            or not AUTH_MARKER.search(normalize_output(stderr))):
+        return False
+    target = _limit_target(service)
+    if not hasattr(target, 'record_auth_required'):
+        from . import leg_state as target
+    if target.record_auth_required(key(chosen)):
+        host = record.get('host', 'the seat host')
+        notify_leg_refused(service, record, chosen, f'auth_required: log in to {chosen.harness} on {host}')
+    return True
+
 #: Verdicts a guard or a cancel owns.  No later fallthrough outcome may stomp
 #: them and terminal_reason never pops them (M9/M15, Q14).
 TERMINAL_REASONS = ('git_config_mutated', 'writer_no_changes', 'cancelled', 'reasoning_output_limit',
