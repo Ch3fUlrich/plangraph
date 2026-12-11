@@ -81,7 +81,7 @@ fn reader_fault_retains_readable_foreign_paths_and_names_the_fault() {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         fs::set_permissions(proc.join("200/fd"), fs::Permissions::from_mode(0o700)).unwrap();
 
-        // Missing same-UID evidence must still keep every candidate.
+        // The readable cwd still protects the tree despite the denied descriptor table.
         process(&proc, 300, uid, "gpg-agent", &idle, true);
         let rows = resolve_hygiene(denied(), old_helper, fallback).unwrap();
         assert_eq!(rows.unreadable_own_processes, 1);
@@ -281,8 +281,11 @@ fn degraded_scan_skips_and_counts_denied_own_process() {
     let rows = result.unwrap();
     assert_eq!(rows.unreadable_own_processes, 1);
     assert!(rows.cwds.contains(busy.as_os_str().as_bytes()));
+    let mut rows = rows;
+    rows.degraded = Some("reader unavailable".into());
+    assert!(rows.blocks(&busy));
     assert!(
-        rows.blocks(&private),
-        "the unreadable process could use the private tree"
+        !rows.blocks(&private),
+        "the count alone must not keep an idle private tree"
     );
 }

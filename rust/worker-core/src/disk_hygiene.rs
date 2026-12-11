@@ -135,9 +135,7 @@ mod inventory {
                 .any(|path| path.starts_with(scope) && !nested.iter().any(|n| path.starts_with(n)));
             if referenced {
                 Some("busy")
-            } else if self.unreadable_own_processes != 0
-                || (self.degraded.is_some() && !isolated_from_other_uids(scope))
-            {
+            } else if self.degraded.is_some() && !isolated_from_other_uids(scope) {
                 Some("probe_unavailable")
             } else {
                 None
