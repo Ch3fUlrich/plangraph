@@ -749,6 +749,10 @@ class SpawnService(SeatSpawnMixin):
                             leg_prompt += ('\n\nThe worker verified the exact-head producer receipt and '
                                            'prebuilt nextest archive at ' + json.dumps(archive_path) +
                                            '. Use the archived tests for this review without rebuilding the candidate.\n')
+                        elif chosen.tool_mode == 'tools':
+                            leg_prompt += '\n\nBuild only as part of a targeted review test allowed by your tools.\n'
+                        else:
+                            leg_prompt += '\n\nThis review seat may not build the candidate.\n'
                     if bounded_seat:
                         watchdog = review_seat_limits(watchdog, time.time())
                     record['launching_leg'] = chosen.id  # the leg in flight, for the stall probe

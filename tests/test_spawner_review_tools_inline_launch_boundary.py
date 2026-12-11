@@ -268,7 +268,7 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
     monkeypatch.setattr(service, '_prepare_leg_prompt', prompt)
     monkeypatch.setattr(service, '_continue_writer', admit)
     ready = asyncio.Event()
-    paths, launches = [], []
+    paths, launches, prompts = [], [], []
     archive_request = None
     if outcome.startswith('archive_'):
         selector = 'test(=checks_candidate_head)'
@@ -301,6 +301,7 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
 
     async def launch(chosen, cwd, **options):
         launches.append(chosen.id)
+        prompts.append((chosen.tool_mode, options['prompt']))
         checkout = Path(cwd)
         assert checkout != receiver
         assert (checkout / 'source').read_text() == 'head'
@@ -439,6 +440,11 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
                 assert all(path.is_file() for path in artifacts)
         assert launches == [leg.id for leg in (
             planned if outcome in ('clean_fallthrough', 'auth_clean') else planned[:1])]
+        for tool_mode, text in prompts:
+            if outcome == 'archive_verified':
+                assert 'without rebuilding the candidate' in text
+            elif tool_mode == 'tools':
+                assert 'Build only as part of a targeted review test allowed by your tools.' in text
 
     asyncio.run(run())
 
