@@ -133,3 +133,16 @@ unreadable, or its session identity or working directory differs. For either
 result the response sets `allow_younger_replacement` to `false` because
 numbered writer sessions run in parallel. The watchdog and status wrappers
 can use this lookup for writer rows.
+
+## Stalled required sessions
+
+The context watchdog calls `pg-spawnd session-lifecycle watch-stalled` on each
+beat. A required local session with a live process, a pending tool call and
+no transcript record for 30 minutes raises a `STALLED` alert through the
+session-lifecycle inbox and owner notification path. The alert names the tool.
+The same transcript position alerts once.
+
+The numbered-session resume checks the command's permission mode, model,
+effort, MCP config, settings path and context caps against its launch record.
+Older records may lack some fields. The resume still requires the launcher
+flags and checks every available recorded setting.

@@ -70,6 +70,15 @@ pub fn row_is_live(row: &Value, workers: &Value, start_of: &dyn Fn(i64) -> Optio
     if !matches!(row["state"].as_str(), Some("working" | "blocked")) {
         return false;
     }
+    worker_is_live(row, workers, start_of)
+}
+
+/// Verify a session's process identity against the daemon roster or its interactive row.
+pub(super) fn worker_is_live(
+    row: &Value,
+    workers: &Value,
+    start_of: &dyn Fn(i64) -> Option<String>,
+) -> bool {
     let by_id = row["id"].as_str().and_then(|id| workers.get(id));
     let worker = by_id.or_else(|| {
         let sid = row["sessionId"].as_str()?;
@@ -78,10 +87,20 @@ pub fn row_is_live(row: &Value, workers: &Value, start_of: &dyn Fn(i64) -> Optio
             .values()
             .find(|w| w["sessionId"] == sid)
     });
-    let Some(pid) = worker.and_then(|w| w["pid"].as_i64()) else {
+    let process = match worker {
+        Some(worker) => worker,
+        None if row["status"]
+            .as_str()
+            .is_some_and(|status| !status.is_empty()) =>
+        {
+            row
+        }
+        None => return false,
+    };
+    let Some(pid) = process["pid"].as_i64().filter(|pid| *pid > 0) else {
         return false;
     };
-    match (start_of(pid), worker.and_then(|w| w["procStart"].as_str())) {
+    match (start_of(pid), process["procStart"].as_str()) {
         (None, _) => false,
         (Some(_), None | Some("")) => true,
         (Some(found), Some(recorded)) => found == recorded,

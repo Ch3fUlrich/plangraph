@@ -876,3 +876,46 @@ fn ready_refuses_unacknowledged_friction_before_launching() {
         Outcome::Started(NEW1.into())
     );
 }
+
+#[test]
+fn required_live_session_alerts_once_at_31_minutes_with_pending_tool() {
+    use super::lifecycle::{worker_is_live, write_json};
+    use super::stalled::check;
+    use crate::session::round_cli::transcript_path_at;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = ctx(tmp.path());
+    let config = tmp.path().join("config");
+    let cwd = tmp.path().to_str().unwrap();
+    let role = String::from("routing");
+    write_json(&ctx.state.join("launch/routing.json"), &json!({
+        "session_id": OLD, "cwd": cwd, "model": "fixture", "effort": "high", "prompt_file": "fixture"
+    })).unwrap();
+    let path = transcript_path_at(&config, cwd, OLD);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, r#"{"type":"assistant","timestamp":"1970-01-01T00:00:00Z","message":{"content":[{"type":"tool_use","id":"one","name":"Read"}]}}"#).unwrap();
+    let daemon = json!({"worker": {"sessionId": OLD, "pid": 42, "procStart": "7"}});
+    let fake = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 0)],
+        vec![],
+        vec![],
+    );
+    let run = |minutes: u32, live: bool| {
+        *fake.clock.borrow_mut() = f64::from(minutes * 60);
+        check(&fake, &ctx, &config, std::slice::from_ref(&role), |row| {
+            worker_is_live(row, &daemon, &|pid| {
+                (pid == 42 && live).then(|| "7".to_owned())
+            })
+        })
+        .unwrap();
+    };
+    run(29, true);
+    run(31, false);
+    assert!(fake.alerts.borrow().is_empty());
+    run(31, true);
+    run(32, true);
+    assert_eq!(
+        *fake.alerts.borrow(),
+        [format!("STALLED routing session={OLD} pending_tool=Read")]
+    );
+}

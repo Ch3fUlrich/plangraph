@@ -4,6 +4,7 @@ pub mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
 pub mod shutdown;
+mod stalled;
 pub mod successor;
 
 use super::{
