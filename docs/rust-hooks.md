@@ -241,3 +241,13 @@ The hook test suite publishes fake executables, the fixture `commit-msg` binary
 and the fixture pre-push hook through the shared Rust writer. The workspace
 guard checks literal and computed modes and direct file copies. Its exemptions
 identify existing production publishers and fixtures that copy data for reading.
+
+## Transcript credential watchdog
+
+Run `pg-hook secret-watchdog CONFIG_DIR TRANSCRIPT SESSION BYTE_OFFSET` from a
+trusted host process. It scans newly appended bytes for the first 12 bytes
+of regular `.key` and `.token` files in the supplied Plangraph config
+directory. The scanner includes overlap for a prefix split across scans.
+Each matched file emits one JSON alert with the file basename and session
+identifier. The caller owns the transcript cursor and routing delivery.
+Use zero for the initial scan or after transcript rotation.

@@ -1,6 +1,7 @@
 mod lesson_gate;
 mod message_route;
 mod message_time;
+mod secret_watchdog;
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -61,6 +62,13 @@ fn finish(
 fn main() {
     std::panic::set_hook(Box::new(|_| {})); // Shadow panics belong in JSONL, not Python stderr.
     let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "secret-watchdog") {
+        std::process::exit(secret_watchdog::run(
+            &args[2..],
+            std::io::stdout().lock(),
+            std::io::stderr().lock(),
+        ));
+    }
     if args.get(1).is_some_and(|arg| arg == "lesson-stop") {
         std::process::exit(lesson_gate::run(
             std::io::stdin().lock(),
