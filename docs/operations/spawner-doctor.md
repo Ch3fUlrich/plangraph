@@ -45,6 +45,7 @@ reparents it after its client exits.
 On Linux, doctor and MCP skip Windows-mounted PATH entries. The spawner MCP
 server stops on EOF or Linux reparenting. Readiness allows one transient
 doctor timeout after a clean sample. From an orchestration-only host, native
-Codex placement waits for a worker and reports its retry time if none is ready.
+Codex placement prefers an eligible worker. The host can take writers as a
+fallback when its profile declares writer places.
 See [doctor checks](operations/spawner-doctor.md) and
 [admission timing](operations/spawner-admission-queue.md).
