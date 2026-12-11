@@ -25,6 +25,10 @@ Keeper startup warns once when `repos.decisions` is missing; new devstack config
 Backlog consumers can run `merge_batch.py consumed --repo OWNER/NAME --pr N --head SHA`.
 The keeper matches the exact folded head in a verified landed train.
 
+The router's landing journal accepts a read-only `preflight` action for proposed parts before an
+open train exists. It returns every unmet keeper dependency and missing exact-head review binding.
+The lander still checks the dependencies on the prepared train before merging.
+
 A lane can appear in `pg ready` and be claimed when one open train and its open ancestors contain accepted parts for every unfinished dependency. Each acceptance binds a review run to the item and exact part head. The ready response and claim reply expose the selected train's `base_sha`.
 SQLite v25 and PostgreSQL migration 25 index item definition events for claim preflight.
 
@@ -515,6 +519,8 @@ includes that finding in the stale reason on `show` and applies the existing
 audited stale-claim override procedure.
 
 `pg go-row check` (offline) reads one GO row's decision cell with the grammar `close_merged` uses (`store_runs.go_row_check`): the prefix is `(HH:MMZ)` or `(HH:MMZ, date -u)` only, a `GO-KEYS` token ending in punctuation is refused with the token named, and with `--repo PATH --head TRAIN-HEAD --exclude origin/main` the row must name exactly the delivered `Plan-Item` keys of the train (keys trailered only on `docs/checkpoints/**` are deferred and must not be named). It prints `accept` or `refuse: <code>: <reason>`, exit 0 or 2. The shared fixture table is `tests/fixtures/go_row_prefixes.json`. A deploy target of a train part is read from the key's own commits and the part's untagged commits (`evidence_pr.part_changes`).
+The train trailer reader coalesces a legacy bare key with its qualified twin. If a bare key
+survives without a twin, the refusal identifies the commit that carried it.
 
 An edit that changes `done_criteria` appends a row to `criteria_amendments`
 in the same transaction as the definition event. The row links to that event
