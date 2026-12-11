@@ -85,6 +85,26 @@ impl Http {
     }
 }
 
+#[test]
+fn completion_notification_does_not_preempt_fixture_accept() {
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let (done, complete) = mpsc::channel();
+    let (ready, started) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let fixture = Http::fixture_exchanges(listener, complete);
+        ready.send(()).unwrap();
+        let _stream = fixture.accept();
+        fixture.finish();
+    });
+
+    done.send(()).unwrap();
+    started.recv_timeout(WATCHDOG).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let _client = std::net::TcpStream::connect(address).unwrap();
+    server.join().unwrap();
+}
+
 fn publish(updated: bool, fault: &str) -> Result<Receipt, Error> {
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let path = std::env::temp_dir().join(format!(
