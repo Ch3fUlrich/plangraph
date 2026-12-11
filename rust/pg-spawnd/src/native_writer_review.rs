@@ -480,6 +480,7 @@ impl Host {
         let mut card = json!({"estimate_tokens":300000, "max_min":max_min, "stall_min":20,
             "repository_review_required":true, "review_workspace":true,
             "native_writer_run":self.run_id,
+            "required_review_pair":self.review_override.is_none(),
             "diff_ref":{"repo":self.repo, "base":diff_base, "head":head}});
         if let Some(item) = item {
             card["item_key"] = json!(item);

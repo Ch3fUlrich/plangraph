@@ -56,7 +56,7 @@ The basis records the destination base, the upstream fork, the observed main and
 the selected diff base. The review worker checks the upstream fork against its own
 upstream ref and checks the destination SHA against the writer's Git pin. If main
 advances during admission, the worker prepares the basis again.
-The worker then starts one review run through the spawner CLI (role
+The worker requests the Muse and SubQ seats through the spawner CLI (role
 `review`, one `--writer-family` per family in the Writer trailers of base..head plus the
 served writer model's family, read by `pg_worker_core::writer_families`, the reader
 `plangraph review` shares). Admission can run the review on the writer's host

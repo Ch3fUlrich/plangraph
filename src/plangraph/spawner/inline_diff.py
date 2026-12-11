@@ -209,7 +209,8 @@ def needs_inline_diff(leg, card):
     return (getattr(leg, 'tool_mode', 'tools') == 'inline-only'
             or (getattr(leg, 'tool_mode', 'tools') == 'prompt-only' and card.get('diff_ref') is not None)
             or (getattr(leg, 'harness', None) in INLINE_DIFF_HARNESSES
-                and card.get('diff_ref') is not None and not opencode_repository_review(leg)))
+                and card.get('diff_ref') is not None
+                and (card.get('required_review_pair') is True or not opencode_repository_review(leg))))
 
 
 def refuse_oversized_diff(exc, leg):

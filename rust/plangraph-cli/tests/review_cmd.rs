@@ -202,8 +202,8 @@ fn writer_families_extracted_from_trailers_and_fallback() {
     );
 }
 
-#[test]
-fn oversize_diff_splits_across_seats_and_single_oversize_file_refuses() {
+/// A three-directory package sized to split into one file per review part.
+fn three_review_parts() -> (TempDir, PathBuf, String, String) {
     let (tmp, work, _bare, base_sha) = init_repo_with_origin();
     git(&work, &["checkout", "-b", "feat"]);
     fs::create_dir_all(work.join("alpha")).unwrap();
@@ -217,6 +217,73 @@ fn oversize_diff_splits_across_seats_and_single_oversize_file_refuses() {
     git(&work, &["add", "."]);
     git(&work, &["commit", "-m", "split\n\nWriter: gemini run-1"]);
     let head_sha = git(&work, &["rev-parse", "HEAD"]);
+    (tmp, work, base_sha, head_sha)
+}
+
+#[test]
+fn each_split_part_requires_the_two_routed_seats() {
+    for (mode, expected_second) in [
+        ("split_pair", Some("opencode-go-subq-savant")),
+        ("split_pair_capped", Some("opencode-go-deepseek-v4-flash")),
+        ("split_pair_missing", None),
+    ] {
+        let (tmp, work, base_sha, head_sha) = three_review_parts();
+        let state = tmp.path().join("state");
+        let log = tmp.path().join("spawner.jsonl");
+        let mock = write_mock_spawner(tmp.path(), &state, &log, mode);
+        let approval = tmp.path().join("approval.txt");
+        let out = Command::new(plangraph_bin())
+            .args([
+                "review",
+                "--repo",
+                work.to_str().unwrap(),
+                "--base",
+                &base_sha,
+                "--head",
+                &head_sha,
+                "--state",
+                state.to_str().unwrap(),
+                "--approval",
+                approval.to_str().unwrap(),
+                "--no-fetch",
+                "--seats",
+            ])
+            .env("PLANGRAPH_SPAWNER_CMD", &mock)
+            .env("PYTHONPATH", repo_root().join("src"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if let Some(second) = expected_second {
+            assert!(out.status.success(), "{mode}: {stdout} {stderr}");
+            let rows: Vec<_> = stdout
+                .lines()
+                .filter(|line| line.starts_with("SEAT "))
+                .collect();
+            assert_eq!(rows.len(), 6, "{mode}: {stdout}");
+            for slot in 1..=3 {
+                let marker = format!("SEAT {slot}/3 ");
+                let group: Vec<_> = rows.iter().filter(|row| row.starts_with(&marker)).collect();
+                assert_eq!(group.len(), 2, "{mode}: {stdout}");
+                assert!(group
+                    .iter()
+                    .any(|row| row.contains("leg=opencode-go-muse-ember")));
+                assert!(group
+                    .iter()
+                    .any(|row| row.contains(&format!("leg={second}"))));
+            }
+            assert!(approval.is_file(), "{mode}: {stdout} {stderr}");
+        } else {
+            assert!(!out.status.success(), "{mode}: {stdout} {stderr}");
+            assert!(!approval.exists());
+            assert!(format!("{stdout}{stderr}").contains("verdict=MISSING second family"));
+        }
+    }
+}
+
+#[test]
+fn oversize_diff_splits_across_seats_and_single_oversize_file_refuses() {
+    let (tmp, work, base_sha, head_sha) = three_review_parts();
 
     let state = tmp.path().join("state");
     let log = tmp.path().join("spawner.jsonl");
