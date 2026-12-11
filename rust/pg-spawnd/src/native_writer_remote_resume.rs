@@ -21,6 +21,8 @@ pub(crate) struct Request {
     final_head: Option<String>,
     resume_number: u64,
     pub(crate) prompt: String,
+    #[serde(default)]
+    pub(crate) recheck: bool,
 }
 
 impl Request {
@@ -38,7 +40,15 @@ impl Request {
         let request: Self = serde_json::from_slice(&body).map_err(|_| {
             "native resume requires host, session, worktree, head, round and prompt"
         })?;
-        if request.prompt.trim().is_empty()
+        if request.recheck {
+            if !request.prompt.is_empty()
+                || request.final_head.as_deref().is_none_or(|head| {
+                    head.len() != 40 || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
+                return Err("recheck needs the recorded head and an empty prompt".into());
+            }
+        } else if request.prompt.trim().is_empty()
             || request.prompt.len() > MAX_PROMPT
             || request.prompt.contains('\0')
         {

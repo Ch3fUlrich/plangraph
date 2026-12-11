@@ -280,6 +280,22 @@ assert result['resume_number'] == 1, result
 }
 
 #[test]
+fn a_cancelled_writer_with_a_missing_worktree_is_refused() {
+    let fixture = Fixture::new();
+    let mut prior = fixture.record();
+    prior["status"] = json!("cancelled");
+    let record_path = fixture.directory.join("record.json");
+    fs::write(&record_path, prior.to_string()).unwrap();
+    let request = fixture.request();
+    fs::remove_dir_all(prior["cwd"].as_str().unwrap()).unwrap();
+
+    let refused = fixture.resume(&request);
+    assert_eq!(refused["ok"], false, "{refused:#}");
+    assert_eq!(refused["error"], "native writer worktree is gone");
+    assert_eq!(fixture.record(), prior);
+}
+
+#[test]
 fn refuses_mismatched_pins_before_start() {
     let fixture = Fixture::new();
     let prior = fixture.record();

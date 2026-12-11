@@ -728,7 +728,7 @@ def native_result(record, *, verb='result', message=None, seat_group=None):
         return native_receipt(dict(record, remote_query_error='host query failed'))
 
 
-def resume_run(service, run_id, prompt):
+def resume_run(service, run_id, prompt, *, recheck=False):
     """Resume a recorded native writer on its owning host and save the current round."""
     from plangraph.fleet_snapshot import _projection_binary
 
@@ -744,11 +744,15 @@ def resume_run(service, run_id, prompt):
     if (prior.get('status') not in ('completed', 'failed', 'cancelled') or prior.get('ended') is None
             or type(round_number) is not int or not 0 <= round_number < 2**64 - 1):
         raise ValueError('native writer has no ended round to resume')
-    if not prompt.strip() or len(prompt.encode()) > MAX_OUTPUT or '\0' in prompt:
+    if recheck:
+        if prompt or not isinstance(head, str) or not re.fullmatch(r'[0-9a-fA-F]{40}', head):
+            raise ValueError('recheck needs the recorded head and an empty prompt')
+    elif not prompt.strip() or len(prompt.encode()) > MAX_OUTPUT or '\0' in prompt:
         raise ValueError('resume prompt must contain between 1 byte and 1 MiB of text')
 
     request = json.dumps({**{key: prior[key] for key in pins}, 'final_head': head,
-                          'resume_number': round_number, 'prompt': prompt})
+                          'resume_number': round_number, 'prompt': prompt,
+                          **({'recheck': True} if recheck else {})})
     remote = bool(prior.get('overflow_remote') or prior.get('origin_receipt'))
     if remote:
         ack = native_result(prior, verb='resume', message=request)

@@ -193,6 +193,12 @@ external fix round. Use `--state PATH` when the run has a custom state root.
 The run must have ended, and its worktree must still match any saved final head.
 A cancelled run with a saved session and no final head resumes from the current
 HEAD of its recorded worktree. A run with surviving processes cannot resume.
+The cancel response includes `resume_cmd` when the native run has a saved
+session. Replace `PROMPT_FILE` with the file of instructions for that session.
+
+Use `plangraph-spawn recheck RUN_ID` to review, check and publish the saved
+head again without a Codex turn. The owning worker requires the recorded
+worktree and exact HEAD before it acknowledges the new round.
 The command reuses the recorded Codex session, tool PATH, worktree and review
 directory. It runs the same gates and exact-head review before publishing the
 new result. The record keeps the previous outcome in `resume_from` and the

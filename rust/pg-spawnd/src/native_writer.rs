@@ -244,9 +244,26 @@ pub(crate) fn run_resume(
     prompt: &str,
 ) -> Value {
     let result = push::retry(driver, &mut record).unwrap_or_else(|| {
-        writer_attempt(driver, &mut record, prompt, Some(session))
+        writer_attempt(driver, &mut record, prompt, Some(session), false)
             .or_else(|failure| quota_stop(driver, &mut record, failure))
     });
+    finish(driver, record, result)
+}
+
+/// Revalidate the saved head through review, checks and publication without executing Codex.
+pub(crate) fn run_recheck(driver: &mut impl Driver, mut record: Value) -> Value {
+    let fields = record.as_object_mut().unwrap();
+    for name in [
+        "review",
+        "fast_checks",
+        "review_ready",
+        "check_fix_from",
+        "accepted_check_fix",
+        "push_pending",
+    ] {
+        fields.remove(name);
+    }
+    let result = writer_attempt(driver, &mut record, "", None, true);
     finish(driver, record, result)
 }
 
@@ -359,7 +376,13 @@ fn lifecycle(
                 None => prompt.clone(),
             },
         };
-        match writer_attempt(driver, record, &launch, saved_session.take().as_deref()) {
+        match writer_attempt(
+            driver,
+            record,
+            &launch,
+            saved_session.take().as_deref(),
+            false,
+        ) {
             Err((_, error)) if error == STOPPED => return Err((10, error)),
             Err((quota::EXIT, error)) => return Err((quota::EXIT, error)),
             Err((6, error)) => {

@@ -113,6 +113,7 @@ pub(super) fn writer_attempt(
     record: &mut Value,
     prompt: &str,
     saved_session: Option<&str>,
+    recheck: bool,
 ) -> Result<i32, (i32, String)> {
     let mut base = match record["base_sha"].as_str() {
         Some(base) => base.to_owned(),
@@ -134,7 +135,10 @@ pub(super) fn writer_attempt(
             .map(str::to_owned),
     };
     let mut last_turn_head = driver.head().map_err(|e| (6, e))?;
-    let session = if let Some(session) = saved_session {
+    let recheck_head = recheck.then(|| last_turn_head.clone());
+    let session = if recheck {
+        String::new()
+    } else if let Some(session) = saved_session {
         resume(driver, record, session, prompt)?;
         record.as_object_mut().unwrap().remove("landing_resume");
         session.to_owned()
@@ -197,6 +201,12 @@ pub(super) fn writer_attempt(
                         .map_err(|e| (7, e))?;
                 }
             }
+        }
+        if recheck_head
+            .as_ref()
+            .is_some_and(|expected| *expected != head)
+        {
+            return Err((7, "native recheck HEAD changed".into()));
         }
         record["final_head"] = json!(head);
         if !has_commits {

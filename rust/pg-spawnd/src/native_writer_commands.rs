@@ -331,6 +331,9 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
         return Err("native request belongs to another host".into());
     }
     let mut host = Host::from_request(&request, &record, path)?;
+    if !host.cwd.is_dir() {
+        return Err("native writer worktree is gone".into());
+    }
     host.configure(&request)?;
     let head = host.head()?;
     // Cancellation can stop the supervisor before it records the worktree's HEAD.
@@ -345,6 +348,11 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
             native_writer::DISK_FLOOR_GB
         ));
     }
+    let recheck = match &mode {
+        #[cfg(unix)]
+        ResumeMode::Request(request, _) => request.recheck,
+        ResumeMode::PromptFile(_) => false,
+    };
     let prompt = match &mode {
         ResumeMode::PromptFile(path) => read_prompt(path)?,
         #[cfg(unix)]
@@ -381,9 +389,11 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
     host.save(&record)?;
     #[cfg(unix)]
     mode.acknowledge(&record);
-    Ok(native_writer::run_resume(
-        &mut host, record, &session, &prompt,
-    ))
+    Ok(if recheck {
+        native_writer::run_recheck(&mut host, record)
+    } else {
+        native_writer::run_resume(&mut host, record, &session, &prompt)
+    })
 }
 
 #[cfg(unix)]

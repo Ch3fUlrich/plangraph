@@ -774,6 +774,28 @@ fn malformed_writer_slices_get_one_repair_turn_and_never_hold_the_head() {
 }
 
 #[test]
+fn native_recheck_reviews_and_checks_the_unchanged_head_without_a_writer_turn() {
+    let mut driver = Fake {
+        head_script: vec!["final-head"],
+        ..fake()
+    };
+    let record = run_recheck(
+        &mut driver,
+        json!({
+            "base_sha":"base", "final_head":"final-head", "session_id":"same-session", "review_rounds":0,
+            "review":{"verdict":"ACCEPT","head":"final-head"},
+            "fast_checks":{"status":"passed","head":"final-head"}
+        }),
+    );
+    assert_eq!(record["exit_code"], 0, "{record}");
+    assert_eq!(record["session_id"], "same-session");
+    assert!(driver.calls.is_empty());
+    assert_eq!(driver.reviews.len(), 1);
+    assert_eq!(driver.stamped, ["final-head"]);
+    assert_eq!(driver.pushed, ["final-head"]);
+}
+
+#[test]
 fn batch_driver_reviews_before_running_affected_checks() {
     let mut driver = fake();
     let record = run(&mut driver, json!({"item_key": "batch-1"}), "brief");

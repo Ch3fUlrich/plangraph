@@ -346,6 +346,8 @@ def main(argv=None):
     p = commands.add_parser('resume', help='resume a native writer on its recorded host')
     p.add_argument('run_id')
     p.add_argument('--prompt-file', required=True, type=Path)
+    p = commands.add_parser('recheck', help='review and run checks on the native writer’s saved head')
+    p.add_argument('run_id')
     args = parser.parse_args(argv)
     if getattr(args, 'parent_session', None):
         # notify.annotate_parent reads it where the record is created, in this process or a supervisor.
@@ -669,6 +671,11 @@ raise SystemExit(code)
             result = harness_report(service.ps()['runs'], hours=args.hours)
         elif args.verb == 'cancel':
             result = asyncio.run(service.cancel(args.run_id))
+            if (result.get('run_kind') == 'native-codex' and result.get('status') == 'cancelled'
+                    and result.get('session_id') and result.get('cwd')):
+                from .notify import spawn_command
+                state = ('--state', str(args.state)) if args.state else ()
+                result['resume_cmd'] = spawn_command(*state, 'resume', args.run_id, '--prompt-file', 'PROMPT_FILE')
         elif args.verb == 'steer':
             from .remote_ps import steer_run
             result = steer_run(service, args.run_id, sys.stdin.read(16385), args.host)
@@ -679,6 +686,9 @@ raise SystemExit(code)
             if len(prompt) > MAX_OUTPUT:
                 raise ValueError('resume prompt must contain between 1 byte and 1 MiB of text')
             result = resume_run(service, args.run_id, prompt.decode('utf-8'))
+        elif args.verb == 'recheck':
+            from .remote_ps import resume_run
+            result = resume_run(service, args.run_id, '', recheck=True)
         elif args.verb == 'wait':
             result = asyncio.run(service.wait(args.run_id, timeout=args.timeout))
         else:
