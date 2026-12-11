@@ -286,7 +286,7 @@ def test_sqlite_pytest_step_records_telemetry_and_slowest_tests_and_has_headroom
     workflow = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text())
     job = workflow['jobs']['pytest']
     assert job['timeout-minutes'] >= 30
-    step = next(s for s in job['steps'] if s.get('name') == 'pytest')
+    step = next(s for s in job['steps'] if 'PYTEST_SHARD_TELEMETRY_OUT' in s.get('env', {}))
     assert step['timeout-minutes'] >= 25
     assert int(step['with']['seconds']) >= 1485
     assert step['env']['PYTEST_SHARD_SLOWEST_OUT'] == '${{ runner.temp }}/pytest-slowest.txt'
