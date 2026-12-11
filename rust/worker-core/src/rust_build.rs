@@ -123,7 +123,10 @@ impl RustBuild {
     pub fn env_lines(&self, primary: Option<&std::path::Path>) -> Vec<String> {
         let running = primary.map_or(1, |path| crate::cargo_pool::busy_slots(path).unwrap_or(1));
         let mut command = Command::new("cargo");
-        self.apply(&mut command, self.jobs(crate::cargo_pool::host_cores(), running + 1));
+        self.apply(
+            &mut command,
+            self.jobs(crate::cargo_pool::host_cores(), running + 1),
+        );
         command
             .get_envs()
             .filter_map(|(key, value)| Some(format!("{}={}", key.to_str()?, value?.to_str()?)))
