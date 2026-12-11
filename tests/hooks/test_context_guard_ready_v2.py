@@ -25,7 +25,7 @@ def make_ready_fixture(tmp):
                        "assert len(sys.argv) == 2\nPath(sys.argv[1]).read_bytes()\n")
     checker.chmod(0o755)
     env = {**{k: os.environ[k] for k in ("SystemRoot", "PATHEXT") if k in os.environ},
-           "PATH": str(tmp), "HOME": str(tmp), "AUTOOS_READY_KICK": "0",
+           "PATH": str(tmp), "HOME": str(tmp), "AUTOOS_READY_KICK": "0", "AUTOOS_HANDOFF_FORM_CHECK": "0",
            "XDG_STATE_HOME": str(tmp / "state"), "CLAUDE_CODE_SESSION_ID": SID}
     if os.name == "nt":
         checker.with_suffix(".cmd").write_text(f'@"{sys.executable}" "{checker}" %*\n')
