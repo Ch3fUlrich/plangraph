@@ -382,5 +382,5 @@ adds a blind report alongside the available evidence. A missing tracking
 source labels observed failures with unknown link status.
 
 The feeder's `codex-pool-underuse` oversight finding reports a Codex window
-below 70% of its observed usage pace when the feeder has admitted ready work.
-Its evidence includes the window and the number of admitted runs.
+below 70% of its observed usage pace when implementation or review work is
+ready. Its evidence includes the window and the tick's admission count.

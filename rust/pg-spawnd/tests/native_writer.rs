@@ -403,7 +403,7 @@ printf '{{"index_identity":"fixture-index","index_commit":"%s","index":"fixture-
         .env("XDG_CACHE_HOME", home.join(".cache")).env("XDG_RUNTIME_DIR", &runtime)
         .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", home.join(".gitconfig")).env("FIXTURE_HOME", &home)
         .env("PATH", format!("{}:{inherited_path}", bin.display()))
-        .env_remove("NVM_DIR").env("FIXTURE_CODEX", &codex)
+        .env_remove("NVM_DIR").env_remove("CODEX_HOME").env("FIXTURE_CODEX", &codex)
         .env("FIXTURE_SYSTEMD_PATH", if systemd_path { "1" } else { "0" })
         .env("FIXTURE_LEGACY_NAV", legacy_nav)
         .env("FIXTURE_BATCH_INPUT", include_str!("fixtures/batch-writer-input.txt"))
@@ -525,11 +525,44 @@ def assert_checked_head(record):
     assert record['review_base'] == basis, record
     assert record['fast_checks'] == dict(head=head, status='passed', review_base=basis), record
 
+def controller_capacity_releases_its_queued_writer():
+    from plangraph.spawner import host_ready
+    state = root/'controller-state'
+    service = SpawnService(state=state)
+    profile = dict(id='fixture', orchestration_only=True, writer_places=1)
+    card = dict(run_kind='native-codex', repo=str(root/'checkout'), item_key='demo:WAITING')
+    options = dict(role='implement', prompt='fixture')
+    held = dict(run_id='run-controller', run_kind='native-codex', role='implement',
+                status='running', item_key='demo:HOLDER', started=time.time())
+    service._save(held)
+    def free_place(_delay):
+        queued = [row for row in service.ps()['runs'] if row['status'] == 'queued']
+        assert len(queued) == 1 and queued[0]['queue_position'] == 1, queued
+        assert queued[0]['reason'] == 'no_writer_place', queued
+        service._save(dict(held, status='completed', ended=time.time()))
+    with patch.dict(os.environ, PLANGRAPH_ADMISSION_WAIT_S='60'), (
+         patch('plangraph.fleet_snapshot._projection_binary', return_value=os.environ['NATIVE_BINARY'])), (
+         patch.object(overflow, 'registry_caps', return_value={'self':'fixture','hosts':[profile]})), (
+         patch.object(overflow, 'placement_config', return_value={'hosts':{}})), (
+         patch.object(overflow, 'local_health_refusal', return_value=None)), (
+         patch.object(seat_spawn, 'resources', return_value=(0, 50000))), (
+         patch.object(host_ready, 'local_disk_admission', return_value=(None, None))), (
+         patch.object(seat_spawn, '_sleep', side_effect=free_place)) as wait:
+        assert service.admit_spawn(options, card=card) is None
+        wait.assert_called_once()
+        assert options['_placement']['host'] == 'fixture', options
+
 async def check():
+    controller_capacity_releases_its_queued_writer()
     service = SpawnService(state=root/'state')
+    from plangraph.routing_errors import SpawnRefused
+    refusal = service.save_refusal(SpawnRefused('base_stale: fixture'))
+    assert service.result(refusal['run_id'])['next_step'] == 'git fetch && git merge origin/main'
     card = dict(run_kind='native-codex', repo=str(root/'checkout'), base_ref='refs/heads/main', item_key='demo:FIXTURE',
                 review_leg='claude-sonnet-5-5-high', review_override_reason='D-6550 fixture credential review')
-    with patch('plangraph.fleet_snapshot._projection_binary', return_value=os.environ['NATIVE_BINARY']), patch.object(seat_spawn, 'resources', return_value=(0, 50000)):
+    with patch('plangraph.fleet_snapshot._projection_binary', return_value=os.environ['NATIVE_BINARY']), (
+         patch.object(seat_spawn, 'resources', return_value=(0, 50000))), (
+         patch.object(overflow, 'local_writer_hardware', return_value=(8, 12288))):
         prompt = 'brief marker'
         if os.environ['FIXTURE_SYSTEMD_PATH'] == '1':
             # A heading inside an item body looks like an assignment but assigns nothing.
@@ -632,7 +665,9 @@ async def check():
     assert denied['manifest']['try_count'] == 1 and denied['review_rounds'] == 0, denied
     for marker, tries, status in [('kill marker', 2, 'completed'), ('fail marker', 3, 'failed'), ('missing marker', 2, 'completed'), ('reject marker', 1, 'failed'), ('quota marker', 1, 'failed')]:
         brief = 'brief marker ' + marker + ('\nWhy: fixture item\n# Run values\nNAME: fixture-batch\n' if marker == 'reject marker' else '')
-        with patch('plangraph.fleet_snapshot._projection_binary', return_value=os.environ['NATIVE_BINARY']), patch.object(seat_spawn, 'resources', return_value=(0, 50000)):
+        with patch('plangraph.fleet_snapshot._projection_binary', return_value=os.environ['NATIVE_BINARY']), (
+             patch.object(seat_spawn, 'resources', return_value=(0, 50000))), (
+             patch.object(overflow, 'local_writer_hardware', return_value=(8, 12288))):
             retried = await admitted_spawn(service, dict(card=card, prompt=brief))
             await service.tasks[retried['run_id']]
         final = service.result(retried['run_id'])

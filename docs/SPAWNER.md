@@ -592,7 +592,7 @@ Candidates with noticeably inferior core utility ($> \epsilon$ points lower) can
 The catalog query exposes sourced observations, effort, harness and staleness in `benchmark_rows`. See [verified benchmarks](spawner-benchmarks.md). [Snapshot recovery](spawner-leg-state.md#snapshot-read-errors-slice-1) covers bare model reads at launch.
 
 Continue with [review protocol, interfaces, and operations](spawner-operations.md); see [OOM policy](../deploy/oom-policy.md) for repository checks versus live-pressure evidence.
-Codex writers run the [host preflight](native-codex-writer.md#host-preflight) before opening a model turn.
+Codex writers run the [host preflight](native-codex-writer.md#host-preflight) before opening a model turn. Native and routed launches use the same Rust approval-policy check.
 The [watchdog](spawner-operations.md#watchdog) uses live log activity and edits when computing the stuck deadline.
 
 Review login and sandbox initialization failures use the recorded reason from [refused dispatch](spawner-operations.md#refused-dispatch-d-3605-a). A clean checkout lets the dispatcher try the next eligible leg.

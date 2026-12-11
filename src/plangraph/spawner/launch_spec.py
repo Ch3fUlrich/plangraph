@@ -16,7 +16,6 @@ import shutil
 import subprocess
 import tempfile
 import time
-import tomllib
 
 from plangraph.planner.legs import DEFAULT_LEGS, LEG_ROLES, mimo_pro_review, opencode_counterpart, role_leg
 from plangraph.planner.routing import SpawnRefused
@@ -128,13 +127,7 @@ CODEX_PREFLIGHT_BACKOFF = (60, 180, 600)
 def _approval_policy(env):
     """Check explicit local settings before supplying the unattended approval override."""
     home = Path(env.get('CODEX_HOME') or os.environ.get('CODEX_HOME') or Path.home() / '.codex')
-    try:
-        with (home / 'config.toml').open('rb') as source:
-            return tomllib.load(source).get('approval_policy', 'never')
-    except FileNotFoundError:
-        return 'never'
-    except (OSError, ValueError):
-        return None
+    return 'never' if (policy := subprocess.run([__import__('plangraph.fleet_snapshot', fromlist=['_projection_binary'])._projection_binary(), 'codex-approval', str(home)], timeout=30, capture_output=True)).returncode == 0 and policy.stdout.strip() == b'true' else None
 
 
 def _stagger_codex_start(state, now=None):

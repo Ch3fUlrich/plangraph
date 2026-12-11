@@ -4,13 +4,30 @@ use super::quota::{
     field, observed, pool_identity, remaining_percent, stamp_ns, window, STAMP_MAX_NS,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const NANOS: f64 = 1e9;
 /// A reading older than this is not a current observation (hourly store default: 3 hours).
 const MAX_AGE_S: i64 = 10_800;
 const PACE_SAMPLE_S: i64 = 600;
+
+/// Keeper items in review that have no live review run holding their keys.
+pub(super) fn ready_reviews(snapshot: &Value, runs: &[super::Run]) -> usize {
+    snapshot["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["state"] == "in_review")
+        .filter_map(|item| item["key"].as_str())
+        .filter(|key| {
+            !runs
+                .iter()
+                .any(|run| run.role == "review" && run.active() && run.holds(key))
+        })
+        .collect::<BTreeSet<_>>()
+        .len()
+}
 
 /// Summarize the current pool pace and the places the same feeder tick admitted.
 fn pace_sample(
@@ -39,7 +56,7 @@ fn pace_sample(
             _ => {}
         }
     }
-    let alert = (ready > 0 && started > 0 && !below_pace.is_empty())
+    let alert = (ready > 0 && !below_pace.is_empty())
         .then(|| serde_json::json!({"windows":below_pace, "startable_runs":started}));
     let summaries = windows
         .iter()
@@ -60,7 +77,7 @@ pub(super) fn record_pace(
     state: &Path,
     windows: &[Value],
     runs: &[super::Run],
-    ready: usize,
+    ready: impl FnOnce() -> usize,
     started: u64,
     now: i64,
 ) -> std::io::Result<Option<Value>> {
@@ -78,7 +95,7 @@ pub(super) fn record_pace(
     {
         return Ok(None);
     }
-    let sample = pace_sample(windows, runs, ready, started, now);
+    let sample = pace_sample(windows, runs, ready(), started, now);
     let mut stored = serde_json::to_vec(&sample)?;
     stored.push(b'\n');
     pg_worker_core::run::record_io::atomic_write_private(&path, &stored)?;
@@ -270,20 +287,58 @@ mod tests {
     fn underused_pool_reports_the_places_admitted_by_the_tick() {
         let windows = vec![json!({"window":"5h","used_pct":20,"pace_pct":60,"reset_at":20000})];
         let state = tempfile::tempdir().unwrap();
-        let sample = record_pace(state.path(), &windows, &[], 5, 2, 10000)
+        let sample = record_pace(state.path(), &windows, &[], || 5, 2, 10000)
             .unwrap()
             .unwrap();
         assert_eq!(
             sample["alert"],
             json!({"windows":["5h"],"startable_runs":2})
         );
-        assert!(record_pace(state.path(), &windows, &[], 5, 2, 10599)
-            .unwrap()
-            .is_none());
-        let sample = record_pace(state.path(), &windows, &[], 5, 0, 10600)
+        assert!(
+            record_pace(state.path(), &windows, &[], || panic!("not due"), 2, 10599)
+                .unwrap()
+                .is_none()
+        );
+        let sample = record_pace(state.path(), &windows, &[], || 0, 0, 10600)
             .unwrap()
             .unwrap();
         assert!(sample["alert"].is_null());
+    }
+
+    #[test]
+    fn ready_reviews_alert_even_without_a_writer_start() {
+        let windows = vec![json!({"window":"5h","used_pct":20,"pace_pct":60})];
+        let state = tempfile::tempdir().unwrap();
+        let snapshot = json!({"items":[
+            {"key":"demo:A","state":"in_review"},
+            {"key":"demo:B","state":"in_review"},
+            {"key":"demo:C","state":"in_review"},
+            {"key":"demo:D","state":"in_review"},
+            {"key":"demo:E","state":"in_review"},
+            {"key":"demo:SEATED","state":"in_review"},
+            {"key":"demo:CLOSED","state":"done"}
+        ]});
+        let runs = [super::super::Run {
+            role: "review".into(),
+            status: "running".into(),
+            item_key: "demo:SEATED".into(),
+            ..Default::default()
+        }];
+        let sample = record_pace(
+            state.path(),
+            &windows,
+            &runs,
+            || ready_reviews(&snapshot, &runs),
+            0,
+            10000,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(sample["ready_items"], 5);
+        assert_eq!(
+            sample["alert"],
+            json!({"windows":["5h"],"startable_runs":0})
+        );
     }
     #[test]
     fn pool_use_samples_are_per_window_with_earliest_reset_and_mean_use() {

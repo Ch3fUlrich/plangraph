@@ -74,6 +74,13 @@ if 'resume' in sys.argv:
         assert 'requests changes' in prompt and 'HIGH writer.txt:1' in prompt, prompt
         expected = 'reject marker' in original and not pathlib.Path('fix.txt').exists()
         assert ('drop the fixture scope' in prompt) == expected, prompt
+        if 'reject marker' in original:
+            run = pathlib.Path.cwd().parent
+            record = json.loads((run / 'record.json').read_text())
+            rows = [json.loads(path.read_text()) for path in run.parent.glob('*/record.json')]
+            reply = subprocess.check_output(['fixture-spawnd','native-writer-policy','capacity'],
+                input=json.dumps(dict(profile={},places=record['writer_places'],card=record,runs=rows)), text=True)
+            assert record['status'] == 'running' and json.loads(reply) == [1, 1], (record['status'], reply)
     # The fix turn commits its fix: a turn that leaves HEAD unchanged is resumed on its items.
     with open('fix.txt', 'a') as fix: fix.write('fixed after review\n')
     subprocess.run(['git','add','fix.txt'], check=True)
