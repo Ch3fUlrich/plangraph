@@ -366,6 +366,8 @@ matching jobs. Use `plangraph oversight ack ID --item KEY` to acknowledge a
 finding in the local inbox.
 
 Resume digests can call `plangraph oversight inbox --role overseer --open`.
+CI Watch sends same-attempt Rust timeout advisories to this inbox after a
+successful CI run. The finding includes the run, attempt and test timings.
 Handoff checks can call `plangraph oversight handoff-check`, which exits 2 and
 prints unresolved findings when friction is unacknowledged or coverage is incomplete.
 

@@ -31,6 +31,7 @@ mod sweep_match_tests;
 mod sweep_tests;
 #[cfg(test)]
 mod tests;
+mod timing;
 
 use crate::atomic;
 use github::{Gh, Github};
@@ -150,6 +151,11 @@ pub(crate) fn failed(value: &Value) -> bool {
 }
 
 pub fn run(home: &Path, env: &BTreeMap<String, String>, args: &[String]) -> Result<()> {
+    if let [flag, rest @ ..] = args {
+        if flag == "--junit-summary" {
+            return timing::publish(rest);
+        }
+    }
     if args.iter().any(|a| {
         !matches!(a.as_str(), "--dry-run" | "--keeper" | "--main-freeze")
             && !a.starts_with("--ack=")

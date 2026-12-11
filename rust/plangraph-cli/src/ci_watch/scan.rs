@@ -188,6 +188,11 @@ fn scan_with_owner(
                 save(&dir.join("reruns.json"), &reruns)?;
             }
             if !failed(&run) {
+                if !dry {
+                    if let Err(error) = super::timing::observe(gh, repo, dir, &run) {
+                        output.push(format!("ci-watch timing run={run_id}: {error}"));
+                    }
+                }
                 continue;
             }
             let jobs = gh

@@ -1086,6 +1086,29 @@ jobs:
           path: ${{ steps.shard.outputs.dir }}/nextest-store/ci/junit.xml
           if-no-files-found: ignore
           retention-days: 7
+      - name: Report Rust tests nearing their timeout
+        if: ${{ !cancelled() && needs.select.outputs.full == 'true' }}
+        continue-on-error: true
+        env:
+          PG_TESTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          reporter="$RUST_SHARD_DIR/target/debug/plangraph"
+          if [ ! -x "$reporter" ]; then
+            printf '%s\n' 'Rust test timing is unavailable (the archive has no reporter).' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          "$reporter" ci-watch --junit-summary "$RUST_SHARD_DIR/nextest.toml" \
+            "$RUST_SHARD_DIR/nextest-store/ci/junit.xml" "$RUST_SHARD_DIR/timing.json" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$PG_TESTED_HEAD" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Rust timeout advisories
+        if: ${{ !cancelled() && needs.select.outputs.full == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-timing-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ steps.shard.outputs.dir }}/timing.json
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/setup-python@v5
         if: matrix.shard == 1 && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd '))
         with: {python-version: "3.14"}
