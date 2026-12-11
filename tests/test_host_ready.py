@@ -820,3 +820,25 @@ def test_host_record_keeps_native_sandbox_failure(tmp_path):
     assert result['sandbox_ok'] is False
     assert result['sandbox_error'] == error
     assert json.loads((tmp_path / 'fiction.json').read_text()) == result
+
+
+def test_single_doctor_timeout_retries_and_uses_only_clean_recent_readiness(tmp_path):
+    assert h.check_host('fiction', CONFIG, tmp_path, runner)['ok']
+    attempts = []
+
+    def timed_out(argv, **kwargs):
+        if 'doctor --json' in argv[-1]:
+            attempts.append(argv)
+            return SimpleNamespace(returncode=1, stdout=json.dumps(dict(ok=False, checks=[
+                dict(name='keeper_whoami', status='pass'),
+                dict(name='mcp_spawner', status='fail', detail='TimeoutError:')])))
+        return runner(argv, **kwargs)
+
+    soft = h.check_host('fiction', CONFIG, tmp_path, timed_out)
+    assert len(attempts) == 2
+    assert soft['ok'] and not soft['doctor_ok']
+    assert soft['soft_failures'] == ['doctor.mcp_spawner: timeout']
+    hard = h.check_host('fiction', CONFIG, tmp_path, timed_out)
+    assert len(attempts) == 4
+    assert not hard['ok']
+    assert 'doctor.mcp_spawner: timeout' in hard['failures']

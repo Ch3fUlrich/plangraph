@@ -3,7 +3,7 @@ import io
 import json
 import os
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -867,3 +867,45 @@ def test_the_check_interpreter_comes_from_the_hosts_registry(tmp_path):
     assert overflow.repo_interpreter(registry, str(tmp_path / 'elsewhere')) is None
     assert overflow.repo_interpreter({'hosts': [{'repos': {'plangraph': {'root': str(root)}}}]},
                                      str(root)) is None
+
+
+@pytest.mark.parametrize('becomes_ready', [False, True])
+def test_controller_native_writer_waits_for_ready_worker(orchestration, monkeypatch, tmp_path, becomes_ready):
+    from plangraph.spawner import host_ready
+
+    service, rows, remote, _, _ = orchestration
+    remote.side_effect = AssertionError('unexpected remote launch')
+    rows['host-b'].update(ok=False, disk_free_gb=30, sandbox_ok=True)
+    monkeypatch.setattr(host_ready, 'local_disk_admission',
+                        lambda *args, **kwargs: pytest.fail('controller disk admission for native writer'))
+    monkeypatch.setattr(overflow, 'worker_host_refusal', lambda *args: None)
+    clock = SimpleNamespace(now=100)
+    monkeypatch.setattr(a, 'time', SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now))
+
+    def advance(delay):
+        clock.now += delay
+        if becomes_ready:
+            rows['host-b']['ok'] = True
+            remote.side_effect = None
+
+    monkeypatch.setattr(a, '_sleep', advance)
+    card = dict(run_kind='native-codex', repo=str(tmp_path), item_key='demo:A')
+    record = service.admit_spawn({'role': 'implement', 'prompt': 'fixture'}, card=card)
+
+    if becomes_ready:
+        remote.assert_called_once()
+        assert record['placement']['host'] == 'host-b'
+        assert 100 < clock.now < 400
+    else:
+        remote.assert_not_called()
+        assert record['status'] == 'refused'
+        assert record['reason'].startswith('no_ready_host')
+        assert record['retry_at'] >= clock.now
+        assert clock.now == 400
+
+        from plangraph.spawner.mcp import MCPSpawnerServer
+        server = MCPSpawnerServer(state=service.state)
+        server.call_tool = AsyncMock(return_value=record)
+        reply = asyncio.run(server.handle_rpc_request(
+            {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'plangraph_agent_spawn', 'arguments': {}}}))
+        assert reply.get('error', {}).get('data', {}).get('retry_at') == record['retry_at'], reply

@@ -237,6 +237,7 @@ def admit(service, options, *, card=None, preview=False):
     remote_first = orchestration_only or development_last_resort
     state = getattr(service, 'state', None)
     native = (card or {}).get('run_kind') == 'native-codex'
+    remote_required = native and orchestration_only
     placed = bool(local) and os.environ.get('PLANGRAPH_PLACED_HOST') == local
     local_repository_review = (role == 'review' and (card or {}).get('repository_review_required') is True
                                and not review_workspace)
@@ -255,6 +256,8 @@ def admit(service, options, *, card=None, preview=False):
         remote_first = False
     if declared_bundle:
         remote_first = True
+    if remote_required:
+        remote_first, compare_local = True, False
     local_host = overflow.host_config(registry, local)
     local_worker = not orchestration_only and (bool(local_host) or bool(native_writer_review(card)))
     if preview and not (remote_first or compare_local):
@@ -269,6 +272,8 @@ def admit(service, options, *, card=None, preview=False):
     needs_cargo = native or role not in NO_BUILD_ROLES
     def disk_admission():
         options.pop('_cargo_build', None)
+        if remote_required:
+            return None, 'no_ready_host: local host is orchestration-only'
         if declared_bundle:
             return None, 'declared review bundle needs a registered remote worker'
         refusal = overflow.worker_host_refusal(local, state)
@@ -318,8 +323,11 @@ def admit(service, options, *, card=None, preview=False):
             if refusal := overflow.startup_refusal(row, needs_cargo):
                 row.setdefault('refusal', refusal)
         if native:
-            for row in rows.values():
-                if (reason := overflow.sandbox_refusal(row)):
+            for name, row in rows.items():
+                if (row.get('orchestration_only') is True
+                        or overflow.host_config(registry, name).get('orchestration_only') is True):
+                    row.setdefault('refusal', 'native writer requires a worker host')
+                elif (reason := overflow.sandbox_refusal(row)):
                     row.setdefault('refusal', reason)
                 elif type(row.get('disk_free_gb')) is not int or row['disk_free_gb'] < 5:
                     row.setdefault('refusal', 'disk_low: need 5 GB free to start')
@@ -345,6 +353,10 @@ def admit(service, options, *, card=None, preview=False):
     may_queue = not (remote_first or preview or sandbox_blocked) and (retry_native_disk or not (placed or compare_local))
     queued, window = None, admission_window() if may_queue else 0
     target_refusal = None
+    attempted_remote = False
+    remote_deadline = (time.monotonic() + 300
+                       if remote_required and public and config.get('hosts') and not pinned_cwd and not preview
+                       else None)
     flags = []
     for key in ('role', 'model', 'leg', 'override_reason', 'review_of', 'review_scope'):
         if options.get(key) is not None:
@@ -364,18 +376,24 @@ def admit(service, options, *, card=None, preview=False):
                                        host_order=tuple(config.get('hosts', {})), compare_local=compare_local,
                                        local_fallback=local_host.get('placement_fallback', False),
                                        last_resort=development_last_resort)
-            placement = dict(host=decision.host or local, reason=decision.reason,
+            placement = dict(host=decision.host or (None if remote_required else local), reason=decision.reason,
                              free_mb=rows[decision.host]['mem_available_mb'] if decision.host else memory)
             if preview:
                 return dict(placement, overflow_remote=True) if decision.host else placement
             if compare_local and decision.host is None and not health and not overflow.memory_refusal(memory, role_mb, floor):
                 options['_placement'] = placement
                 return use_local()
-            if remote_first:
+            if remote_first and not remote_required:
                 options['_placement'] = placement
                 if decision.host is None and decision.reason.startswith('local_fallback_no_remote'):
                     return use_local()
             if decision.host is None:
+                if remote_deadline is not None and not attempted_remote:
+                    remaining = remote_deadline - time.monotonic()
+                    if remaining > 0:
+                        _sleep(min(admission_poll(), remaining))
+                        rows = load_rows()
+                        continue
                 if window > 0 and queued is None:
                     queued = _open_queue(service, role, decision, window, local, card, options)
                 if queued is not None:
@@ -403,8 +421,12 @@ def admit(service, options, *, card=None, preview=False):
                     break
                 record = dict(run_id='run-' + uuid.uuid4().hex,
                               **placement_refusal(decision.reason, held, config.get('hosts')))
+                if remote_required:
+                    record.setdefault('error', decision.reason)
+                    record['retry_at'] = time.time() + admission_poll()
                 break
             name = decision.host
+            attempted_remote = True
             try:
                 if pinned_cwd:
                     raise overflow.RemoteRefusal('explicit cwd cannot overflow to another checkout')

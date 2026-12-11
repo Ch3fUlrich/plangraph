@@ -438,7 +438,8 @@ class MCPSpawnerServer:
                     return {'jsonrpc': '2.0', 'id': req_id, 'error': {
                         'code': -32602 if result.get('refusal') in ('ParameterRefused', 'BenchRequired', 'BenchDataError') else -32000, 'message': result.get('error', 'benchmark rows missing'),
                         'data': {'type': result.get('refusal', 'SpawnRefused'), 'exit_code': exit_code, 'legs': result.get('legs', []),
-                                 'run_id': result.get('run_id')}}}
+                                 'run_id': result.get('run_id'),
+                                 **({'retry_at': result['retry_at']} if 'retry_at' in result else {})}}}
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,

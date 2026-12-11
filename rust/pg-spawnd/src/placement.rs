@@ -264,7 +264,8 @@ pub(crate) fn native_spawn(state: &Path, args: &Args) -> Result<Value, ToolError
         })
         .transpose()?
         .unwrap_or(0.0);
-    let timeout = Duration::try_from_secs_f64(200.0 + wait)
+    // The Python origin may wait five minutes for a worker before returning a receipt.
+    let timeout = Duration::try_from_secs_f64(380.0 + wait)
         .map_err(|_| parameter("wait_seconds exceeds the supported adapter duration"))?;
     if wait > 0.0 {
         argv.extend(["--wait".into(), wait.to_string()]);
