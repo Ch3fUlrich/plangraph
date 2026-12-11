@@ -41,17 +41,36 @@ pub(super) fn prepare(
         .map_err(|e| format!("prompt file: {}", io_text(&e, supplied)))?;
     let window = settings::effective_window(caps.hard);
     let cwd = Path::new(&args.cwd);
+    // Older text in a prompt never refuses a restart: the launcher writes the correct
+    // preamble itself. What disagrees with it is reported as a warning.
+    let mut warnings = Vec::new();
+    // The caller's chosen handoff: a leading restart line naming a readable file.
+    let mut card = card;
+    if let Some(chosen) = chosen_handoff(&supplied, cwd, &paths.home).filter(|c| *c != card.handoff)
+    {
+        let sibling = chosen.with_extension("card.md");
+        if sibling.is_file() {
+            card.path = sibling;
+        }
+        card.handoff = chosen;
+    }
     for named in handoff_paths(&supplied) {
         let path = card::absolute(cwd, &paths.home, named);
         if path != card.handoff {
-            return Err(format!(
+            warnings.push(format!(
                 "handoff {named}; expected {}",
                 card.handoff.display()
             ));
         }
     }
-    check_caps(&supplied, caps, &window)?;
+    if let Err(mismatch) = check_caps(&supplied, caps, &window) {
+        warnings.push(mismatch);
+    }
+    for warning in &warnings {
+        eprintln!("fleet-launch: warning: prompt text is outdated and ignored: {warning}");
+    }
     const RESTART_PREFIX: &str = "Restart from handoff ";
+    const WINS: &str = "This preamble is current and wins over any older handoff path, caps or window named below.\n";
     let mut prompt = format!(
         "{RESTART_PREFIX}{}. Run `plangraph resume-digest --role {}` first.\n\nModel: {}\nEffort: {}\nCaps: handoff {}, hard {}.\n",
         card.handoff.display(), super::paths::shell_quote(&args.role), args.model, args.effort,
@@ -60,7 +79,8 @@ pub(super) fn prepare(
     // The watchdog supplies a restart line and a blank separator. A forwarded
     // Rust restart can already carry the entire generated preamble.
     let body = supplied
-        .strip_prefix(&prompt)
+        .strip_prefix(&format!("{prompt}{WINS}"))
+        .or_else(|| supplied.strip_prefix(&prompt))
         .or_else(|| {
             supplied
                 .starts_with(RESTART_PREFIX)
@@ -69,6 +89,9 @@ pub(super) fn prepare(
         .map_or(supplied.as_str(), |body| {
             body.strip_prefix('\n').unwrap_or(body)
         });
+    if !warnings.is_empty() {
+        prompt.push_str(WINS);
+    }
     if !body.is_empty() {
         prompt.push('\n');
         prompt.push_str(body);
@@ -78,6 +101,18 @@ pub(super) fn prepare(
         handoff: card.handoff,
         prompt,
     }))
+}
+
+/// The file a leading "Restart from handoff X" line names, when it is readable.
+fn chosen_handoff(supplied: &str, cwd: &Path, home: &Path) -> Option<PathBuf> {
+    let line = supplied
+        .strip_prefix("Restart from handoff ")?
+        .lines()
+        .next()?;
+    let named = line.split(". Run `").next().unwrap_or(line);
+    let named = named.trim().trim_end_matches('.').trim_matches('`');
+    let path = card::absolute(cwd, home, named);
+    (!named.is_empty() && path.is_file()).then_some(path)
 }
 
 static MD_PATH: LazyLock<Regex> = LazyLock::new(|| {

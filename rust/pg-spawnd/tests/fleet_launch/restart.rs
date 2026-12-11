@@ -113,17 +113,25 @@ pub fn check(launcher: &Launcher) {
             }
             let out = command.output().unwrap();
             let stderr = s.normalize(&out.stderr);
-            assert_eq!(out.status.code(), Some(2), "{stderr}");
+            // Outdated prompt text is a warning, never a refusal.
+            assert_eq!(out.status.code(), Some(0), "{stderr}");
             assert!(
-                stderr.contains("PROMPT-STALE")
+                stderr.contains("warning: prompt text is outdated")
+                    && !stderr.contains("PROMPT-STALE")
                     && stderr.contains(found)
                     && stderr.contains(expected),
                 "{stderr}"
             );
-            assert!(out.stdout.is_empty());
-            assert!(!s.path("child.json").exists());
-            assert!(!s.path("state/session-seq").exists());
-            assert!(!s.path("state/fleet-launch-fallback.jsonl").exists());
+            if !dry {
+                let child = s.json("child.json");
+                let sent = child["argv"].as_array().unwrap().last().unwrap();
+                let sent = sent.as_str().unwrap();
+                assert!(sent.contains("wins over any older handoff path"), "{sent}");
+                assert!(
+                    sent.contains(&format!("Caps: handoff 550000, hard 600000.")),
+                    "{sent}"
+                );
+            }
         }
     }
     let s = sandbox(launcher);
@@ -136,6 +144,7 @@ pub fn check(launcher: &Launcher) {
     assert!(!s.path("child.json").exists());
     check_ready_card(launcher);
     check_ready_snapshot(launcher);
+    check_snapshot_without_marker(launcher);
     check_forward(launcher);
     check_policy_caps(launcher);
     check_explicit_guard(launcher);
@@ -281,10 +290,15 @@ fn check_forward(launcher: &Launcher) {
         format!("Restart from handoff {}.", s.path(OLD).display()),
     )
     .unwrap();
+    // A leading restart line naming a readable file is the caller's chosen handoff.
     let out = launch(&s).args(["--host", REMOTE]).output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(s.normalize(&out.stderr).contains("PROMPT-STALE"));
-    assert!(!s.path("ssh.json").exists());
+    s.expect(&out, 0, "forwarded\n", "");
+    let wire = s.json("ssh.json");
+    let prompt = wire["payload"]["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with(&format!("Restart from handoff {}.", s.path(OLD).display())),
+        "{prompt}"
+    );
 }
 
 fn check_explicit_guard(launcher: &Launcher) {
@@ -321,12 +335,18 @@ fn check_explicit_guard(launcher: &Launcher) {
         .output()
         .unwrap();
     let error = s.normalize(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert_eq!(out.status.code(), Some(0), "{error}");
     assert!(
-        error.contains("PROMPT-STALE caps 550000,600000; expected 425000,500000"),
+        error.contains("warning: prompt text is outdated and ignored: caps 550000,600000; expected 425000,500000"),
         "{error}"
     );
-    assert!(!s.path("child.json").exists());
+    let child = s.json("child.json");
+    let sent = child["argv"].as_array().unwrap().last().unwrap();
+    assert!(sent.as_str().unwrap().starts_with("Restart from handoff "));
+    assert!(sent
+        .as_str()
+        .unwrap()
+        .contains("Caps: handoff 425000, hard 500000."));
 }
 
 fn check_card_order(launcher: &Launcher) {
@@ -398,4 +418,37 @@ fn check_policy_caps(launcher: &Launcher) {
             assert!(record["ctx_guard_source"].is_null());
         }
     }
+}
+
+/// The caller's snapshot starts the restart although the launch record names another session,
+/// so no ready marker is found.
+fn check_snapshot_without_marker(launcher: &Launcher) {
+    let s = sandbox(launcher);
+    let mut saved = s.json("state/launch/review.json");
+    saved["session_id"] = json!("00000000-0000-4000-8000-000000000001");
+    s.write_json("state/launch/review.json", saved);
+    let snapshot = s.path("work/status/handoff-new.ready-snapshot.md");
+    fs::write(&snapshot, "# Fixture handoff\n").unwrap();
+    fs::write(
+        s.path("prompt"),
+        format!(
+            "Restart from handoff {}. Run `plangraph resume-digest --role review` first.\n\nbody\n",
+            snapshot.display()
+        ),
+    )
+    .unwrap();
+    let out = launch(&s).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", s.normalize(&out.stderr));
+    let child = s.json("child.json");
+    let prompt = child["argv"].as_array().unwrap().last().unwrap();
+    let prompt = prompt.as_str().unwrap();
+    assert!(
+        prompt.starts_with(&format!("Restart from handoff {}.", snapshot.display())),
+        "{prompt}"
+    );
+    assert_eq!(
+        prompt.matches("Restart from handoff").count(),
+        1,
+        "{prompt}"
+    );
 }
