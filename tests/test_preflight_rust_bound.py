@@ -58,17 +58,6 @@ def test_check_timeout_uses_the_scaled_bound_for_cargo(tmp_path, monkeypatch, ru
     assert preflight.check_timeout([*runner, "-p", "pg-spawnd"], tmp_path, {}) == 1500
 
 
-@pytest.mark.parametrize("cores,load,expected", [
-    (32, 0.0, 32), (32, 27.0, 5), (32, 30.0, 4), (32, 40.0, 4), (8, 1.0, 7), (2, 0.0, 4)])
-def test_build_jobs_follow_the_free_cores_with_a_floor_of_four(cores, load, expected):
-    assert preflight.build_jobs({}, cores, load) == expected
-
-
-def test_a_configured_job_count_is_kept():
-    assert preflight.build_jobs({"CARGO_BUILD_JOBS": "12"}, 32, 30.0) == 12
-    assert preflight.build_jobs({"CARGO_BUILD_JOBS": "x"}, 32, 30.0) == 4
-
-
 def test_a_timeout_names_the_test_binary_that_was_running(tmp_path, monkeypatch):
     script = tmp_path / "fake_cargo.py"
     script.write_text("import sys, time\n"

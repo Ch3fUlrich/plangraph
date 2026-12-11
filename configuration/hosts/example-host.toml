@@ -45,4 +45,4 @@ site-data = "$HOME/code/site-data"
 # Keys of the repository's [rust_build] (configuration/rust_build.toml) this host sets differently.
 # Absent keys keep the repository value. host-sync writes them to the host's unit environment.
 [rust_build]
-min_jobs = 4
+min_jobs = 2

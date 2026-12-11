@@ -97,7 +97,7 @@ def cargo_child_env(env, *, pin_configured=False, target=None):
     if target is None:
         check_build_pin(pin)
     actual = str(target if target is not None else shared_cargo_target())
-    result = dict(_cargo_cache_env(env), CARGO_TARGET_DIR=actual, CARGO_BUILD_BUILD_DIR=actual)
+    result = dict(_cargo_cache_env(env, actual), CARGO_TARGET_DIR=actual, CARGO_BUILD_BUILD_DIR=actual)
     if target is None and pin:
         result[BUILD_PIN] = json.dumps(pin)
     if pin_configured:
@@ -108,37 +108,16 @@ def cargo_child_env(env, *, pin_configured=False, target=None):
     return result
 
 
-def rust_build_incremental(env):
-    """The incremental choice of configuration/rust_build.toml, as the Rust builder resolves it:
-    the repository default, a host's PLANGRAPH_RUST_BUILD_INCREMENTAL, and off in CI."""
-    if env.get('CI') in ('true', '1'):
-        return False
-    key = 'PLANGRAPH_RUST_BUILD_INCREMENTAL'
-    given = env.get(key, os.environ.get(key))
-    if given is None:
-        try:
-            lines = (Path.home() / '.config/plangraph/rust-build.env').read_text(encoding='utf-8').splitlines()
-            given = next((line.partition('=')[2] for line in lines if line.partition('=')[0].strip() == key), None)
-        except OSError:
-            given = None
-    if given is not None and given.strip().lower() in ('0', 'false', 'no', 'off', '1', 'true', 'yes', 'on'):
-        return given.strip().lower() in ('1', 'true', 'yes', 'on')
-    try:
-        import tomllib
-        text = (Path(__file__).resolve().parents[3] / 'configuration/rust_build.toml').read_text(encoding='utf-8')
-        return bool(tomllib.loads(text)['rust_build']['incremental'])
-    except (OSError, KeyError, ValueError):
-        return True
+def _rust_build_env(env, primary=''):
+    """The cargo settings of `plangraph rust-build env`, the one builder (CI-safe off if it is absent)."""
+    tool = find_host_tool('plangraph', path=env.get('PATH', os.defpath))[0] or find_host_tool(str(Path.home() / '.local/bin/plangraph'))[0]
+    done = subprocess.run([tool, 'rust-build', 'env', *([str(primary)] if primary else [])], env=env, capture_output=True, text=True, check=False) if tool else None
+    return dict(line.split('=', 1) for line in done.stdout.splitlines() if '=' in line) if done and not done.returncode else {'CARGO_INCREMENTAL': '0'}
 
 
-def _cargo_cache_env(env, incremental=None):
-    """The cargo environment of a child; `incremental` None follows the configuration, CI passes False."""
+def _cargo_cache_env(env, primary=''):
     global _sccache_missing_warned
-    if incremental is None:
-        incremental = rust_build_incremental(env)
-    flag = '1' if incremental else '0'
-    result = dict(env)
-    result['CARGO_INCREMENTAL'] = flag
+    result = dict(env, **_rust_build_env(env, primary))
     home = Path.home()
     search = env.get('PATH', os.defpath)
     inherited = env.get('RUSTC_WRAPPER')
@@ -767,7 +746,7 @@ def main(argv=None):
     parser.add_argument('--cargo-cache-env', type=Path, metavar='GITHUB_ENV')
     args = parser.parse_args(argv)
     if args.cargo_cache_env is not None:
-        env = _cargo_cache_env(os.environ, incremental=False)
+        env = _cargo_cache_env(os.environ)
         keys = ('RUSTC_WRAPPER', 'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE', 'CARGO_INCREMENTAL')
         lines = {key: env.get(key, '') for key in keys}
         if any('\n' in value or '\r' in value for value in lines.values()):

@@ -9,13 +9,26 @@ fn none(_: &str) -> Option<String> {
 }
 
 #[test]
-fn defaults_build_incrementally_with_at_least_four_jobs_and_no_compiler_cache() {
+fn defaults_build_incrementally_and_the_jobs_of_all_builds_fit_the_threads() {
     let found = RustBuild::resolve(None, &none);
-    assert!(found.incremental && !found.sccache);
+    assert!(found.incremental);
+    assert_eq!(found.min_jobs, 2);
     assert_eq!(found.jobs(32, 1), 32);
     assert_eq!(found.jobs(32, 8), 4);
-    assert_eq!(found.jobs(8, 8), 4, "never under min_jobs");
     assert_eq!(found.jobs(32, 0), 32);
+    for cores in [1, 2, 8, 32] {
+        for running in 1..=2 * cores {
+            let jobs = found.jobs(cores, running);
+            assert!(jobs >= 1);
+            assert!(
+                running * jobs <= cores.max(running),
+                "{running} builds x {jobs} jobs on {cores} threads"
+            );
+            if running * 2 <= cores {
+                assert!(jobs >= 2, "the floor holds while the builds fit");
+            }
+        }
+    }
 }
 
 #[test]
@@ -41,7 +54,7 @@ fn configuration_file_is_the_embedded_default_and_refuses_unknown_keys() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), rust_build::DEFAULTS);
     assert!(RustBuild::parse("[rust_build]\nincremental = true\nmin_jobs = 0\n").is_err());
     assert!(
-        RustBuild::parse("[rust_build]\nincremental = true\nmin_jobs = 4\nbogus = 1\n").is_err()
+        RustBuild::parse("[rust_build]\nincremental = true\nmin_jobs = 2\nbogus = 1\n").is_err()
     );
 }
 
@@ -66,7 +79,23 @@ fn builder_carries_the_values_and_keeps_what_the_caller_set() {
     assert_eq!(envs["CARGO_BUILD_JOBS"].as_deref(), Some("9"));
     assert_eq!(envs["RUST_TEST_THREADS"].as_deref(), Some("5"));
     assert_eq!(envs["CARGO_INCREMENTAL"].as_deref(), Some("1"));
-    settings.force_incremental(&mut command);
+}
+
+#[test]
+fn the_configured_incremental_value_beats_what_the_caller_holds() {
+    let on = RustBuild::resolve(None, &none);
+    let ci = RustBuild::resolve(None, &|key: &str| (key == "CI").then(|| "true".to_string()));
+    for (settings, wanted) in [(on, "1"), (ci, "0")] {
+        let mut command = Command::new("true");
+        command.env("CARGO_INCREMENTAL", if wanted == "1" { "0" } else { "1" });
+        settings.apply(&mut command, 3);
+        let found = command
+            .get_envs()
+            .find(|(key, _)| *key == "CARGO_INCREMENTAL")
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned());
+        assert_eq!(found.as_deref(), Some(wanted));
+    }
 }
 
 #[test]
@@ -77,7 +106,6 @@ fn host_profile_override_reaches_the_unit_environment() {
     let env = profile.env("/home/x", 0, &|_| None);
     assert_eq!(env[rust_build::ENV_MIN_JOBS], "8");
     assert_eq!(env[rust_build::ENV_INCREMENTAL], "false");
-    assert!(!env.contains_key(rust_build::ENV_SCCACHE));
     assert!(HostProfile::parse("host = \"a-host\"\n[rust_build]\nmin_jobs = 0\n").is_err());
 }
 
@@ -99,13 +127,15 @@ fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 /// No build path hard-codes its own cargo settings: product sources reach `CARGO_INCREMENTAL`
-/// and the job count only through the builder in `rust_build.rs` (and its Python mirror).
+/// and the job count only through the builder in `rust_build.rs`; Python callers run
+/// `plangraph rust-build env`.
 #[test]
 fn no_build_path_hard_codes_cargo_settings() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     sources(&root.join("rust"), &mut files);
     sources(&root.join("src"), &mut files);
+    sources(&root.join("tools"), &mut files);
     let mut found = Vec::new();
     for file in files {
         if file.ends_with("worker-core/src/rust_build.rs") {

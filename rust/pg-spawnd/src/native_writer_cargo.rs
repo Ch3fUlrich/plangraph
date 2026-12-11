@@ -44,6 +44,8 @@ impl Host {
                 return Err("native writer cargo target is a symlink".into());
             }
         }
+        // The pool trim below must find this run's target freshly used, not idle since its last turn.
+        cargo_run_target::touch_run_target(&target);
         let mut hygiene = pg_worker_core::disk_hygiene::Report::default();
         if let Err(error) = cargo_pool::enforce_pool(
             &pin.primary,
@@ -79,6 +81,9 @@ impl Host {
         let Some(lease) = self.cargo_slot.take() else {
             return;
         };
+        if !completed {
+            cargo_run_target::touch_run_target(&lease.path);
+        }
         if completed {
             if let Err(error) = cargo_run_target::reclaim_run_target(lease) {
                 eprintln!(

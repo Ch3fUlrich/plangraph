@@ -29,7 +29,6 @@ from plangraph.spawner.host_ready_source import CARGO_BUILD, build_parent, cargo
 from plangraph.spawner.overflow import available_memory_mb
 
 CHECK_TIMEOUT = 60
-MIN_BUILD_JOBS = 4
 # Leave room for pytest to report a 300 s phase timeout, its 60 s backstop, and cleanup.
 TEST_TIMEOUT = 420
 # Callers without file-only selection can scale the bound for larger test sets.
@@ -76,16 +75,6 @@ def scaled_test_timeout(count):
     if count is None:
         return TEST_TIMEOUT
     return min(MAX_TEST_TIMEOUT, max(TEST_TIMEOUT, count * TEST_PER_PATH_TIMEOUT))
-
-
-def build_jobs(env, cores, load):
-    """CARGO_BUILD_JOBS: the configured positive value, else the free cores, floor MIN_BUILD_JOBS."""
-    configured = env.get("CARGO_BUILD_JOBS", "")
-    if configured.isascii() and configured.isdigit() and int(configured) > 0:
-        return int(configured)
-    if configured:
-        return MIN_BUILD_JOBS
-    return max(MIN_BUILD_JOBS, min(cores, int(cores - load)))
 
 
 def check_timeout(command, cwd=None, env=None):
@@ -658,8 +647,7 @@ def _main(argv, root, cleanup):
     policy_base = test_baseline(root, args.base)
     policy_bases = dict(FILESIZE_REQUIRE_BASE=policy_base, NEWCODE_BASE=policy_base,
                         CHANGELOG_BASE=policy_base)
-    load, cores = host_load()
-    env = dict(os.environ, CARGO_BUILD_JOBS=str(build_jobs(os.environ, cores, load)))
+    env = dict(os.environ)
     env['PATH'] = cargo_path(env)
     env = cargo_child_env(env)
     # Nested test repositories own their revision history, not this checkout's base.

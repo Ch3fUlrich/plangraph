@@ -15,7 +15,6 @@ pub const HOST_FILE: &str = ".config/plangraph/rust-build.env";
 pub const ENV_INCREMENTAL: &str = "PLANGRAPH_RUST_BUILD_INCREMENTAL";
 pub const ENV_MIN_JOBS: &str = "PLANGRAPH_RUST_BUILD_MIN_JOBS";
 pub const ENV_DEBUG_INFO: &str = "PLANGRAPH_RUST_BUILD_DEBUG_INFO";
-pub const ENV_SCCACHE: &str = "PLANGRAPH_RUST_BUILD_SCCACHE";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,8 +23,6 @@ pub struct RustBuild {
     pub min_jobs: usize,
     #[serde(default)]
     pub debug_info: String,
-    #[serde(default)]
-    pub sccache: bool,
 }
 
 #[derive(Deserialize)]
@@ -70,9 +67,6 @@ impl RustBuild {
         if let Some(value) = pick(ENV_DEBUG_INFO) {
             found.debug_info = value;
         }
-        if let Some(value) = pick(ENV_SCCACHE).and_then(|v| flag(&v)) {
-            found.sccache = value;
-        }
         if var("CI").is_some_and(|v| v == "true" || v == "1") {
             found.incremental = false;
         }
@@ -96,9 +90,17 @@ impl RustBuild {
         }
     }
 
-    /// Jobs of one build among `running` builds on `cores` threads.
+    /// Jobs of one build among `running` builds on `cores` threads. `min_jobs` is the floor
+    /// while the builds fit; beyond that each gets an equal share (at least one), so the jobs
+    /// of all running builds never sum to more than the threads.
     pub fn jobs(&self, cores: usize, running: usize) -> usize {
-        (cores / running.max(1)).max(self.min_jobs)
+        let running = running.max(1);
+        let share = (cores / running).max(1);
+        if running.saturating_mul(self.min_jobs) <= cores {
+            share.max(self.min_jobs)
+        } else {
+            share
+        }
     }
 
     /// The `PLANGRAPH_RUST_BUILD_*` lines that make a host (or a unit) build as `self`.
@@ -107,7 +109,6 @@ impl RustBuild {
             (ENV_INCREMENTAL, self.incremental.to_string()),
             (ENV_MIN_JOBS, self.min_jobs.to_string()),
             (ENV_DEBUG_INFO, self.debug_info.clone()),
-            (ENV_SCCACHE, self.sccache.to_string()),
         ])
     }
 
@@ -116,8 +117,22 @@ impl RustBuild {
         command.env("CARGO_INCREMENTAL", self.incremental_flag());
     }
 
-    /// Put the cargo settings on a build command; a value the caller already set wins, except
-    /// that CI always keeps its own incremental choice.
+    /// The cargo settings of a build as `KEY=VALUE` lines, for a caller that builds its own
+    /// child environment (`plangraph rust-build env`). `primary` is the cargo pool whose busy
+    /// builds share the host's threads.
+    pub fn env_lines(&self, primary: Option<&std::path::Path>) -> Vec<String> {
+        let running = primary.map_or(1, |path| crate::cargo_pool::busy_slots(path).unwrap_or(1));
+        let mut command = Command::new("cargo");
+        self.apply(&mut command, self.jobs(crate::cargo_pool::host_cores(), running + 1));
+        command
+            .get_envs()
+            .filter_map(|(key, value)| Some(format!("{}={}", key.to_str()?, value?.to_str()?)))
+            .collect()
+    }
+
+    /// Put the cargo settings on a build command. The configured incremental choice (and
+    /// debug info) always replaces the caller's value; only the job count and the test
+    /// threads keep a value the caller already set.
     pub fn apply(&self, command: &mut Command, jobs: usize) {
         let set = |command: &Command, key: &str| {
             command
@@ -128,13 +143,13 @@ impl RustBuild {
                     |(_, value)| value.is_some(),
                 )
         };
+        self.force_incremental(command);
         let mut wanted = vec![
-            ("CARGO_INCREMENTAL", self.incremental_flag().to_string()),
             ("CARGO_BUILD_JOBS", jobs.to_string()),
             ("RUST_TEST_THREADS", jobs.to_string()),
         ];
         if !self.debug_info.is_empty() {
-            wanted.push(("CARGO_PROFILE_DEV_DEBUG", self.debug_info.clone()));
+            command.env("CARGO_PROFILE_DEV_DEBUG", &self.debug_info);
         }
         for (key, value) in wanted {
             if !set(command, key) {

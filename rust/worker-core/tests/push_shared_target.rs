@@ -72,8 +72,24 @@ with tempfile.TemporaryDirectory() as directory:
 fn preflight_overrides_private_target_and_holds_shared_lease() {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let tmp = tempfile::tempdir().unwrap();
+    // A stand-in for `plangraph rust-build env`: the seat environment carries what it prints.
+    let stub = tmp.path().join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    pg_worker_core::executable_test_support::write_executable(
+        stub.join("plangraph"),
+        "#!/bin/sh\nprintf 'CARGO_INCREMENTAL=1\\nCARGO_BUILD_JOBS=7\\n'\n",
+    );
+    let path = format!(
+        "{}:{}",
+        stub.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let output = test_python::command()
         .current_dir(&repo)
+        .env("PATH", path)
+        .env_remove("CI")
+        .env_remove("CARGO_INCREMENTAL")
+        .env_remove("CARGO_BUILD_JOBS")
         .env("PYTHONPATH", repo.join("src"))
         .env_remove(pg_worker_core::cargo_build_target::PIN_ENV)
         .env_remove(pg_worker_core::cargo_build_target::BUILD_MOUNTS)
@@ -97,7 +113,7 @@ def run(command, cwd, env):
         assert Path(env['CARGO_TARGET_DIR']).parent == shared / 'policy-bin'
     else:
         assert env['CARGO_TARGET_DIR'] == str(shared)
-    assert env['CARGO_INCREMENTAL'] == ('1' if h.rust_build_incremental(os.environ) else '0')
+    assert env['CARGO_INCREMENTAL'] == '1' and env['CARGO_BUILD_JOBS'] == '7'
     if command[0] == 'cargo':
         try:
             with cargo_lease(exclusive=True):

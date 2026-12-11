@@ -112,7 +112,6 @@ pub struct RustBuildOverride {
     pub incremental: Option<bool>,
     pub min_jobs: Option<usize>,
     pub debug_info: Option<String>,
-    pub sccache: Option<bool>,
 }
 
 /// Where a profile and its configured state disagree.
@@ -399,10 +398,6 @@ impl HostProfile {
                 rb.min_jobs.map(|v| v.to_string()),
             ),
             (crate::rust_build::ENV_DEBUG_INFO, rb.debug_info.clone()),
-            (
-                crate::rust_build::ENV_SCCACHE,
-                rb.sccache.map(|v| v.to_string()),
-            ),
         ] {
             if let Some(value) = value {
                 env.insert(key.into(), value);

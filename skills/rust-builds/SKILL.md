@@ -28,7 +28,7 @@ only what it changed; your own settings throw that away.
 `configuration/rust_build.toml` sets, for every host: incremental compilation on (an edit of
 one library crate rebuilds that crate and its dependents, 10 to 15 seconds instead of a
 minute), jobs per build = the host's threads divided by its running builds, at least
-`min_jobs`, and no compiler cache (`sccache = false`: it skips incremental crates). A host
+`min_jobs` while the builds fit the threads. A host
 overrides single keys in its host profile `[rust_build]` or in
 `~/.config/plangraph/rust-build.env`. CI builds without incremental whatever these say.
 `plangraph setup apply` writes the host file; `plangraph doctor site` prints `RUST-BUILD` rows

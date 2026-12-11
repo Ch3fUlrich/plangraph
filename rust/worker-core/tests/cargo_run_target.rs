@@ -153,3 +153,27 @@ fn the_sweep_keeps_a_live_runs_target_and_removes_a_dead_ones() {
     );
     assert!(live.path.exists(), "a held target is never removed");
 }
+
+#[test]
+fn a_touched_target_keeps_its_warm_cache_past_the_idle_grace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("target");
+    let kept = acquire_run_target(&primary, "run-kept", u64::MAX).unwrap();
+    let lost = acquire_run_target(&primary, "run-lost", u64::MAX).unwrap();
+    let (kept_path, lost_path) = (kept.path.clone(), lost.path.clone());
+    drop(kept);
+    drop(lost);
+    let old = SystemTime::now() - Duration::from_secs(5 * 24 * 3600);
+    for path in [&kept_path, &lost_path] {
+        let stamp = fs::File::options()
+            .write(true)
+            .open(path.join(".pg-run-used"))
+            .unwrap();
+        stamp.set_modified(old).unwrap();
+    }
+    pg_worker_core::cargo_run_target::touch_run_target(&kept_path);
+    let mut report = Report::default();
+    sweep_at_for_tests(&primary, None, true, SystemTime::now(), &mut report).unwrap();
+    assert!(kept_path.exists(), "a target used this turn stays");
+    assert!(!lost_path.exists(), "an idle one goes");
+}
