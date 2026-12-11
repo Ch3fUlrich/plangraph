@@ -15,6 +15,7 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
     let folded = "e".repeat(40);
     let train = "f".repeat(40);
     let main = "1".repeat(40);
+    let young = "2".repeat(40);
     // Keep the fixture well past the threshold regardless of execution speed.
     let since = chrono::Utc::now() - chrono::Duration::hours(2);
     let root = home.path().join(".local/state/plangraph");
@@ -28,6 +29,21 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
         )
         .unwrap();
     }
+    let young_run = root.join("runs/run-young");
+    fs::create_dir_all(&young_run).unwrap();
+    fs::write(
+        young_run.join("record.json"),
+        json!({"repo":"team/repo","reviews":[{"head":young,"verdict":"ACCEPT",
+            "head_acceptance":{"head":young,"accepted_at":chrono::Utc::now().timestamp(),
+                "seat_runs":["run-youngseat"]}}]})
+        .to_string(),
+    )
+    .unwrap();
+    let answers = home.path().join("answers");
+    fs::create_dir(&answers).unwrap();
+    fs::write(answers.join("retired.txt"), format!(
+        "[served by retired-seat via spawner run run-youngseat, status completed]\nFILES READ: src/lib.rs\nHEAD: {young}\nVERDICT: ACCEPT\n"
+    )).unwrap();
     let receipts = root.join("landing/delta-acceptance");
     fs::create_dir_all(&receipts).unwrap();
     fs::write(
@@ -84,6 +100,7 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
             .env("PATH", home.path())
             .env("HOME", home.path())
             .env("PLANGRAPH_ENV_FILE", home.path().join("empty.env"))
+            .env("PG_LAND_ACCEPT_DIR", &answers)
             .args(args)
             .output()
             .unwrap();
@@ -111,10 +128,16 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
                 "{pass}"
             );
         }
+        assert!(
+            pass.lines()
+                .any(|line| line.starts_with(&format!("ACCEPTED {young} "))
+                    && line.contains("acceptance no longer counted")),
+            "{pass}"
+        );
     }
     let inbox = command(&["oversight", "inbox", "--open", "--json"]);
     let rows: Vec<Value> = serde_json::from_str(inbox.lines().last().unwrap()).unwrap();
-    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows.len(), 4, "{rows:?}");
     for (head, _, state) in expected {
         let row = rows
             .iter()
@@ -123,6 +146,24 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
         assert_eq!(row["evidence"]["status"], state);
         assert!(row["evidence"]["age_seconds"].as_i64().unwrap() > 3600);
     }
+    let young_row = rows
+        .iter()
+        .find(|row| row["evidence"]["head"] == young)
+        .unwrap();
+    assert!(young_row["evidence"]["age_seconds"].as_i64().unwrap() < 3600);
+    let request = young_row["evidence"]["review_request"].as_str().unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(request).unwrap()).unwrap();
+    assert_eq!(saved["head"], young);
+    assert_eq!(saved["repository"], "team/repo");
+    assert_eq!(saved["status"], "queued");
+    assert_eq!(
+        fs::read_dir(root.join("landing/review-queue"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+            .count(),
+        1
+    );
     let waiting = command(&["land-train", "waiting", "--repo", "."]);
     assert!(
         waiting

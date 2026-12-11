@@ -38,6 +38,11 @@ impl Waiting {
         self.age_seconds > 3600 && !matches!(self.status, Status::InTrain(_))
     }
 
+    /// A historical acceptance under a retired policy needs a new review.
+    pub(crate) fn needs_review(&self) -> bool {
+        matches!(self.status, Status::ReviewUncounted)
+    }
+
     /// Render the reason and elapsed acceptance time for the landing owner.
     pub(crate) fn line(&self) -> String {
         let reason = match &self.status {

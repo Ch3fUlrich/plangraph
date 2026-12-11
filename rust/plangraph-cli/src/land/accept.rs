@@ -1,5 +1,6 @@
 //! Bind a train part to a counted review answer and a uniquely owned launcher run.
 use super::train::PartIn;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,15 @@ impl AcceptGate {
                 .filter(|entry| !entry.is_empty())
                 .collect(),
         }
+    }
+
+    /// Identify the current counting rules independent of the order of configured aliases.
+    pub(super) fn policy_id(&self) -> String {
+        let single: std::collections::BTreeSet<_> = self.single_seat.iter().collect();
+        format!(
+            "{:x}",
+            Sha256::digest(format!("{single:?}\n{REQUIRED_LEGS:?}"))
+        )
     }
 }
 

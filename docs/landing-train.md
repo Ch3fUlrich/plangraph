@@ -381,3 +381,14 @@ historical receipt with the current train seat policy. The oversight runner
 takes the corresponding settings from `PG_LAND_ACCEPT_DIR` and
 `PG_LAND_SINGLE_SEAT`. A historically accepted head with an available answer
 that no longer counts under the current policy is named for follow-up.
+
+The oversight check raises a finding as soon as it sees an uncounted acceptance,
+even if the head has waited less than an hour. The finding names a durable
+review request under the landing state directory. Repeated checks keep one
+request per repository, exact head and counting policy.
+
+Run `plangraph land-train review-queued --repo DIR --head SHA --accept-dir DIR`
+with the same seat settings to submit that request through the standard review
+route. The command rechecks the head and seat policy before submitting. A stale
+base keeps the request queued under the review freshness rule. An unknown
+submission result stays on the request for inspection.

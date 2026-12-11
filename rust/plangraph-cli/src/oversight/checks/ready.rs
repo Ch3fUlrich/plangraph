@@ -2,7 +2,7 @@ use super::{Context, Observation};
 use crate::ci_watch::github::{repository, Gh, Github};
 use crate::land::{
     accept::{self, AcceptGate},
-    git,
+    git, review_retry,
     waiting::{Status, Waiting},
 };
 use crate::oversight::{
@@ -28,20 +28,43 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
     let accept_dir = ctx.env.get("PG_LAND_ACCEPT_DIR").map(Path::new);
     let single = ctx.env.get("PG_LAND_SINGLE_SEAT").map(String::as_str);
     let rows = observe(ctx.home, Path::new("."), ctx.now, accept_dir, single)?;
+    let policy = accept_dir
+        .filter(|_| rows.iter().any(Waiting::needs_review))
+        .map(|dir| -> Result<_, String> {
+            let origin = git::out(Path::new("."), &["remote", "get-url", "origin"])?;
+            Ok((
+                repository(&origin)?,
+                AcceptGate::new(
+                    dir.to_owned(),
+                    single.unwrap_or(accept::DEFAULT_SINGLE_SEAT),
+                ),
+            ))
+        })
+        .transpose()?;
+    let mut queue_error = None;
     let signals = rows
         .iter()
-        .filter(|row| row.alarm())
+        .filter(|row| row.alarm() || row.needs_review())
         .map(|row| {
             let mut signal = Signal::new(&row.head, Severity::Warn, &row.line());
             signal.window_count = Some(1);
             signal.evidence = json!(row);
+            if let Some((repository, gate)) = policy.as_ref().filter(|_| row.needs_review()) {
+                match review_retry::enqueue(ctx.home, repository, gate, row, ctx.now) {
+                    Ok(path) => signal.evidence["review_request"] = json!(path),
+                    Err(error) => {
+                        signal.evidence["review_queue_error"] = json!(error);
+                        queue_error = Some(error);
+                    }
+                }
+            }
             signal
         })
         .collect();
     Ok(Observation {
         signals,
-        complete: true,
-        blind: None,
+        complete: queue_error.is_none(),
+        blind: queue_error,
         data: json!(rows),
     })
 }
@@ -114,10 +137,10 @@ fn project(
                 break;
             }
         }
-        let status = if let Some(pr) = in_train {
-            Status::InTrain(pr)
-        } else if uncounted.contains(&head) {
+        let status = if uncounted.contains(&head) {
             Status::ReviewUncounted
+        } else if let Some(pr) = in_train {
+            Status::InTrain(pr)
         } else if let Some(pr) = pull {
             pull_status(repo, gh, pr, &head, &mut required)?
         } else {

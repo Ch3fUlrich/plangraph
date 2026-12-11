@@ -84,3 +84,5 @@ rust/plangraph-cli/src/land/waiting.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/waiting_tests.rs -> docs/landing-train.md
 rust/plangraph-cli/src/oversight/checks/ready_tests.rs -> docs/host-tools.md
 rust/plangraph-cli/src/oversight/checks/ready_gate.rs -> docs/host-tools.md
+rust/plangraph-cli/src/land/review_retry.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/review_retry_tests.rs -> docs/landing-train.md
