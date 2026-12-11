@@ -51,7 +51,13 @@ sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(SPLIT))
 sys.path.insert(0, str(TOOLS / "hooks"))
 import scrub_check as sc  # noqa: E402
-from redact_common import redact_credentials  # noqa: E402
+
+try:
+    from redact_common import redact_credentials  # noqa: E402
+except ImportError:  # An installed copy without its sibling still gates every push.
+    def redact_credentials(text, mask="***"):
+        """Withhold the whole text: without the masking rules nothing can be shown safely."""
+        return "reason withheld: redact_common.py is missing"
 
 # Public allow-lists reviewed into the repo; loaded always so pushes of already
 # vetted files behave like the CI tree scan.  Never a place for private words.
@@ -479,15 +485,17 @@ def _record_refusal(reason, outcome):
     """Append one private event for a push without a native writer's run record."""
     if not outcome or os.environ.get("PLANGRAPH_NATIVE_PUSH_RECORD") == "1":
         return
-    state = Path(os.environ.get("PLANGRAPH_STATE_DIR", Path.home() / ".local/state/plangraph"))
     payload = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                "reason": redact_credentials(reason or f"pre-push gate exit {outcome}")[:512]}
     try:
+        # An empty variable means unset; an unresolvable home only skips the record.
+        state = Path(os.environ.get("PLANGRAPH_STATE_DIR")
+                     or Path.home() / ".local/state/plangraph")
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
         flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
         with os.fdopen(os.open(state / "pre-push-refusals.jsonl", flags, 0o600), "ab") as log:
             log.write((json.dumps(payload) + "\n").encode("utf-8"))
-    except OSError:
+    except (OSError, RuntimeError, KeyError):
         print("pre-push: could not record refusal", file=sys.stderr)
 
 
