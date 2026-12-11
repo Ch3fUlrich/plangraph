@@ -137,3 +137,34 @@ fn cut_reports_success_when_post_publish_cleanup_fails() {
         ]
     );
 }
+
+#[test]
+fn cut_refuses_duplicate_base_and_branch_flags_before_publishing() {
+    let fx = real_gate();
+    let source = fx.hand_cut("source.txt", "");
+    for (flag, value) in [("--base", fx.base.as_str()), ("--branch", "second-branch")] {
+        let mut argv = args(&[
+            "cut",
+            "--repo",
+            fx.p().to_str().unwrap(),
+            "--base",
+            &fx.base,
+            "--branch",
+            "sliced",
+            "--commits",
+            &source,
+        ]);
+        argv.extend(args(&[flag, value]));
+        let result = super::cli::run_inner(fx.p(), &argv, &python);
+        assert_eq!(result, Err(format!("cut: duplicate {flag}")));
+        assert!(g(
+            fx.p(),
+            &[
+                "for-each-ref",
+                "refs/heads/sliced",
+                "refs/heads/second-branch"
+            ]
+        )
+        .is_empty());
+    }
+}

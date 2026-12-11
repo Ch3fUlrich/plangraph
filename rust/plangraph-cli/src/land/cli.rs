@@ -5,6 +5,7 @@ use super::main_gh;
 use super::main_state::State;
 use super::resolve::{self, Adopted, Append, Outcome, Refusal};
 use super::train::{check_freeze, require_open_main, BuildOpen, Freeze, Manifest, PartIn};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -219,17 +220,37 @@ fn flag_value(args: &[String], names: &[&str]) -> String {
         .unwrap_or_default()
 }
 
+/// Parse paired flags for dispatch and for recording the parameters a cut uses.
+fn paired_flags(cmd: &str, rest: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut flags = BTreeMap::new();
+    let mut it = rest.iter();
+    while let Some(k) = it.next() {
+        let key = k.strip_prefix("--").ok_or(USAGE)?;
+        if key == "combine" && (cmd != "build" || flags.contains_key("combine")) {
+            return Err("combine: supply --combine once and only with build".into());
+        }
+        let duplicate = flags
+            .insert(key.to_owned(), it.next().ok_or(USAGE)?.clone())
+            .is_some();
+        if cmd == "cut" && duplicate {
+            return Err(format!("cut: duplicate --{key}"));
+        }
+    }
+    Ok(flags)
+}
+
 pub fn run(home: &Path, args: &[String]) -> i32 {
     let python = || crate::base_fresh::python_command(None);
     let started = std::time::Instant::now();
     let result = run_inner(home, args, &python);
     if args.first().is_some_and(|cmd| cmd == "cut") {
+        let flags = paired_flags("cut", &args[1..]).ok();
         crate::site::record(
             home,
             serde_json::json!({
                 "command": "land-train-cut",
-                "branch": flag_value(args, &["--branch"]),
-                "base": flag_value(args, &["--base"]),
+                "branch": flags.as_ref().and_then(|flags| flags.get("branch")),
+                "base": flags.as_ref().and_then(|flags| flags.get("base")),
                 "duration_ms": started.elapsed().as_millis() as u64,
                 "outcome": if result.is_ok() { "ok" } else { "error" },
                 "error": result.as_ref().err().and_then(|err| err.lines().next()),
@@ -297,15 +318,7 @@ pub(super) fn run_inner(
         // Its own flags: --apply takes no value and --deploy repeats.
         return super::finish_cli::run_cli(rest);
     }
-    let mut flags = std::collections::BTreeMap::new();
-    let mut it = rest.iter();
-    while let Some(k) = it.next() {
-        let key = k.strip_prefix("--").ok_or(USAGE)?;
-        if key == "combine" && (cmd != "build" || flags.contains_key("combine")) {
-            return Err("combine: supply --combine once and only with build".into());
-        }
-        flags.insert(key.to_owned(), it.next().ok_or(USAGE)?.clone());
-    }
+    let flags = paired_flags(cmd, rest)?;
     let need = |k: &str| {
         flags
             .get(k)
