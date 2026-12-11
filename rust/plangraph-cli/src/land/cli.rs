@@ -349,6 +349,9 @@ pub(super) fn run_inner(
         if key == "combine" && (cmd != "build" || flags.contains_key("combine")) {
             return Err("combine: supply --combine once and only with build".into());
         }
+        if cmd == "cut" && flags.contains_key(key) {
+            return Err(format!("cut: duplicate --{key}"));
+        }
         flags.insert(key.to_owned(), it.next().ok_or(USAGE)?.clone());
     }
     let need = |k: &str| {
