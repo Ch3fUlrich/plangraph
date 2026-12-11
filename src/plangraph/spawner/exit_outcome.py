@@ -453,7 +453,7 @@ def terminal_reason(record, job=None):
             if record.get(field):
                 record[field] = without_progress(record[field])
     reason = record.get('reason')
-    if reason in TERMINAL_REASONS:
+    if reason in TERMINAL_REASONS or reason == 'auth_required':
         return
     if record.get('status') in ('failed', 'refused'):
         diagnostic = '\n'.join(record.get(key) or '' for key in ('error', 'stderr', 'stderr_tail'))
