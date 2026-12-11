@@ -1,14 +1,14 @@
-//! The effects of `land_go` over `gh`, `tools/merge_batch.py land`, a post command and the keeper CLI.
+//! The effects of `land_go` over `gh`, `tools/merge_batch.py land` and a post command.
 use crate::land_go::{pass, GoRow, Landing};
 use std::{io::Write, path::PathBuf, process::Command};
 
-const USAGE: &str = "land-go --rows FILE --done FILE --repo OWNER/NAME --checkout DIR --post-cmd CMD [--keeper-cmd CMD]";
+const USAGE: &str =
+    "land-go --rows FILE --done FILE --repo OWNER/NAME --checkout DIR --post-cmd CMD";
 
 struct Shell {
     repo: String,
     checkout: PathBuf,
     post_cmd: Vec<String>,
-    keeper_cmd: Vec<String>,
 }
 
 fn run(program: &str, args: &[&str], dir: Option<&PathBuf>) -> Result<String, String> {
@@ -129,16 +129,6 @@ impl Landing for Shell {
         args.push(line);
         run(program, &args, None).map(|_| ())
     }
-    fn close_merged_dry_run(&self, key: &str, decision: &str) -> Result<String, String> {
-        let (program, args) = self.keeper_cmd.split_first().ok_or("no keeper command")?;
-        let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
-        args.extend(["close-merged", key, decision]);
-        let out = run(program, &args, None)?;
-        out.lines()
-            .next()
-            .map(str::to_string)
-            .ok_or_else(|| "no result line".to_string())
-    }
 }
 
 /// One pass over the GO rows; the timer that runs it is the watch.
@@ -159,7 +149,7 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
             "--repo",
             "--checkout",
             "--post-cmd",
-            "--keeper-cmd",
+            "--keeper-cmd", // Accepted for compatibility; the land step owns closure.
         ]
         .contains(&flag.as_str())
             || flags.insert(flag, value).is_some()
@@ -173,12 +163,6 @@ pub(crate) fn execute(args: Vec<String>, out: &mut dyn Write) -> Result<(), Stri
         repo: get("--repo")?,
         checkout: PathBuf::from(get("--checkout")?),
         post_cmd: words(get("--post-cmd")?),
-        keeper_cmd: words(
-            flags
-                .get("--keeper-cmd")
-                .cloned()
-                .unwrap_or_else(|| "plangraph-keeper".into()),
-        ),
     };
     pass(
         &PathBuf::from(get("--rows")?),
