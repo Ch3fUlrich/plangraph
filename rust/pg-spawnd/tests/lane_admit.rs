@@ -22,6 +22,14 @@ fn write_run(state: &Path, id: &str, record: &Value) {
     .unwrap();
 }
 
+/// Start lane fixtures with local state and let Keeper cases supply their own environment.
+fn local_lane_environment(command: &mut Command) -> &mut Command {
+    command
+        .env_remove("PLANGRAPH_SPAWN_ITEM")
+        .env_remove("PG_URL")
+        .env_remove("PG_TOKEN_FILE")
+}
+
 /// The verb as the Python launch boundary calls it: JSON on stdin, the card to register on stdout.
 fn lane_admit(state: &Path, prompt: &str, card: Value) -> Result<Value, String> {
     lane_admit_with(state, prompt, card, |_| {})
@@ -34,12 +42,9 @@ fn lane_admit_with(
     configure: impl FnOnce(&mut Command),
 ) -> Result<Value, String> {
     let mut command = Command::new(binary::spawnd());
-    command
+    local_lane_environment(&mut command)
         .args(["lane-admit", "--state"])
         .arg(state)
-        .env_remove("PLANGRAPH_SPAWN_ITEM")
-        .env_remove("PG_URL")
-        .env_remove("PG_TOKEN_FILE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -66,7 +71,7 @@ mod keeper;
 /// What the spawner and the supervisor publish for an admitted launch: the record the production
 /// `annotate_item` writes from the card, then the mark and the saved brief the supervisor adds.
 fn register(state: &Path, id: &str, prompt: &str, card: &Value) {
-    let mut python = test_python::command()
+    let mut python = local_lane_environment(&mut test_python::command())
         .args([
             "-c",
             "import json, sys\nfrom plangraph.spawner.item_key import annotate_item\n\
@@ -226,7 +231,7 @@ fn native_spawn(state: &Path, prompt: &str, card: &Value) -> String {
 
 fn native_spawn_with(state: &Path, prompt: &str, card: &Value, options: Value) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command()
+    let output = local_lane_environment(&mut test_python::command())
         .current_dir(&root)
         .env("NATIVE_BINARY", binary::spawnd())
         .env("STATE", state)
@@ -387,7 +392,7 @@ fn a_valid_near_limit_card_stays_admissible_after_the_keys_are_attached() {
 /// refusal text of the options or the lane check.
 fn open_queue(state: &Path, prompt: &str, card: &Value, options: Value) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command()
+    let output = local_lane_environment(&mut test_python::command())
         .current_dir(&root)
         .env("NATIVE_BINARY", binary::spawnd())
         .env("STATE", state)
