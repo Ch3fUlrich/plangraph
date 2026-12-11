@@ -279,7 +279,10 @@ def build(request: dict) -> dict:
                 raise LaunchRefused('unavailable', reason)
             if admitted_by_render(leg.model):
                 events.append(dict(event='admitted_by_render', model=leg.model))
-            exe = codex or shutil.which(cmd[0], path=env.get('PATH')) or cmd[0]
+            from plangraph.routing_support.clients import resolve_harness_client
+            exe, searched = (codex, None) if codex else resolve_harness_client(cmd[0], env)
+            if exe is None:
+                raise LaunchRefused('harness_not_found', f'{cmd[0]} {searched}')
             exe, reason = runner._resolve_launch(exe, cmd[1:], is_nt=runner._is_nt())
             if reason:
                 raise LaunchRefused('launch', reason)

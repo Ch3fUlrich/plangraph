@@ -440,7 +440,8 @@ class SpawnerRunner:
                 job.events.append({'event': 'render_refused', 'reason': render_reason})
                 return job
 
-            from plangraph.routing_support.clients import CODEX_REVIEW_CLIENT_MISSING, PromptTransportError, codex_review_client, launch_stdin_payload
+            from plangraph.routing_support.clients import (CODEX_REVIEW_CLIENT_MISSING, PromptTransportError,
+                codex_review_client, launch_stdin_payload, resolve_harness_client)
             from .resolver import host_skip_reason_async
             codex, missing_client = codex_review_client(cmd[0], role, job_id, env=child_env)
             unavailable = missing_client or await host_skip_reason_async(dict(model=model_or_combo, harness=cmd[0]), env=child_env)
@@ -452,8 +453,7 @@ class SpawnerRunner:
             if admitted_by_render(model_or_combo):  # trace a later launch failure to D-2869
                 job.events.append({'event': 'admitted_by_render', 'model': model_or_combo})
 
-            import shutil
-            resolved_exe = codex or shutil.which(cmd[0], path=child_env.get("PATH")) or cmd[0]
+            resolved_exe = codex or resolve_harness_client(cmd[0], child_env)[0] or cmd[0]
             try:
                 payload = launch_stdin_payload(cmd, prompt, resolved_exe, is_nt=_is_nt())
             except PromptTransportError as exc:

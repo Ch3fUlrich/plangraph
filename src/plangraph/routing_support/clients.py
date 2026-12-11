@@ -7,9 +7,11 @@ Preserves Windows SystemRoot/COMSPEC/PATHEXT/TEMP environment variables (D-2090 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import stat
+from functools import lru_cache
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,6 +89,7 @@ CODEX_REVIEW_CLIENT_MISSING = 10
 
 def resolve_codex_client(env=None):
     """Use the configured executable, the user install, then the process PATH."""
+    from plangraph.spawner.host_ready import harness_path
     env = os.environ if env is None else env
     configured = env.get("PLANGRAPH_CODEX_BIN")
     if configured:
@@ -98,7 +101,30 @@ def resolve_codex_client(env=None):
         local = Path(home) / ".local" / "bin" / ("codex.exe" if os.name == "nt" else "codex")
         if local.is_absolute() and (executable := shutil.which(str(local))):
             return executable, str(local)
-    return shutil.which("codex", path=env.get("PATH", os.defpath)), "PATH"
+    return shutil.which("codex", path=harness_path(env)), "PATH"
+
+
+@lru_cache(maxsize=32)
+def _warn_harness_path(harness):
+    """Warn once per process when a harness relies on PATH."""
+    logging.getLogger(__name__).warning("Harness %s is using PATH discovery", harness)
+
+
+def resolve_harness_client(harness, env=None):
+    """Resolve a host-configured harness or use the spawner's effective PATH."""
+    if harness == "codex":
+        return resolve_codex_client() if env is None else resolve_codex_client(env)
+    from plangraph.spawner.host_ready import harness_path
+    env = os.environ if env is None else env
+    name = f"PLANGRAPH_{harness.upper()}_BIN"
+    if configured := env.get(name) or os.environ.get(name):
+        candidate = Path(configured).expanduser()
+        return (shutil.which(str(candidate)) if candidate.is_absolute() else None), configured
+    path = harness_path(env)
+    executable = shutil.which(harness, path=path)
+    if executable:
+        _warn_harness_path(harness)
+    return (os.path.abspath(executable) if executable else None), path
 
 
 def codex_review_client(harness, role, tag, *, env=None):

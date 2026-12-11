@@ -1,4 +1,5 @@
 """Synthetic boundary regressions, not live acceptance."""
+import asyncio
 import os
 import shutil
 import socket
@@ -11,7 +12,7 @@ from plangraph.routing_support import leg_state, resolver, host_keys
 
 
 @pytest.fixture(autouse=True)
-def isolated(monkeypatch):
+def isolated(monkeypatch, tmp_path):
     from plangraph.spawner import leg_probe
     def deny(*a, **kw):
         pytest.fail('external access forbidden')
@@ -19,6 +20,9 @@ def isolated(monkeypatch):
     monkeypatch.setattr(subprocess, 'run', deny)
     monkeypatch.setattr(host_keys, '_keys_path', deny)
     monkeypatch.setattr(leg_probe, '_INFLIGHT', {})
+    executable = tmp_path / ('opencode.exe' if os.name == 'nt' else 'opencode')
+    executable.touch(mode=0o755)
+    monkeypatch.setenv('PLANGRAPH_OPENCODE_BIN', str(executable))
     yield
     assert leg_probe._INFLIGHT == {}
 
@@ -120,7 +124,7 @@ def test_catalog_policy_is_not_mutated(tmp_path):
 
 def test_bounded_discovery(monkeypatch):
     def run(argv, **kwargs):
-        assert argv == ['opencode', 'models', '--standalone']
+        assert argv == [os.environ['PLANGRAPH_OPENCODE_BIN'], 'models', '--standalone']
         assert kwargs['timeout'] == 8 and kwargs['shell'] is False
         return SimpleNamespace(stdout='opencode-go/sample\n')
     monkeypatch.setattr(subprocess, 'run', run)
@@ -141,6 +145,7 @@ def test_model_discovery_uses_the_spawner_harness_path_and_reports_missing_binar
         return SimpleNamespace(stdout="opencode-go/sample\n")
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("PLANGRAPH_OPENCODE_BIN")
     monkeypatch.delenv("NVM_DIR", raising=False)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     assert leg_state.LegAdapter.standalone_models() == ["opencode-go/sample"]
@@ -169,6 +174,35 @@ def test_discovery_child_never_inherits_parent_only_management_token(monkeypatch
     assert leg_state.LegAdapter.standalone_models() == ['opencode-go/sample']
     assert TOKEN_ENV not in seen['env'] and TOKEN_FILE_ENV not in seen['env']
     assert seen['env']['PATH_PROBE_KEEP'] == 'kept'
+
+
+@pytest.mark.skipif(os.name != "posix", reason="executable fixture")
+def test_configured_harness_is_shared_by_discovery_planning_and_probe(tmp_path, monkeypatch):
+    """A configured executable can be outside PATH."""
+    from plangraph.planner.legs import client_installed
+    from plangraph.spawner import leg_probe
+
+    executable = tmp_path / "configured" / "opencode"
+    executable.parent.mkdir()
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o755)
+    monkeypatch.setenv("PLANGRAPH_OPENCODE_BIN", str(executable))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+
+    def run(argv, **kwargs):
+        assert argv == [str(executable), "models", "--standalone"]
+        return SimpleNamespace(stdout="opencode-go/sample\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert leg_state.LegAdapter.standalone_models() == ["opencode-go/sample"]
+    assert client_installed("opencode")
+
+    executable.unlink()
+    assert not client_installed("opencode")
+    leg = SimpleNamespace(harness="opencode", model="opencode-go/sample")
+    result = asyncio.run(leg_probe.probe(SimpleNamespace(), leg))
+    assert result["reason"] == "host-not-ready: harness_not_found opencode " + str(executable)
 
 
 @pytest.mark.parametrize('error', [subprocess.TimeoutExpired('opencode', 8), OSError(),

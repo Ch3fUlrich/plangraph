@@ -16,7 +16,7 @@ from plangraph.routing_support import leg_state
 from plangraph.routing_support.leg_state import leg_key as key
 from plangraph.routing_errors import ParameterRefused
 
-from .host_ready import harness_path
+from plangraph.routing_support.clients import resolve_harness_client
 from .env_redact import harness_limit_line, sandbox_denial
 from .exit_outcome import quota_models
 from .probe_cleanup import LocalLaunchFault, OWNED, ProbeLaunch
@@ -215,9 +215,10 @@ def _is_review_probe(leg, role=None):
     return 'review' in roles and 'implement' not in roles and 'fix' not in roles
 
 
-def _missing_harness(harness, seconds_elapsed=0.0):
+def _missing_harness(harness, searched, seconds_elapsed=0.0):
+    """Record a host-local refusal without booking provider downtime."""
     return dict(ok=False, state='host-not-ready',
-                reason='host-not-ready: harness missing: ' + harness,
+                reason=f'host-not-ready: harness_not_found {harness} {searched}',
                 infra=True, seconds=seconds_elapsed)
 
 
@@ -241,8 +242,9 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
     start = time.monotonic()
     # Missing executables describe this host, not the remote leg. Check each
     # harness independently, before creating a repo or attempting any leg.
-    if shutil.which(leg.harness, path=harness_path(os.environ)) is None:
-        return _missing_harness(leg.harness, time.monotonic() - start)
+    executable, searched = resolve_harness_client(leg.harness)
+    if executable is None:
+        return _missing_harness(leg.harness, searched, time.monotonic() - start)
     deadline = start + timeout
     launch_state = ProbeLaunch(start, deadline)
     previous = await asyncio.to_thread(_run_logs, runner)
@@ -599,9 +601,10 @@ async def probe_many(runner, legs=(), all_writers=False, timeout=None, *, all_re
     if all_reviewers:
         for leg in routed_review_legs():
             add(leg, review=True)
-    path = harness_path(os.environ)
-    if selected and not any(shutil.which(harness, path=path) for harness in {leg.harness for leg in selected}):
-        return dict(ok=False, probes=[dict(id=leg.id, **_missing_harness(leg.harness)) for leg in selected],
+    executables = {harness: resolve_harness_client(harness) for harness in {leg.harness for leg in selected}}
+    if selected and not any(executable for executable, _ in executables.values()):
+        return dict(ok=False, probes=[dict(id=leg.id, **_missing_harness(leg.harness, executables[leg.harness][1]))
+                                     for leg in selected],
                     limited_legs=[])
     manage_key = await asyncio.to_thread(_check_manage_key, runner) if (all_reviewers or role == 'review') else None
     results = []

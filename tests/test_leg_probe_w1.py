@@ -95,6 +95,8 @@ def test_probe_writes_through_the_reader_store(tmp_path, monkeypatch):
         raise asyncio.TimeoutError
 
     monkeypatch.setattr(leg_probe, '_await_completion', timeout_after_dispatch)
+    monkeypatch.setattr(leg_probe, 'resolve_harness_client', lambda harness: ('/fixture/agy', 'fixture'))
+
     async def probe():
         token = CARGO_BUILD.set({'primary': str(tmp_path / 'target')})
         try:

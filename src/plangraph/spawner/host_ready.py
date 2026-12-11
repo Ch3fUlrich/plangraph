@@ -45,6 +45,8 @@ def _node_version(entry):
 def harness_path(env, *, native_writer=False):
     """Find user-installed tools for systemd, a bare PATH, or native Codex admission."""
     inherited = env.get('PATH', os.defpath)
+    if inherited is None or inherited == '':
+        return os.defpath if inherited is None else ''
     system_dirs = {'/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'}
     path = inherited.split(os.pathsep)
     if os.name != 'posix':

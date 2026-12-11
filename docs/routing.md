@@ -396,7 +396,7 @@ launch adapter runs; an unreadable head refuses.
 A model runs in the harness it is trained on: gpt in Codex (`codex`), gemini in agy, claude in
 Claude Code or agy (`agy-claude-*` legs count as own). `planner/legs.py` (`resolve_harness`, `own_harness_legs`) resolves each routed leg
 inside `plan_spawn` (before policy, seats and ordering, so a paused harness applies to the
-resolved leg): with the family's client installed on the host (`shutil.which`) the leg's
+resolved leg): with the family's client installed on the host (see [harness lookup](lean-review-harness.md#harness-lookup)) the leg's
 `harness` is the own client (a gpt OpenCode leg becomes `codex`, keeping its registered model;
 the Codex launch maps `omniroute/cx-gpt-6.2-sol-medium` to `--model gpt-6.2-sol` with
 `model_reasoning_effort=medium`); without it the OpenCode leg of the same model runs and carries
