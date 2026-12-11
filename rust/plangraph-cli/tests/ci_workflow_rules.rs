@@ -48,20 +48,29 @@ fn jobs(workflow: &Value) -> &Map<String, Value> {
 }
 
 fn steps(job: &Value) -> Vec<&Value> {
-    job["steps"].as_array().map(|s| s.iter().collect()).unwrap_or_default()
+    job["steps"]
+        .as_array()
+        .map(|s| s.iter().collect())
+        .unwrap_or_default()
 }
 
 fn needs(workflow: &Value, job: &str) -> Vec<String> {
     workflow["jobs"][job]["needs"]
         .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 /// The `"key": "value"` pairs of a dict literal of tools/merge_batch_land.py.
 fn python_table(name: &str) -> Vec<(String, String)> {
     let text = std::fs::read_to_string(root().join("tools/merge_batch_land.py")).unwrap();
-    let start = text.find(&format!("{name} = {{")).unwrap_or_else(|| panic!("{name}"));
+    let start = text
+        .find(&format!("{name} = {{"))
+        .unwrap_or_else(|| panic!("{name}"));
     let block = &text[start..start + text[start..].find("\n}").unwrap()];
     Regex::new(r#""([a-z-]+)":\s*"([^"]+)""#)
         .unwrap()
@@ -72,7 +81,10 @@ fn python_table(name: &str) -> Vec<(String, String)> {
 
 /// A display name with its expressions replaced, as the jobs of one kind share a prefix.
 fn static_name(name: &str) -> String {
-    Regex::new(r"\$\{\{.*?\}\}").unwrap().replace_all(name, "N").into_owned()
+    Regex::new(r"\$\{\{.*?\}\}")
+        .unwrap()
+        .replace_all(name, "N")
+        .into_owned()
 }
 
 #[test]
@@ -93,14 +105,23 @@ fn every_job_has_a_distinct_name_and_every_pinned_name_exists() {
     // Every job the Python readers name exists, with the name they match.
     let shards = python_table("SHARD_DISPLAY");
     for (id, display) in python_table("JOB_DISPLAY") {
-        let job = all.get(&id).unwrap_or_else(|| panic!("JOB_DISPLAY names {id}: not a job"));
+        let job = all
+            .get(&id)
+            .unwrap_or_else(|| panic!("JOB_DISPLAY names {id}: not a job"));
         if id != "ci-gate" {
             assert_eq!(job["name"].as_str().unwrap(), display, "{id}");
         }
     }
     for (id, prefix) in shards {
-        let name = all.get(&id).unwrap_or_else(|| panic!("SHARD_DISPLAY names {id}"))["name"].as_str().unwrap();
-        assert!(name.starts_with(&format!("{prefix} (shard ")), "{id}: {name}");
+        let name = all
+            .get(&id)
+            .unwrap_or_else(|| panic!("SHARD_DISPLAY names {id}"))["name"]
+            .as_str()
+            .unwrap();
+        assert!(
+            name.starts_with(&format!("{prefix} (shard ")),
+            "{id}: {name}"
+        );
     }
 }
 
@@ -115,14 +136,20 @@ fn every_job_is_in_the_needs_of_ci_gate_except_the_optional_one() {
         }
     }
     for id in &gate {
-        assert!(wf["jobs"].get(id).is_some(), "ci-gate needs {id}, which is no job");
+        assert!(
+            wf["jobs"].get(id).is_some(),
+            "ci-gate needs {id}, which is no job"
+        );
     }
 }
 
 fn packages_of(script: &str, listed: &str) -> String {
     let first = script.lines().next().unwrap();
     let out = Command::new("bash")
-        .args(["-c", &format!("{first}\nprintf \"%s|\" \"${{packages[@]}}\"")])
+        .args([
+            "-c",
+            &format!("{first}\nprintf \"%s|\" \"${{packages[@]}}\""),
+        ])
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("RUST_PACKAGES", listed)
@@ -145,30 +172,51 @@ fn rust_jobs_test_the_selected_crates_and_the_whole_workspace_without_a_list() {
     );
     let gate = needs(&wf, "ci-gate");
     // The archive step of the job rust, and the clippy step of some job that ci-gate needs.
-    let archive = step_named(&wf["jobs"]["rust"], "cargo nextest archive").expect("archive step in rust");
+    let archive =
+        step_named(&wf["jobs"]["rust"], "cargo nextest archive").expect("archive step in rust");
     let clippy = gate
         .iter()
         .filter_map(|id| step_named(&wf["jobs"][id.as_str()], "cargo clippy"))
-        .find(|s| s["run"].as_str().unwrap_or("").contains("--all-targets -- -D warnings"))
+        .find(|s| {
+            s["run"]
+                .as_str()
+                .unwrap_or("")
+                .contains("--all-targets -- -D warnings")
+        })
         .expect("a job in ci-gate's needs runs cargo clippy -D warnings");
     for (step, cargo) in [
         (clippy, "cargo clippy \"${packages[@]}\" --all-targets"),
-        (archive, "cargo nextest archive --profile ci \"${packages[@]}\""),
+        (
+            archive,
+            "cargo nextest archive --profile ci \"${packages[@]}\"",
+        ),
     ] {
-        assert_eq!(step["env"]["RUST_PACKAGES"], json!("${{ needs.select.outputs.rust-packages }}"));
+        assert_eq!(
+            step["env"]["RUST_PACKAGES"],
+            json!("${{ needs.select.outputs.rust-packages }}")
+        );
         let run = step["run"].as_str().unwrap();
         assert!(run.contains(cargo), "{cargo}");
         assert_eq!(packages_of(run, ""), "|");
         assert_eq!(packages_of(run, "a b"), "-p|a|-p|b|");
     }
     // Both Windows legs: each crate runs when the selection names it or names no crates.
-    for (job, crate_name) in [("rust-windows", "pg-spawnd"), ("rust-windows-core", "pg-worker-core")] {
+    for (job, crate_name) in [
+        ("rust-windows", "pg-spawnd"),
+        ("rust-windows-core", "pg-worker-core"),
+    ] {
         let step = step_named(&wf["jobs"][job], &format!("cargo test -p {crate_name}"))
             .unwrap_or_else(|| panic!("{job} lacks the step for {crate_name}"));
         let cond = step["if"].as_str().unwrap();
-        assert!(cond.contains("needs.select.outputs.rust-packages == '' ||"), "{cond}");
+        assert!(
+            cond.contains("needs.select.outputs.rust-packages == '' ||"),
+            "{cond}"
+        );
         assert!(cond.contains(&format!("' {crate_name} '")), "{cond}");
-        assert!(cond.starts_with("needs.") || cond.starts_with("${{ !cancelled() && ("), "{cond}");
+        assert!(
+            cond.starts_with("needs.") || cond.starts_with("${{ !cancelled() && ("),
+            "{cond}"
+        );
         assert!(step["run"].as_str().unwrap().contains("--no-fail-fast"));
     }
 }
@@ -192,7 +240,10 @@ fn the_windows_legs_together_run_the_two_crates_of_the_windows_selection() {
     all.extend(cargo_commands(&wf["jobs"]["rust-windows-core"]));
     assert_eq!(
         all,
-        ["cargo test -p pg-spawnd --no-fail-fast", "cargo test -p pg-worker-core --no-fail-fast"]
+        [
+            "cargo test -p pg-spawnd --no-fail-fast",
+            "cargo test -p pg-worker-core --no-fail-fast"
+        ]
     );
 }
 
@@ -216,7 +267,11 @@ fn ci_files() -> Vec<PathBuf> {
 
 fn check_no_toolchain_env(owner: &Value, name: &str) {
     if let Some(env) = owner["env"].as_object() {
-        assert!(env.keys().all(|k| !k.eq_ignore_ascii_case("RUSTUP_TOOLCHAIN")), "{name}");
+        assert!(
+            env.keys()
+                .all(|k| !k.eq_ignore_ascii_case("RUSTUP_TOOLCHAIN")),
+            "{name}"
+        );
     }
 }
 
@@ -234,12 +289,21 @@ fn check_steps(list: &[&Value], name: &str, shared_installer: bool) -> bool {
         check_no_toolchain_env(step, name);
         let uses = step["uses"].as_str().unwrap_or("");
         if Regex::new(r"(?i)rust|toolchain").unwrap().is_match(uses) {
-            assert!(uses == SETUP || (shared_installer && pinned.is_match(uses)), "{name}: {uses}");
+            assert!(
+                uses == SETUP || (shared_installer && pinned.is_match(uses)),
+                "{name}: {uses}"
+            );
         }
-        assert!(!bypass.is_match(step["run"].as_str().unwrap_or("")), "{name}: {step}");
+        assert!(
+            !bypass.is_match(step["run"].as_str().unwrap_or("")),
+            "{name}: {step}"
+        );
         if uses == SETUP {
             let with = step["with"].as_object().cloned().unwrap_or_default();
-            assert!(with.keys().all(|k| k == "components" || k == "targets"), "{name}");
+            assert!(
+                with.keys().all(|k| k == "components" || k == "targets"),
+                "{name}"
+            );
             installs = true;
         }
     }
@@ -291,10 +355,20 @@ const FORK_GUARD: &str = "(github.event_name != 'pull_request' || github.event.p
 
 #[test]
 fn only_the_expected_jobs_may_run_on_a_workstation_runner() {
-    let linux = format!("vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && {FORK_GUARD}");
-    let win = format!("vars.CI_SELF_HOSTED_WIN == '1' && vars.CI_WIN_RUNNER_LABELS != '' && {FORK_GUARD}");
+    let linux =
+        format!("vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && {FORK_GUARD}");
+    let win = format!(
+        "vars.CI_SELF_HOSTED_WIN == '1' && vars.CI_WIN_RUNNER_LABELS != '' && {FORK_GUARD}"
+    );
     let expected = [
-        "pytest", "rust", "rust-lint", "rust-cross", "rust-test", "rust-worker", "rust-spike", "rust-windows",
+        "pytest",
+        "rust",
+        "rust-lint",
+        "rust-cross",
+        "rust-test",
+        "rust-worker",
+        "rust-spike",
+        "rust-windows",
         "rust-windows-core",
     ];
     let wf = workflow();
@@ -304,9 +378,16 @@ fn only_the_expected_jobs_may_run_on_a_workstation_runner() {
         if expected.contains(&id.as_str()) {
             seen.push(id.as_str());
             let windows = id.starts_with("rust-windows");
-            let (cond, labels, fallback) =
-                if windows { (&win, "CI_WIN_RUNNER_LABELS", "windows-latest") } else { (&linux, "CI_LINUX_RUNNER_LABELS", "ubuntu-24.04") };
-            assert_eq!(runner, format!("${{{{ {cond} && fromJSON(vars.{labels}) || '{fallback}' }}}}"), "{id}");
+            let (cond, labels, fallback) = if windows {
+                (&win, "CI_WIN_RUNNER_LABELS", "windows-latest")
+            } else {
+                (&linux, "CI_LINUX_RUNNER_LABELS", "ubuntu-24.04")
+            };
+            assert_eq!(
+                runner,
+                format!("${{{{ {cond} && fromJSON(vars.{labels}) || '{fallback}' }}}}"),
+                "{id}"
+            );
         } else {
             assert_eq!(runner, "ubuntu-24.04", "{id}");
         }
