@@ -233,10 +233,14 @@ impl HostProfile {
                 ));
             }
         }
-        for key in [self.max_writers, self.pool_slots].into_iter().flatten() {
-            if key == 0 || key > 1024 {
-                return Err("host profile: max_writers and pool_slots are 1 to 1024".into());
-            }
+        if self.max_writers.is_some_and(|count| count > 1024)
+            || self
+                .pool_slots
+                .is_some_and(|count| !(1..=1024).contains(&count))
+        {
+            return Err(
+                "host profile: writer_places are 0 to 1024 and pool_slots are 1 to 1024".into(),
+            );
         }
         for (repo, path) in &self.checkouts {
             let rooted =
