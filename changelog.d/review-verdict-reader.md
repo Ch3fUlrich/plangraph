@@ -1,1 +1,2 @@
 - `plangraph review inspect-run` reads completed review verdicts and findings from saved harness logs, including Codex terminal and JSON output. A verdict present only in the saved tail produces a named error.
+- The OpenCode reader recovers a complete answer after redacted tool frames in the archived log.
