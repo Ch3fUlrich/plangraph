@@ -99,6 +99,48 @@ fn a_part_that_arrives_on_its_own_does_not_displace_its_trains_row() {
 }
 
 #[test]
+fn a_single_fast_forward_tip_keeps_its_landed_timestamp_and_wait() {
+    let train = train(Mode::TestedFastForward);
+    output(dated(&train.repo, "2026-11-21T16:00:00Z").args([
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "single part",
+    ]));
+    let tip = git(&train.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    let writer = train.runs.join("run-single-part");
+    fs::create_dir(&writer).unwrap();
+    fs::write(
+        writer.join("record.json"),
+        json!({
+            "run_id": "run-single-part", "run_kind": "native-codex", "final_head": tip,
+            "review": {"verdict":"ACCEPT", "head":tip, "accepted_at":"2026-11-21T15:00:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let connection = Connection::open(&train.db).unwrap();
+    connection.execute(
+        "INSERT INTO landing VALUES('fixture/repo',?1,'single','[7]','2026-11-21T16:00:00Z','2026-11-21T18:00:00Z',0,0,0,'tested-ff')",
+        [&tip],
+    ).unwrap();
+    train.collect("2026-11-22T00:00:00Z");
+    train.collect("2026-11-21T17:00:00Z");
+    let tip_wait: (i64, i64) = connection
+        .query_row(
+            "SELECT landed,seconds FROM throughput_accept_part WHERE repo='fixture/repo' AND head=?1",
+            [&tip],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let landed = chrono::DateTime::parse_from_rfc3339("2026-11-21T18:00:00Z")
+        .unwrap()
+        .timestamp();
+    assert_eq!(tip_wait, (landed, 10800));
+}
+
+#[test]
 fn collecting_an_unrelated_window_does_not_bring_a_retired_legacy_sample_back() {
     let train = train(Mode::PrMerge);
     let connection = Connection::open(&train.db).unwrap();
