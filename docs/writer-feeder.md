@@ -291,9 +291,12 @@ ignores that switch, makes no claims, checks the Keeper principal for role
 `l1` or `worker`, and reports live Windows RAM probe failures even when cached
 RAM is usable. A healthy eligible tick prints `would_spawn`.
 
-The feeder reads one day of ended writer attempts from Keeper. By default it
-pauses a host after four non-successes among its last six attempts. The pause
-ends when enough unsuccessful attempts leave that window.
+The feeder reads one day of ended writer attempts from Keeper. Until that
+history includes a successful writer on the host, the feeder admits one writer
+at a time and reports `canary_in_progress` while the slot is occupied. By default
+it pauses a host after four non-successes among its last six attempts, including
+writers that end with `no_commit`. The pause ends when enough unsuccessful
+attempts leave that window.
 
 Before the WSL workstation's feeder rollout is approved, keep the timer
 disabled or set `feeder.off`. The host must show positive evidence of one of two states:

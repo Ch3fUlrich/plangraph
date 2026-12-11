@@ -149,4 +149,18 @@ mod tests {
         let fleet = read(&Offline, HOST, &p, 1000);
         assert_eq!(refusals(&facts(fleet), &p, None), ["attempts_unavailable"]);
     }
+    /// A host with no recent success waits for its first writer before admitting another.
+    #[test]
+    fn canary_waits_for_a_successful_writer_before_fanout() {
+        let mut facts = facts(Fleet {
+            known: true,
+            ..Fleet::default()
+        });
+        let policy = policy();
+        assert!(refusals(&facts, &policy, None).is_empty());
+        facts.running_writers = 1;
+        assert_eq!(refusals(&facts, &policy, None), ["canary_in_progress"]);
+        facts.fleet.host_ok_24h = 1;
+        assert!(refusals(&facts, &policy, None).is_empty());
+    }
 }

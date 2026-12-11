@@ -189,6 +189,7 @@ pub fn refusals(f: &HostFacts, p: &Policy, quota_stale: Option<&str>) -> Vec<Str
     refusals_with_ram(f, p, quota_stale, None)
 }
 
+/// Evaluate the host's capacity, attempt history and probe failures in check order.
 fn refusals_with_ram(
     f: &HostFacts,
     p: &Policy,
@@ -245,6 +246,9 @@ fn refusals_with_ram(
                     "barren_rate:{barren}/{}",
                     f.fleet.host_recent.len()
                 ));
+            }
+            if f.fleet.host_ok_24h == 0 && f.running_writers > 0 {
+                reasons.push("canary_in_progress".into());
             }
         }
     }
