@@ -329,3 +329,7 @@ for a merge candidate or a trusted full dispatch.
 After the lint and build steps pass, fast checks run each selected test step.
 A red receipt lists the failed steps, and the closing test block names the
 reported Cargo targets and pytest node IDs.
+
+If the deferred-slice handoff is refused, the writer record keeps the error
+under `writer_slices` with the commit it refers to. The committed head proceeds
+to checks and review.
