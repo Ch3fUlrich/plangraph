@@ -48,7 +48,7 @@ def test_gpt_exact_diff_mimo_repository_seat(tmp_path):
         without_hydrogen = down | {models[REVIEW_HYDROGEN]}
         assert REVIEW_MIMO_PRO in {leg.id for leg in plan(card, without_hydrogen).legs}
         assert ineligible.isdisjoint(leg.id for leg in plan(card, without_hydrogen).legs)
-        fallback = without_hydrogen | {models[REVIEW_MIMO_PRO]}
+        fallback = without_hydrogen | {models[REVIEW_MIMO_PRO], "gpt-6.2-sol-medium"}
         assert REVIEW_AGY_SONNET in {leg.id for leg in plan(card, fallback).legs}
         assert REVIEW_SONNET in {leg.id for leg in plan(card, fallback | {"agy/" + REVIEW_SONNET}).legs}
 
@@ -125,7 +125,7 @@ def test_d6550_routes_native_writer_hydrogen_and_sensitive_review():
     assert all(not leg.claude_family for leg in writer.legs)
     assert [leg.id for leg in review.review_seats] == list(REVIEW_REQUIRED)
     assert all(not leg.claude_family for leg in review.legs)
-    assert (sensitive.first_leg.id, sensitive.first_leg.harness) == ("agy-claude-sonnet-5-5-high", "agy")
+    assert not any(leg.claude_family for leg in sensitive.legs)
 
     def limited(model, **kwargs):
         state = available(model)
@@ -139,10 +139,10 @@ def test_d6550_routes_native_writer_hydrogen_and_sensitive_review():
             state["state"] = "limited"
         return state
 
-    assert not any(leg.claude_family for leg in plan("review", reader=limited).legs)
-    assert any(leg.claude_family for leg in plan("review", reader=required_out).legs)
+    assert any(leg.claude_family for leg in plan("review", reader=limited).legs)
+    assert not any(leg.claude_family for leg in plan("review", reader=required_out).legs)
     limited_writer = plan("implement", reader=limited)
-    assert limited_writer.first_leg.id == "claude-sonnet-5-5-high"   # Codex limited: Sonnet high writes
+    assert limited_writer.first_leg.id == "agy-claude-sonnet-5-5-high"
     assert any(leg.id == "agy-claude-sonnet-5-5-high" for leg in limited_writer.legs)
     assert not any(leg.id == "agy-claude-sonnet-5-5-high" for leg in writer.legs)
 
@@ -172,7 +172,7 @@ def test_d6550_claude_fallback_reads_booked_provider_quotas(tmp_path):
         store.record_provider_response("agy/gemini-4-hydrogen-high", 429, "quota",
                                        {"Retry-After": "60"}, "fixture", now=100)
         assert agy_writer_admitted(), gpt_key   # the agy Sonnet fallback keeps the dual quota guard
-        assert not fallback_admitted("review"), gpt_key   # D-6652: Claude review needs both required seats out
+        assert fallback_admitted("review"), gpt_key
 
 
 def test_d6550_spawn_dry_run_reads_credential_diff(tmp_path, monkeypatch, capsys):

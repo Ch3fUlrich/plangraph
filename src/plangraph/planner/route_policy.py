@@ -60,17 +60,12 @@ def train_delta_document(card, role):
 
 
 def implement_key(leg, tier_idx, pos):
-    """Eligible Sol xhigh then Gemini precede other cost tiers (rule 3.23a/D-5212).
+    """Apply the writer order to eligible legs, including Claude fallbacks.
 
     Remaining subscription legs precede pay-as-you-go; table order breaks ties.
     """
-    from .legs import CODEX_FALLBACK_WRITERS, LEAD_WRITER, SONNET_WRITERS, WRITER_ORDER
+    from .legs import LEAD_WRITER, WRITER_ORDER
     index = WRITER_ORDER.index(leg.id) if leg.id in WRITER_ORDER else len(WRITER_ORDER)
-    last_codex = max(i for i, id in enumerate(WRITER_ORDER) if id.startswith("cx-gpt-"))
-    if leg.id in SONNET_WRITERS:   # directly behind the Codex lead (only routed while the lead is limited)
-        index = WRITER_ORDER.index(LEAD_WRITER) + 0.5
-    elif leg.id in CODEX_FALLBACK_WRITERS:
-        index = last_codex + 0.5
     return (leg.id != LEAD_WRITER, index, tier_idx, pos)
 
 
