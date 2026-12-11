@@ -123,11 +123,17 @@ pub(super) fn check_combined_parts(
     name: &str,
     manifests: &[Manifest],
     ready: &[PartIn],
+    extend: bool,
 ) -> Result<(), String> {
     if !super::chain::full_sha(base) {
         return Err("combine: expected a full main commit ID".into());
     }
-    let mut union: BTreeMap<_, _> = super::combine::combine_parts(manifests)?
+    let source_parts = if extend {
+        super::combine::source_parts(manifests)?
+    } else {
+        super::combine::combine_parts(manifests)?
+    };
+    let mut union: BTreeMap<_, _> = source_parts
         .into_iter()
         .map(|part| (part.pr, part))
         .collect();
@@ -166,8 +172,15 @@ pub(super) fn check_combined_parts(
             }
         }
     }
+    let mut seen = BTreeSet::new();
     for part in ready {
-        if union.remove(&part.pr).as_ref() != Some(part) {
+        let source = union.remove(&part.pr);
+        if !seen.insert(part.pr)
+            || match source {
+                Some(source) => source != *part,
+                None => !extend,
+            }
+        {
             return Err(format!(
                 "combine: READY part #{} differs from the waiting trains",
                 part.pr

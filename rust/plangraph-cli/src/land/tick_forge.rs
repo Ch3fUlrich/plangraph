@@ -1,0 +1,206 @@
+//! Forge operations for a train tick, with exact-head checks before each mutation.
+use super::{git, push};
+use crate::ci_watch::github::{command, Gh, Github};
+use serde_json::Value;
+use std::path::Path;
+
+pub(super) struct Forge {
+    pub gh: Gh,
+}
+
+/// An open pull request owned by this repository.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Pull {
+    pub number: u64,
+    pub branch: String,
+    pub head: String,
+}
+
+pub(super) trait LandingForge {
+    /// Read all same-repository trains currently open against main.
+    fn open_trains(&mut self) -> Result<Vec<Pull>, String>;
+    /// Verify a READY part still names the open pull request's current head.
+    fn require_part(&mut self, pr: u64, head: &str) -> Result<(), String>;
+    /// Require main to still name the selected base before publishing.
+    fn require_main(&mut self, base: &str) -> Result<(), String>;
+    /// Recover or open a pull request for the exact built head.
+    fn publish(&mut self, repo: &Path, branch: &str, head: &str) -> Result<Pull, String>;
+    /// Close a source PR with a pointer to the replacement head.
+    fn supersede(&mut self, source: &Pull, replacement: &Pull) -> Result<(), String>;
+}
+
+impl LandingForge for Forge {
+    fn open_trains(&mut self) -> Result<Vec<Pull>, String> {
+        let mut trains = self
+            .gh
+            .pages("pulls?state=open&base=main&per_page=100", None)?
+            .into_iter()
+            .filter(|row| {
+                row["head"]["repo"]["full_name"] == self.gh.repo
+                    && row["head"]["ref"]
+                        .as_str()
+                        .is_some_and(push::is_train_branch)
+            })
+            .map(|row| self.parse(&row))
+            .collect::<Result<Vec<_>, _>>()?;
+        trains.sort_by_key(|pull| pull.number);
+        Ok(trains)
+    }
+
+    /// Verify a READY part still names the open pull request's current head.
+    fn require_part(&mut self, pr: u64, head: &str) -> Result<(), String> {
+        let row = self.read(pr)?;
+        if row["state"] != "open" || row["head"]["sha"] != head {
+            return Err(format!(
+                "tick: READY part #{pr} has moved or closed ({head})"
+            ));
+        }
+        Ok(())
+    }
+
+    fn require_main(&mut self, base: &str) -> Result<(), String> {
+        let live = self.gh.value("branches/main")?;
+        let tip = live["commit"]["sha"]
+            .as_str()
+            .ok_or("tick: main tip unavailable")?;
+        super::cli::require_base_is_tip(tip, base)
+    }
+
+    /// Recover or open a pull request for the exact built head.
+    fn publish(&mut self, repo: &Path, branch: &str, head: &str) -> Result<Pull, String> {
+        if let Some(pull) = self.open_trains()?.into_iter().find(|p| p.branch == branch) {
+            if pull.head != head {
+                return Err(format!(
+                    "tick: replacement #{} has moved from {head}",
+                    pull.number
+                ));
+            }
+            return Ok(pull);
+        }
+        let remote = git::out(
+            repo,
+            &[
+                "ls-remote",
+                "--heads",
+                "origin",
+                &format!("refs/heads/{branch}"),
+            ],
+        )?;
+        match remote.split_whitespace().next() {
+            None => push::run(repo, branch)?,
+            Some(tip) if tip == head => (),
+            Some(tip) => {
+                return Err(format!(
+                    "tick: remote {branch} is at {tip}, expected {head}"
+                ))
+            }
+        }
+        self.request(
+            "--method",
+            &[
+                "POST",
+                "pulls",
+                "-f",
+                "base=main",
+                "-f",
+                &format!("head={branch}"),
+                "-f",
+                &format!("title=Landing train {branch}"),
+                "-f",
+                &format!("body=Verified train head: {head}"),
+            ],
+        )?;
+        self.open_trains()?
+            .into_iter()
+            .find(|p| p.branch == branch && p.head == head)
+            .ok_or_else(|| format!("tick: cannot confirm replacement PR for {branch} at {head}"))
+    }
+
+    /// Close a still-open source at its frozen head and leave the replacement pointer on its PR.
+    fn supersede(&mut self, source: &Pull, replacement: &Pull) -> Result<(), String> {
+        let row = self.read(source.number)?;
+        let pointer = format!(
+            "Superseded by #{} at `{}`.",
+            replacement.number, replacement.head
+        );
+        let body = row["body"].as_str().unwrap_or_default();
+        if self.parse(&row)? != *source || row["base"]["ref"] != "main" {
+            return Err(format!("tick: source train #{} moved", source.number));
+        }
+        if row["state"] == "closed"
+            && row["merged"] == false
+            && body.lines().any(|line| line == pointer)
+        {
+            return Ok(());
+        }
+        if row["state"] != "open" {
+            return Err(format!(
+                "tick: source train #{} closed outside this tick",
+                source.number
+            ));
+        }
+        self.require_open(replacement)?;
+        self.request(
+            "--method",
+            &[
+                "PATCH",
+                &format!("pulls/{}", source.number),
+                "-f",
+                "state=closed",
+                "-f",
+                &format!("body={body}\n\n{pointer}"),
+            ],
+        )
+    }
+}
+
+impl Forge {
+    /// Read a pull request again before mutating it.
+    fn read(&mut self, pr: u64) -> Result<Value, String> {
+        self.gh.value(&format!("pulls/{pr}"))
+    }
+
+    /// Bind mutations to an open main-bound PR at the known branch and head.
+    fn require_open(&mut self, pull: &Pull) -> Result<Value, String> {
+        let row = self.read(pull.number)?;
+        if row["state"] != "open" || row["base"]["ref"] != "main" || self.parse(&row)? != *pull {
+            return Err(format!(
+                "tick: replacement train #{} moved or closed",
+                pull.number
+            ));
+        }
+        Ok(row)
+    }
+
+    /// Decode a same-repository PR without accepting a lookalike branch in a fork.
+    fn parse(&self, row: &Value) -> Result<Pull, String> {
+        if row["head"]["repo"]["full_name"] != self.gh.repo {
+            return Err("tick: train PR belongs to another repository".into());
+        }
+        Ok(Pull {
+            number: row["number"]
+                .as_u64()
+                .filter(|n| *n != 0)
+                .ok_or("tick: missing PR number")?,
+            branch: row["head"]["ref"]
+                .as_str()
+                .ok_or("tick: missing PR branch")?
+                .into(),
+            head: row["head"]["sha"]
+                .as_str()
+                .filter(|s| super::chain::full_sha(s))
+                .ok_or("tick: invalid PR head")?
+                .into(),
+        })
+    }
+
+    /// Apply one forge mutation through the existing command adapter.
+    fn request(&self, method_flag: &str, args: &[&str]) -> Result<(), String> {
+        let endpoint = format!("repos/{}/{}", self.gh.repo, args[1]);
+        let mut request = vec!["api", method_flag, args[0], endpoint.as_str()];
+        request.extend_from_slice(&args[2..]);
+        command("gh", &request)
+            .map(|_| ())
+            .map_err(|error| format!("tick: {} {}: {error}", args[0], args[1]))
+    }
+}

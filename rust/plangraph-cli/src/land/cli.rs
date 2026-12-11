@@ -8,7 +8,7 @@ use super::train::{check_freeze, require_open_main, BuildOpen, Freeze, Manifest,
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train plan --main SHA --trains FILE\n  plangraph land-train remerge --main SHA --repo DIR --branch NAME --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE --out FILE\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE] [--replay-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
+const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train tick --repo DIR --config FILE\n  plangraph land-train plan --main SHA --trains FILE\n  plangraph land-train remerge --main SHA --repo DIR --branch NAME --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE --out FILE\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE] [--replay-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
   plangraph land-train check-chain --repo DIR --head SHA --heads FILE\n\
   plangraph land-train deploy-plan --repo DIR (--manifest FILE | --base SHA --head SHA) [--role-hosts H=R+R,..] [--hosts FILE] [--authorized-hosts A,B] [--probe-cmd CMD | --probe hosts] [--declared FILE] [--blockers-out FILE] [--plan-out FILE]\n\
   plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--go-evidence FILE] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
@@ -79,7 +79,7 @@ pub fn require_base_is_tip(tip: &str, base: &str) -> Result<(), String> {
 /// Builds, verifies and publishes one train. Nothing is built while main is red or pending, or when the
 /// tip that was read is not the base; the build record is written before the first merge.
 pub fn build_train(b: &Build, main: &State, tip: &str) -> Result<Vec<String>, String> {
-    build_train_inner(b, main, tip, None)
+    build_train_inner(b, main, tip, None, false)
 }
 
 /// Build one fresh, complete train from the READY union of the waiting source manifests.
@@ -89,7 +89,17 @@ pub fn build_combined_train(
     tip: &str,
     sources: &[Manifest],
 ) -> Result<Vec<String>, String> {
-    build_train_inner(b, main, tip, Some(sources))
+    build_train_inner(b, main, tip, Some(sources), false)
+}
+
+/// Build a timer selection and publish it only if every source and new part is included.
+pub(super) fn build_scheduled_train(
+    b: &Build,
+    main: &State,
+    tip: &str,
+    sources: &[Manifest],
+) -> Result<Vec<String>, String> {
+    build_train_inner(b, main, tip, Some(sources), true)
 }
 
 /// Run the shared builder and require complete delivery before publishing a combined train.
@@ -98,6 +108,7 @@ fn build_train_inner(
     main: &State,
     tip: &str,
     sources: Option<&[Manifest]>,
+    extend: bool,
 ) -> Result<Vec<String>, String> {
     require_open_main(main)
         .map_err(|word| format!("{word}: no train is built while main is not green"))?;
@@ -106,7 +117,7 @@ fn build_train_inner(
         return Err("the build record does not match this build".into());
     }
     if let Some(sources) = sources {
-        build::check_combined_parts(&b.repo, &b.base, &b.name, sources, &b.parts)?;
+        build::check_combined_parts(&b.repo, &b.base, &b.name, sources, &b.parts, extend)?;
     }
     let combined = sources.is_some();
     let accepted = super::accept::require(&b.accept, &b.parts)?;
@@ -298,6 +309,9 @@ pub(super) fn run_inner(
             .cloned()
             .ok_or_else(|| format!("{USAGE}\nmissing --{k}"))
     };
+    if cmd == "tick" {
+        return super::tick::run(home, &flags);
+    }
     if cmd == "plan" {
         let trains: Vec<super::parallel::TrainState> = read(&need("trains")?)?;
         return super::parallel::plan(&need("main")?, &trains)

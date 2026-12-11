@@ -1,0 +1,8 @@
+[Unit]
+Description=Close an eligible landing train
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/plangraph/land-train-tick.env
+ExecStart=%h/.local/bin/plangraph land-train tick --repo ${PG_LAND_TICK_REPO} --config ${PG_LAND_TICK_CONFIG}
+UMask=0077

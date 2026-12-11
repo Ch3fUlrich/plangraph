@@ -305,3 +305,35 @@ The tests workflow groups events by pull request and head. A completed full
 label event reflects that result. Applying `ci-full` to an affected-only merge
 candidate makes it eligible for a full run. A PR marked `land-part` keeps the
 affected selection.
+
+### Train closing
+
+Run `plangraph land-train tick --repo DIR --config FILE` periodically from the landing
+owner's checkout. The JSON configuration sets `mode` to `off`, `shadow`, or `apply`.
+It also names the registrar's `parts` JSON file, `accept_dir`, and the train artifact
+directory `out`, and carries the build's `grant_digest` and `snapshot_position`. Pass
+`single_seat`, `attributes` (Git attributes text), and `protected` when the build
+uses those settings. Use absolute paths for scheduled invocations. Each READY row
+has `part` (the regular builder's READY entry) and `accepted_at` (epoch seconds from
+the registrar's acceptance record).
+
+The tick checks main and closes a selection when three uncovered parts are ready
+or the oldest has waited an hour. It also combines multiple open trains even
+when no new parts are ready. The selection takes up to five new parts in
+registrar order. The complete replacement includes every part of every open
+same-repository `land/train-*` PR. Keep each source's manifest in `out`, named
+after the branch suffix. The validator rechecks each source head, the counted
+part reviews and the complete replacement before publication.
+
+Shadow mode prints the closing plan. Apply mode publishes one replacement PR,
+and closes the source PRs with a pointer to the verified replacement head. The
+replacement's opening event starts full CI through the train branch rule.
+The Git common directory holds the tick lock and the pending
+publication journal. A retry recovers the published branch or PR at its exact
+head. If a source or main moves while publication is pending, the journal keeps
+the selection for the landing owner to diagnose.
+
+The landing owner can install the user units `pg-land-train-tick.service` and
+`pg-land-train-tick.timer`. Set `PG_LAND_TICK_REPO` and `PG_LAND_TICK_CONFIG` in
+`~/.config/plangraph/land-train-tick.env`. The timer checks each minute, and the
+JSON mode controls whether each tick reports or applies its plan.
