@@ -6,17 +6,14 @@ HTML page that shows the plan to a human.
 
 ![plangraph page: Projects tree in the sidebar, project/phase graph on the right](docs/screenshot-plan-graph.png)
 
-*The current synthetic demo snapshot has 2 projects, lighthouse and orchard, and 8 items. The
-sidebar in the screenshot is a filter: a project > phase > task tree in project colours (planning, implementation
-and review have different symbols; a switch on each project/phase filters every page). The sidebar
-edge can be dragged to resize it. Pages sit in the header: Graph, Table, Decisions & Q&A, Needs You, Settings.*
+*The synthetic demo snapshot contains 8 items across Lighthouse and Orchard. The graph opens
+with one summary node per project. Expand a project in the sidebar to see its phases, or use
+its switch to filter the view.*
 
-![plangraph table page: tasks grouped by state, each group with its own progress bar](docs/screenshot-table.png)
+![plangraph table page: tasks grouped by project, each group with its own progress bar](docs/screenshot-table.png)
 
-*Table page: dense tables grouped by any column (project, phase, task type, state, agent, dates, links),
-one table and one progress bar per group; hover a decision/question chip for a preview. The Decisions &
-Q&A page connects each decision/question to task, phase and project and lets you answer in the page
-(answers are kept locally and exported as JSON for the keeper).*
+*The table shows all 8 items grouped by project. Use the Group by menu to change the
+grouping, or select a column heading to sort the rows.*
 
 ## What is in the repo
 
@@ -25,7 +22,7 @@ Q&A page connects each decision/question to task, phase and project and lets you
 | `src/plangraph/render.py` | snapshot JSON → one self-contained HTML page (`python -m plangraph.render`) |
 | `src/plangraph/web/` | the page's own CSS/JS (graph, table, sidebar, filters) |
 | `src/plangraph/views*.py` | pure views over a snapshot: ready, blocked, critical path, slack, brief |
-| `src/plangraph/keeper/` | the plan-keeper service (SQLite, auth, evidence verifiers; POSIX only — uses `fcntl`) |
+| `src/plangraph/keeper/` | the plan-keeper service (PostgreSQL, auth, evidence verifiers; POSIX only) |
 | `src/plangraph/spawner/` | agent spawner & model routing catalog (SQLite WAL, OmniRoute ACP-first, cross-family review, MCP server) |
 | `tools/` | batch apply, markdown sync, plan check, importer |
 | `examples/` | fictional plans, a batch, `snapshot.json` |
@@ -36,7 +33,7 @@ Q&A page connects each decision/question to task, phase and project and lets you
 Requirements: Python 3.11+ (`pyyaml`, `cryptography`, and `jsonschema` are installed via `pyproject.toml`), `git`, and optionally `pytest` for the tests. The rendered page needs no build step (`--cdn` loads Cytoscape/dagre/elkjs from CDN; vendored Cytoscape/dagre live in `vendor/`).
 
 ```bash
-git clone https://github.com/<owner>/plangraph.git
+git clone https://github.com/Ch3fUlrich/plangraph.git
 cd plangraph
 pip install -e .
 PYTHONPATH=src python -m plangraph.render --snapshot examples/snapshot.json --out plan.html --cdn
@@ -46,7 +43,17 @@ Open `plan.html` in a browser (or serve it: `python -m http.server --directory .
 
 To run a local keeper from a clean clone to one `done` item with `local` evidence:
 
+Use a running PostgreSQL instance and a database role that can create a schema in the demo database.
+Set `PG_DSN` to that database's connection string and install the Keeper driver with
+`pip install -e '.[postgres]'`. The example creates an isolated schema based on the local demo path.
+
+<!-- keeper-quickstart -->
 ```bash
+(
+set -euo pipefail
+: "${PG_DSN:?Set PG_DSN to your demo database connection string}"
+export PG_DSN
+umask 077
 mkdir -p .keeper-demo && chmod 700 .keeper-demo
 git init --quiet .keeper-demo/repo
 ROOT=$(git rev-parse --show-toplevel)
@@ -61,8 +68,10 @@ python -m plangraph.keeper.cli admin add-principal worker --role worker --projec
 python -m plangraph.keeper.cli admin add-principal reviewer --role reviewer --projects orchard,lighthouse,demo --family gemini | awk -F': ' '/token/{print $NF}' > .keeper-demo/reviewer.token
 chmod 600 .keeper-demo/worker.token .keeper-demo/reviewer.token
 
-python -m plangraph.keeper.daemon --config "$PG_CONFIG" --host 127.0.0.1 --port 8765 --ready-file .keeper-demo/ready.json &
+python -m plangraph.keeper.daemon --config "$PG_CONFIG" --host 127.0.0.1 --port 8765 \
+  --ready-file .keeper-demo/ready.json 2>.keeper-demo/daemon.err &
 DAEMON_PID=$!
+trap 'kill "$DAEMON_PID" 2>/dev/null || true' EXIT
 for _ in $(seq 1 50); do [ -f .keeper-demo/ready.json ] && break; sleep 0.2; done
 test -f .keeper-demo/ready.json
 export PG_URL=http://127.0.0.1:8765
@@ -74,7 +83,9 @@ PG_TOKEN_FILE=.keeper-demo/router.token python -m plangraph.keeper.cli define --
 PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli claim demo:LOCAL-1
 
 # Make a local commit and record the check's exit code:
-git -C .keeper-demo/repo -c user.name=readme-demo -c user.email=demo@example.invalid commit --allow-empty -m "demo: local check"
+GIT_AUTHOR_NAME=readme-demo GIT_AUTHOR_EMAIL=demo@example.invalid \
+  GIT_COMMITTER_NAME=readme-demo GIT_COMMITTER_EMAIL=demo@example.invalid \
+  git -C .keeper-demo/repo commit --allow-empty -m "demo: local check"
 CHECK_COMMAND='python3 -c "print(1)"'
 CHECK_EXIT=0
 bash -c "$CHECK_COMMAND" || CHECK_EXIT=$?
@@ -82,8 +93,13 @@ PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli evidence 
   --kind local --commit "$(git -C .keeper-demo/repo rev-parse HEAD)" --command "$CHECK_COMMAND" --exit-code "$CHECK_EXIT"
 PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli submit demo:LOCAL-1
 PG_TOKEN_FILE=.keeper-demo/reviewer.token python -m plangraph.keeper.cli verdict demo:LOCAL-1 --pass
-PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli show demo:LOCAL-1
-kill "$DAEMON_PID"
+PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli --json show demo:LOCAL-1 |
+  python -c 'import json, sys; item = json.load(sys.stdin); assert item["state"] == "done", item; print("demo:LOCAL-1 done")'
+if grep -qE 'Traceback|Fleet snapshot projection failed' .keeper-demo/daemon.err; then
+  cat .keeper-demo/daemon.err >&2
+  exit 1
+fi
+)
 ```
 
 Run the tests (the keeper tests need Linux/macOS or WSL):
@@ -103,7 +119,7 @@ We looked at Beads (and a keeper in front of it), YAML-in-git, graph databases w
 Town, project tools (Vikunja, Plane, OpenProject, Jira, OneDev, Forgejo), workflow engines and small
 agent-task tools; the comparison is in `docs/PROPOSAL.md`. For now we build our own, for two reasons:
 
-1. **Development speed.** A small SQLite keeper plus a static page is something we can change in
+1. **Development speed.** A small keeper service plus a static page is something we can change in
    an afternoon. The plan model (ready/blocked, locked done items, evidence, per-field ownership)
    is the product; we do not want to wait on, or fork, someone else's schema to change it.
 2. **Churn in the alternatives' APIs and MCP surfaces.** The agent-task tools we evaluated change
