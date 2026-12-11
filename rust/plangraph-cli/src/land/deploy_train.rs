@@ -14,6 +14,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[path = "deploy_train_handoff.rs"]
+mod handoff;
 #[path = "deploy_sequence.rs"]
 pub mod sequence;
 
@@ -108,6 +110,27 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     }
     let apply = mode == "apply";
     let result = step_flags(flags, apply, &env).and_then(|(plan, run)| {
+        let handoff = flags
+            .get("rollout-handoff")
+            .cloned()
+            .or_else(|| env("PG_LAND_ROLLOUT_HANDOFF"))
+            .map(|config| {
+                let revision = |key| {
+                    flags
+                        .get(key)
+                        .map(String::as_str)
+                        .ok_or_else(|| format!("rollout handoff needs --{key}"))
+                };
+                handoff::verify(
+                    Path::new(&config),
+                    Path::new(&run["repo"]),
+                    revision("base")?,
+                    revision("train-head")?,
+                    revision("merge")?,
+                    apply,
+                )
+            })
+            .transpose()?;
         let plan_path = Path::new(&run["plan"]);
         let state_path = Path::new(&run["state"]);
         if let Some(dir) = plan_path.parent() {
@@ -146,6 +169,9 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
             }
         };
         let applied = super::deploy_apply::run_cli(&run)?;
+        if let Some(line) = handoff {
+            lines.insert(0, line);
+        }
         for line in applied {
             if !lines.contains(&line) {
                 lines.push(line);

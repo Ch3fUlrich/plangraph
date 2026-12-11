@@ -65,7 +65,7 @@ fn refresh(repo: &Path, home: &Path, keeper: bool) -> io::Result<(String, String
     Ok((expected, tree.to_owned()))
 }
 
-/// Run the release timer's refresh step and print one verified checkout/release line.
+/// Run a manual refresh and print one verified checkout/release line.
 pub(in crate::host_sync) fn run(args: &[OsString]) -> i32 {
     let (repo, keeper) = match args {
         [repo] => (repo, false),

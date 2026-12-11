@@ -38,12 +38,12 @@ pub(super) enum Gate {
 }
 
 /// Require a complete green observation through the same gate as the accepted-head checks.
-pub(crate) fn release_gate(gh: &mut impl Github, head: &str) -> Result<(), String> {
+pub(crate) fn release_gate(gh: &mut impl Github, head: &str) -> Result<bool, String> {
     let required = required_checks(gh)?;
     match gates(gh, head, &required)? {
-        Gate::Green => Ok(()),
+        Gate::Green => Ok(true),
         Gate::Red(name) => Err(format!("required check {name} failed")),
-        Gate::Pending => Err("required checks are missing, incomplete or unavailable".into()),
+        Gate::Pending => Ok(false),
     }
 }
 

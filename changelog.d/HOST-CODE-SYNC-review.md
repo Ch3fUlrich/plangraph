@@ -1,0 +1,1 @@
+- **HOST-CODE-SYNC:** Defer routine waits, retry local activation failures, repair an installed release with invalid artifacts, and retry a revert request the client could not submit.
