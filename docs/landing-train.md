@@ -170,6 +170,13 @@ write. The keeper commands come from `--keeper-router` / `--keeper-l1` or `PG_LA
 `merge_batch.py push` labels a new train PR into main `ci-full` through the REST labels endpoint
 when it opens it (`gh pr edit --add-label` fails on repositories with classic project cards).
 
+With keeper landing configured, pass `merge_batch.py build --review-runs FILE` a JSON map of PR
+numbers to item keys and keeper-bound run IDs, such as `{"42":{"demo:A":"run-aaa"}}`. Build checks
+the proposed parts before creating its branch. Push repeats the check on the active parts before
+pushing. The preflight lists unbound reviews, unmet item dependencies, a stale base and migration
+errors together. It names any `MIGRATION <version>` required in the GO row. The landing journal
+returns the keeper's reason and HTTP status on a refusal.
+
 ## A red train
 
 Changes to shared test execution or setup need a successful full Tests workflow on their

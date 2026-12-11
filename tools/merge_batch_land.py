@@ -13,6 +13,7 @@ from pathlib import Path
 
 from merge_batch_build import (
     check_landed_parts, cmd_consumed, exclude_consumed, frozen_landing, in_history, landing_journal, landing_lease, landing_mode_of,
+    landing_preconditions,
     landing_report, main_tip, prepare_train, read_verified_merge, record_part_cost, record_stage,
     require_tested_ff_evidence, require_train, run_timing_import, seats_acknowledged, wait_marked_merged,
 )
@@ -129,6 +130,19 @@ def cmd_push(args):
     active = active_train(st, head)
     if not active["merged"]:
         raise MergeBatchError("no parts remain in the train")
+    if keeper_landing_configured():
+        parts, problems = [], []
+        for rec in active["merged"]:
+            try:
+                keys = part_items(active, rec, require_keys=False)
+            except MergeBatchError as exc:
+                problems.append(str(exc))
+                keys = set()
+            parts.append(dict(pr=rec["pr"], head=rec["head"], items=sorted(keys),
+                              review_runs={k: v for k, v in (rec.get("review_runs") or {}).items() if k in keys}))
+        mig = landing_preconditions(active, parts, [(st["base_head"], head)], problems)
+    else:
+        mig = keeper_migration(active)
     started = landing_now()
     if keeper_landing_configured():
         os.environ.update(PG_LANDING_REPO=st["repo"], PG_LANDING_BATCH=landing_batch_key(st),
@@ -138,7 +152,6 @@ def cmd_push(args):
     workflow = Path(wt, ".github/workflows/tests.yml")
     if workflow.is_file():   # a red Windows run refuses the push before anything leaves the machine
         windows_gate(st, workflow.read_text(encoding="utf-8"))
-    mig = keeper_migration(active)
     body_text = render_body(active) if mig is None else render_body(active, migration=mig)
     git("push", REMOTE, f"refs/heads/{st['branch']}:refs/heads/{st['branch']}", cwd=wt)
     if keeper_landing_configured():

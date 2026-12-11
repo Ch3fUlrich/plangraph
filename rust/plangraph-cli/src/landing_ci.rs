@@ -3,6 +3,7 @@ use chrono::DateTime;
 use serde_json::{json, Value};
 use std::{io, process::Command};
 
+/// Read a GitHub timing endpoint and preserve the HTTP status from a failed request.
 fn github(endpoint: &str, paginated: bool) -> Result<Value, String> {
     let mut command = Command::new("gh");
     command.args(["api", endpoint]);
@@ -11,7 +12,16 @@ fn github(endpoint: &str, paginated: bool) -> Result<Value, String> {
     }
     let output = command.output().map_err(|_| "cannot run gh")?;
     if !output.status.success() {
-        return Err("GitHub Actions timing request failed".into());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let status = stderr.lines().rev().find_map(|line| {
+            let (_, code) = line.rsplit_once("(HTTP ")?;
+            let code = code.strip_suffix(')')?;
+            (code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_digit())).then_some(code)
+        });
+        return Err(match status {
+            Some(code) => format!("GitHub Actions timing request failed (HTTP {code})"),
+            None => "GitHub Actions timing request failed".into(),
+        });
     }
     serde_json::from_slice(&output.stdout).map_err(|_| "invalid GitHub timing response".into())
 }
