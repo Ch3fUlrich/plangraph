@@ -139,8 +139,10 @@ fn stalled_stdout_after_eof_has_bounded_exit() {
 fn pending_connect_times_out_without_retry() {
     let tmp = TempDir::new();
     let socket = tmp.path().join("spawnd.sock");
+    // Resolving the executable can build it in the shared target.
+    let executable = bin();
     let started = std::time::Instant::now();
-    let child = std::process::Command::new(bin())
+    let child = std::process::Command::new(executable)
         .args([
             OsStr::new("shim"),
             OsStr::new("--socket"),
@@ -149,7 +151,7 @@ fn pending_connect_times_out_without_retry() {
         .env("PG_SPAWND_CONNECT_TIMEOUT_MS", u64::MAX.to_string())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     let mut guard = ChildGuard { child };
@@ -157,11 +159,28 @@ fn pending_connect_times_out_without_retry() {
         if let Some(status) = guard.child.try_wait().unwrap() {
             assert_eq!(status.code(), Some(2));
             assert!(started.elapsed() >= Duration::from_millis(1800));
+            let mut stderr = String::new();
+            guard
+                .child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut stderr)
+                .unwrap();
+            assert_eq!(stderr.lines().count(), 1, "{stderr}");
+            assert!(
+                stderr
+                    .trim_end()
+                    .ends_with("timed out connecting to pg-spawnd"),
+                "{stderr}"
+            );
             break;
         }
+        // The subprocess watchdog includes scheduling and startup. The exact
+        // connect interval is checked with the paused clock in shim's unit tests.
         assert!(
-            started.elapsed() < Duration::from_millis(2500),
-            "connect deadline exceeded"
+            started.elapsed() < Duration::from_secs(10),
+            "shim subprocess did not exit after its connect timeout"
         );
         std::thread::sleep(Duration::from_millis(10));
     }

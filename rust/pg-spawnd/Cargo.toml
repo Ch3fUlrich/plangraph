@@ -27,6 +27,7 @@ libc = "0.2"
 [dev-dependencies]
 pg-worker-core = { path = "../worker-core", features = ["test-support"] }
 saphyr = "0.3.4"
+tokio = { version = "1.53", features = ["test-util"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 plangraph-cli = { path = "../plangraph-cli" }

@@ -30,6 +30,21 @@ mod tests {
     fn connect_timeout_is_two_seconds() {
         assert_eq!(super::CONNECT_TIMEOUT, std::time::Duration::from_secs(2));
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_connect_expires_within_one_timeout() {
+        use std::time::Duration;
+
+        let start = tokio::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_millis(2500),
+            super::connect_with_timeout(std::future::pending::<Result<(), String>>(), None),
+        )
+        .await
+        .expect("pending connect must complete within one timeout");
+        assert_eq!(result.unwrap_err(), "timed out connecting to pg-spawnd");
+        assert!(start.elapsed() >= Duration::from_secs(2));
+    }
 }
 
 async fn connect_with_deadline<T>(
@@ -38,6 +53,14 @@ async fn connect_with_deadline<T>(
     let override_ms = std::env::var("PG_SPAWND_CONNECT_TIMEOUT_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok());
+    connect_with_timeout(connect, override_ms).await
+}
+
+/// Apply the selected deadline to one connection attempt.
+async fn connect_with_timeout<T>(
+    connect: impl Future<Output = Result<T, String>>,
+    override_ms: Option<u64>,
+) -> Result<T, String> {
     let deadline = override_ms
         .filter(|ms| *ms != u64::MAX)
         .map(std::time::Duration::from_millis)
