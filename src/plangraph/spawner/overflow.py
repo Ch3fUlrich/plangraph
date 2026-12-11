@@ -215,7 +215,7 @@ def _disk_refusal(row):
 
 def decide(local_mem_mb, role_mb, floor_mb, ready_records, public, *,
             remote_first=False, local_refusal=None, host_order=(),
-            compare_local=False, local_fallback=False, last_resort=False, leg=None):
+            compare_local=False, local_fallback=False, last_resort=False, remote_required=False, leg=None):
     """Select from config-enriched readiness records; age is computed on read.
 
     ``last_resort`` records why an orchestrator is running a development role
@@ -263,6 +263,9 @@ def decide(local_mem_mb, role_mb, floor_mb, ready_records, public, *,
         if compare_local:
             return Decision(name, f"{'fallback: ' if fallback else ''}{-neg_headroom} MB above memory floor")
         return Decision(name, 'remote_most_free_ram' if remote_first else local_reason)
+    if remote_required:
+        named = '; '.join(refused) or 'no overflow hosts configured'
+        return Decision(None, f'{local_reason or "no_ready_host"}; refused: {named}')
     if remote_first:
         if not last_resort:
             return Decision(None, local_reason or 'local_fallback_no_remote')

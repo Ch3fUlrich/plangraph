@@ -77,10 +77,12 @@ pub mod main_state;
 #[cfg(test)]
 mod main_state_tests;
 mod merge_body;
+mod parallel;
 mod push;
 pub mod registrar;
 #[cfg(test)]
 mod registrar_tests;
+mod remerge;
 pub mod require_migration;
 #[cfg(test)]
 mod require_migration_tests;
