@@ -1,12 +1,14 @@
 //! Keep executable fixture writes on the shared atomic publication path.
-use std::path::Path;
 
 #[path = "executable_fixtures/copies.rs"]
 mod copies;
 
 #[test]
 fn executable_fixtures_use_the_shared_writer() {
-    let rust = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    // Cargo runs integration tests in their crate directory. A shared build can
+    // reuse a binary compiled in a different checkout.
+    let crate_dir = std::env::current_dir().unwrap();
+    let rust = crate_dir.parent().unwrap();
     let mut directories = vec![rust.to_path_buf()];
     let mut offenders = Vec::new();
     while let Some(directory) = directories.pop() {

@@ -1,7 +1,8 @@
 #![cfg(unix)]
 
+use pg_worker_core::executable_test_support::write_private_executable;
 use serde_json::json;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, process::Command};
 
 /// Only a green, reviewed, unfolded exact head generates one READY finding.
 #[test]
@@ -62,11 +63,8 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
     );
     let git = home.path().join("git");
     let gh = home.path().join("gh");
-    fs::write(&git, "#!/bin/sh\necho https://example.test/team/repo.git").unwrap();
-    fs::write(&gh, script).unwrap();
-    for path in [git, gh] {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    write_private_executable(git, "#!/bin/sh\necho https://example.test/team/repo.git");
+    write_private_executable(gh, script);
     let command = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
             .env_clear()

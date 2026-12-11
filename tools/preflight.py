@@ -214,7 +214,7 @@ def brief_test_files(root, paths):
         return []
     expressions = [arg for needle in sorted(needles) for arg in ("-e", needle)]
     result = subprocess.run(
-        ["git", "grep", "-lzF", *expressions, "--", ":(glob)rust/*/tests/**/*.rs",
+        ["git", "grep", "-lzF", *expressions, "--", ":(glob)rust/**/tests/**/*.rs",
          ":(glob)tests/**/*.py"],
         cwd=root, capture_output=True, timeout=CHECK_TIMEOUT)
     if result.returncode not in (0, 1):
@@ -233,10 +233,11 @@ def brief_tests_command(root, argv):
     """Print the required test paths, or check a previously rendered JSON list."""
     parser = argparse.ArgumentParser(prog="plangraph brief-tests")
     parser.add_argument("--check", type=Path, metavar="LIST")
+    parser.add_argument("--root", type=Path, default=root)
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args(argv)
     try:
-        required = brief_test_files(root, args.paths)
+        required = brief_test_files(args.root, args.paths)
         if args.check is not None:
             listed = json.loads(args.check.read_text(encoding="utf-8"))
             if not isinstance(listed, list) or not all(isinstance(path, str) for path in listed):

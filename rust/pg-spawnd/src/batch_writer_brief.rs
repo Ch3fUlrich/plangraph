@@ -277,6 +277,67 @@ pub fn render_in<'a>(text: &'a str, checkout: &Path) -> Result<Cow<'a, str>, Str
     Ok(Cow::Owned(rendered))
 }
 
+const REQUIRED_TESTS: &str = "Required test files:";
+
+/// Query the repository's shared cross-language test inventory using its installed selector.
+pub fn named_tests(
+    tool_checkout: &Path,
+    checkout: &Path,
+    paths: &[&str],
+) -> Result<Vec<String>, String> {
+    let tool = tool_checkout.join("tools/preflight.py");
+    if paths.is_empty() || !tool.is_file() {
+        return Ok(Vec::new());
+    }
+    let result = pg_worker_core::writer_families::python_command(Some(tool_checkout))
+        .arg(tool)
+        .arg("brief-tests")
+        .arg("--root")
+        .arg(checkout)
+        .arg("--")
+        .args(paths)
+        .current_dir(tool_checkout)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !result.status.success() {
+        return Err(String::from_utf8_lossy(&result.stderr).trim().to_owned());
+    }
+    serde_json::from_slice(&result.stdout)
+        .map_err(|error| format!("invalid required test list: {error}"))
+}
+
+/// Validate the explicit list in a brief, or supply it when rendering a generated brief.
+pub fn include_required_tests(brief: &mut String, required: &[String]) -> Result<(), String> {
+    if let Some((_, body)) = brief.split_once(&format!("\n{REQUIRED_TESTS}\n")) {
+        let provided = body
+            .lines()
+            .map_while(|line| line.strip_prefix("- "))
+            .collect::<std::collections::BTreeSet<_>>();
+        let missing = required
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !provided.contains(path))
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Err(format!(
+                "missing required test files: {}",
+                missing.join(", ")
+            ));
+        }
+    } else if !required.is_empty() {
+        writeln!(brief, "\n{REQUIRED_TESTS}").unwrap();
+        for path in required {
+            writeln!(brief, "- {path}").unwrap();
+        }
+    }
+    Ok(())
+}
+
+/// Whether the rendered writer brief carries a complete explicit inventory to revalidate.
+pub fn has_test_inventory(brief: &str) -> bool {
+    brief.lines().any(|line| line == REQUIRED_TESTS)
+}
+
 #[cfg(test)]
 #[path = "batch_writer_brief_tests.rs"]
 mod tests;
