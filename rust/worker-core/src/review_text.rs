@@ -31,8 +31,7 @@ pub fn review_leg(record: &Value) -> &Value {
 pub fn render_review(record: &Value, log: &str) -> Option<String> {
     match review_leg(record)["harness"].as_str() {
         Some("codex") => codex_json(log).or_else(|| codex_terminal(log)),
-        Some("agy") => extract(log, true),
-        _ => extract_review_text_from_live_log(log),
+        harness => extract(log, harness),
     }
 }
 
@@ -84,10 +83,11 @@ fn codex_terminal(log: &str) -> Option<String> {
 
 /// Extract rendered review answer text from claude, agy, or opencode `live.log` NDJSON.
 pub fn extract_review_text_from_live_log(live_log: &str) -> Option<String> {
-    extract(live_log, false)
+    extract(live_log, None)
 }
 
-fn extract(live_log: &str, agy: bool) -> Option<String> {
+/// Render the answer, allowing known archival damage only for the identified harness.
+fn extract(live_log: &str, harness: Option<&str>) -> Option<String> {
     let mut result: Option<String> = None;
     let mut oc_event_log = false;
     let mut oc_texts: Vec<String> = Vec::new();
@@ -103,7 +103,22 @@ fn extract(live_log: &str, agy: bool) -> Option<String> {
         let Ok(frame) = serde_json::from_str::<Value>(line) else {
             // Some saved AGY progress text has invalid escapes. A broken terminal frame is
             // still an unreadable review, even if an earlier result succeeded.
-            if agy && line.trim_start().starts_with(r#"{"event":"step_update""#) {
+            let line = line.trim();
+            if harness == Some("agy") && line.starts_with(r#"{"event":"step_update""#) {
+                continue;
+            }
+            // The live-log scrubber can withhold a long line or break a tool frame's JSON.
+            // A later answer can recover, but an answer before the gap cannot count.
+            if harness == Some("opencode")
+                && (line == "[autoos:overlong line withheld]"
+                    || line.starts_with(r#"{"type":"tool_use","#))
+            {
+                result = None;
+                oc_texts.clear();
+                delta_id = None;
+                previous_was_anonymous = false;
+                oc_completed = None;
+                oc_stopped = false;
                 continue;
             }
             return None;
@@ -186,6 +201,34 @@ fn extract(live_log: &str, agy: bool) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A complete answer following the gap can count. Any gap after it clears the verdict.
+    #[test]
+    fn opencode_review_recovers_after_redacted_tool_frames() {
+        let record = json!({"chosen_leg":{"harness":"opencode"}});
+        let log = [
+            "[autoos:overlong line withheld]",
+            r#"{"type":"step_start","part":{}}"#,
+            r#"{"type":"tool_use","part":{"metadata":[REDACTED]}}"#,
+            r#"{"type":"step_finish","part":{"reason":"tool-calls"}}"#,
+            r#"{"type":"step_start","part":{}}"#,
+            r#"{"type":"text","part":{"text":"VERDICT: REQUEST_CHANGES"}}"#,
+            r#"{"type":"step_finish","part":{"reason":"stop"}}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            render_review(&record, &log).as_deref(),
+            Some("VERDICT: REQUEST_CHANGES")
+        );
+        for broken in [
+            r#"{"type":"text","part":[REDACTED]}"#,
+            r#"{"type":"step_finish","part":[REDACTED]}"#,
+            r#"{"type":"tool_use","part":[REDACTED]}"#,
+            "[autoos:overlong line withheld]",
+        ] {
+            assert_eq!(render_review(&record, &format!("{log}\n{broken}")), None);
+        }
+    }
 
     fn split_log(id: Option<&str>) -> String {
         let delta = |text| match id {

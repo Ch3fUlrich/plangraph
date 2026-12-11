@@ -77,6 +77,8 @@ without contacting its provider.
 
 The reader handles rendered Claude, AGY, OpenCode, and Codex session output.
 Broken AGY progress frames can be skipped. The final result must still parse.
+In OpenCode archives, a redacted tool frame or a withheld overlong line clears
+the preceding answer. A subsequent complete answer can still supply the verdict.
 A completed record whose saved stdout tail has a verdict but whose log cannot
 supply one produces an error naming the run. Callers should surface that error
 as a reader failure. A successful read with `verdict: null` means the rendered
