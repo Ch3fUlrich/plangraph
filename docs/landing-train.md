@@ -425,3 +425,4 @@ For an inspection of the existing cache, omit `--refresh` or pass
 specific registry and ledger directory.
 
 See [alpha intake](landing-train/ALPHA-GATHERS-EVERY-WRITER-HEAD-BY-CODE.md) for automatic writer integration.
+See [accepted-only beta candidates](landing-train/TRAIN-LEAVES-A-STUCK-BATCH-BEHIND.md) for writer range replay and the adaptive cap.

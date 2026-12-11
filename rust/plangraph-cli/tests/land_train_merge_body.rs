@@ -96,6 +96,7 @@ impl Fixture {
             }
             parts.push(PartIn {
                 pr,
+                own_base: None,
                 receipt: PartReceipt {
                     head: head.clone(),
                     run_id: run_id(pr, keys[0]),

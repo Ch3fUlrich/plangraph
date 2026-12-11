@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 fn part(pr: u64, parent: Option<u64>) -> PartIn {
     PartIn {
         pr,
+        own_base: None,
         head: format!("h{pr}"),
         parent: parent.map(|q| Parent {
             pr: q,

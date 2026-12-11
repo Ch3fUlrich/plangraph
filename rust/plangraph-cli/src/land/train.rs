@@ -20,6 +20,9 @@ pub struct PartIn {
     pub head: String,
     pub parent: Option<Parent>,
     pub receipt: PartReceipt,
+    /// Exact base from the writer's admission, for accepted-only train replays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_base: Option<String>,
 }
 
 /// Reference to the passing seat checked by the READY registrar for this part.
@@ -77,6 +80,17 @@ pub struct Part {
     pub parent: Option<Parent>,
     pub own: Own,
     pub receipt: PartReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replayed: Option<String>,
+}
+
+impl Part {
+    /// The train's Git parent can differ from the exact original head that earned ACCEPT.
+    pub(super) fn merge_head(&self) -> &str {
+        self.replayed.as_deref().unwrap_or(&self.head)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,10 +217,10 @@ pub fn stack_order(parts: &[PartIn]) -> Vec<PartIn> {
             if done.contains(&p.pr) {
                 continue;
             }
-            let ready = p
-                .parent
-                .as_ref()
-                .is_none_or(|q| !prs.contains(&q.pr) || done.contains(&q.pr));
+            let ready = p.own_base.is_some()
+                || p.parent
+                    .as_ref()
+                    .is_none_or(|q| !prs.contains(&q.pr) || done.contains(&q.pr));
             if ready {
                 done.insert(p.pr);
                 out.push(p.clone());
@@ -227,6 +241,10 @@ pub fn includable(
     merged: &BTreeMap<u64, String>,
     in_base: &dyn Fn(&str) -> bool,
 ) -> bool {
+    if part.own_base.is_some() {
+        // The replay proves whether the declared Git stack parent is a content dependency.
+        return true;
+    }
     match &part.parent {
         None => true,
         Some(q) => merged.get(&q.pr) == Some(&q.head) || in_base(&q.head),

@@ -8,7 +8,7 @@ use super::train::{check_freeze, require_open_main, BuildOpen, Freeze, Manifest,
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train attribute-failure --repo DIR --manifest FILE --run ID --attempt N --base SHA --name NAME --parts OUTPUT --accept-dir DIR --grant-digest D --snapshot-position N\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train waiting --repo DIR [--accept-dir DIR] [--single-seat LEGS]\n  plangraph land-train alpha --repo DIR --head REV [--publish yes]\n  plangraph land-train tick --repo DIR --config FILE\n  plangraph land-train drive --repo DIR --request FILE\n  plangraph land-train plan --main SHA --trains FILE\n  plangraph land-train remerge --main SHA --repo DIR --branch NAME --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE --out FILE\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE] [--replay-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
+const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train attribute-failure --repo DIR --manifest FILE --run ID --attempt N --base SHA --name NAME --parts OUTPUT --accept-dir DIR --grant-digest D --snapshot-position N\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train waiting --repo DIR [--accept-dir DIR] [--single-seat LEGS]\n  plangraph land-train alpha --repo DIR --head REV [--publish yes]\n  plangraph land-train alpha --accepted --repo DIR --config FILE\n  plangraph land-train tick --repo DIR --config FILE\n  plangraph land-train drive --repo DIR --request FILE\n  plangraph land-train plan --main SHA --trains FILE\n  plangraph land-train remerge --main SHA --repo DIR --branch NAME --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE --out FILE\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE] [--replay-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
   plangraph land-train check-chain --repo DIR --head SHA --heads FILE\n\
   plangraph land-train deploy-plan --repo DIR (--manifest FILE | --base SHA --head SHA) [--role-hosts H=R+R,..] [--hosts FILE] [--authorized-hosts A,B] [--probe-cmd CMD | --probe hosts] [--declared FILE] [--blockers-out FILE] [--plan-out FILE]\n\
   plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--go-evidence FILE] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
@@ -162,8 +162,8 @@ fn build_train_inner(
         if let Some(artifacts) = &mut artifacts {
             artifacts.publish(m, &outcome.result)?;
         } else {
-            build::publish(&b.repo, &b.branch, m)?;
             write(&b.out.join(format!("{}.manifest.json", b.name)), m)?;
+            build::publish(&b.repo, &b.branch, m)?;
         }
         warnings
     } else {
@@ -186,6 +186,14 @@ fn build_train_inner(
     }
     for l in &outcome.result.left_out {
         lines.push(format!("left out #{} ({}) {:?}", l.pr, l.head, l.reason));
+        if let Some(part) = b.parts.iter().find(|part| part.pr == l.pr) {
+            if let Some(base) = &part.own_base {
+                if l.reason == super::train::Reason::Conflict {
+                    let parent = part.parent.as_ref().map_or(base, |parent| &parent.head);
+                    lines.push(format!("part #{} could not replay without {parent}", l.pr));
+                }
+            }
+        }
     }
     lines.extend(warnings);
     lines.extend(
@@ -313,6 +321,10 @@ pub(super) fn run_inner(
     let mut it = rest.iter();
     while let Some(k) = it.next() {
         let key = k.strip_prefix("--").ok_or(USAGE)?;
+        if cmd == "alpha" && key == "accepted" {
+            flags.insert(key.into(), "yes".into());
+            continue;
+        }
         if key == "combine" && (cmd != "build" || flags.contains_key("combine")) {
             return Err("combine: supply --combine once and only with build".into());
         }
@@ -328,6 +340,9 @@ pub(super) fn run_inner(
         return super::tick::run(home, &flags);
     }
     if cmd == "alpha" {
+        if flags.contains_key("accepted") {
+            return super::tick::promote_beta(home, &flags);
+        }
         return super::alpha::run(&flags);
     }
     if cmd == "waiting" {
