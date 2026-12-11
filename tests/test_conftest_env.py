@@ -786,4 +786,3 @@ def test_balance_shards_rejects_nonpositive_workers():
 
     with pytest.raises(pytest.UsageError, match='PYTEST_SHARD_WORKERS'):
         balance_shards({'a': 1.0}, 2, workers=0)
-
