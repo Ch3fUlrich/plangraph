@@ -479,7 +479,7 @@ def check_slice_handoff():
     prefix, payload = os.environ['FIXTURE_BATCH_INPUT'].replace('\r\n', '\n').split('\n', 1)
     batch = json.loads(payload)
     batch['items'][0]['brief'] += ('\ndeferred slices fixture\n## Fixture skill source\n'
-        + os.environ['FIXTURE_SLICES_SKILL'] + '\n## End fixture skill source')
+        + os.environ['FIXTURE_SLICES_SKILL'] + '\n## End fixture skill source\nThe fixture skill source ends here.')
     for name in ('stale', 'writer'):
         run_id = 'run-slices' + name
         run = state/'runs'/run_id
