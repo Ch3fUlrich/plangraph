@@ -217,7 +217,8 @@ Rust hook tests construct Git commands through `pg_worker_core::git_test_support
 The pre-push hook checks whitespace from the merge base of `origin/main` to
 each proposed branch head, using attributes from that head. An inherited
 whitespace error in that range refuses the push even when the invoking
-checkout is clean.
+checkout is clean. The hook prints Git's location and rule while omitting
+the offending source line.
 
 Pre-push measures every pushed head with `check_file_size.py --head`, including
 that tree's `.filesize-allow` and `.filesize-baseline`. Scrub reads committed

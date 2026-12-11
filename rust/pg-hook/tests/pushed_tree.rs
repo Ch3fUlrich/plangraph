@@ -269,3 +269,21 @@ fn push_refuses_a_trailing_blank_line_in_inherited_history() {
     let accepted = hook(root, &[&fixed], false);
     assert!(accepted.status.success(), "{accepted:?}");
 }
+
+/// Show the Git diagnostic without echoing the offending line.
+#[test]
+fn push_diff_check_reports_whitespace_without_printing_the_source_line() {
+    let (dir, _) = fixture();
+    let root = dir.path();
+    let content = "fixture-private-payload";
+    fs::write(root.join("topic.txt"), format!("{content} \n")).unwrap();
+    let head = commit(root);
+    let output = hook(root, &[&head], false);
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        diagnostics.contains("topic.txt:1: trailing whitespace."),
+        "{output:?}"
+    );
+    assert!(!diagnostics.contains(content), "source line reached stderr");
+}
