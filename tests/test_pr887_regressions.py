@@ -136,7 +136,7 @@ def test_unsharded_collection_check_rejects_empty_suite(tmp_path, job):
                                           ('push', ['tests'], 0)]:
             plan = {'tests': selected}
             (tmp_path / 'tools/affected_tests.py').write_text(
-                'import sys\nassert sys.argv[1:] == ["--base", "base-sha"]\n'
+                'import sys\nassert sys.argv[1:] == ["--base", "base-sha", "--local", "--files-only", "--keep-local-bound"]\n'
                 f'print({json.dumps(plan)!r})\n')
             command = step['run'].replace('${{ github.event_name }}', event).replace('${{ needs.select.outputs.full }}', 'false')
             env = workflow_env(tmp_path, RUNNER_TEMP=str(tmp_path), BASE_SHA='base-sha')
