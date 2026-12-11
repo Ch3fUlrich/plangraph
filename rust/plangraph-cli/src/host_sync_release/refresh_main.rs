@@ -6,12 +6,12 @@ const REFSPEC: &str = "refs/heads/main:refs/remotes/origin/main";
 const FETCH_ATTEMPTS: usize = 3;
 
 /// Read the full tracking commit used by the fetch and final readback.
-fn main_tip(repo: &Path) -> io::Result<String> {
+pub(super) fn main_tip(repo: &Path) -> io::Result<String> {
     git(repo, &["rev-parse", "--verify", MAIN])
 }
 
 /// Retry a failed fetch unless a concurrent fetch advanced the exact ref we need.
-fn fetch_main(repo: &Path) -> io::Result<String> {
+pub(super) fn fetch_main(repo: &Path) -> io::Result<String> {
     for attempt in 1..=FETCH_ATTEMPTS {
         let before = main_tip(repo).ok();
         match git(repo, &["fetch", "--no-tags", "origin", REFSPEC]) {
