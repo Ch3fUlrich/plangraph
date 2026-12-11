@@ -622,7 +622,7 @@ def gateway_launch_address(model):
     """Resolve the listener from the same rendered config a gateway review launches with."""
     import json
     from plangraph.routing_errors import SpawnRefused
-    from plangraph.spawner.gateway_witness import review_child_env
+    from .opencode_overlay import review_child_env
     provider = model.split('/', 1)[0]
     if provider not in ('mimo', 'omniroute') or '/' not in model:
         return None
@@ -677,7 +677,7 @@ class LegAdapter:
     def standalone_models():
         """Standalone model ids; a failed discovery is an empty :class:`DiscoveryFailed`."""
         import subprocess
-        from plangraph.spawner.host_ready import harness_path
+        from plangraph._loaded_identity import harness_path
         from .clients import resolve_harness_client
         from .opencode_render import drop_parent_only_env
         env = drop_parent_only_env(dict(os.environ))

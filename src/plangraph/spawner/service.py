@@ -88,7 +88,8 @@ class SpawnService(SeatSpawnMixin):
             Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'plangraph'))
         from plangraph.routing_support.leg_state_flag import initialize
         from .hung_capture import HungBoundary
-        leg_reader = initialize(self, leg_reader, HungBoundary)
+        from .overflow import local_unserved_models
+        leg_reader = initialize(self, leg_reader, HungBoundary, local_unserved_models)
         if leg_reader is not None and hasattr(self.runner, '__dict__') and not hasattr(self.runner, 'leg_reader'):  # probes share the planner cache
             self.runner.leg_reader = leg_reader
         self.tasks, self._running_records, self._stderr_captures = {}, {}, {}   # run tasks; job id -> record (Q13/M8)

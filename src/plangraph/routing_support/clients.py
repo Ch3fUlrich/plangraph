@@ -89,7 +89,7 @@ CODEX_REVIEW_CLIENT_MISSING = 10
 
 def _harness_search_path(env):
     """Keep an explicit empty child PATH distinct from host PATH bootstrap."""
-    from plangraph.spawner.host_ready import harness_path
+    from plangraph._loaded_identity import harness_path
     if env.get("PATH") == "":
         return ""
     return harness_path(env)
