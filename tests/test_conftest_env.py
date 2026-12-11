@@ -591,6 +591,35 @@ def test_cold_train_cli_fixture_keeps_its_own_budget_under_xdist(tmp_path):
     assert elapsed < 8
 
 
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='checks the Linux process tree')
+def test_train_cli_build_deadline_reaps_cargo_and_its_child(tmp_path, monkeypatch):
+    """A fixture Cargo build gets its own deadline and never publishes a partial path."""
+    import merge_batch_env
+    from plangraph.spawner.proc_kill import alive
+
+    cargo = tmp_path / 'cargo'
+    marker = tmp_path / 'build-processes'
+    cargo.write_text(
+        f'#!{sys.executable}\n'
+        'import os, signal, subprocess, sys, time\n'
+        'from pathlib import Path\n'
+        'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+        'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(8)"],\n'
+        '                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n'
+        f'Path({str(marker)!r}).write_text(f"{{os.getpid()}} {{child.pid}}")\n'
+        'time.sleep(2)\n'
+        'child.terminate()\n'
+        'child.wait()\n',
+    )
+    cargo.chmod(0o700)
+    monkeypatch.setenv('PATH', os.pathsep.join((str(tmp_path), os.environ['PATH'])))
+    monkeypatch.setattr(merge_batch_env, 'TRAIN_CLI_BUILD_TIMEOUT', 1, raising=False)
+    with pytest.raises(pytest.fail.Exception, match='HUNG train-cli fixture: Cargo build exceeded 1s'):
+        merge_batch_env.build_train_cli(tmp_path)
+    assert not (tmp_path / 'train-cli-path').exists()
+    assert not any(alive(int(pid), None) for pid in marker.read_text().split())
+
+
 PATCHED_CLOCK = '''
 import time
 import pytest

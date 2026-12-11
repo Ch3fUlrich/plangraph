@@ -73,6 +73,7 @@ Pytest CI environment (read by `tests/conftest.py`, implemented in `tests/_split
   processes it can tie to the timed-out test, including detached processes that inherit
   the test's token. The affected runner keeps its timeout records and skips reruns of hangs.
   A cold Cargo build can use `timeout_extended(seconds)` to pause the phase budget for that step.
+  The train CLI fixture uses a 600-second build limit, with process-tree cleanup on timeout.
 
 Pytest supports expiry-bound quarantine selection. The part-entry replay is
 tracked by `LE-CI-FLAKE-ENTRY-REPLAY`. The nonblocking job, retry ledger and

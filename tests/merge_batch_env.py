@@ -6,6 +6,7 @@ other live tool) is unreachable; the tool under test runs as a subprocess with a
 import json
 from contextlib import contextmanager
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from _split_ci_environment import timeout_extended
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "merge_batch.py"
 STUB = Path(__file__).with_name("merge_batch_gh_stub.py")
+TRAIN_CLI_BUILD_TIMEOUT = 600
 
 
 @pytest.fixture(scope="session")
@@ -39,6 +41,7 @@ def train_cli(tmp_path_factory, pytestconfig):
 
 
 def build_train_cli(session):
+    """Build once under the session lease and reap Cargo's entire tree on timeout."""
     from plangraph.spawner.host_ready import _cargo_lease_for
 
     artifact = session / "train-cli-path"
@@ -47,7 +50,12 @@ def build_train_cli(session):
             return artifact.read_text()
         command = ["cargo", "build", "--locked", "--manifest-path", str(ROOT / "rust/Cargo.toml"),
                    "-p", "plangraph-cli", "--bin", "plangraph", "--message-format=json"]
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+        run_test_process = runpy.run_path(str(ROOT / "tools/pgtest.py"))["run_test_process"]
+        try:
+            result = run_test_process(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True, timeout=TRAIN_CLI_BUILD_TIMEOUT, taskkill_timeout=10)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"HUNG train-cli fixture: Cargo build exceeded {TRAIN_CLI_BUILD_TIMEOUT}s")
         if result.returncode:
             pytest.fail(f"Could not build plangraph for train tests:\n{result.stderr}")
         messages = (json.loads(line) for line in result.stdout.splitlines())
