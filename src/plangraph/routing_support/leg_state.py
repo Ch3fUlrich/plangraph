@@ -527,6 +527,7 @@ def reserve_agy_reprobe(leg, interval, *, now):
 def record_harness_limit(leg, line, caller, now=None, account=None, combo=None, down_s=None, *, harness=None):
     return _default_store().record_harness_limit(leg, line, caller, now, account, combo, down_s, harness=harness)
 
+
 def record_auth_required(leg):
     """Record the first login failure in this host's leg store."""
     return _default_store().record_auth_required(leg)

@@ -39,3 +39,12 @@ mount points from PATH lookup. Mount points come from a single read of
 `/proc/mounts` per process. Missing-tool diagnostics name the exclusion when
 it shortened the search. The spawner stdio server stops on EOF or when Linux
 reparents it after its client exits.
+
+## Linux tool search
+
+On Linux, doctor and MCP skip Windows-mounted PATH entries. The spawner MCP
+server stops on EOF or Linux reparenting. Readiness allows one transient
+doctor timeout after a clean sample. From an orchestration-only host, native
+Codex placement waits for a worker and reports its retry time if none is ready.
+See [doctor checks](operations/spawner-doctor.md) and
+[admission timing](operations/spawner-admission-queue.md).

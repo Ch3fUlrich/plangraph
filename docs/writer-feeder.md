@@ -302,3 +302,18 @@ disabled or set `feeder.off`. The host must show positive evidence of one of two
 output, such as `enabled`, `enabled-runtime`, `active` or `activating`, does not count;
 `systemctl --user disable --now pg-feeder.timer` reaches the state), or
 `~/.config/plangraph/feeder.off` exists.
+
+## Batch roster admission
+
+Implement and native writer cards with an explicit batch roster pass through
+`plangraph batch admit` before placement. The check uses the same key and file scope
+matching as the feeder for the no-related-work exception. The spawner returns the
+admission refusal if it cannot run the CLI or verify that exception. See [writer feeder](writer-feeder.md).
+
+## Batch brief rendering
+
+Versioned batch briefs render the item specs before the Run values block. The
+block has a 150-word limit, including the trailers and gate paths. Admission
+identifies the item key when its text contains a Keeper truncation marker or a
+Markdown heading without content. Code examples can quote the marker and heading
+syntax.

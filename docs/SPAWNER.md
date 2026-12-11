@@ -66,12 +66,7 @@ Terminal saves dispatch review verdicts to the keeper:
 - Delivery markers stop retries even when the completion field is absent.
 Spawn records take `item_key` (or the legacy `item` alias) from the card, falling back to `PLANGRAPH_SPAWN_ITEM` only when neither card field supplies a value. Python and `pg-spawnd` require an ASCII `project:ID` key (at most 200 characters total and 180 in the ID); invalid explicit values stay null with a warning rather than falling through to another identity. Prompt mentions never supply an item key. Review/judge records without a key retain a `seat_item_missing` warning event. Main's verdict outbox above is the only automatic posting path; record-derived posting refuses a `--key` that differs from a recorded `item_key`, including null. At launch, item seats record the keeper's epoch, review round, head, and seat run in `request.verdict_binding`. Legacy records without a proven binding remain discoverable for routing recovery. A batch card's `item_keys` (valid keys, at most 50) are stored on the record and shown in local and remote `ps` rows. A landed part's seat is started with `plangraph review --head PART_HEAD --item KEY --item KEY`: the launcher refuses a malformed or oversized list before any route or spawn, deduplicates it in input order, and gives every route and split-seat card the first key as `item`, the whole list as `item_keys` and the resolved head as `diff_ref.head`; the merge close reader then counts that one run for every listed key at that exact head.
 
-A native writer selects the least-loaded eligible fleet host once per committed
-head. The run record saves the choice and reason in `fast_check_placements`.
-Selection checks memory, CPU, disk and Cargo slots, with the writer's host as
-fallback when no host qualifies. Remote checks run through `plangraph host-run`
-and the writer imports the validated green receipt for the exact head before
-review or push.
+A native writer places its fast checks on the least-loaded eligible fleet host (see [native writer run contract](native-codex-writer.md#fast-check-placement)); `plangraph-spawn resume RUN_ID --prompt-file PATH` resumes a fix round on the owning host ([resume](native-codex-writer.md#resume-a-fix-round)).
 
 Python spawn identity removes repeated copies of the same project prefix before launching (for example, `demo:demo:KEY` becomes `demo:KEY`); other colon-qualified IDs remain intact. Record-derived completion SHAs must be exactly 40 hex characters, without trailing newlines; malformed heads refuse immediately rather than entering the persistence retry budget.
 The `evidence.json` manual path also refuses any supplied `item_key` or `key` that differs from `--key`, including null or conflicting aliases, before reading reviewer tokens or posting. Missing-seat events are deduplicated against launch events and remain persisted on dry runs and queue refusals.
@@ -97,12 +92,7 @@ credential ID. This selection also applies to mixed legacy/v2 stores. A failed q
 
 See [doctor checks](operations/spawner-doctor.md). To check Omnigraph health and read the plangraph project hub, run `python3 -m plangraph.spawner.doctor --memory-probe` with `og-memory` on PATH, `OG_MEMORY_BASE_URL` set to the graph route, and `OG_MEMORY_TOKEN_FILE` set to a private token file. See [queue](operations/spawner-admission-queue.md) for session names and the admission window, and [land-go](operations/spawner-land-go.md) for landing a batch on a GO row.
 
-On Linux, doctor and MCP skip Windows-mounted PATH entries. The spawner MCP
-server stops on EOF or Linux reparenting. Readiness allows one transient
-doctor timeout after a clean sample. From an orchestration-only host, native
-Codex placement waits for a worker and reports its retry time if none is ready.
-See [doctor checks](operations/spawner-doctor.md) and
-[admission timing](operations/spawner-admission-queue.md).
+On Linux, doctor and MCP skip Windows-mounted PATH entries (see [doctor checks](operations/spawner-doctor.md#linux-tool-search)).
 
 ## Spawn by card
 Fleet sessions disable Superpowers with launch-local `--settings` on Linux and Windows; attended argv and user config stay unchanged. See [session stop and Linux tool cleanup](spawner-sessions.md).
@@ -198,11 +188,7 @@ pinning are in [run tree](operations/spawner-run-tree.md).
 The writer commits to the assigned worktree's HEAD. The supervisor drives review
 and any configured push from that HEAD.
 
-Versioned batch briefs render the item specs before the Run values block. The
-block has a 150-word limit, including the trailers and gate paths. Admission
-identifies the item key when its text contains a Keeper truncation marker or a
-Markdown heading without content. Code examples can quote the marker and heading
-syntax.
+Versioned batch briefs render the item specs before the Run values block (see [writer feeder](writer-feeder.md#batch-brief-rendering)).
 
 ### Opt-in per-attempt worktrees (RUN-WORKTREE slice 1)
 
@@ -652,18 +638,7 @@ Historical records remain readable; the retired benchmark model row exists only
 for benchmark foreign keys and never appears in the model list.
 Native Codex writer and review worker placement: [run contract](native-codex-writer.md). Before checking a head, the native writer rebases it onto advancing main. A conflict keeps the original head and gives its owning review the base recorded at admission. An orchestration-only flag in either the host registry or placement policy excludes the host from build-capable review admission. Admission refuses missing cargo/git/codex with `tool_missing` and failed workspace-write startup with `sandbox_unavailable`; admission uses the shared harness PATH fallback before resolving tools, and the writer and final gates reuse the recorded effective PATH. Inline-only native reviews receive shared item context and the inline change. Tools-capable reviews also receive the original writer brief and repository instructions. See [host tools](host-tools.md) for the shared compiler cache and [disk admission](operations/spawner-disk-admission.md) for its host-configured cap. Native Codex review launches resolve `PLANGRAPH_CODEX_BIN`, the user install, then PATH. Missing clients return exit 10 with `REVIEW <tag> FAIL client_missing <path searched>`. A native writer turn that hits the Codex usage limit ends the run at once (exit 11, result `QUOTA`, status `QUOTA <reset>`): booked with `quota-result --harness codex`, committed head pushed. `overflow.native_spawn` (the launch boundary of MCP, CLI and a forwarded target) calls `pg-spawnd lane-admit` against the state of the host that runs the writer and refuses an item key a live writer run there holds (status not released by the shared ownership rule, `stopped`, `limited`, `needs_input`, `orphaned` and surviving processes included; the key is the typed `items[].key` of a versioned batch, the statement lines of a plain brief, or a card key, `PLANGRAPH_SPAWN_ITEM` included), naming the run, with reason `lane_collision`. A run record whose liveness cannot be decided (unreadable, not an object, missing or unknown status or role) refuses every keyed launch with reason `lane_unreadable`; more than 50 keys refuse as `lane_too_many_keys`. Only that verb sets `lane_admitted`, which makes the run's `item_keys` its whole membership. The verb first refuses a `push_ref`, effort or review override the supervisor would refuse. A queued launch has its options checked and its keys admitted before its `queued` record is saved (the record carries the admitted keys) and is checked again at launch; a target host's lane refusal keeps its reason and holder through forwarding and into the final refusal when no host accepts. Check only: concurrent dispatches and `resume` are not covered. A fix-round resume prompt accepts literal `\0` text and rejects a NUL byte before invoking the transport.
 
-`plangraph-spawn resume RUN_ID --prompt-file PATH` routes a fix round to the native
-Codex writer's owning host. It can resume an ended cancellation when the saved
-session and worktree are still available. The worker verifies any saved final
-head against the worktree. If cancellation interrupted the final head write,
-it resumes from the recorded worktree's current HEAD. Surviving processes
-prevent a resume. See the [native writer run contract](native-codex-writer.md).
-
-Implement and native writer cards with an explicit batch roster pass through
-`plangraph batch admit` before placement. The check uses the same key and file scope
-matching as the feeder for the no-related-work exception. The spawner returns the
-admission refusal if it cannot run the CLI or verify that exception. See [writer feeder](writer-feeder.md).
-
+Implement and native writer cards with an explicit batch roster pass through `plangraph batch admit` before placement (see [writer feeder](writer-feeder.md#batch-roster-admission)).
 Native agy CLI reviews (D-6054) use a disposable `git clone --shared` at the
 stamped HEAD with origin removed. Commands are pre-approved inside that checkout
 so headless plan mode can inspect callers and run bounded tests without a

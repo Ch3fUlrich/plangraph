@@ -37,6 +37,9 @@ def build_case(tmp_path, monkeypatch):
     monkeypatch.setattr(spec, 'writer_launch', lambda prompt, *a: (prompt, {}))
     monkeypatch.setattr(spec.runner, '_is_nt', lambda: False)
     monkeypatch.setattr(spec.runner, '_resolve_launch', lambda exe, *a, **kw: (exe, None))
+    # The fixture command is not installed on the test host: resolution finds it by its own name.
+    monkeypatch.setattr('plangraph.routing_support.clients.resolve_harness_client',
+                        lambda harness, env=None: (harness, 'PATH'))
 
     async def available(*a, **kw):
         return None

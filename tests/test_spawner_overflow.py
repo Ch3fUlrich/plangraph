@@ -989,6 +989,7 @@ def test_registered_implement_cwd_ships_exact_commit_from_controller(tmp_path, m
     monkeypatch.setattr(o, 'placement_config', lambda *_: config)
     monkeypatch.setattr(o, 'placement_policy', lambda *_: ('controller', case != 'dirty-local'))
     monkeypatch.setattr(o, 'local_limits', lambda *_: (2048, 3000))
+    monkeypatch.setattr(o, 'swap_used_pct', lambda: 0)  # the real swap of the test host must not decide placement
     monkeypatch.setattr(o, 'ready_records', lambda *_: {'worker': dict(row)})
     monkeypatch.setattr(o, 'worker_host_refusal', lambda *_: None)
     monkeypatch.setattr(seat_spawn, 'resources', lambda _: (0, 16000))
