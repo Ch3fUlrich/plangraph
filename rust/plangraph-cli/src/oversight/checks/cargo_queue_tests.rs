@@ -45,6 +45,15 @@ fn cargo_queue_emits_one_finding_per_host_after_ten_minutes() {
         },
     )
     .unwrap();
+    std::fs::write(
+        state.join("cargo-check-waits/legacy.json"),
+        serde_json::json!({
+            "host":"fixture", "run_id":"run-legacy", "pid":99, "started":now-5,
+            "finished":null, "waited_ms":0, "queued_on":[]
+        })
+        .to_string(),
+    )
+    .unwrap();
     let observation = evaluate(&Context {
         check: &Check::test("cargo.queue", 60),
         probe: &FakeProbe::default(),
@@ -55,6 +64,12 @@ fn cargo_queue_emits_one_finding_per_host_after_ten_minutes() {
         heartbeat_age: Some(0),
     })
     .unwrap();
+    assert!(!observation.complete);
+    assert!(observation
+        .blind
+        .as_deref()
+        .unwrap()
+        .contains("1 queue record"));
     assert_eq!(observation.signals.len(), 1);
     assert_eq!(observation.signals[0].subject, "worker-a");
     assert_eq!(observation.signals[0].evidence["max_wait_ms"], 701_000);

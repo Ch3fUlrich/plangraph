@@ -348,3 +348,7 @@ leased, the admission record names the lock, holder PID, and run while the
 check waits. The final record includes waited milliseconds. The
 `cargo.queue` oversight check reports a host when a wait exceeds ten minutes
 or the last hour's wait time exceeds observed build time.
+
+Fast checks on a one-slot host can lease the shared primary. Queue reads
+expire inactive records after seven days and preserve usable samples alongside
+unreadable rows.

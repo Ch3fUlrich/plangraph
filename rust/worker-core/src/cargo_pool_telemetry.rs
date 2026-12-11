@@ -171,32 +171,79 @@ pub fn record_check_queue(state: &Path, row: &CheckQueueWait) -> io::Result<()> 
     crate::run::record_io::atomic_write_private(&path, &bytes)
 }
 
-/// Read recent and active check queue waits from the same rows the admission path updates.
+/// Individual unreadable rows may reduce coverage without hiding the other waits.
+#[derive(Default)]
+pub struct QueueObservation {
+    pub waits: Vec<CheckQueueWait>,
+    pub unreadable: usize,
+}
+
+/// Read the usable admission records for the native writer's evidence.
 pub fn check_queue_waits(state: &Path, now: u64) -> io::Result<Vec<CheckQueueWait>> {
+    observe_check_queue(state, now).map(|observation| observation.waits)
+}
+
+/// Read active and last-hour waits, retaining at most seven days of inactive records.
+pub fn observe_check_queue(state: &Path, now: u64) -> io::Result<QueueObservation> {
+    const HOUR: u64 = 3_600;
+    const RETENTION: u64 = 7 * 86_400;
     let directory = state.join("cargo-check-waits");
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && state.is_dir() => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && state.is_dir() => {
+            return Ok(QueueObservation::default())
+        }
         Err(e) => return Err(e),
     };
-    let mut rows = Vec::new();
+    let mut observation = QueueObservation::default();
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_file() || entry.path().extension().is_none_or(|ext| ext != "json")
-        {
+        let path = entry.path();
+        if !entry.file_type()?.is_file() || path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let row: CheckQueueWait =
-            serde_json::from_reader(fs::File::open(entry.path())?).map_err(io::Error::other)?;
-        let active = row.finished.is_none() && check_process_alive(&row)?;
-        let recent = row
-            .finished
-            .is_some_and(|end| now >= end && now - end <= 3600);
-        if active || recent {
-            rows.push(row);
+        let row = fs::File::open(&path).and_then(|file| {
+            serde_json::from_reader::<_, CheckQueueWait>(file).map_err(io::Error::other)
+        });
+        let row = match row {
+            Ok(row) => row,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                observation.unreadable += 1;
+                continue;
+            }
+        };
+        let active = match (row.finished, row.process_start) {
+            (None, Some(_)) => match check_process_alive(&row) {
+                Ok(active) => active,
+                Err(_) => {
+                    observation.unreadable += 1;
+                    continue;
+                }
+            },
+            (None, None) => {
+                // An older row has no usable process identity. Its PID alone is not evidence.
+                observation.unreadable += 1;
+                false
+            }
+            (Some(_), _) => false,
+        };
+        let last = row.finished.unwrap_or(row.started);
+        if !active && now.saturating_sub(last) > RETENTION {
+            if let Err(error) = fs::remove_file(path) {
+                if error.kind() != io::ErrorKind::NotFound {
+                    observation.unreadable += 1;
+                }
+            }
+        } else if active
+            || row
+                .finished
+                .is_some_and(|end| now >= end && now - end <= HOUR)
+        {
+            observation.waits.push(row);
         }
     }
-    Ok(rows)
+    Ok(observation)
 }
 
 /// Verify the process identity of an unfinished admission without trusting a reused PID.
