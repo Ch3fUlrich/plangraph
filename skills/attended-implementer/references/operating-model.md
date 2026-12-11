@@ -181,7 +181,8 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 - Review seats are Muse Ember and SubQ Savant, both at max effort, the cheapest fast pair of two families (owner,
   2026-12-11, D-7206). SubQ trains on what it reads: never give it private code.
 - A session that ends without its result (time, quota, crash) is continued, never thrown away: resume it, or give its
-  chat to another model that goes on from there (owner, 2026-12-11). A new start only where no chat was kept.
+  chat to another model that goes on from there (owner, 2026-12-11). A new start only where no chat was kept. A chat is
+  deleted only when its purpose is fulfilled: the review has its verdict and the successor has used the chat.
 - A large head is reviewed in small parts side by side, one seat per part, never by one seat over the whole diff
   (owner, 2026-12-11): a review of 167 files took over an hour, parts of it run at the same time. The split, the
   seats and the joined verdict are code of `plangraph review` and the writer worker, not a hand step.
