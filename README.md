@@ -32,8 +32,10 @@ grouping, or select a column heading to sort the rows.*
 
 Requirements: Python 3.11+ (`pyyaml`, `cryptography`, and `jsonschema` are installed via `pyproject.toml`), `git`, and optionally `pytest` for the tests. The rendered page needs no build step (`--cdn` loads Cytoscape/dagre/elkjs from CDN; vendored Cytoscape/dagre live in `vendor/`).
 
+Set `PLANGRAPH_CLONE_URL` to the clone URL from the repository page.
+
 ```bash
-git clone https://github.com/Ch3fUlrich/plangraph.git
+git clone "${PLANGRAPH_CLONE_URL:?Set the repository clone URL}" plangraph
 cd plangraph
 pip install -e .
 PYTHONPATH=src python -m plangraph.render --snapshot examples/snapshot.json --out plan.html --cdn
