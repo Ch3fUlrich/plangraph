@@ -135,10 +135,10 @@ fn entries(text: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// Check language policy over the caller's range using the base's operator index.
-fn run() -> Result<Vec<String>, String> {
-    if env::args().nth(1).as_deref() == Some("--test-sources") {
-        let root = env::args().nth(2).unwrap_or_else(|| ".".into());
-        return test_sources::check(Path::new(&root));
+fn run(args: &[String]) -> Result<Vec<String>, String> {
+    if args.first().is_some_and(|arg| arg == "--test-sources") {
+        let root = args.get(1).map_or(".", String::as_str);
+        return test_sources::check(Path::new(root));
     }
     // Native writers provide the admitted base through the wrapper's Class-Search pin.
     // An explicit language-policy base still controls CI and direct invocations.
@@ -146,7 +146,7 @@ fn run() -> Result<Vec<String>, String> {
         .or_else(|_| env::var("CLASS_SEARCH_BASE"))
         .unwrap_or_else(|_| "origin/main".into());
     let mut head = String::from("HEAD");
-    let mut args = env::args().skip(1);
+    let mut args = args.iter().cloned();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--base" => base = args.next().ok_or("--base needs a revision")?,
@@ -364,6 +364,25 @@ fn later_class_search(
     Ok(matches.trim() == sha)
 }
 
+/// Run the native fast-check policy sequence using one Cargo-built executable.
+fn fast_check(args: &[String]) -> Result<Vec<String>, String> {
+    let [flag, base] = args else {
+        return Err("--fast-check needs --base REV".into());
+    };
+    if flag != "--base" {
+        return Err("--fast-check needs --base REV".into());
+    }
+    let diagnostics = test_sources::check(Path::new("."))?;
+    if !diagnostics.is_empty() {
+        return Ok(diagnostics);
+    }
+    let diagnostics = run(args)?;
+    if !diagnostics.is_empty() {
+        return Ok(diagnostics);
+    }
+    class_search(&["--range".into(), base.clone()])
+}
+
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     let result = if args
@@ -375,8 +394,10 @@ fn main() {
         part_entry::run(&args[1..]).map_err(|e| format!("part-entry: {e}"))
     } else if args.first().is_some_and(|arg| arg == "--class-search") {
         class_search(&args[1..])
+    } else if args.first().is_some_and(|arg| arg == "--fast-check") {
+        fast_check(&args[1..])
     } else {
-        run()
+        run(&args)
     };
     let advisory = args
         .first()
