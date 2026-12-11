@@ -23,6 +23,12 @@ pub(super) fn references(root: &Path, paths: &[String]) -> Result<BTreeSet<Strin
         .map_err(|error| format!("invalid brief test inventory: {error}"))
 }
 
+/// Integration tests that read every Rust file in the workspace, so any Rust change can break them.
+const REPOSITORY_RULE_TESTS: [(&str, &str); 2] = [
+    ("rust/worker-core", "executable_fixtures"),
+    ("rust/pg-hook", "unix_header"),
+];
+
 #[derive(Default)]
 pub(super) struct Affected {
     pub(super) integration: BTreeSet<String>,
@@ -38,7 +44,9 @@ pub(super) fn targets<'a>(
 ) -> Affected {
     let mut selection = Affected::default();
     let directory = format!("{owner}/");
+    let mut rust_changed = false;
     for path in paths {
+        rust_changed |= path.starts_with("rust/") && path.ends_with(".rs");
         let Some(relative) = path.strip_prefix(&directory) else {
             continue;
         };
@@ -70,6 +78,13 @@ pub(super) fn targets<'a>(
                 {
                     selection.unit.extend(unit_test_names(&sibling));
                 }
+            }
+        }
+    }
+    if rust_changed {
+        for (rule_owner, test) in REPOSITORY_RULE_TESTS {
+            if rule_owner == owner && root.join(owner).join(format!("tests/{test}.rs")).is_file() {
+                selection.integration.insert(test.to_owned());
             }
         }
     }
@@ -105,4 +120,34 @@ fn unit_test_names(source: &str) -> impl Iterator<Item = String> + '_ {
             )
         })
         .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A changed Rust file anywhere selects the repository rule tests of the packages that own them.
+    #[test]
+    fn any_rust_change_includes_the_repository_rule_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        for (owner, test) in REPOSITORY_RULE_TESTS {
+            std::fs::create_dir_all(dir.path().join(owner).join("tests")).unwrap();
+            std::fs::write(dir.path().join(owner).join(format!("tests/{test}.rs")), "").unwrap();
+        }
+        let changed = ["rust/other/src/lib.rs".to_owned()];
+        let selected = targets(dir.path(), "rust/worker-core", changed.iter());
+        assert_eq!(
+            selected.integration.into_iter().collect::<Vec<_>>(),
+            ["executable_fixtures"]
+        );
+        let selected = targets(dir.path(), "rust/pg-hook", changed.iter());
+        assert_eq!(
+            selected.integration.into_iter().collect::<Vec<_>>(),
+            ["unix_header"]
+        );
+        let docs = ["docs/a.md".to_owned()];
+        assert!(targets(dir.path(), "rust/pg-hook", docs.iter())
+            .integration
+            .is_empty());
+    }
 }
