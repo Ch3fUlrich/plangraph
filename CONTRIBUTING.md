@@ -435,19 +435,18 @@ The `spawner/gateway_models.py` entry covers a responsibility-only extraction of
 `lessons/catalogue.jsonl` keeps every lesson, incident and follow-up item the keeper cancelled
 or merged, one JSON object per line: `key`, `title`, `symptom`, `cause`, `fix`, `enforced_by`
 (a `path::test` on main or `null`), `keeper_state`, `class`, `merged_into`, `first_seen` and
-`recurrences`, plus dated `notes` once a recurrence is recorded. The text is scrubbed like any
+`recurrences`, plus dated `notes` for archived recurrences. The text is scrubbed like any
 public file (`<host>`, `<user-path>`, `<private>` placeholders); the keeper item holds the full text.
 
 - `plangraph lessons search <terms...> [--limit N]` ranks entries by how many terms match and
   where (title and key first, then symptom and cause, then fix) and prints key, title, cause,
   fix and `enforced_by`. It exits 1 when nothing matches.
-- `plangraph lessons seen <key> --note <text>` adds one to `recurrences` and records the note in
-  that line only. From the second recurrence it prints the keeper command that brings the lesson
-  back: `pg incident` for an open item, `pg reopen KEY D-NNN` for one in review (record the
-  decision first), and for a cancelled or done item a `pg define` of a `<ID>-RECUR-<n>` successor
-  that carries the symptom, cause and fix.
+- `plangraph lessons seen <key> --note <text>` sends one incident to Keeper for an active
+  item. Use the full key for an item that exists only in Keeper. For a cancelled or done
+  item it prints the `pg define` command for a `<ID>-RECUR-<n>` successor. The archive is
+  read-only. Search uses Keeper incident counts where available and archived counts otherwise.
 
-Both find the catalogue by walking up from the working directory, or take `--catalogue PATH`.
+Search finds the catalogue by walking up from the working directory, or takes `--catalogue PATH`.
 `rust/plangraph-cli/tests/lessons_catalogue.rs` fails CI when a line misses a required field.
 
 ## AutoOS references

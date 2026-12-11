@@ -1,8 +1,7 @@
 //! The keeper command that brings a recurring lesson back into the plan.
 //!
-//! The keeper's verbs depend on the item's state: a live item takes an incident, an item in
-//! review goes back to its claimant with `reopen` (which needs a recorded decision), and a
-//! cancelled or done item is locked, so a successor item that carries the lesson is defined.
+//! A recurrence in review can reopen through a recorded decision. A locked item gets a
+//! successor proposal that carries the lesson.
 
 use super::Lesson;
 use serde_json::json;
@@ -12,7 +11,6 @@ const TITLE_CHARS: usize = 200;
 pub fn command(lesson: &Lesson, note: &str) -> String {
     let reason = format!("recurrence {}: {}", lesson.recurrences, note.trim());
     match lesson.keeper_state.as_str() {
-        "open" | "claimed" => format!("pg incident {} --text {}", lesson.key, quote(&reason)),
         "in_review" => format!("pg reopen {} D-NNN --reason {}", lesson.key, quote(&reason)),
         _ => successor(lesson, note),
     }

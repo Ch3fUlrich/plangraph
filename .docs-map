@@ -68,3 +68,5 @@ rust/pg-repo-sync/tests/support/sync.rs -> docs/host-tools.md
 rust/pg-spawnd/src/native_writer_check_host.rs -> docs/SPAWNER.md
 rust/pg-spawnd/src/lane_keeper.rs -> docs/native-writer-progress-admission.md
 rust/pg-spawnd/tests/lane_admit/keeper.rs -> docs/native-writer-progress-admission.md
+rust/plangraph-cli/src/ci_watch/keeper/incident.rs -> CONTRIBUTING.md
+rust/plangraph-cli/tests/lessons/keeper_fixture.rs -> CONTRIBUTING.md
