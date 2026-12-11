@@ -304,6 +304,12 @@ repeat the query, run `plangraph land-train fold-docs --repo-dir DIR --measure B
 with the frozen base and the verified merge so the writeback itself is outside the range.
 
 ## Rollout evidence, attribution and telemetry
+B6 journals the timer hold and backups under the train head before landing.
+After settlement, bind the rollout to the verified landed revision. The verify
+step checks the actual merge parents or the fast-forward ancestry and compares
+`origin/main` with that revision. Post-merge authorization names the landed
+revision while the journal continues to use the train head.
+
 
 Each `plangraph land-train` rollout command (`deploy-plan`, `deploy-apply`, `deploy-host`,
 `deploy-train`, `finish`) and `plangraph landing verify-hosts` records one JSON telemetry

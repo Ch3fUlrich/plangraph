@@ -5,6 +5,8 @@ mod authority;
 mod checks;
 #[path = "deploy_sequence_journal.rs"]
 mod journal;
+#[path = "deploy_sequence_landed.rs"]
+mod landed;
 #[cfg(all(test, unix))]
 #[path = "deploy_sequence_tests.rs"]
 mod tests;
@@ -12,6 +14,7 @@ mod tests;
 use authority::{Authority, Scope};
 use checks::{mutation, observe, pre, readback};
 use journal::{Entry, Journal};
+use landed::{valid_revision, Landing};
 use serde::{Deserialize, Serialize};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -182,6 +185,8 @@ impl Status {
 #[derive(Clone, Copy, Debug)]
 pub struct Context<'a> {
     pub revision: &'a str,
+    /// Train identity used by receipts collected before the landing revision existed.
+    pub train_revision: &'a str,
     pub step: Step,
     pub host: Host,
     pub hostname: &'a str,
@@ -220,11 +225,7 @@ pub struct Sequence<'a> {
     scope: Option<Scope<'a>>,
     token: Option<&'a Path>,
     authority: Authority<'a>,
-}
-
-fn valid_revision(revision: &str) -> bool {
-    pg_worker_core::lane_delete::valid_sha(revision)
-        && revision.bytes().all(|b| !b.is_ascii_uppercase())
+    landing: Option<Landing<'a>>,
 }
 
 impl<'a> Sequence<'a> {
@@ -236,6 +237,7 @@ impl<'a> Sequence<'a> {
             scope: None,
             token: None,
             authority: Authority::production(),
+            landing: None,
         }
     }
 
@@ -269,6 +271,7 @@ impl<'a> Sequence<'a> {
             self.path,
             Entry {
                 revision: self.revision.to_owned(),
+                landed_revision: self.landed_for(request.step).map(str::to_owned),
                 step: request.step,
                 direction: request.direction,
                 state,
@@ -284,8 +287,12 @@ impl<'a> Sequence<'a> {
                 Fault::Refused("APPLY requires explicit host scope and a trusted run token".into())
             })?;
             scope.validate()?;
-            self.authority
-                .require(self.token, scope, self.revision, (self.clock)())?;
+            self.authority.require(
+                self.token,
+                scope,
+                self.step_revision(request.step),
+                (self.clock)(),
+            )?;
         }
         let _lock = crate::atomic::try_lock(self.path).map_err(|err| {
             if err.kind() == ErrorKind::WouldBlock {
@@ -300,6 +307,8 @@ impl<'a> Sequence<'a> {
             ));
         }
         let mut journal = Journal::load(self.path)?;
+        self.check_landing(request.step)?;
+        journal.check_landing(self.revision, request.step, self.landed_for(request.step))?;
         let order = journal.order(self.revision, request);
         let order_refusal = if request.mode == Mode::DryRun {
             order.err()
@@ -319,7 +328,8 @@ impl<'a> Sequence<'a> {
             .since(self.revision, request.step, request.direction)
             .unwrap_or_else(self.clock);
         let context = |host| Context {
-            revision: self.revision,
+            revision: self.step_revision(request.step),
+            train_revision: self.revision,
             step: request.step,
             direction: request.direction,
             host,

@@ -24,6 +24,7 @@ mod restart_plan;
 pub(super) mod rollout;
 pub(super) use restart_plan::{apply_run as apply_restart, run as plan_restart};
 
+pub(crate) use super::plan::cargo_path;
 pub(super) use crate::deploy_manifest::stamp::git;
 
 fn publish(source: &Path, destination: &Path) -> io::Result<String> {
@@ -141,8 +142,7 @@ fn install_with(
     let stamp = stamp_path(&state, keeper);
     let release = ReleaseStamp::from_repo(&repo)?;
     let tree = &release.rust_tree;
-    let cargo = super::resolve_on_path("cargo", env::var_os("PATH").as_deref())
-        .unwrap_or_else(|| home.join(".cargo/bin").join(executable("cargo")));
+    let cargo = cargo_path(home, env::var_os("PATH").as_deref());
     let metadata = plan::workspace_metadata(&repo, &cargo)?;
     let (binaries, build_args) = prepare(&metadata, keeper, planner).map_err(io::Error::other)?;
     before_install(binaries.iter().map(|(_, name)| executable(name)).collect())?;
