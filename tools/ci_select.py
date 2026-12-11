@@ -58,6 +58,7 @@ DEPLOY_UNIT_SUFFIXES: tuple[str, ...] = (
 # scans Rust sources and rejects repository reads missing from this list.
 RUST_INPUTS: tuple[str, ...] = (
     "pyproject.toml",  # pg-mainff verifies the keeper console-entry inventory.
+    "requirements-ci.txt",  # plangraph-cli cli tests read the pinned CI requirements.
     "src/plangraph/catalog_data.py",
     "src/plangraph/review/prompt.py",  # Rust checks the review output contract against Python.
     "src/plangraph/review/review_brief.md",  # Rust review tests read the brief text.
