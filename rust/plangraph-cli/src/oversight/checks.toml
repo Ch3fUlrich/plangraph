@@ -57,3 +57,13 @@ hosts = ["worker", "keeper"]
 dedup = "cargo.queue:<host>:<normalized reason>"
 to = ["orchestrator", "overseer"]
 clear_after = 1
+
+[[check]]
+id = "alpha.intake"
+signal = "writer head outside alpha or unused writer capacity"
+algorithm = "threshold"
+period = 120
+hosts = ["worker", "keeper"]
+dedup = "alpha.intake:<host>:<normalized reason>"
+to = ["orchestrator", "overseer"]
+clear_after = 1

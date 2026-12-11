@@ -234,6 +234,10 @@ impl StepActions for Actions {
             return Ok(());
         }
         self.record["exit_code"] = json!(code);
+        if let Ok(head) = self.host.head() {
+            self.record["final_head"] = json!(head);
+            native_writer::collect_terminal_head(&mut self.host, &mut self.record, &head);
+        }
         self.record["status"] = json!(if code == 0 { "completed" } else { "failed" });
         self.record["ended"] = json!(pg_worker_core::run::finalize::now());
         self.host.save(&self.record)
@@ -258,6 +262,7 @@ impl StepActions for Actions {
         // Worktree creation can consume disk after admission, exactly as in the native driver.
         native_writer::check_disk_floor(self.host.disk_gb()?)?;
         self.record["base_admitted"] = json!(true);
+        self.record["admitted_base_sha"] = json!(base);
         self.host.save(&self.record)?;
         Ok(Worktree {
             worktree: self

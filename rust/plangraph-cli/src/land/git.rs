@@ -182,6 +182,18 @@ pub fn merge(
     message: &str,
     date: &str,
 ) -> Result<Merged, String> {
+    merge_with(dir, attributes, head, message, date, |_, _| Ok(false)).map(|(merge, _)| merge)
+}
+
+/// Run the protected merge, letting a caller resolve only its explicitly supported paths.
+pub(super) fn merge_with(
+    dir: &Path,
+    attributes: Option<&Path>,
+    head: &str,
+    message: &str,
+    date: &str,
+    resolve: impl FnOnce(&Path, &[String]) -> Result<bool, String>,
+) -> Result<(Merged, Vec<String>), String> {
     let mut c = command(dir, attributes);
     c.env("GIT_AUTHOR_DATE", date)
         .env("GIT_COMMITTER_DATE", date);
@@ -192,11 +204,35 @@ pub fn merge(
     if o.status.success() {
         let commit = out(dir, &["rev-parse", "HEAD"])?;
         let tree = out(dir, &["rev-parse", "HEAD^{tree}"])?;
-        return Ok(Merged::Clean { tree, commit });
+        return Ok((Merged::Clean { tree, commit }, Vec::new()));
     }
     if let Ok(tree) = out(dir, &["rev-parse", "--verify", "AUTO_MERGE^{tree}"]) {
+        let paths = bytes(dir, &["diff", "--name-only", "-z", "--diff-filter=U"])?;
+        let conflicts: Vec<_> = paths
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        if resolve(dir, &conflicts)? {
+            let mut commit = command(dir, attributes);
+            let result = commit
+                .env("GIT_AUTHOR_DATE", date)
+                .env("GIT_COMMITTER_DATE", date)
+                .args(["commit", "-m", message])
+                .output()
+                .map_err(|error| error.to_string())?;
+            if !result.status.success() {
+                return Err(format!(
+                    "git commit failed: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                ));
+            }
+            let commit = out(dir, &["rev-parse", "HEAD"])?;
+            let tree = out(dir, &["rev-parse", "HEAD^{tree}"])?;
+            return Ok((Merged::Clean { tree, commit }, conflicts));
+        }
         out(dir, &["merge", "--abort"])?;
-        return Ok(Merged::Conflict { tree });
+        return Ok((Merged::Conflict { tree }, conflicts));
     }
     Err(format!(
         "git merge failed: {}",

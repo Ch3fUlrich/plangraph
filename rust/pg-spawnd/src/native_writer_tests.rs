@@ -5,6 +5,8 @@ use serde_json::json;
 
 include!("native_writer_test_driver.rs");
 
+#[path = "native_writer_alpha_tests.rs"]
+mod alpha;
 #[test]
 fn native_missing_final_review_resumes_same_session_and_records_host_head() {
     // REQUEST_CHANGES resumes the same session; the second review on the head accepts.
@@ -687,51 +689,20 @@ fn batch_driver_relaunch_keeps_open_findings_and_round_counts() {
     assert_eq!(record["round_counts"], json!([2]));
     assert_eq!(record["manifest"]["try_count"], 2);
 }
-struct CrashOnSecond<'a> {
-    inner: &'a mut Fake,
-}
-impl Driver for CrashOnSecond<'_> {
-    fn prepare(&mut self) -> Result<String, String> {
-        self.inner.prepare()
-    }
-    fn refresh_base(&mut self) -> Result<String, String> {
-        self.inner.refresh_base()
-    }
-    fn disk_gb(&mut self) -> Result<u64, String> {
-        self.inner.disk_gb()
-    }
-    fn execute(&mut self, session: Option<&str>, prompt: &str) -> Result<String, String> {
-        let result = self.inner.execute(session, prompt);
-        if self.inner.calls.len() == 2 {
-            return Err("codex killed: SIGKILL".into());
-        }
-        result
-    }
-    fn head(&mut self) -> Result<String, String> {
-        self.inner.head()
-    }
-    fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String> {
-        self.inner.has_commits_beyond(base, head)
-    }
-    fn fast_checks(&mut self, head: &str) -> Result<(), String> {
-        self.inner.fast_checks(head)
-    }
-    fn stamped(&mut self, head: &str) -> bool {
-        self.inner.stamped(head)
-    }
-    fn review(
-        &mut self,
-        head: &str,
-        previous: Option<&serde_json::Value>,
-    ) -> Result<serde_json::Value, String> {
-        self.inner.review(head, previous)
-    }
-    fn gates(&mut self) -> Result<(), String> {
-        self.inner.gates()
-    }
-    fn save(&mut self, record: &serde_json::Value) -> Result<(), String> {
-        self.inner.save(record)
-    }
+#[path = "native_writer_crash_fixture.rs"]
+mod crash_fixture;
+use crash_fixture::CrashOnSecond;
+#[test]
+fn round_stop_is_the_round_progress_rule_capped_at_max_rounds() {
+    assert_eq!(round_stop(&[3]), None);
+    assert_eq!(round_stop(&[3, 2, 1, 0]), None);
+    assert_eq!(round_stop(&[3, 3, 3]), Some("no_progress"));
+    assert_eq!(round_stop(&[5, 4, 3, 2, 1]), None);
+    assert_eq!(round_stop(&[16, 8, 7, 6, 5, 4, 3, 2]), Some("round_cap"));
+    assert_eq!(
+        high_med("HIGH a.rs:1 x\n- MED b.rs:2 y\nLOW c\nVERDICT: REQUEST_CHANGES\n"),
+        2
+    );
 }
 #[path = "native_writer_idle_tests.rs"]
 mod idle;

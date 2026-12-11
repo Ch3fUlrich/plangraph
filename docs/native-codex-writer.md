@@ -401,3 +401,7 @@ session and worktree are still available. The worker verifies any saved final
 head against the worktree. If cancellation interrupted the final head write,
 it resumes from the recorded worktree's current HEAD. Surviving processes
 prevent a resume. See the [native writer run contract](native-codex-writer.md).
+
+Terminal writer runs hand their committed work to alpha even when the run fails
+after its last commit. The default base is `refs/heads/alpha-good`. A card that
+pins another work base supplies `base_reason`.

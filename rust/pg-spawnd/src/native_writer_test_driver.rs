@@ -36,6 +36,7 @@ struct Fake {
     defer_review_on: Option<usize>,
     fail_first_review: bool,
     pushed: Vec<String>,
+    alpha_heads: Vec<String>,
     push_failures: usize,
     push_error: Option<&'static str>,
     /// Turns from this call number on return the Codex usage-limit error.
@@ -131,6 +132,10 @@ impl Driver for Fake {
     }
     fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String> {
         Ok(base != head)
+    }
+    fn collect_alpha(&mut self, head: &str) -> Result<Option<Value>, String> {
+        self.alpha_heads.push(head.into());
+        Ok(Some(json!({"writer": head, "state": "integrated"})))
     }
     fn fast_checks(&mut self, head: &str) -> Result<(), String> {
         if self.fast_failures > 0 {

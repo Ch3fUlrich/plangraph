@@ -423,3 +423,5 @@ ledger responses. The command updates the fleet cache after judging them.
 For an inspection of the existing cache, omit `--refresh` or pass
 `--refresh no`. Supply `--hosts FILE` and `--deploy-ledgers DIR` to read a
 specific registry and ledger directory.
+
+See [alpha intake](landing-train/ALPHA-GATHERS-EVERY-WRITER-HEAD-BY-CODE.md) for automatic writer integration.

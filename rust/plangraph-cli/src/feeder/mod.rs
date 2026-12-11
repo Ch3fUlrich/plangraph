@@ -309,7 +309,7 @@ pub fn brief(item: &Task, house_rules: &str) -> String {
 }
 
 pub fn card(item: &Task, repo: &str, review_dir: &str, policy: &Policy) -> Value {
-    json!({"run_kind":"native-codex", "repo":repo, "base_ref":"refs/heads/main",
+    json!({"run_kind":"native-codex", "repo":repo, "base_ref":"refs/heads/alpha-good",
         "item_key":item.key, "review_dir":review_dir, "estimate_tokens":policy.estimate_tokens, "files":item.files})
 }
 

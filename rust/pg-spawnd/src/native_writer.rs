@@ -42,6 +42,10 @@ pub(crate) trait Driver {
     fn execute(&mut self, session: Option<&str>, prompt: &str) -> Result<String, String>;
     fn head(&mut self) -> Result<String, String>;
     fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String>;
+    /// Preserve a terminal writer head and hand it to alpha intake.
+    fn collect_alpha(&mut self, _head: &str) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
     /// Run the fast checks on `head`; success writes that head's stamp.
     fn fast_checks(&mut self, head: &str) -> Result<(), String>;
     /// The run is over: release its cargo target, removing it when the run `completed`.
@@ -285,6 +289,7 @@ fn finish(
             reason = Some("HEAD changed after review".into());
         }
         record["final_head"] = json!(head);
+        collect_terminal_head(driver, &mut record, &head);
     }
     record["exit_code"] = json!(exit);
     record["status"] = json!(if reason.as_deref() == Some(STOPPED) {
@@ -324,6 +329,27 @@ fn finish(
     }
     driver.end_cargo_target(record["status"] == "completed");
     record
+}
+
+/// Send only commits made beyond the original writer base to alpha.
+pub(super) fn collect_terminal_head(driver: &mut impl Driver, record: &mut Value, head: &str) {
+    let Some(base) = record["admitted_base_sha"]
+        .as_str()
+        .or_else(|| record["base_sha"].as_str())
+    else {
+        return;
+    };
+    match driver.has_commits_beyond(base, head).and_then(|changed| {
+        if changed {
+            driver.collect_alpha(head)
+        } else {
+            Ok(None)
+        }
+    }) {
+        Ok(Some(intake)) => record["alpha"] = intake,
+        Ok(None) => (),
+        Err(error) => record["alpha"] = json!({"writer": head, "state": "error", "error": error}),
+    }
 }
 pub(crate) fn check_disk_floor(free_gb: u64) -> Result<(), String> {
     if free_gb < DISK_FLOOR_GB {
