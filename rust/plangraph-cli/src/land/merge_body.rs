@@ -180,6 +180,7 @@ pub(super) fn run_cli(
     Ok(vec![lines.join("\n")])
 }
 
+/// Require the body to carry each witnessed citation exactly once.
 fn check_body(
     body: &str,
     keys: &BTreeSet<String>,
@@ -195,11 +196,16 @@ fn check_body(
         return Err(format!("merge body refused: unexpected Plan-Item: {key}"));
     }
 
-    let actual: BTreeSet<_> = py_lines(body)
+    let mut actual = BTreeSet::new();
+    for line in py_lines(body)
         .into_iter()
         .filter(|line| line.starts_with("Review-Run:"))
         .map(|line| line.trim_end_matches([' ', '\t']))
-        .collect();
+    {
+        if !actual.insert(line) {
+            return Err(format!("merge body refused: duplicate {line}"));
+        }
+    }
     let expected: BTreeSet<_> = review_lines.iter().map(String::as_str).collect();
     if let Some(line) = expected.difference(&actual).next() {
         return Err(format!("merge body refused: missing {line}"));
