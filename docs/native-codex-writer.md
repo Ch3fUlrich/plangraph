@@ -27,6 +27,8 @@ PATH, including tools launched by gate scripts.
 Before a new Codex session, the target checks the client version and the
 unattended approval policy, then checks that a shell can run and Git can read
 the worktree HEAD inside the writer sandbox. Each probe has a 30-second bound.
+The native supervisor checks the selected client's Codex home for interactive
+approval settings before it starts preflight.
 Set a routing leg's `minimum_client_version` to require a newer Codex CLI.
 Failed preflights retry after 60, 180 and 600 seconds and then report
 `preflight_version`, `preflight_approval`, `preflight_shell` or `preflight_head`.

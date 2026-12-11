@@ -11,6 +11,19 @@ pub const WRITER_SANDBOX: &str = "workspace-write";
 pub(crate) const MAX_AGE_SECS: u64 = 120;
 pub const SANDBOX_UNAVAILABLE: &str = "sandbox_unavailable:";
 
+/// A missing user config uses the unattended default. Invalid or interactive
+/// settings are refused before the writer contacts a model.
+pub fn unattended_codex_approval(codex_home: &Path) -> bool {
+    match fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(text) => text.parse::<toml::Table>().is_ok_and(|config| {
+            config
+                .get("approval_policy")
+                .is_none_or(|policy| policy.as_str() == Some("never"))
+        }),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
 pub fn sandbox_unavailable(error: &str) -> String {
     let scrubber = crate::run::scrub::Scrubber::from_env(&std::env::vars_os().collect::<Vec<_>>());
     let error = scrubber.scrub(error);

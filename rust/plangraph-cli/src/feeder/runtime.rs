@@ -238,7 +238,13 @@ fn decide(
         // Every tick row names its host so the decision log line stands alone.
         row["host"] = json!(facts.host);
         if o.live && !o.dry && !off {
-            let ready = ready["items"].as_array().map_or(0, Vec::len);
+            let ready = || {
+                let implementations = ready["items"].as_array().map_or(0, Vec::len);
+                let reviews = keeper
+                    .and_then(|keeper| keeper.call("snapshot?fmt=json", None).ok())
+                    .map_or(0, |snapshot| super::pool::ready_reviews(&snapshot, running));
+                implementations + reviews
+            };
             let started = row["slots"].as_u64().unwrap_or(0);
             match super::pool::record_pace(state, &windows, running, ready, started, now) {
                 Ok(Some(sample)) => row["codex_pool"] = sample,

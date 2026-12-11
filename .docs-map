@@ -113,3 +113,4 @@ rust/worker-core/src/review_part_*.rs -> docs/SPAWNER.md
 rust/pg-spawnd/src/review_part_*.rs -> docs/SPAWNER.md
 rust/pg-spawnd/src/native_writer_review_part_join.rs -> docs/SPAWNER.md
 rust/plangraph-cli/src/review_join.rs -> docs/SPAWNER.md
+rust/pg-spawnd/src/native_writer_policy.rs -> docs/placement-rules.md

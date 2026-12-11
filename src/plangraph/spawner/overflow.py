@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import uuid
 from typing import NamedTuple
 
@@ -132,16 +131,7 @@ def native_writer_profile(registry, name):
     repo = local.get('repos', {}).get('plangraph', {}).get('root')
     root = Path(repo).expanduser() if repo else Path(__file__).resolve().parents[3]
     path = root / 'configuration' / 'hosts' / (key + '.toml')
-    try:
-        with path.open('rb') as handle:
-            profile = tomllib.load(handle)
-    except FileNotFoundError:
-        return row
-    except (OSError, ValueError):
-        logging.warning('native writer host profile unreadable')
-        return dict(row, writer_places=0)
-    capacity = profile.get('writer_places', profile.get('max_writers'))
-    return dict(row, writer_places=capacity) if capacity is not None else row
+    return live_native_writers(dict(path=str(path), profile=row), 'profile')
 
 
 def local_writer_hardware():
@@ -985,7 +975,6 @@ async def native_spawn(self, card, options):
     record_path = self._path(record['run_id'])
     directory = record_path.parent
     from .notify import inbox_lock
-    from .stall_watchdog import read_runs
     registry = registry_caps()
     _, controller = placement_policy(registry, placement_config(registry, 'implement'))
     profile = native_writer_profile(registry, host)
@@ -994,10 +983,10 @@ async def native_spawn(self, card, options):
     places = local_writer_places(profile)
     # The target's run records are authoritative. Readiness is only a placement hint.
     with inbox_lock(self.state / 'native-writer-admission'):
-        active = live_native_writers(read_runs(self.state))
+        active, places = live_native_writers(dict(profile=profile, card=card, places=places, state=str(self.state)), 'capacity')
         if active >= places:
             raise WriterPlaceUnavailable(f'{NO_WRITER_PLACE}: {active}/{places} places occupied')
-        record['writer_places'] = places
+        record.update(live_native_writers(dict(profile=profile, card=card, places=places), 'record'))
         request = dict(record=record, card=card, prompt=options.get('prompt', ''), record_path=str(record_path))
         if cargo_build := CARGO_BUILD.get():
             request['cargo_build'] = cargo_build

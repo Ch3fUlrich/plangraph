@@ -196,7 +196,7 @@ fn safe_reason(reason: &str) -> String {
 /// Route the feeder's capacity-backed pool alert through normal oversight delivery.
 fn observe_pool_pace(row: &Value) -> Option<Signal> {
     let pace = &row["codex_pool"]["alert"];
-    let startable = pace["startable_runs"].as_u64().filter(|count| *count > 0)?;
+    let startable = pace["startable_runs"].as_u64()?;
     let mut signal = Signal::new(
         "codex-pool-underuse",
         Severity::Warn,

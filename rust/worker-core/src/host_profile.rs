@@ -88,8 +88,12 @@ pub struct HostProfile {
     /// Directory of the python environment the test tools live in (`bin/python` inside).
     pub python_env: Option<String>,
     /// Configured writer cap, independent of the hardware.
-    #[serde(alias = "writer_places")]
     pub max_writers: Option<u32>,
+    /// Fleet limit, taking precedence over the legacy profile key.
+    pub writer_places: Option<u32>,
+    /// Projects admitted against their own limit rather than the fleet limit.
+    #[serde(default)]
+    pub project_writer_places: BTreeMap<String, u32>,
     /// Configured cargo pool size; wins over the cores-and-RAM rule.
     pub pool_slots: Option<u32>,
     #[serde(default)]
@@ -179,6 +183,11 @@ fn expand_home(value: &str, home: &str) -> String {
 }
 
 impl HostProfile {
+    /// Resolve the configured fleet limit while accepting profiles in migration.
+    pub fn writer_limit(&self) -> Option<u32> {
+        self.writer_places.or(self.max_writers)
+    }
+
     /// Parse and schema-check a profile. The error names the first problem only.
     pub fn parse(text: &str) -> Result<Self, String> {
         let profile: Self = toml::from_str(text).map_err(|e| {
@@ -248,7 +257,7 @@ impl HostProfile {
                 ));
             }
         }
-        if self.max_writers.is_some_and(|count| count > 1024)
+        if self.writer_limit().is_some_and(|count| count > 1024)
             || self
                 .pool_slots
                 .is_some_and(|count| !(1..=1024).contains(&count))
@@ -256,6 +265,13 @@ impl HostProfile {
             return Err(
                 "host profile: writer_places are 0 to 1024 and pool_slots are 1 to 1024".into(),
             );
+        }
+        if self
+            .project_writer_places
+            .iter()
+            .any(|(project, count)| !valid_host(project) || *count > 1024)
+        {
+            return Err("host profile: project_writer_places requires project ids and limits from 0 to 1024".into());
         }
         for (repo, path) in &self.checkouts {
             let rooted =

@@ -113,23 +113,23 @@ fn writer_capacity_alerts(records: &[Value]) -> impl Iterator<Item = String> + '
         let Some(host) = host_of(record) else {
             continue;
         };
+        let scope = record["writer_capacity_scope"].as_str();
         if let Some(places) = record["writer_places"].as_u64() {
             let at = record["started"].as_f64().unwrap_or_default();
-            let latest = limits.entry(host).or_insert((at, places));
+            let latest = limits.entry((host, scope)).or_insert((at, places));
             if at > latest.0 {
                 *latest = (at, places);
             }
         }
-        if record["ended"].is_null()
-            && matches!(record["status"].as_str(), Some("running" | "waiting"))
-        {
-            *active.entry(host).or_default() += 1;
+        if crate::native_writer_policy::live_writer(record) {
+            *active.entry((host, scope)).or_default() += 1;
         }
     }
-    active.into_iter().filter_map(move |(host, count)| {
-        let &(_, places) = limits.get(host)?;
+    active.into_iter().filter_map(move |((host, scope), count)| {
+        let &(_, places) = limits.get(&(host, scope))?;
         (count > places).then(|| {
-            format!("RED native writer places exceeded: host={host} active={count} places={places}")
+            let project = scope.map(|scope| format!(" project={scope}")).unwrap_or_default();
+            format!("RED native writer places exceeded: host={host} active={count} places={places}{project}")
         })
     })
 }

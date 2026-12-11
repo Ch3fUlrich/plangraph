@@ -871,13 +871,7 @@ def admission_window(default=120.0):
     return _seconds(ADMISSION_WAIT_ENV, default)
 
 
-def live_native_writers(runs):
-    """Count open native writers owned by this host, including waits inside a run."""
-    return sum(row.get('run_kind') == 'native-codex'
-               and row.get('status') in ('running', 'waiting')
-               and row.get('ended') is None
-               and not row.get('origin_receipt') and not row.get('overflow_remote')
-               for row in runs)
+def live_native_writers(runs, action='occupancy'): return json.loads(subprocess.run([__import__('plangraph.fleet_snapshot', fromlist=['_projection_binary'])._projection_binary(), 'native-writer-policy', action], input=json.dumps(runs), capture_output=True, text=True, check=True, timeout=30).stdout)
 
 def admission_poll():
     """Seconds between re-checks (at most 60: a queued run is never left unchecked longer)."""
