@@ -112,10 +112,22 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 
 ## Integration and landing
 
-- The side-main is the branch `alpha` (owner, 2026-12-11): every implemented head goes into it at once, reviewed or
-  not, also one whose writer stopped at a red check; reviews and small tests run on it. `beta` is the accepted part of
-  it, the next train for main. New writers start from alpha. A piece that is stuck (review, CI, a conflict) holds
-  nothing: the next work builds on top, and several trains may wait and merge later.
+- **`alpha`** gathers all implemented work; **`beta`** is the next train for main (owner, 2026-12-11). Alpha is the top
+  of one growing stack: main, then the waiting trains, then everything newer. Nothing in it waits for what is below.
+  1. When a writer ends, in success or failure, merge its committed head into alpha in the same pass, reviewed or not.
+     A merge conflict you cannot solve at once is skipped and given to one fixer; the next head goes on.
+  2. Every writer starts from alpha's newest commit. Never from main, a train or another batch.
+  3. A red check or a review finding never stops new work: one fixer repairs it on the train it belongs to, and the
+     fix is merged forward at once through every train above it to alpha, so running writers get it.
+  4. A red that alpha shows without the batch is alpha's, not the writer's: the batch still goes to review.
+  5. A batch that still fails after two fix rounds is taken out by a revert on alpha; its items reopen and the
+     batches after it stay.
+  6. Reviews and small tests run on the batch's own change; the full test run only on beta.
+  7. Beta is the longest start of alpha whose batches are all accepted. It becomes a pull request at once. When the
+     train before it still waits, it is built on that train; whichever is green and accepted first lands, with all
+     below it.
+  8. At the start of a session and of every pass: merge unmerged heads, fill every writer place, then read reviews
+     and CI. "Waiting for train X" is never a reason for an empty place, and never stands in a handoff.
 - All work merges into one side-main integration branch, not the production branch: no CI run per merge.
   Every accepted head merges into side-main at once; dependent batches stack on each other's newest head
   instead of waiting. Trains never wait for each other: the one full suite runs on the side-main tip on the
