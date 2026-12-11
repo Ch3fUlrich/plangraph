@@ -35,4 +35,5 @@ rust/plangraph-cli/src/site/** -> docs/site-config.md
 rust/worker-core/src/bin/pg_disk_hygiene/transient_units.rs -> docs/host-tools.md
 rust/pg-repo-sync/src/preserve.rs -> docs/host-tools.md
 rust/pg-repo-sync/tests/preserve.rs -> docs/host-tools.md
+rust/pg-repo-sync/tests/support/sync.rs -> docs/host-tools.md
 rust/pg-spawnd/src/native_writer_check_host.rs -> docs/SPAWNER.md
