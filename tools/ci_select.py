@@ -90,6 +90,8 @@ RUST_INPUTS: tuple[str, ...] = (
     "tools/liveness_watchdog.py",
     "src/plangraph/keeper/errors.py",
     "src/plangraph/keeper/schema_pg.py",  # the Rust keeper-schema gate embeds its registry reader.
+    "src/plangraph/__init__.py",  # spawnd tests import the package.
+    "src/plangraph/fleet_snapshot.py",  # spawnd tests patch its projection binary.
     "src/plangraph/planner/__init__.py",
     "src/plangraph/planner/routing.py",
     "src/plangraph/planner/benchmarks.py",
