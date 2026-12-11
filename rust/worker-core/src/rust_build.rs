@@ -73,11 +73,13 @@ impl RustBuild {
         found
     }
 
-    /// The settings of this process: the host's file under `$HOME`, then the environment.
+    /// The settings of this process: the host's file under its home, then the environment.
     pub fn current() -> Self {
-        let text = std::env::var_os("HOME").and_then(|home| {
-            std::fs::read_to_string(std::path::Path::new(&home).join(HOST_FILE)).ok()
-        });
+        let text = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .and_then(|home| {
+                std::fs::read_to_string(std::path::Path::new(&home).join(HOST_FILE)).ok()
+            });
         Self::resolve(text.as_deref(), &|key| std::env::var(key).ok())
     }
 

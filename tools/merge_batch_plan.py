@@ -5,7 +5,6 @@ import fnmatch
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -210,28 +209,7 @@ WINDOWS_TIMEOUT = 3600
 
 def windows_commands(workflow_text):
     """Read cargo test commands from the CI Windows steps using YAML scalar semantics."""
-    try:
-        import yaml
-    except ImportError as exc:
-        raise MergeBatchError("reading the Windows job requires PyYAML from requirements-ci.txt") from exc
-    try:
-        steps = yaml.safe_load(workflow_text)["jobs"]["rust-windows"]["steps"]
-    except yaml.YAMLError as exc:
-        raise MergeBatchError(f"cannot parse tests.yml: {exc}") from exc
-    except (KeyError, TypeError) as exc:
-        raise MergeBatchError("tests.yml has no Windows job steps (rust-windows)") from exc
-
-    commands = []
-    try:
-        for step in steps:
-            value = step.get("run", "")
-            commands.extend(shlex.split(line) for line in value.splitlines()
-                            if line.lstrip().startswith("cargo test "))
-    except (AttributeError, TypeError, ValueError) as exc:
-        raise MergeBatchError(f"invalid run step in the Windows job of tests.yml: {exc}") from exc
-    if not commands:
-        raise MergeBatchError("the Windows job of tests.yml selects no cargo test command: refusing to run zero tests")
-    return commands
+    return json.loads(run([os.environ.get('PLANGRAPH_TEST_FLEET_SPAWND') or __import__('plangraph.fleet_snapshot', fromlist=['_projection_binary'])._projection_binary(), 'windows-ci-commands'], input=workflow_text).stdout)
 
 
 def windows_needed(paths, full=False):

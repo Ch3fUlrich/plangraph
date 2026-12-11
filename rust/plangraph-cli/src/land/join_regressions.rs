@@ -89,14 +89,12 @@ pub(super) fn run(
         ]);
         let output = pg_worker_core::host_command::capture(&mut cargo, remaining)
             .map_err(|error| error.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "joined regressions: {} {} failed: {}",
-                test.package,
-                test.test,
-                crate::ci_watch::logs::scrub(&String::from_utf8_lossy(&output.stderr))
-            ));
-        }
+        super::join_check::check_output(output).map_err(|failure| {
+            format!(
+                "joined regressions: {} {} failed: {failure}",
+                test.package, test.test
+            )
+        })?;
     }
     Ok(())
 }
