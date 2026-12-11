@@ -464,6 +464,29 @@ def recent_served_legs(path, now):
     return {}
 
 
+SERVED_LEGS_RECHECK = 5 * 60
+SERVED_MISSED_ONCE = 'probe_missed_once'
+
+
+def settle_served_legs(path, rows, now):
+    """Keep a served leg served after one failed probe and sample again soon.
+
+    A single slow or lost reply must not take a leg out of routing for the whole hourly interval:
+    only a second failure in a row marks it unserved. A leg that is not listed on the host stays
+    unserved at once. Returns the rows to record and the time to record them as checked.
+    """
+    try:
+        previous = served_leg_rows(json.dumps(json.loads(path.read_text())['served_legs']))
+    except (OSError, ValueError, TypeError, KeyError):
+        previous = {}
+    kept = {leg: row for leg, row in rows.items()
+            if not row['served'] and row['reason'] != 'not_listed' and previous.get(leg, {}).get('served')
+            and previous[leg]['reason'] != SERVED_MISSED_ONCE}
+    if not kept:
+        return rows, now
+    return {**rows, **{leg: dict(served=True, reason=SERVED_MISSED_ONCE) for leg in kept}}, now - SERVED_LEGS_INTERVAL + SERVED_LEGS_RECHECK
+
+
 def served_digest(records):
     """Summarize each host's most recent model probe results."""
     parts = []
@@ -769,7 +792,8 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                     served = 'host_ready --served-legs'
                     rows = measure('served-legs', prefix + served, served_leg_rows, **spawner(served))
                     if rows is not None:
-                        record.update(served_legs=rows, served_legs_checked_at=time.time())
+                        rows, checked = settle_served_legs(Path(state) / (name + '.json'), rows, time.time())
+                        record.update(served_legs=rows, served_legs_checked_at=checked)
             if record['mem_available_mb'] is not None and record['mem_available_mb'] < config['floor_mb']:
                 fail('memory', 'below_floor')
             drives = record.get('work_drives')

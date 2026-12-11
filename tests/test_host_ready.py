@@ -892,3 +892,20 @@ def test_single_doctor_timeout_retries_and_uses_only_clean_recent_readiness(tmp_
     assert len(attempts) == 4
     assert not hard['ok']
     assert 'doctor.mcp_spawner: timeout' in hard['failures']
+
+
+def test_one_failed_served_leg_probe_keeps_the_last_state_and_rechecks_soon(tmp_path):
+    import json
+    from plangraph.spawner import host_ready_source as source
+
+    path = tmp_path / 'host.json'
+    path.write_text(json.dumps({'served_legs': {
+        'slow': dict(served=True, reason='probe_ok'), 'gone': dict(served=True, reason='probe_ok')}}))
+    rows = {'slow': dict(served=False, reason='timeout'), 'gone': dict(served=False, reason='not_listed')}
+    settled, checked = source.settle_served_legs(path, rows, 10_000)
+    assert settled['slow']['served'] is True  # one miss keeps the last state
+    assert settled['gone']['served'] is False  # a leg the host does not list is unserved at once
+    assert 10_000 - checked == source.SERVED_LEGS_INTERVAL - source.SERVED_LEGS_RECHECK  # rechecked in minutes
+    path.write_text(json.dumps({'served_legs': settled}))
+    again, _ = source.settle_served_legs(path, {'slow': dict(served=False, reason='timeout')}, 20_000)
+    assert again['slow']['served'] is False and again['slow']['reason'] == 'timeout'  # two misses in a row
