@@ -73,6 +73,7 @@ def test_plan_and_build_use_refreshed_git_sizes_and_full_paths(env):
     env.git("checkout", "-q", "main")
     env.state["prs"]["912"]["headRefOid"] = head
     env.save()
+    env.part_gate_record(912, head)
     env.branch_pr(921, {"src/plangraph/keeper/b.py": "b\n" * 478}, lines=2722)
     files = {f"docs/{i:03}.md": "d\n" for i in range(100)}
     files.update({keeper: "c\n" * 2755})
@@ -94,6 +95,8 @@ def test_plan_and_build_use_refreshed_git_sizes_and_full_paths(env):
     # The first two merge cleanly; build must apply the same corrected caps.
     result = env.run("build", "--name", "real", "--prs", "912,921", "--max-lines", "2000", cwd=fresh)
     assert result.returncode == 0, result.stderr
+    built = json.loads((fresh / ".git" / "merge-batch" / "real.json").read_text())
+    assert [part["pr"] for part in built["merged"]] == [912, 921]
 
 
 def test_plan_counts_generated_churn_separately_inside_total(env):
@@ -384,16 +387,13 @@ def test_go_req_checks_each_workflow_touching_commit(env, trailer, accepted):
 
 @pytest.mark.parametrize("trailer,accepted", [("", False), ("\n\nGate-Edit: D-5952", True)])
 def test_build_refuses_a_pr_head_with_an_unauthorized_workflow_edit(env, trailer, accepted):
-    head = env.branch_pr(1, {".github/workflows/tests.yml": "on: push\n"}, trailer=trailer)
-    env.state["full_dispatch_runs"] = {head: [
-        {"id": 51, "head_sha": head, "head_branch": "lane/p1", "event": "workflow_dispatch",
-         "status": "completed", "conclusion": "success"}]}
-    env.save()
+    env.branch_pr(1, {".github/workflows/tests.yml": "on: push\n"}, ci="none", trailer=trailer)
     result = env.run("build", "--name", "w1", "--prs", "1")
     assert (result.returncode == 0) == accepted, result.stderr
     if accepted:
         state = json.loads(env.state_file("w1").read_text())
-        assert state["prs"]["1"]["full_ci_run"] == 51
+        assert state["prs"]["1"]["part_receipt"] == "run-writer-1"
+        assert not [call for call in env.calls("api") if "/actions/" in " ".join(call)]
     else:
         assert "Gate-Edit" in result.stderr and "#1" not in result.stdout
         assert not env.state_file("w1").exists()

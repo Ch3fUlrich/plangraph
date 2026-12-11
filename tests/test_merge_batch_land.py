@@ -337,7 +337,8 @@ def go_ready(env, *, seats=True, first_files=None, third=False, second_follow_up
     # A one-part batch keeps #2 out of batch-ready, else land refuses it as train_required.
     env.branch_pr(2, {"b.txt": "b\n"}, item="ITEM-B", **({"labels": ()} if first_files is not None else {}))
     if second_follow_up:
-        env.push_commit(2, {"b.txt": "b\n", "follow-up.txt": "follow-up\n"})
+        head = env.push_commit(2, {"b.txt": "b\n", "follow-up.txt": "follow-up\n"})
+        env.part_gate_record(2, head)
     if third:
         env.branch_pr(3, {"c.txt": "c\n"}, item="ITEM-C")
     prs = "1,2,3" if third else "1" if first_files is not None else "1,2"

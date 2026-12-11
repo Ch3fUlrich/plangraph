@@ -4,6 +4,7 @@ PATH holds ONLY the stub gh and a bin dir with git, sh, env and python3, so a re
 other live tool) is unreachable; the tool under test runs as a subprocess with a minimal env.
 """
 import json
+import socket
 from contextlib import contextmanager
 import os
 import shutil
@@ -248,6 +249,21 @@ class Env:
         self.git("commit", "-q", "-m", "seed more")
         self.git("push", "-q", "origin", "main")
 
+    def part_gate_record(self, number, head):
+        """Write the native writer's exact-head gate evidence for a fixture PR."""
+        runs = self.home / ".local" / "state" / "plangraph" / "runs"
+        run_id = f"run-writer-{number}"
+        seat_id = f"run-native-seat-{number}"
+        path = runs / run_id / "record.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        review = {"head": head, "verdict": "ACCEPT", "run_id": seat_id, "served_model": "gemini-test"}
+        path.write_text(json.dumps({
+            "run_id": run_id, "host": socket.gethostname(), "role": "implement", "writer_family": "openai",
+            "fast_checks": {"head": head, "status": "passed"}, "review": review,
+            "reviews": [{**review, "head_acceptance": {"head": head, "seat_runs": [seat_id]}}],
+        }))
+        return path
+
     def branch_pr(self, number, files, *, base="main", ref=None, item=None, moves=None, trailer="", **kw):
         """A real PR branch in the origin (plus refs/pull/N/head) and its canned gh record. ``moves`` renames
         files (old -> new); gh lists only the new path of a rename."""
@@ -265,6 +281,7 @@ class Env:
         self.git("push", "-q", "origin", ref, f"{sha}:refs/pull/{number}/head")
         self.git("checkout", "-q", "main")
         self.add_pr(number, ref, base=base, head=sha, files=[*files, *(moves or {}).values()], **kw)
+        self.part_gate_record(number, sha)
         return sha
 
     def push_commit(self, number, files):

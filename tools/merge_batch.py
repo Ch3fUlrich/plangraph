@@ -10,8 +10,9 @@
             batch-ready label overrides draft status; red CI and the needs-update label keep a PR out.
   build     branch batch/NAME in a new worktree from origin/<default branch>, `git merge --no-ff` each
             PR head as `Merge PR #N: <title>`. Every stack root must target the default branch (a PR
-            stacked on a PR outside the batch is refused). A part with an unready exact-head CI gate,
-            missing required replay evidence, or a bare Plan-Item key is dropped with its descendants.
+            stacked on a PR outside the batch is refused). A part without a writer-host gate receipt
+            for its exact head, with missing required replay evidence, or with a bare Plan-Item key
+            is dropped with its descendants.
             The plan rules apply to the remaining parts unless --force-set, which is logged in the
             state and the batch PR. A conflict stops with exit 3 (resolve, commit, run `continue`) or,
             with --skip-conflicts, skips the PR and labels it needs-update. Root .gitattributes sets default

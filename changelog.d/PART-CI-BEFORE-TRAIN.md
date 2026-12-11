@@ -1,1 +1,1 @@
-Train builds drop parts with missing, unfinished or failed exact-head CI, failed readiness checks or bare Plan-Item keys without qualified twins. Independent eligible parts continue and the train state records their CI run and attempt.
+Train builds require a writer-host receipt for the exact part head, with an independent ACCEPT and passed fast checks. A part with missing evidence, failed replay checks or a bare Plan-Item key without a qualified twin is dropped with its descendants. Eligible parts continue without a per-part GitHub workflow requirement.

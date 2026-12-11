@@ -16,7 +16,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from merge_batch_plan import exclusions, high_patterns, plan_batches, replay_facts, runner_wide_receipts, set_problems, stack_parents, stack_sorted
+from merge_batch_plan import exclusions, high_patterns, plan_batches, replay_facts, set_problems, stack_parents, stack_sorted
 from merge_batch_util import (BATCH_READY, EXIT_CONFLICT, NEEDS_UPDATE, PR_FIELDS, REMOTE, TESTED_FF, MergeBatchError, norm_pr,
                               refresh_diff, run, add_label, check_name, drop_refs, fetch_pr, git, items_in, load_state,
                               parse_prs, part_keys, first_line, repo_info, save_state, short, state_dir, state_path,
@@ -249,9 +249,9 @@ def fetch_heads(name, base, order, infos, repo):
 
 
 def rule_problems(args, base, prs):
-    """Apply the plan rules (red CI, needs-update, HIGH apart from standard PRs, the caps) to the PRs of this
-    build. They refuse it unless --force-set; then they are returned, to be logged in the state and the batch PR."""
-    problems = set_problems(plan_batches(prs, base, args.max_prs, args.max_lines, high_patterns(args.high_path)))
+    """Apply set rules to writer-admitted PRs and record any forced plan exceptions."""
+    admitted = [dict(pr, ci="green") for pr in prs]  # the writer gate already admitted these heads
+    problems = set_problems(plan_batches(admitted, base, args.max_prs, args.max_lines, high_patterns(args.high_path)))
     if problems and not args.force_set:
         raise MergeBatchError("the PRs break the plan rules: " + "; ".join(problems) + " (merge_batch.py plan "
                               "shows the batches; --force-set builds them anyway and logs it)")
@@ -378,30 +378,106 @@ def part_head_readiness(repo, num, pr, part_base, attempts_for):
 
 
 def part_readiness_problems(repo, infos, order, part_bases, attempts_for=ci_attempts):
-    """Report each refused head using the train's part readiness verdict."""
+    """Report forge CI and replay evidence independently of writer-host admission."""
     return [f"PR #{num}: {problem}" for num in order
             for problem in part_head_readiness(repo, num, infos[num], part_bases[num], attempts_for)[0]]
 
 
-def admit_parts(repo, infos, order, parent, part_bases):
+def writer_gate_records(heads):
+    """Read local spawner records using the trusted record-file reader and index requested heads."""
+    from plangraph.keeper.evidence_spawner import SpawnerRecordAdapter
+
+    adapter = SpawnerRecordAdapter.for_keeper(None, None)
+    records = {}
+    wanted = set(heads)
+    for path in sorted(adapter.local_runs.glob("run-*")):
+        try:
+            entry = adapter.record(adapter.local_host, path.name)
+        except (OSError, ValueError):
+            continue
+        if (entry.get("role"), entry.get("host"), entry.get("run_id")) != ("implement", adapter.local_host, path.name):
+            continue
+        review, checks = entry.get("review"), entry.get("fast_checks")
+        candidates = (entry.get("final_head"), review.get("head") if isinstance(review, dict) else None,
+                      checks.get("head") if isinstance(checks, dict) else None)
+        for head in {value for value in candidates if isinstance(value, str) and value in wanted}:
+            records.setdefault(head, []).append(entry)
+    return adapter, records
+
+
+def writer_gate_problem(head, base, entry, adapter):
+    """Check the native acceptance, green stamp and independent review for one part revision."""
+    from plangraph.keeper.evidence_git import trailer_entries
+    from plangraph.review.family import FamilyError, model_family, writer_key
+
+    checks = entry.get("fast_checks") or {}
+    if not isinstance(checks, dict) or (checks.get("head"), checks.get("status")) != (head, "passed"):
+        return f"no green fast-checks stamp for {head}"
+    review = entry.get("review") or {}
+    if not isinstance(review, dict) or (review.get("head"), review.get("verdict")) != (head, "ACCEPT"):
+        return f"no review ACCEPT for {head}"
+    seats = review.get("seats", [review])
+    if not isinstance(seats, list) or not seats or any(not isinstance(seat, dict) for seat in seats):
+        return f"no review ACCEPT seat evidence for {head}"
+    ids = [seat.get("run_id") for seat in seats]
+    if any(not isinstance(run_id, str) for run_id in ids):
+        return f"no review ACCEPT seat evidence for {head}"
+    history = entry.get("reviews") or []
+    if not isinstance(history, list) or not any(
+            isinstance(row, dict) and (row.get("head"), row.get("verdict")) == (head, "ACCEPT")
+            and isinstance(receipt := row.get("head_acceptance"), dict)
+            and (receipt.get("head"), receipt.get("seat_runs")) == (head, ids) for row in history):
+        return f"no recorded review ACCEPT for {head}"
+    messages = git("log", "--format=%B%x1d", f"{base}..{head}").stdout.split("\x1d")
+    attributed = [value.split()[0] for message in messages for name, value in trailer_entries(message)
+                  if value and (name.lower() == "writer"
+                                or name.lower() == "hand-edit" and model_family(value.split()[0]))]
+    try:
+        writers = {writer_key(name) for name in [entry.get("writer_family"), *attributed]}
+    except FamilyError:
+        return f"cannot establish writer families for independent review of {head}"
+    for seat in seats:
+        if (seat.get("head"), seat.get("verdict")) != (head, "ACCEPT"):
+            return f"no review ACCEPT for {head}"
+        model = seat.get("served_model")
+        if not model:
+            try:
+                source = adapter.record(seat.get("host"), seat["run_id"])
+            except (OSError, ValueError):
+                return f"no independent review witness for {head}"
+            if (source.get("run_id"), source.get("host"), source.get("head_sha"),
+                    source.get("role"), source.get("status")) != (
+                    seat["run_id"], seat.get("host"), head, "review", "completed"):
+                return f"no independent review witness for {head}"
+            model = source.get("served_model")
+        family = model_family(model) if isinstance(model, str) else None
+        if family and family not in writers:
+            return None
+    return f"no independent review ACCEPT for {head}"
+
+
+def admit_parts(infos, order, parent, part_bases):
     """Keep eligible parts in stack order and record each independent refusal."""
-    admitted, skipped, dropped, full_ci, ci = [], [], set(), {}, {}
+    from ci_select import _replay_problems
+
+    admitted, skipped, dropped, receipts = [], [], set(), {}
+    adapter, records = writer_gate_records(infos[num]["head"] for num in order)
     for num in order:
         head = infos[num]["head"]
         if parent.get(num) in dropped:
             reason = f"depends on dropped PR #{parent[num]}"
         else:
-            try:
-                issues, latest = part_head_readiness(repo, num, infos[num], part_bases[num], ci_attempts)
-            except MergeBatchError as exc:
-                issues = [f"ci-gate evidence unavailable on {head}: {exc}"]
-            prefix = f"PR #{num}: "
-            issues.extend(f"bare Plan-Item {key}" for key in sorted(part_keys(part_bases[num], head)) if ":" not in key)
-            if not issues:
-                try:
-                    full_ci.update(runner_wide_receipts(repo, infos, [num]))
-                except MergeBatchError as exc:
-                    issues.append(str(exc).removeprefix(prefix))
+            base = part_bases[num]
+            refused = []
+            for entry in records.get(head, []):
+                if problem := writer_gate_problem(head, base, entry, adapter):
+                    refused.append(problem)
+                else:
+                    receipts[num] = entry["run_id"]
+                    break
+            issues = [] if num in receipts else refused or [f"no writer-host receipt for {head}"]
+            issues.extend(f"bare Plan-Item {key}" for key in sorted(part_keys(base, head)) if ":" not in key)
+            issues.extend(_replay_problems(replay_facts(Path.cwd(), base, head)))
             reason = "; ".join(issues)
         if reason:
             reason = " ".join(reason.splitlines())
@@ -410,8 +486,7 @@ def admit_parts(repo, infos, order, parent, part_bases):
             skipped.append({"pr": num, "head": head, "reason": reason, "files": []})
         else:
             admitted.append(num)
-            ci[num] = {key: latest[key] for key in ("run_id", "attempt")}
-    return admitted, skipped, full_ci, ci
+    return admitted, skipped, receipts
 
 
 def cmd_build(args):
@@ -442,7 +517,7 @@ def cmd_build(args):
         base_head = git("rev-parse", f"{REMOTE}/{base}").stdout.strip()
         part_bases = {num: heads[parent[num]] if num in parent else base_head for num in order}
         refresh_diff(base, list(infos.values()), heads)  # use the same fetched diff metadata as plan
-        order, skipped, full_ci_runs, ci = admit_parts(repo, infos, order, parent, part_bases)
+        order, skipped, receipts = admit_parts(infos, order, parent, part_bases)
         if not order:
             raise MergeBatchError("no eligible parts remain after train admission")
         forced = rule_problems(args, base, [infos[num] for num in order])
@@ -468,10 +543,8 @@ def cmd_build(args):
           "skip_conflicts": bool(args.skip_conflicts), "union": list(dict.fromkeys(default_union(base_head) + list(args.union))), "pending": order,
           "current": None, "merging": None, "merged": [], "skipped": skipped, "forced": forced, "head": None, "pr": None,
           "url": None, "prs": {str(n): {k: infos[n][k] for k in ("title", "head", "ref", "base")} for n in order}}
-    for num, run_id in full_ci_runs.items():
-        st["prs"][str(num)]["full_ci_run"] = run_id
-    for num, attempt in ci.items():
-        st["prs"][str(num)]["ci_attempt"] = attempt
+    for num in order:
+        st["prs"][str(num)]["part_receipt"] = receipts[num]
     save_state(st)  # before the worktree exists: a crash during `worktree add` leaves a state that abort cleans up
     try:
         git("worktree", "add", "--no-track", "-b", branch, str(path), base_head)

@@ -82,7 +82,7 @@ def test_open_pr_gate_uses_the_pushed_pr_and_its_train_plan(env, tmp_path, case,
 
     monkeypatch.setattr(subprocess, "run", run_without_cargo)
     branch = "lane/topic" if case in ("lane", "fork") else "land/train-fixture"
-    writer = "\n\nWriter: codex/test"
+    writer = "\n\nWriter: codex/gpt-test"
     closed = env.branch_pr(1, {"closed": "closed\n"}, state="CLOSED", trailer=writer)
     part = env.branch_pr(2, {"part": "part\n"}, trailer=writer)
     other = env.branch_pr(3, {"other": "other\n"}, trailer=writer)
@@ -137,7 +137,7 @@ def test_open_pr_gate_uses_the_pushed_pr_and_its_train_plan(env, tmp_path, case,
 @pytest.mark.parametrize("case", ["exact", "unrecorded", "moved", "pr-plan"])
 def test_batch_push_open_pr_gate_uses_recorded_part_heads(env, case):
     name = "folded"
-    writer = "\n\nWriter: codex/test"
+    writer = "\n\nWriter: codex/gpt-test"
     env.branch_pr(1, {"a.txt": "a\n"}, trailer=writer)
     part = env.branch_pr(2, {"b.txt": "b\n"}, trailer=writer)
     unrecorded = env.branch_pr(3, {"c.txt": "c\n"}, trailer=writer)
@@ -359,10 +359,11 @@ def test_build_applies_the_plan_rules_unless_forced(env, case, prs, message):
         for name, flags in [("r1", []), ("r2", ["--force-set"])]:
             result = env.run("build", "--name", name, "--prs", prs, *flags)
             assert result.returncode == 0, result.stderr
-            assert "Dropped PR #2: ci-gate failure" in result.stderr
             state = read(env, name)
-            assert [part["pr"] for part in state["merged"]] == [1]
-            assert [part["pr"] for part in state["skipped"]] == [2]
+            assert [part["pr"] for part in state["merged"]] == [1, 2]
+            assert not state["skipped"]
+            assert state["prs"]["2"]["part_receipt"] == "run-writer-2"
+            assert not [call for call in env.calls("api") if "/actions/" in " ".join(call)]
             assert env.run("push", "--name", name).returncode == 0
         return
     res = env.run("build", "--name", "r1", "--prs", prs, *extra)
