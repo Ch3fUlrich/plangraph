@@ -246,6 +246,10 @@ fn paired_flags(cmd: &str, rest: &[String]) -> Result<BTreeMap<String, String>, 
     let mut it = rest.iter();
     while let Some(k) = it.next() {
         let key = k.strip_prefix("--").ok_or(USAGE)?;
+        if cmd == "alpha" && key == "accepted" {
+            flags.insert(key.into(), "yes".into());
+            continue;
+        }
         if key == "combine" && (cmd != "build" || flags.contains_key("combine")) {
             return Err("combine: supply --combine once and only with build".into());
         }
@@ -338,22 +342,7 @@ pub(super) fn run_inner(
         // Its own flags: --apply takes no value and --deploy repeats.
         return super::finish_cli::run_cli(rest);
     }
-    let mut flags = std::collections::BTreeMap::new();
-    let mut it = rest.iter();
-    while let Some(k) = it.next() {
-        let key = k.strip_prefix("--").ok_or(USAGE)?;
-        if cmd == "alpha" && key == "accepted" {
-            flags.insert(key.into(), "yes".into());
-            continue;
-        }
-        if key == "combine" && (cmd != "build" || flags.contains_key("combine")) {
-            return Err("combine: supply --combine once and only with build".into());
-        }
-        if cmd == "cut" && flags.contains_key(key) {
-            return Err(format!("cut: duplicate --{key}"));
-        }
-        flags.insert(key.to_owned(), it.next().ok_or(USAGE)?.clone());
-    }
+    let flags = paired_flags(cmd, rest)?;
     let need = |k: &str| {
         flags
             .get(k)
