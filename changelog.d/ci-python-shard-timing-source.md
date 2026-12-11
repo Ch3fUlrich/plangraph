@@ -1,0 +1,1 @@
+Full CI runs share timing maps from a successful landed run and check that each Python shard exercised tests. Both runner tiers try the tree-matched fleet helper after setup and build locally if the artifact is unavailable.
