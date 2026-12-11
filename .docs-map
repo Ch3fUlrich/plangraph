@@ -34,3 +34,4 @@ rust/plangraph-cli/src/lessons/** -> CONTRIBUTING.md
 rust/plangraph-cli/src/site/** -> docs/site-config.md
 rust/plangraph-cli/src/keeper_define.rs -> docs/KEEPER.md
 rust/plangraph-cli/tests/keeper_define_check.rs -> docs/KEEPER.md
+rust/plangraph-cli/src/brief_tests.rs -> CONTRIBUTING.md

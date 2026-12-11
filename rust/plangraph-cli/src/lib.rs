@@ -4,6 +4,7 @@ pub mod baseline;
 pub mod batch_audit;
 pub mod batch_merge;
 pub mod batch_size;
+pub mod brief_tests;
 pub mod ci_watch;
 pub mod codex_readiness;
 pub mod deploy_manifest;
