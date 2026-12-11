@@ -57,8 +57,8 @@ and does not belong here.
    nobody hoped for are shown with the same care.
 6. **For a model study** show the registered plan, the baselines, every trial with its
    decision, the headline with its interval and unit count, and the per-unit results.
-7. **No number by hand.** The text takes each number from `numbers.json`; a check compares
-   the two and fails on a number that is not registered.
+7. **No number by hand.** The text takes each number from `numbers.json` or the handed-over
+   `claims.jsonl`; a check compares the two and fails on a number that is not registered.
 8. **Self-contained.** The page loads no script, font or style from another host, so it
    opens offline and in ten years. No identifier of a subject, host name, private path or
    secret is in the page or its data.

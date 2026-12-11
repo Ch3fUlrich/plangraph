@@ -78,7 +78,8 @@ Measuring an effect: `skills/evidence-acquisition/SKILL.md`. Reading the literat
    analysis code as the real data, so simulated and measured statistics can be compared.
 2. **One simulator, one owner.** Every fit and check calls it; nobody keeps a copy.
 3. **Write before fitting**: the statistics to fit and the ones held back, parameter
-   ranges with their source, tolerances, versions and seeds (step 5).
+   ranges with their source, tolerances, versions and seeds. They go into the plan line
+   of step 5; `references/ledger-and-runs.md` lists the fields.
 4. **Prior-predictive check first.** Simulate from the ranges and stop if the simulator
    cannot produce data like the real data.
 5. **Test the inference on simulated data with a known answer** (recovery, calibration,

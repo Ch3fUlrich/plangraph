@@ -23,10 +23,14 @@ Use the repository's own ledger writer when it has one. Do not write a second on
 - **Stop rule**: when the phase ends (below).
 - **Inputs**: digests of the data files, the split file, the label files and the code.
 - **Seeds and versions**: the seeds of every stochastic step and the package versions.
+- **For a simulator**: the statistics to fit and the ones held back, the parameter ranges
+  with their source, and the tolerances.
 
-The writer refuses a trial line while no plan line exists, a plan line after a trial line,
-and a run whose plan differs from the registered one. A dry run prints the plan and the
-remaining trials without opening the data.
+The writer refuses a trial line of a phase that has no plan line, a first plan line of a
+phase that already has a trial, and a run whose plan differs from the registered one.
+Two later plan lines are allowed and are marked as such: the plan line of a new phase,
+and an amendment that names the plan line it changes (see "Changes after a result").
+A dry run prints the plan and the remaining trials without opening the data.
 
 ## The trial line
 
@@ -64,8 +68,9 @@ trials read them.
 
 ## Changes after a result
 
-A changed metric, grid, keep rule or stop rule is a new plan line with the reason and the
-results that were already seen. Everything after it is labelled exploratory in the report.
+A changed metric, grid, keep rule or stop rule is an amendment: a new plan line that names
+the plan line it changes, the reason and the results that were already seen. The earlier
+line stays. Everything after the amendment is labelled exploratory in the report.
 Pre-registration separates what was predicted from what was found afterwards [1]; a
 template for predictive models exists [2].
 
