@@ -92,6 +92,13 @@ env_family = "throughput"
 first_run = "systemctl --user start pg-throughput.service exits 0; the throughput snapshot file is written"
 
 [[unit]]
+name = "pg-throughput-ready"
+files = ["pg-throughput-ready.service", "pg-throughput-ready.timer"]
+hosts = ["keeper"]
+env_files = ["plangraph.env", "throughput.env"]
+first_run = "systemctl --user start pg-throughput-ready.service logs a written observation with gap=null"
+
+[[unit]]
 name = "pg-five-numbers"
 files = ["pg-five-numbers.service", "pg-five-numbers.timer"]
 hosts = ["keeper"]

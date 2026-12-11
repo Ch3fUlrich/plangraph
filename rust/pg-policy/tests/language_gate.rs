@@ -149,12 +149,13 @@ fn native_range_uses_the_admitted_base_for_language_and_authority() {
 
 /// Exercise the proposed edit with the line gate installed in the base.
 fn line_edit(path: &str, replacement: &str, trailer: &str, allowlist: &str) -> Output {
-    line_edit_with_base(path, replacement, trailer, allowlist, true)
+    line_edit_with_base(path, "", replacement, trailer, allowlist, true)
 }
 
 /// Exercise the proposed edit with a base before or after the gate installation.
 fn line_edit_with_base(
     path: &str,
+    header: &str,
     replacement: &str,
     trailer: &str,
     allowlist: &str,
@@ -170,11 +171,19 @@ fn line_edit_with_base(
         "D-5912 | OPERATOR\nD-5999 | ROUTER\n",
     )
     .unwrap();
-    fs::write(root.join(path), "# old\n# second\n# third\n").unwrap();
+    fs::write(
+        root.join(path),
+        format!("{header}# old\n# second\n# third\n"),
+    )
+    .unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "base"]);
     let before_install = git(root, &["rev-parse", "HEAD"]);
-    fs::write(root.join(path), "# inherited\n# second\n# third\n").unwrap();
+    fs::write(
+        root.join(path),
+        format!("{header}# inherited\n# second\n# third\n"),
+    )
+    .unwrap();
     git(root, &["commit", "-qam", "finished before the freeze"]);
     fs::create_dir_all(root.join("rust/pg-policy/src")).unwrap();
     fs::write(
@@ -189,7 +198,7 @@ fn line_edit_with_base(
     } else {
         before_install
     };
-    fs::write(root.join(path), replacement).unwrap();
+    fs::write(root.join(path), format!("{header}{replacement}")).unwrap();
     git(root, &["commit", "-qam", &format!("edit\n\n{trailer}")]);
     Command::new(env!("CARGO_BIN_EXE_pg-policy"))
         .current_dir(root)
@@ -202,6 +211,7 @@ fn line_edit_with_base(
 fn the_installing_range_does_not_enforce_the_changed_line_gate() {
     let result = line_edit_with_base(
         "existing.py",
+        "",
         "# changed\n# second\n# third\n",
         "",
         "",
@@ -262,4 +272,44 @@ fn non_python_line_edits_can_use_a_base_operator_allowlist_entry() {
         "existing.js | D-5912 approved exception\n",
     );
     assert!(result.status.success(), "{result:?}");
+}
+
+#[test]
+fn modified_scripts_are_checked_by_their_committed_shebang() {
+    for (path, shebang, rule) in [
+        ("existing", "#!/usr/bin/env python3\n", "D-7207"),
+        ("existing.txt", "#!/usr/bin/env -S python3 -I\n", "D-7207"),
+        ("existing", "#!/bin/sh\n", "D-4691"),
+        ("existing.txt", "#!/usr/bin/env node\n", "D-4691"),
+    ] {
+        let result = line_edit_with_base(
+            path,
+            shebang,
+            "# changed\n# second\n# third\n",
+            "",
+            "",
+            true,
+        );
+        let diagnostic = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            !result.status.success() && diagnostic.contains(rule),
+            "{path}: {diagnostic}"
+        );
+    }
+    let python = "#!/usr/bin/env python3\n";
+    assert!(
+        !line_edit_with_base("existing", python, "# changed\n", "", "", true)
+            .status
+            .success()
+    );
+    assert!(
+        line_edit_with_base("existing", python, "# second\n", "", "", true)
+            .status
+            .success()
+    );
+    assert!(
+        line_edit("existing", "# changed\n# second\n# third\n", "", "")
+            .status
+            .success()
+    );
 }

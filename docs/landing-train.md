@@ -416,7 +416,13 @@ historical receipt with the current train seat policy. The oversight runner
 takes the corresponding settings from `PG_LAND_ACCEPT_DIR` and
 `PG_LAND_SINGLE_SEAT`. When a historical ACCEPT no longer counts under the
 current policy, `pr.ready` signals immediately and queues a fresh seat if the
-owning writer run is available.
+owning writer run is available. Otherwise it stores one review request for
+the repository, head and counting policy. Dispatch it with
+`plangraph land-train review-queued --repo DIR --head SHA --accept-dir DIR`
+with the same seat settings. Dispatch rechecks the head and seat policy.
+A stale base keeps the request queued. An unknown submission result stays
+on the request for inspection.
+A green gate remains pending until the forge confirms the PR is mergeable.
 
 ## Rebuild a red train
 
