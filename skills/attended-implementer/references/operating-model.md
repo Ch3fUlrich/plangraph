@@ -112,6 +112,10 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 
 ## Integration and landing
 
+- The side-main is the branch `alpha` (owner, 2026-12-11): every implemented head goes into it at once, reviewed or
+  not, also one whose writer stopped at a red check; reviews and small tests run on it. `beta` is the accepted part of
+  it, the next train for main. New writers start from alpha. A piece that is stuck (review, CI, a conflict) holds
+  nothing: the next work builds on top, and several trains may wait and merge later.
 - All work merges into one side-main integration branch, not the production branch: no CI run per merge.
   Every accepted head merges into side-main at once; dependent batches stack on each other's newest head
   instead of waiting. Trains never wait for each other: the one full suite runs on the side-main tip on the
