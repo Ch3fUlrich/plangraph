@@ -350,6 +350,11 @@ diffs, including when a writer restarts with open findings.
 
 ## Test selection
 
+`pg-spawnd head-gate --worktree DIR --base REV --head SHA --brief FILE`
+runs the same completed-head checks used by native writers. It emits a JSON
+diagnostic and can persist it with `--record FILE`. An optional `--words FILE`
+selects the private scrub vocabulary.
+
 Fast checks run affected Python files and named Rust integration targets or unit
 modules. Shared configuration can request broader coverage. The selector records
 that deferral and keeps the affected plan. Use `plangraph fast-checks --train` on a
