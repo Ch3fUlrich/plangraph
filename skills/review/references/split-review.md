@@ -23,7 +23,8 @@ in a guard that two whole-head reviews had passed.
 - Answers slow down from 5 seconds to 2 minutes once you have read about 150,000 tokens. Stay under 100,000:
   search first, read the range of lines you need, never a whole long file, nothing twice.
 - Put several reads and searches into one turn.
-- Stop when every changed line of your part is read and every finding is checked. Do not read on for more.
+- Done means: every changed line of your part is read, every caller question is answered, every finding is checked.
+  No turn limit: reviews that found a HIGH took 75 turns in the middle. Then stop; do not look for more work.
 
 ## When a tool is refused
 
