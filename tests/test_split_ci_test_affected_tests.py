@@ -77,7 +77,7 @@ def test_ci_uses_affected_on_every_non_full_event_and_has_no_nightly_full_run():
     pytest_cmd = next(s["with"]["command"] for s in pytest_steps if s.get("name", "").startswith("pytest"))
     # Every event that is not the merge candidate, a push to main included, runs the affected selection.
     assert '[ "${{ needs.select.outputs.full }}" != "true" ]' in pytest_cmd and 'pull_request' not in pytest_cmd
-    assert 'tools/affected_tests.py --base "$BASE_SHA" --run -n auto' in pytest_cmd
+    assert 'tools/affected_tests.py --base "$BASE_SHA" --local --files-only --keep-local-bound --skip-postgres --run -n auto' in pytest_cmd
     assert 'python tools/affected_tests.py --base "$BASE_SHA" --full --run -n auto --maxfail 10' in pytest_cmd
 
     # pytest-postgres job restricts affected tests via --within
