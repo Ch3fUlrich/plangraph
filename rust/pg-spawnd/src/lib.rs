@@ -11,6 +11,7 @@ pub mod external_run;
 pub mod host_policy;
 pub mod landing_journal;
 pub mod lane_guard;
+pub mod lane_keeper;
 pub mod lane_launch;
 pub mod pyjson;
 pub mod record_file;

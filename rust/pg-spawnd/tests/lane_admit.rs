@@ -24,15 +24,27 @@ fn write_run(state: &Path, id: &str, record: &Value) {
 
 /// The verb as the Python launch boundary calls it: JSON on stdin, the card to register on stdout.
 fn lane_admit(state: &Path, prompt: &str, card: Value) -> Result<Value, String> {
-    let mut child = Command::new(binary::spawnd())
+    lane_admit_with(state, prompt, card, |_| {})
+}
+
+fn lane_admit_with(
+    state: &Path,
+    prompt: &str,
+    card: Value,
+    configure: impl FnOnce(&mut Command),
+) -> Result<Value, String> {
+    let mut command = Command::new(binary::spawnd());
+    command
         .args(["lane-admit", "--state"])
         .arg(state)
         .env_remove("PLANGRAPH_SPAWN_ITEM")
+        .env_remove("PG_URL")
+        .env_remove("PG_TOKEN_FILE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    configure(&mut command);
+    let mut child = command.spawn().unwrap();
     child
         .stdin
         .take()
@@ -47,6 +59,9 @@ fn lane_admit(state: &Path, prompt: &str, card: Value) -> Result<Value, String> 
         Err(String::from_utf8(output.stderr).unwrap().trim().to_owned())
     }
 }
+
+#[path = "lane_admit/keeper.rs"]
+mod keeper;
 
 /// What the spawner and the supervisor publish for an admitted launch: the record the production
 /// `annotate_item` writes from the card, then the mark and the saved brief the supervisor adds.
