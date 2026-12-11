@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-const PARENT: &str = "plangraph:PH-ORCH-SETUP";
+const PARENT: &str = "plangraph:MAIN-CI-HEALTH";
 const LESSONS: &str = "plangraph:LESSONS-ENFORCE";
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Cancellation {
@@ -298,6 +298,20 @@ pub(super) fn ensure_flake(keeper: &mut impl Keeper, evidence: &Evidence) -> Res
     .map_err(|failure| failure.message)
 }
 
+/// Bootstrap the standing main CI goal before attaching a fix lane to it.
+fn ensure_main_goal(keeper: &mut impl Keeper) -> CreateResult<()> {
+    if keeper.show(PARENT)?.is_none() {
+        keeper.create(serde_json::json!({
+            "project": "plangraph", "id": "MAIN-CI-HEALTH", "kind": "goal",
+            "title": "Keep the main branch tests green",
+            "description": "Why: Failures on main need an owner until CI recovers.\nHow: Attach main CI fix lanes to this goal and close them when main is green.",
+            "done_criteria": "Main CI failures reach their fix lanes and green CI settles those lanes.",
+            "operator": false,
+        }))?;
+    }
+    active_parent(keeper, PARENT)
+}
+
 /// Check the attachment gate before sending a create.
 fn active_parent(keeper: &mut impl Keeper, key: &str) -> CreateResult<()> {
     let message = match keeper.show(key)? {
@@ -360,7 +374,7 @@ fn deliver_with(
             return Ok(true);
         }
     }
-    active_parent(keeper, PARENT)?;
+    ensure_main_goal(keeper)?;
     // The key is kept on the row before the create: a reply lost after the item exists must not lose
     // the key the sweep has to close.
     task.keeper_key = Some(key.clone());

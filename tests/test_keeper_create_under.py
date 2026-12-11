@@ -544,3 +544,17 @@ def test_define_parent_is_atomic(w, tmp_path, capsys, missing):
         assert ("demo:GOAL", "demo:DEFAULT", "depends_on") in _edges(w)
         assert ("other:OG", "demo:OVERRIDE", "depends_on") in _edges(w)
         assert _problems(w) == []
+
+
+def test_main_ci_fix_reaches_its_own_goal_and_closes_on_green(w):
+    """Main recovery uses a structural edge and a decision-backed close."""
+    store, router, owner = w.store, w.p("router"), w.p("l1main")
+    store.create_items(router, [defn("PH-ORCH-SETUP", kind="goal"),
+                                defn("MAIN-CI-HEALTH", kind="goal")])
+    store.create_items(owner, [defn("CI-FIX-example", under="MAIN-CI-HEALTH")])
+    assert "demo:CI-FIX-example" in _ready(w)
+    assert store._item("demo:PH-ORCH-SETUP")["depends_on"] == []
+    store.cancel(owner, "demo:CI-FIX-example", "main is green again (D-7203)")
+    assert store._item("demo:CI-FIX-example")["state"] == "cancelled"
+    assert store._item("demo:MAIN-CI-HEALTH")["depends_on"] == []
+    assert _problems(w) == []

@@ -274,3 +274,17 @@ fn forbidden_create_keeps_its_reason_and_is_attempted_once() {
         "{ledger}"
     );
 }
+
+/// Repeated observations of the same main failure create a single fix on the CI health goal.
+#[test]
+fn main_failure_uses_a_dedicated_goal_and_reuses_the_open_fix() {
+    let mut task = task();
+    let mut keeper = Recorded::default();
+    assert!(deliver(&mut keeper, &mut task).unwrap());
+    task.run_id += 1;
+    assert!(deliver(&mut keeper, &mut task).unwrap());
+    assert_eq!(keeper.creates.len(), 2);
+    assert_eq!(keeper.creates[0]["id"], "MAIN-CI-HEALTH");
+    assert_eq!(keeper.creates[1]["under"], "plangraph:MAIN-CI-HEALTH");
+    assert!(!keeper.items.contains_key("plangraph:PH-ORCH-SETUP"));
+}

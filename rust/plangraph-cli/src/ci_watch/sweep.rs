@@ -213,7 +213,7 @@ pub(super) fn close_main(
     let mut output = Vec::new();
     let closed = CancelLedger::load(dir, false)?.close(
         key,
-        "main is green again",
+        "main is green again (D-7203)",
         &mut cancel,
         &mut output,
     )?;

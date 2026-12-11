@@ -209,7 +209,7 @@ fn main_close_checks_a_refused_key_without_repeating_the_cancel() {
     let key = "plangraph:CI-FIX-example";
     let reason = format!("HTTP 409 conflict {key} has active dependents");
     let first = close_main(dir.path(), key, |_, cause| {
-        assert_eq!(cause, Some("main is green again"));
+        assert_eq!(cause, Some("main is green again (D-7203)"));
         Ok(Cancellation::Refused(reason.clone()))
     })
     .unwrap();

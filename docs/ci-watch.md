@@ -119,3 +119,12 @@ until `plangraph ci-watch --ack=<id>`, and escalated to plan-order after 15 minu
 The handler tracks the full runs of main's current tip by run id, whatever ref they ran on and whether or not the train
 pull request is still open. It creates the fix task of rule 3.46 when main reads red and cancels it in the keeper when main
 reads green again (a failed cancel stays open and is retried on the next pass).
+
+Main failures attach their fix lanes to the `MAIN-CI-HEALTH` Keeper goal. CI-watch
+creates the goal on the first main failure. When main turns green, it records
+D-7203 with the cancellation so Keeper can repair the open goal dependency.
+
+For an existing open fix lane still attached to an orchestration phase, use one
+Keeper operation batch to attach it to `MAIN-CI-HEALTH` and remove the phase
+dependency. Record the migration decision for the affected lanes. Read back each
+lane and its two parent edges before applying the batch.
