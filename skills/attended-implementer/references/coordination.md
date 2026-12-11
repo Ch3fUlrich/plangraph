@@ -25,7 +25,7 @@ Read when you start or replace a coordinator, or exchange messages with one.
 
 - One directory per direction, paths in the site file: yours (the peer writes, you read) and the
   peer's (you write, it reads). One file per message, named by time and sender.
-- Fixed 15-minute passes. At a pass: read every file in your inbox at once, mark each read, act,
+- Fixed 30-minute passes. At a pass: read every file in your inbox at once, mark each read, act,
   and write one answer of at most 40 lines to the peer's inbox. Between passes read nothing
   and send nothing.
 - Immediate messages (direct send, bypassing the pass) only when production is breaking or work

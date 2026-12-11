@@ -287,6 +287,9 @@ jobs:
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
               python tools/affected_tests.py --base "$BASE_SHA" --run -n auto --maxfail 10
             else
+              # The Postgres job runs these files; the live keeper is Postgres, so they do not run on SQLite again.
+              PYTEST_ADDOPTS="--ignore=tests/contract $(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py | xargs grep -L sqlite3 | sed 's/^/--ignore=/' | tr '\n' ' ')"
+              export PYTEST_ADDOPTS
               python -m pytest -q -n auto --dist loadgroup --durations=30 tests
             fi
       - name: Upload SQLite shard telemetry
@@ -344,7 +347,7 @@ jobs:
           command: |
             packages="$GITHUB_WORKSPACE/.ci-apt-packages.txt"
             for try in 1 2 3; do
-              if sudo timeout -k 5s 60 apt-get update -o Acquire::Retries=3 -o DPkg::Lock::Timeout=60; then
+              if sudo timeout -k 5s 60 apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o Acquire::Retries=3 -o DPkg::Lock::Timeout=60; then
                 break
               fi
               if [ "$try" = 3 ]; then
@@ -653,7 +656,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! command -v bwrap >/dev/null && [ "$CI_SELF_HOSTED_RUN" != 1 ]; then
-            sudo apt-get -o DPkg::Lock::Timeout=600 update
+            sudo apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update
             sudo apt-get -o DPkg::Lock::Timeout=600 install -y bubblewrap
           fi
           if ! command -v bwrap >/dev/null || ! bwrap --unshare-user --ro-bind / / -- /usr/bin/true; then
@@ -852,7 +855,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install protobuf compiler
-        run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
+        run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
       - uses: ./.github/actions/setup-rust
         with:
           components: rustfmt, clippy
@@ -920,7 +923,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install protobuf compiler
-        run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
+        run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
       - uses: ./.github/actions/setup-rust
       - name: Hosted cargo build settings
         if: env.CI_SELF_HOSTED_RUN != '1'
