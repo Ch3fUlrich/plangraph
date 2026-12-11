@@ -1,4 +1,4 @@
-use super::adapters::{output, python, Env, Keeper, Transport};
+use super::adapters::{output, spawner_listing, Env, Keeper, Transport};
 use super::deadline::{check_work, work_deadline};
 use super::lanes;
 use super::*;
@@ -185,9 +185,7 @@ pub(super) fn runs(
     home: &Path,
     read_only: bool,
 ) -> Result<Vec<Run>, String> {
-    let mut cmd = python(env, repo);
-    cmd.args(["-m", "plangraph.spawner.cli", "ps"]);
-    let mut data = output(cmd)?;
+    let mut data = output(spawner_listing(env, repo))?;
     merge_hand_lanes(&mut data, home, env)?;
     // Snapshot is the existing API with full persisted notes, including claimed
     // items. Show omits note; brief only includes its final line and truncates it.
