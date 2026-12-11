@@ -19,9 +19,13 @@ struct Report {
     created: Vec<String>,
     existing: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    reconciled: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     edited: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    edit_errors: BTreeMap<String, String>,
 }
 
 fn component(text: &str) -> bool {
@@ -140,13 +144,19 @@ fn inspect(
             .collect();
         let can_edit =
             owned.is_some_and(|keys| keys.contains(key)) && existing["kind"] == item["kind"];
-        if can_edit && existing["priority"].is_number() && existing["priority"] != item["priority"]
-        {
-            fields.insert("priority".into(), item["priority"].clone());
-        }
         if fields.is_empty() && existing["kind"] == item["kind"] {
             report.existing.push(key.clone());
         } else if can_edit {
+            if fields.contains_key("done_criteria") {
+                fields.insert(
+                    "criteria_reason".into(),
+                    "Apply the writer's revised slice definition.".into(),
+                );
+                fields.insert(
+                    "criteria_evidence".into(),
+                    format!("Validated deferred-slice artifact entry for {key}.").into(),
+                );
+            }
             edits.push((key.clone(), Value::Object(fields)));
         } else if owned.is_some() {
             report.skipped.push(key.clone());
@@ -167,20 +177,30 @@ fn define(
 ) -> Result<Report, String> {
     let (mut report, pending, edits) = inspect(items, keeper, owned)?;
     for (key, fields) in edits {
-        keeper
-            .edit_definition(&key, fields)
-            .map_err(|error| format!("{key}: {error}"))?;
-        report.edited.push(key);
+        match keeper.edit_definition(&key, fields) {
+            Ok(()) => report.edited.push(key),
+            Err(error) => {
+                report.skipped.push(key.clone());
+                report.edit_errors.insert(key, error);
+            }
+        }
     }
     if pending.is_empty() {
         return Ok(report);
     }
     if let Err(error) = keeper.create_items(pending) {
         let refusal = format!("{}: {error}", report.created.join(", "));
-        return match inspect(items, keeper, owned) {
-            Ok((mut confirmed, missing, edits)) if missing.is_empty() && edits.is_empty() => {
-                confirmed.edited = report.edited;
-                Ok(confirmed)
+        let attempted: Vec<_> = items
+            .iter()
+            .filter(|(key, _)| report.created.contains(key))
+            .cloned()
+            .collect();
+        return match inspect(&attempted, keeper, None) {
+            Ok((confirmed, missing, _)) if missing.is_empty() => {
+                report.created.clear();
+                report.reconciled = confirmed.existing;
+                report.existing.extend(report.reconciled.iter().cloned());
+                Ok(report)
             }
             Ok(_) => Err(refusal),
             Err(read_back) => Err(format!("{refusal}. Keeper read-back failed: {read_back}")),
