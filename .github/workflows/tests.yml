@@ -285,7 +285,9 @@ jobs:
         with: {fetch-depth: 0}
       - uses: ./.github/actions/setup-rust
         timeout-minutes: 3
-      - uses: actions/cache@v4
+      # Restore only: shard 0 saves it, on a push to the default branch alone (a pull request ref's entry is never reused).
+      - uses: actions/cache/restore@v4
+        id: rust-cache
         timeout-minutes: 3
         with:
           path: |
@@ -293,12 +295,22 @@ jobs:
             ~/.cargo/git
             rust/target
           key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-${{ runner.os }}-
       - name: Build fleet projection helper
         timeout-minutes: 8
         uses: ./.github/actions/bounded-step
         with:
           seconds: 465
           command: cargo build -j 2 --release -p pg-spawnd --manifest-path rust/Cargo.toml
+      - uses: ./.github/actions/cache-save
+        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
       - name: Set up Python 3.12
         timeout-minutes: 3
         uses: actions/setup-python@v5
@@ -392,10 +404,14 @@ jobs:
           BASE_SHA: ${{ needs.select.outputs.base }}
           PYTEST_SHARD_SLOWEST_OUT: ${{ runner.temp }}/pytest-slowest.txt
           PYTEST_SHARD_TELEMETRY_OUT: ${{ runner.temp }}/pytest-shard-telemetry.json
+          PYTEST_SHARD_DURATIONS_OUT: ${{ runner.temp }}/pytest-durations.json
         uses: ./.github/actions/bounded-step
         with:
           seconds: 1485
           command: |
+            # With a committed durations file the shards are cut by measured time: the same file in every shard, so
+            # each test id still runs in exactly one. The artifact below is the next input; without the file the cut is by hash.
+            if [ -f deploy/ci-watch/pytest-durations-sqlite.json ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/deploy/ci-watch/pytest-durations-sqlite.json"; fi
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
               python tools/affected_tests.py --base "$BASE_SHA" --local --files-only --keep-local-bound --skip-postgres --run -n auto --maxfail 10
             else
@@ -408,6 +424,15 @@ jobs:
         with:
           name: pytest-shard-telemetry-${{ matrix.shard }}
           path: ${{ runner.temp }}/pytest-shard-telemetry.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload SQLite per-test durations
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-durations-sqlite-${{ matrix.shard }}
+          path: ${{ runner.temp }}/pytest-durations.json
           if-no-files-found: ignore
           retention-days: 7
 
@@ -584,7 +609,9 @@ jobs:
         run: echo "PG_CONTRACT_LATENCY_DIR=$(mktemp -d "$RUNNER_TEMP/pg-contract-latency.XXXXXX")" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-rust
         timeout-minutes: 3
-      - uses: actions/cache@v4
+      # Restore only: shard 0 saves it, on a push to the default branch alone (a pull request ref's entry is never reused).
+      - uses: actions/cache/restore@v4
+        id: rust-cache
         timeout-minutes: 3
         with:
           path: |
@@ -592,12 +619,22 @@ jobs:
             ~/.cargo/git
             rust/target
           key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-${{ runner.os }}-
       - name: Build fleet projection helper
         timeout-minutes: 8
         uses: ./.github/actions/bounded-step
         with:
           seconds: 465
           command: cargo build -j 2 --release -p pg-spawnd --manifest-path rust/Cargo.toml
+      - uses: ./.github/actions/cache-save
+        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
       - name: Set up Python 3.12
         timeout-minutes: 3
         uses: actions/setup-python@v5
@@ -661,10 +698,12 @@ jobs:
         timeout-minutes: 30
         env:
           BASE_SHA: ${{ needs.select.outputs.base }}
+          PYTEST_SHARD_DURATIONS_OUT: ${{ runner.temp }}/pytest-durations.json
         uses: ./.github/actions/bounded-step
         with:
           seconds: 1785
           command: |
+            if [ -f deploy/ci-watch/pytest-durations-postgres.json ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/deploy/ci-watch/pytest-durations-postgres.json"; fi
             # keeper modules that never open the SQLite file directly
             FILES=$(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py \
                     | xargs grep -L sqlite3 | tr '\n' ' ')
@@ -674,6 +713,15 @@ jobs:
             fi
             # test_projector_ddl.py names sqlite3 (its SQLite cases) but also carries the Postgres cases
             python tools/affected_tests.py --base "$BASE_SHA" --full --within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES --run -n auto --maxfail 10
+      - name: Upload Postgres per-test durations
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-durations-postgres-${{ matrix.shard }}
+          path: ${{ runner.temp }}/pytest-durations.json
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Builds every test binary once into a nextest archive (rust/.config/nextest.toml) that the job rust-test runs.
   rust:

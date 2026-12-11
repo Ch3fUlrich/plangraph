@@ -1,0 +1,1 @@
+CI: pytest jobs write per-test durations as artifacts and cut their shards by a committed `deploy/ci-watch/pytest-durations-{sqlite,postgres}.json` once it exists. The release helper build of the Python jobs restores the Rust cache of the default branch, which shard 0 of a push to it saves (before, each pull request ref saved its own copy that no later run could restore).
