@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from plangraph.planner.legs import REVIEW_HYDROGEN
+from plangraph.planner.legs import Leg, REVIEW_HYDROGEN
 from plangraph.routing_support import leg_state
 from plangraph.routing_support.leg_state import leg_key as key
 from plangraph.routing_errors import ParameterRefused
@@ -290,6 +290,7 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rec
                     role='review' if review_mode else 'implement',
                     model_or_combo=leg.model,
                     client=leg.harness, cwd=root, extra_env=CHILD_ISOLATION,
+                    chosen=leg if isinstance(leg, Leg) else None,
                     writable_dirs=[str(Path(root) / '.git')] if leg.harness == 'codex' and not review_mode else (),
                     watchdog=dict(stall_s=timeout + 60, first_edit_s=timeout + 60,
                                   max_s=timeout + 60, interval=1))
@@ -577,7 +578,7 @@ def _check_manage_key(runner):
 
 
 async def probe_many(runner, legs=(), all_writers=False, timeout=None, *, all_reviewers=False, role=None):
-    """Probe selected legs and report quota skips separately from probe failures."""
+    """Probe selected legs and report a scheduled outage on its first failing sweep."""
     from plangraph.planner.legs import DEFAULT_LEGS, leg_active, routed_review_legs, spawnable_legs
     SPAWNABLE_LEGS = spawnable_legs()
     ids = {legs} if isinstance(legs, str) else set(legs or ())
@@ -622,14 +623,16 @@ async def probe_many(runner, legs=(), all_writers=False, timeout=None, *, all_re
                   if scheduled and leg.harness == 'agy' else state.leg_status(model))
         evidence = status.get('evidence') or {}
         limited = status.get('state') == 'limited'
+        reported = (scheduled and status['state'] in ('down', 'reprobe')
+                    and evidence.get('caller') == 'review-probe')
         recovery = None
         if (limited and scheduled and leg.harness == 'agy' and pool not in reprobed and evidence.get('status') == 429
                 and leg_state.routing_status(status).get('state') == 'limited'):
             recovery = state.reserve_agy_reprobe(model, REPROBE_LIMITED, now=time.time())
-        if recovery is None and (limited or pool in reprobed):
+        if recovery is None and (limited or pool in reprobed or (reported and status['state'] == 'down')):
             # Same row shape as a probed result (reason/seconds/infra included):
             # every probe-row reader keeps working on skipped rows.
-            reason = 'limited' if limited else 'pool_reprobed'
+            reason = 'limited' if limited else 'down' if reported else 'pool_reprobed'
             results.append(dict(id=leg.id, ok=False, reason=reason, infra=False, seconds=0.0,
                                 skipped=reason,
                                 reset_at=evidence.get('reset_at')))
@@ -640,8 +643,13 @@ async def probe_many(runner, legs=(), all_writers=False, timeout=None, *, all_re
         if recovery is not None:
             reprobed.add(pool)
             probe_kwargs['quota_recovery'] = recovery
-        results.append(dict(id=leg.id, **await probe(runner, leg, timeout_s=timeout, store=state, **probe_kwargs)))
-    reply = dict(ok=all(row['ok'] for row in results if not row.get('skipped')),
+        row = await probe(runner, leg, timeout_s=timeout, store=state, **probe_kwargs)
+        if reported and not row['ok'] and not row.get('infra') and not row.get('skipped'):
+            if row['reason'] != 'probe leaked into caller repo':
+                row['previously_reported'] = True
+        results.append(dict(id=leg.id, **row))
+    reply = dict(ok=all(row['ok'] for row in results
+                        if not row.get('skipped') and not row.get('previously_reported')),
                  probes=results,
                  limited_legs=[row['id'] for row in results if row.get('skipped') == 'limited'])
     if manage_key is not None:

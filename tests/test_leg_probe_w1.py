@@ -648,6 +648,8 @@ def test_review_probe_selects_routed_legs_and_excludes_failed_from_route(tmp_pat
                                                    'opencode-go-deepseek-v4-flash', 'agy-gemini-4-hydrogen-high']
 
     failing.clear()
+    retry_at = store.leg_status('agy/gemini-4-argon-low')['evidence']['reset_at']
+    monkeypatch.setattr(leg_probe.time, 'time', lambda: retry_at)
     recovered = asyncio.run(leg_probe.probe_many(runner, all_reviewers=True, timeout=5))
     assert recovered['ok'] is True
     assert store.leg_status('agy/gemini-4-argon-low')['state'] == 'ok'
