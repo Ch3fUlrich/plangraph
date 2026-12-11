@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 from contextlib import contextmanager
+from functools import cache
 import pytest
 from pathlib import Path
 from _split_ci_environment import (git_config_guard, _test_environment, _clear_inherited_git_environment,
@@ -32,6 +33,30 @@ from _stray_git_guard import no_git_outside_tmp_path, settings_root_ceiling, Sha
 _clear_inherited_git_environment()
 
 from pgtest_shm import _sweep_dead_pgtest_dirs
+
+
+@pytest.fixture(scope="session")
+def warm_powershell():
+    """Warm each shim interpreter once per worker with a dedicated startup budget."""
+    @cache
+    def warm(interpreter):
+        try:
+            result = subprocess.run(
+                [interpreter, "-NoProfile", "-NonInteractive", "-Command", "exit 0"],
+                capture_output=True, text=True, timeout=120,
+            )
+        except subprocess.TimeoutExpired as error:
+            return f"PowerShell warm-up exceeded {error.timeout} seconds: {interpreter}"
+        if result.returncode:
+            return f"PowerShell warm-up exited {result.returncode}: {result.stderr.strip()}"
+        return None
+
+    def require(interpreter):
+        if problem := warm(interpreter):
+            pytest.skip(problem)
+        return interpreter
+
+    return require
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
 # PYTHONPATH can already contain this path after another checkout.

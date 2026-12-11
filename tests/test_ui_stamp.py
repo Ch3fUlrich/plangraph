@@ -247,7 +247,7 @@ def test_real_set_interval_does_not_keep_the_node_process_alive(tmp_path):
     try:
         proc = subprocess.run(
             ["node", str(harness), str(WEB)],
-            capture_output=True, text=True, encoding="utf-8", timeout=5, cwd=str(ROOT),
+            capture_output=True, text=True, encoding="utf-8", timeout=30, cwd=str(ROOT),
         )
     except subprocess.TimeoutExpired:
         pytest.fail("node did not exit: the 60 s refresh timer is not unref()'d")

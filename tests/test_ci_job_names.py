@@ -187,6 +187,14 @@ def test_newest_full_ci_decides_even_after_a_verified_metadata_run(monkeypatch):
                  for name in (*land.JOB_DISPLAY.values(), *(
                      f"{prefix} (shard {i} of 3)" for prefix in land.SHARD_DISPLAY.values() for i in (1, 2, 3)
                  ))]
+    for job in full_jobs:
+        if job["name"].startswith(land.SHARD_DISPLAY["pytest-postgres"]):
+            step = "pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)"
+        elif job["name"].startswith(land.SHARD_DISPLAY["pytest"]):
+            step = "pytest (affected_tests.py run)"
+        else:
+            continue
+        job["steps"] = [{"name": step, "status": "completed", "conclusion": "success"}]
     jobs = {40: full_jobs, 42: [{"name": "ci-pr-description", "conclusion": "success"},
                                 {"name": "Select suites for this change", "conclusion": "skipped"}]}
 
@@ -201,6 +209,15 @@ def test_newest_full_ci_decides_even_after_a_verified_metadata_run(monkeypatch):
     assert build.tests_runs("o/r", 7, head, api) == [full]
     assert land.require_full_run("o/r", head, "batch/x") == []
     assert util.ci_window("o/r", head)["ci_run_id"] == 40
+
+    # A green workflow on the exact SHA also needs the push runner in every Python shard.
+    python_shard = next(j for j in full_jobs if j["name"] == f"{land.SHARD_DISPLAY['pytest']} (shard 2 of 3)")
+    good_step = python_shard["steps"][0]
+    for step in (dict(good_step, name="pytest"), dict(good_step, conclusion="skipped")):
+        python_shard["steps"] = [step]
+        with pytest.raises(land.MergeBatchError, match=r"shard 2 of 3.*push pytest runner"):
+            land.require_full_run("o/r", head, "batch/x")
+    python_shard["steps"] = [good_step]
 
     for state, conclusion in (("completed", "failure"), ("in_progress", None)):
         latest_full = dict(run, id=41, status=state, conclusion=conclusion)

@@ -1,4 +1,5 @@
 """Hermetic artifact transport checks; no harness or network."""
+import ast
 import os
 from pathlib import Path
 import subprocess
@@ -9,9 +10,6 @@ import pytest
 
 from _split_ci_environment import python_test_env
 
-
-# A loaded runner can spend more than 20 seconds starting PowerShell alone.
-POWERSHELL_TIMEOUT_SECONDS = 90
 
 
 @pytest.fixture
@@ -160,16 +158,40 @@ def test_shims():
         assert artifact == launcher.replace('plangraph.fleet_bus.client', 'plangraph.fleet_artifact')
 
 
+@pytest.fixture(scope='session', params=[
+    'installed', pytest.param('cold-stub', marks=pytest.mark.skipif(
+        os.name != 'posix', reason='the executable PowerShell stub uses a shebang')),
+])
+def powershell_executable(request, tmp_path_factory):
+    """Start the three shim cases with an installed interpreter or a cold-start stand-in."""
+    if request.param == 'installed':
+        return shutil.which('pwsh') or (shutil.which('powershell') if os.name == 'nt' else None)
+    stub = tmp_path_factory.mktemp('cold-powershell') / 'pwsh'
+    stub.write_text("""#!/bin/sh
+if [ ! -f "$0.started" ]; then
+    touch "$0.started"
+    sleep 25
+fi
+case "$3" in
+    -Command) exit 0 ;;
+    -File) echo 'native plangraph executable not found' >&2; exit 127 ;;
+    *) exit 3 ;;
+esac
+""", encoding='utf-8')
+    stub.chmod(0o755)
+    return str(stub)
+
+
+@pytest.mark.xdist_group('powershell-shim')
 @pytest.mark.parametrize('verb', ['ack', 'status', 'unanswered'])
-def test_powershell_shim_refuses_missing_native_cli(tmp_path, verb):
-    """Require the native-only PowerShell verbs to fail clearly without a CLI."""
-    shell = shutil.which('pwsh') or (shutil.which('powershell') if os.name == 'nt' else None)
+def test_powershell_shim_refuses_missing_native_cli(tmp_path, verb, powershell_executable, warm_powershell):
+    shell = powershell_executable
     if shell is None:
         pytest.skip('PowerShell is unavailable')
     shim = Path(__file__).resolve().parents[1] / 'tools' / 'fleet-msg.ps1'
     env = {**os.environ, 'PLANGRAPH_BIN': str(tmp_path / 'unavailable-native.exe')}
-    result = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-File', str(shim), verb],
-                            capture_output=True, text=True, env=env, timeout=POWERSHELL_TIMEOUT_SECONDS)
+    result = subprocess.run([warm_powershell(shell), '-NoProfile', '-NonInteractive', '-File', str(shim), verb],
+                            capture_output=True, text=True, env=env, timeout=60)
     assert result.returncode == 127, result.stderr
     assert 'native plangraph executable not found' in result.stderr
 
@@ -185,7 +207,92 @@ def test_powershell_shim_allows_loaded_runner_startup(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(args, 127, '', 'native plangraph executable not found')
 
     monkeypatch.setattr(subprocess, 'run', finish_after_startup)
-    test_powershell_shim_refuses_missing_native_cli(tmp_path, 'ack')
+    test_powershell_shim_refuses_missing_native_cli(tmp_path, 'ack', 'pwsh', lambda interpreter: interpreter)
+
+
+def test_powershell_warmup_names_a_stuck_interpreters_limit(monkeypatch, warm_powershell):
+    """Exercise the startup failure without waiting through the real 120-second deadline."""
+    calls = []
+
+    def stuck(command, *, timeout, **kwargs):
+        calls.append(timeout)
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(subprocess, 'run', stuck)
+    for _ in range(2):
+        with pytest.raises(pytest.skip.Exception, match='warm-up exceeded 120 seconds'):
+            warm_powershell('stuck-pwsh')
+    assert calls == [120]
+
+
+def _short_interpreter_deadlines(source):
+    """Report subprocess launches with statically identifiable tools and limits below 30 seconds."""
+    if b'timeout' not in source or b'subprocess' not in source:
+        return
+    nodes = list(ast.walk(ast.parse(source)))
+    assignments = {}
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments.setdefault(target.id, []).append(node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value:
+            assignments.setdefault(node.target.id, []).append(node.value)
+
+    def values(node, seen=frozenset()):
+        if isinstance(node, ast.Constant):
+            yield node.value
+        elif isinstance(node, ast.Name) and node.id not in seen:
+            yield node.id
+            for value in assignments.get(node.id, ()):
+                yield from values(value, seen | {node.id})
+        elif isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+            yield from values(node.elts[0], seen)
+        elif isinstance(node, ast.IfExp):
+            yield from values(node.body, seen)
+            yield from values(node.orelse, seen)
+        elif isinstance(node, ast.BoolOp):
+            for alternative in node.values:
+                yield from values(alternative, seen)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            yield from values(node.left, seen)
+        elif isinstance(node, ast.Call) and node.args and (
+                isinstance(node.func, ast.Attribute) and node.func.attr == 'which'
+                or isinstance(node.func, ast.Name) and node.func.id in {'str', 'Path', 'warm_powershell'}):
+            yield from values(node.args[0], seen)
+
+    for node in nodes:
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == 'subprocess'):
+            continue
+        args = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == 'args'), None)
+        timeout = next((kw.value for kw in node.keywords if kw.arg == 'timeout'), None)
+        for seconds in values(timeout):
+            if type(seconds) not in (int, float) or not 0 < seconds < 30:
+                continue
+            for command in values(args):
+                if isinstance(command, str):
+                    executable = command.split(maxsplit=1)[0] if command.strip() else ''
+                    name = executable.replace('\\', '/').rsplit('/', 1)[-1].lower().removesuffix('.exe')
+                    if name in {'pwsh', 'powershell', 'node', 'cargo'}:
+                        yield node.lineno, name, seconds
+
+
+def test_no_short_interpreter_startup_timeouts():
+    """Keep short cold-start process limits out of the Python tests."""
+    tests = Path(__file__).resolve().parent
+    offenders = [f'{path.relative_to(tests.parent)}:{line}: {tool} timeout={seconds}s'
+                 for path in sorted(tests.rglob('*.py'))
+                 for line, tool, seconds in sorted(set(_short_interpreter_deadlines(path.read_bytes())))]
+    assert not offenders, '\n'.join(offenders)
+
+
+def test_short_interpreter_guard_tracks_executable_and_timeout_aliases():
+    source = ("runner = shutil.which('pwsh.exe')\nargs = [runner, '-File', 'shim.ps1']\n"
+              "limit = 20\nsubprocess.run(args=args, timeout=limit)\n"
+              "subprocess.run(['git', 'show', 'cargo'], timeout=5)\n"
+              "subprocess.run(['node'], timeout=30)\n")
+    assert list(_short_interpreter_deadlines(source.encode())) == [(4, 'pwsh', 20)]
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX shim execution requires a POSIX shell')

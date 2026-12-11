@@ -1,0 +1,1 @@
+- Train CI runs Python through the main push harness, and landing requires that runner on every Python shard.

@@ -73,7 +73,7 @@ def test_install_step_runs_before_pytest_and_nowhere_else():
 
     index, step = pytest_gitleaks_step()
     steps = wf["jobs"]["pytest"]["steps"]
-    pytest_indices = [i for i, s in enumerate(steps) if s.get("name") == "pytest"]
+    pytest_indices = [i for i, s in enumerate(steps) if s.get("name") == "pytest (affected_tests.py run)"]
     assert pytest_indices, "job pytest must still run pytest"
     assert index < pytest_indices[0], "gitleaks must be installed before the pytest run"
     assert "uses" not in step, "the install step must call no action, third-party or otherwise"

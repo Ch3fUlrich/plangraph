@@ -6,6 +6,55 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
+from test_affected_tests import _asset_repo, selector
+
+
+@pytest.mark.parametrize('survivor', ['dead', 'covered', 'new', 'uncovered', 'mixed'])
+def test_local_python_deletion_selects_only_live_consumers(tmp_path, monkeypatch, capsys, survivor):
+    """Run the fast-check selector on an actual Git deletion, including any surviving importers."""
+    files = {
+        'src/fixture/dead.py': 'VALUE = 1\n',
+        'tests/test_removed.py': 'from fixture.dead import VALUE\n',
+        'tests/test_check_file_size.py': 'def test_policy(): pass\n',
+    }
+    if survivor in {'covered', 'new', 'mixed'}:
+        files['src/fixture/reachable.py'] = 'from fixture.dead import VALUE\n'
+        files['tests/test_reachable.py'] = 'from fixture import reachable\n'
+    if survivor in {'uncovered', 'mixed'}:
+        files['src/fixture/uncovered.py'] = 'from fixture.dead import VALUE\n'
+    git = _asset_repo(tmp_path, {p: text for p, text in files.items()
+                                if survivor != 'new' or 'reachable' not in p})
+    base = git('rev-parse', 'HEAD').strip()
+    (tmp_path / 'src/fixture/dead.py').unlink()
+    (tmp_path / 'tests/test_removed.py').unlink()
+    git('commit', '-qam', 'remove leaf code and tests')
+    if survivor == 'new':
+        for path in ('src/fixture/reachable.py', 'tests/test_reachable.py'):
+            (tmp_path / path).write_text(files[path])
+    args = ['affected_tests.py', '--base', base, '--local', '--files-only']
+    if survivor == 'new':
+        args += ['--changed', 'src/fixture/dead.py']
+    elif survivor == 'dead':
+        args += ['--run', '--require-tests', '-n', '0']
+    monkeypatch.setattr(sys, 'argv', args)
+    code = selector().main(root=tmp_path)
+    result = capsys.readouterr()
+    plan = json.loads(result.out.splitlines()[0])
+    if survivor in {'uncovered', 'mixed'}:
+        assert code == 1
+        assert 'unresolved importers' in plan['reason']
+        assert 'src/fixture/uncovered.py' in result.err
+    else:
+        expected = ['tests/test_check_file_size.py']
+        if survivor in {'covered', 'new'}:
+            expected.append('tests/test_reachable.py')
+        assert plan['tests'] == expected
+        assert code == 0
+        if survivor == 'dead':
+            assert 'AFFECTED rc=0 batches=1 failed=0' in result.out
+
 
 def test_rust_source_changes_always_select_dependency_guard(tmp_path):
     script = Path(__file__).resolve().parents[1] / 'tools/affected_tests.py'

@@ -73,6 +73,7 @@ Pytest CI environment (read by `tests/conftest.py`, implemented in `tests/_split
   processes it can tie to the timed-out test, including detached processes that inherit
   the test's token. The affected runner keeps its timeout records and skips reruns of hangs.
   A cold Cargo build can use `timeout_extended(seconds)` to pause the phase budget for that step.
+  The train CLI fixture uses a 600-second build limit, with process-tree cleanup on timeout.
 
 Pytest supports expiry-bound quarantine selection. The part-entry replay is
 tracked by `LE-CI-FLAKE-ENTRY-REPLAY`. The nonblocking job, retry ledger and
@@ -94,11 +95,17 @@ Request full verification when changing behavior with those dependencies.
 CI runs the full suite on the **merge candidate into main** or reuses a verified dispatch for a same-repository default-branch pull request, not routinely in writer loops (docs/ci-gate.md):
 
 ```sh
-python3 -m pytest -n auto tests
+python3 tools/affected_tests.py --full --run -n auto --maxfail 10
 ```
 
+The full run and the main push use the same affected-tests runner, including per-test
+timeout records and the job's shard environment. Landing checks successful execution of
+that runner on every SQLite and Postgres shard of the evidence attempt.
 Conservative fallback is the exception for PR changes that cannot safely be mapped.
 Browser tests retain their separate explicit invocation and dependencies.
+PowerShell shim tests warm the interpreter once per pytest worker with a 120-second
+startup budget, then give each shim invocation 60 seconds. The subprocess guard
+flags statically identifiable PowerShell, Node and Cargo launches with limits below 30 seconds.
 Targets: typical affected run under 3 minutes; full parallel run under 8 minutes.
 These are performance goals, not assertions to weaken when a host is overloaded.
 
