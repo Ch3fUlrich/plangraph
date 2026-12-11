@@ -63,6 +63,8 @@ Candidates must be idle over one hour; recent, unknown and sole variants survive
 `pg-disk-hygiene --repo` also checks the main checkout's own `rust/target` once
 idle for an hour, identified by Cargo's `CACHEDIR.TAG` or `.rustc_info.json`.
 The cap triggers reclamation. Protected artifacts may keep usage above it.
+When the configured target moves, hygiene also checks the original
+`~/.cache/plangraph/cargo-target` and its pool with the same per-slot leases.
 The timer checks each candidate's owning path against process references and
 rechecks protection under its lease immediately before removal. A live build
 protects its own target while unrelated idle candidates can be reclaimed.
