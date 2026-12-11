@@ -72,6 +72,7 @@ mod go_verify_tests;
 mod join_check;
 #[cfg(test)]
 mod join_check_tests;
+mod join_regressions;
 pub mod keeper_schema;
 #[cfg(test)]
 mod keeper_schema_tests;

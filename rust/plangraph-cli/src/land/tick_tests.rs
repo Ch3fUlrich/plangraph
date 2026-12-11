@@ -36,9 +36,13 @@ struct FakeForge {
     closed: Vec<(u64, u64)>,
     runs: Vec<u64>,
     fail_close: bool,
+    joined_failure: Option<String>,
 }
 
 impl LandingForge for FakeForge {
+    fn require_joined(&mut self, _: &Path, _: &Manifest) -> Result<(), String> {
+        self.joined_failure.clone().map_or(Ok(()), Err)
+    }
     fn open_trains(&mut self) -> Result<Vec<Pull>, String> {
         Ok(self.open.clone())
     }
@@ -202,7 +206,18 @@ fn tick_cuts_the_counted_writer_ranges_and_reuses_the_published_candidate() {
     });
     std::fs::write(&config.parts, serde_json::to_vec(&entries).unwrap()).unwrap();
     let journal = dir.path().join("pending.json");
-    let mut forge = FakeForge::default();
+    let mut forge = FakeForge {
+        joined_failure: Some("joined pre-CI check failed: part #3: broken hook import".into()),
+        ..FakeForge::default()
+    };
+    let refusal = tick(fx.path(), &config, &journal, &main, &mut forge).unwrap_err();
+    assert_eq!(
+        refusal,
+        "joined pre-CI check failed: part #3: broken hook import"
+    );
+    assert!(forge.runs.is_empty());
+    assert!(!journal.exists());
+    forge.joined_failure = None;
     let first = tick(fx.path(), &config, &journal, &main, &mut forge).unwrap();
     assert!(first[0].contains(&a));
     let manifest = manifests(&config.out, &forge.open).unwrap().remove(0);

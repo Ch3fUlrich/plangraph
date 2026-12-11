@@ -31,6 +31,7 @@ mod sweep_match_tests;
 mod sweep_tests;
 #[cfg(test)]
 mod tests;
+pub(crate) mod train_reds;
 
 use crate::atomic;
 use github::{Gh, Github};
@@ -83,6 +84,17 @@ struct Reruns {
     sightings: BTreeSet<String>,
     #[serde(default)]
     newest: BTreeMap<String, u64>,
+    #[serde(default)]
+    train_failures: BTreeMap<String, train_reds::RepoFailures>,
+}
+
+/// Read the exact, replayable selectors that failed in two separate trains.
+pub(crate) fn train_regressions(home: &Path, repo: &str) -> Result<BTreeSet<String>> {
+    let rows: Reruns = read(&home.join(".local/state/plangraph/ci-watch/reruns.json"))?;
+    Ok(rows
+        .train_failures
+        .get(repo)
+        .map_or_else(BTreeSet::new, train_reds::promoted))
 }
 
 fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {

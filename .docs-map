@@ -105,3 +105,6 @@ rust/pg-spawnd/src/native_writer_alpha_tests.rs -> docs/native-codex-writer.md
 rust/plangraph-cli/src/land/own_replay.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/train_pace.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/train_replay_tests.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/join_regressions.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/join-regressions.toml -> docs/landing-train.md
+rust/plangraph-cli/src/ci_watch/train_reds*.rs -> docs/landing-train.md

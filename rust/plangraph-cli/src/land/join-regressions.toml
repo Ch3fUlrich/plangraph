@@ -1,0 +1,12 @@
+tests = [
+    "tests/test_ci_select_rust_inputs.py",
+    "tests/test_check_push_gate.py",
+    "tests/test_pre_push_missing_preflight.py",
+    "tests/test_hooks_prepush.py",
+    "tests/test_skill_evals.py",
+    "tests/test_route_seat_slot_family.py",
+    "tests/test_route_agy_reset.py",
+    "tests/test_prompt_transport_contract.py",
+    "tests/test_spawner_memory_pin.py",
+]
+rust = [{ package = "pg-spawnd", test = "agy_quota" }]

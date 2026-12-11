@@ -1,4 +1,5 @@
 //! Serialize writer intake without modifying a writer checkout.
+use super::join_check::JOINED_DEADLINE;
 use super::{cut_gate, git};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -10,7 +11,6 @@ use std::time::Duration;
 const ALPHA: &str = "refs/heads/alpha";
 const GOOD: &str = "refs/heads/alpha-good";
 const OUTBOX: &str = "refs/plangraph/alpha-outbox/";
-const CHECK_BUDGET: Duration = Duration::from_secs(600);
 
 #[derive(Serialize)]
 pub(super) struct Intake {
@@ -120,14 +120,14 @@ fn resolve_docs_map(checkout: &Path, conflicts: &[String]) -> Result<bool, Strin
 }
 
 /// Integrate a named writer head and return its recorded outcome.
-pub(super) fn run(flags: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
     let repo = flags.get("repo").ok_or("alpha: missing --repo")?;
     let head = flags.get("head").ok_or("alpha: missing --head")?;
     let repo = Path::new(repo);
     let row = integrate(repo, head)?;
     let mut result = json!(row);
     if flags.get("publish").is_some_and(|value| value == "yes") && row.state != "conflict" {
-        match publish_and_check(repo, &row) {
+        match publish_and_check(home, repo, &row) {
             Ok(proof) => result["verification"] = proof,
             Err(error) => result["publication_error"] = json!(error),
         }
@@ -136,7 +136,7 @@ pub(super) fn run(flags: &BTreeMap<String, String>) -> Result<Vec<String>, Strin
 }
 
 /// Publish through normal Git hooks and check the joined tree outside the intake lock.
-fn publish_and_check(repo: &Path, row: &Intake) -> Result<Value, String> {
+fn publish_and_check(home: &Path, repo: &Path, row: &Intake) -> Result<Value, String> {
     push(repo, ALPHA)?;
     git::delete_owned_ref(repo, &format!("{OUTBOX}{}", row.writer), &row.writer)?;
     let main = ["refs/remotes/origin/main", "refs/heads/main"]
@@ -144,25 +144,37 @@ fn publish_and_check(repo: &Path, row: &Intake) -> Result<Value, String> {
         .find_map(|rev| cut_gate::resolve("alpha", repo, rev).ok())
         .ok_or("alpha: main is unavailable")?;
     let started = std::time::Instant::now();
-    let proof = match checked_tree(repo, &main, &row.alpha, CHECK_BUDGET) {
+    let origin = git::out(repo, &["remote", "get-url", "origin"])?;
+    let slug = crate::ci_watch::github::repository(&origin)?;
+    let recurring = crate::ci_watch::train_regressions(home, &slug)?;
+    let checked = |head, budget| {
+        super::join_check::dispatch(home, &slug, ALPHA, &main, head, budget, &recurring)
+    };
+    let proof = match checked(&row.alpha, JOINED_DEADLINE) {
         Ok(()) => {
             advance_good(repo, &main, &row.alpha)?;
             json!({"state": "green", "head": row.alpha})
         }
         Err(after) => {
-            let before = checked_tree(
-                repo,
-                &main,
+            let before = checked(
                 &row.before,
-                CHECK_BUDGET.saturating_sub(started.elapsed()),
+                JOINED_DEADLINE.saturating_sub(started.elapsed()),
             )
             .err();
-            let state =
-                if after.starts_with("fast-checks: failed:") && before.as_deref() == Some(&after) {
-                    "inherited_red"
-                } else {
-                    "red"
-                };
+            let ids = |text: &str| {
+                crate::ci_watch::logs::failures(text)
+                    .into_keys()
+                    .filter(|name| name != "<job-failure>")
+                    .collect::<BTreeSet<_>>()
+            };
+            let after_ids = ids(&after);
+            let state = if !after_ids.is_empty()
+                && before.as_ref().is_some_and(|text| ids(text) == after_ids)
+            {
+                "inherited_red"
+            } else {
+                "red"
+            };
             json!({"state": state, "head": row.alpha, "before": before, "after": after})
         }
     };
@@ -177,30 +189,6 @@ fn publish_and_check(repo: &Path, row: &Intake) -> Result<Value, String> {
         &proof,
     )?;
     Ok(proof)
-}
-
-/// Run the checkout's affected verification in an owned scratch tree at an exact commit.
-fn checked_tree(repo: &Path, main: &str, head: &str, budget: Duration) -> Result<(), String> {
-    if budget.is_zero() {
-        return Err("alpha check deadline exhausted".into());
-    }
-    let checkout = git::Checkout::new(repo, head)?;
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut cmd = Command::new(executable);
-    cmd.current_dir(checkout.path())
-        .args(["fast-checks", "--owned-worktree", "--base", main]);
-    let run = pg_worker_core::host_command::capture(&mut cmd, budget)
-        .map_err(|error| error.to_string())?;
-    if run.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    Err(stderr
-        .lines()
-        .find(|line| line.starts_with("fast-checks: failed:"))
-        .or_else(|| stderr.lines().rev().find(|line| !line.is_empty()))
-        .unwrap_or("alpha check failed")
-        .to_owned())
 }
 
 /// Advance alpha-good only to a newer green alpha ancestor that includes current main.

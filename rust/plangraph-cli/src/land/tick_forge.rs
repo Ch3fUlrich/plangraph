@@ -3,10 +3,11 @@ use super::train::Manifest;
 use super::{cli, git, push};
 use crate::ci_watch::github::{command, Gh, Github};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) struct Forge {
     pub gh: Gh,
+    pub check_home: PathBuf,
 }
 
 /// An open pull request owned by this repository.
@@ -24,6 +25,10 @@ pub(super) trait LandingForge {
     fn require_part(&mut self, pr: u64, head: &str) -> Result<(), String>;
     /// Require main to still name the selected base before publishing.
     fn require_main(&mut self, base: &str) -> Result<(), String>;
+    /// Refuse a red joined candidate before creating its PR.
+    fn require_joined(&mut self, _repo: &Path, _manifest: &Manifest) -> Result<(), String> {
+        Ok(())
+    }
     /// Recover or open a pull request for the exact built head.
     fn publish(&mut self, repo: &Path, branch: &str, head: &str) -> Result<Pull, String>;
     /// Close a source PR with a pointer to the replacement head.
@@ -31,6 +36,18 @@ pub(super) trait LandingForge {
 }
 
 impl LandingForge for Forge {
+    fn require_joined(&mut self, repo: &Path, manifest: &Manifest) -> Result<(), String> {
+        let branch = format!("land/train-{}", manifest.build);
+        if self
+            .open_trains()?
+            .iter()
+            .any(|pull| pull.branch == branch && pull.head == manifest.train_sha)
+        {
+            return Ok(());
+        }
+        ensure_branch(repo, &branch, &manifest.train_sha)?;
+        super::join_check::train_candidate(&self.check_home, repo, &self.gh.repo, manifest)
+    }
     fn open_trains(&mut self) -> Result<Vec<Pull>, String> {
         let mut trains = self
             .gh
@@ -78,24 +95,7 @@ impl LandingForge for Forge {
             }
             return Ok(pull);
         }
-        let remote = git::out(
-            repo,
-            &[
-                "ls-remote",
-                "--heads",
-                "origin",
-                &format!("refs/heads/{branch}"),
-            ],
-        )?;
-        match remote.split_whitespace().next() {
-            None => push::run(repo, branch)?,
-            Some(tip) if tip == head => (),
-            Some(tip) => {
-                return Err(format!(
-                    "tick: remote {branch} is at {tip}, expected {head}"
-                ))
-            }
-        }
+        ensure_branch(repo, branch, head)?;
         self.request(
             "--method",
             &[
@@ -152,6 +152,32 @@ impl LandingForge for Forge {
                 &format!("body={body}\n\n{pointer}"),
             ],
         )
+    }
+}
+
+/// Advertise the candidate to build hosts without starting CI.
+fn ensure_branch(repo: &Path, branch: &str, head: &str) -> Result<(), String> {
+    let reference = format!("refs/heads/{branch}");
+    check_expected_head(
+        branch,
+        head,
+        &git::out(repo, &["rev-parse", "--verify", &reference])?,
+    )?;
+    let remote = git::out(
+        repo,
+        &[
+            "ls-remote",
+            "--heads",
+            "origin",
+            &format!("refs/heads/{branch}"),
+        ],
+    )?;
+    match remote.split_whitespace().next() {
+        None => push::run(repo, branch),
+        Some(tip) if tip == head => Ok(()),
+        Some(tip) => Err(format!(
+            "tick: remote {branch} is at {tip}, expected {head}"
+        )),
     }
 }
 

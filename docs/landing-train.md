@@ -397,3 +397,4 @@ that no longer counts under the current policy is named for follow-up.
 
 See [alpha intake](landing-train/ALPHA-GATHERS-EVERY-WRITER-HEAD-BY-CODE.md) for automatic writer integration.
 See [accepted-only beta candidates](landing-train/TRAIN-LEAVES-A-STUCK-BATCH-BEHIND.md) for writer range replay and the adaptive cap.
+See [joined preflight](landing-train/CI-TRAIN-REDS-FOUND-BEFORE-CI.md) for the regression inventory and build-host check.
