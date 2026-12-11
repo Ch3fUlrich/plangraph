@@ -363,7 +363,7 @@ def _cargo_target(args, state, env, cwd):
         flag, eq, value = args[i].partition("=")
         if flag.startswith("-C"):
             if flag != "-C":
-                value = flag[2:]
+                value = args[i][2:]
             elif not eq:
                 value = args[i + 1] if i + 1 < len(args) else None
             cwd = resolve_path(state.expand(value) if value is not None else None, cwd)

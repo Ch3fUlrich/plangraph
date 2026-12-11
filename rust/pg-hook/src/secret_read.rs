@@ -159,11 +159,37 @@ pub fn check_command(command: &str, ctx: &Context) -> Option<String> {
 }
 
 fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
+    let mut ctx = ctx.clone();
+    let mut directories = Vec::new();
     for words in simple_commands(command) {
+        match words.as_slice() {
+            [marker] if marker == "(" => {
+                directories.push(ctx.clone());
+                continue;
+            }
+            [marker] if marker == ")" => {
+                if let Some(previous) = directories.pop() {
+                    ctx = previous;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut words = words.into_iter();
+        let mut operands = Vec::new();
+        while let Some(word) = words.next() {
+            if word == ">" {
+                words.next();
+            } else {
+                operands.push(word);
+            }
+        }
+        let words = operands;
         let mut at = 0;
         while words.get(at).is_some_and(|w| is_assignment(w)) {
             at += 1;
         }
+        let command_start = at;
         // Skip wrappers and their options to the command they run.
         while words.get(at).is_some_and(|w| WRAPPERS.contains(&base(w))) {
             at += 1;
@@ -179,12 +205,12 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
         let args = &words[at + 1..];
         if depth < MAX_DEPTH && matches!(verb, "bash" | "sh" | "zsh" | "dash" | "ksh") {
             let script = args.iter().skip_while(|a| *a != "-c").nth(1);
-            if let Some(reason) = script.and_then(|s| check_depth(s, ctx, depth + 1)) {
+            if let Some(reason) = script.and_then(|s| check_depth(s, &ctx, depth + 1)) {
                 return Some(reason);
             }
         }
         if depth < MAX_DEPTH && verb == "eval" {
-            if let Some(reason) = check_depth(&args.join(" "), ctx, depth + 1) {
+            if let Some(reason) = check_depth(&args.join(" "), &ctx, depth + 1) {
                 return Some(reason);
             }
         }
@@ -198,16 +224,7 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
             && args
                 .iter()
                 .any(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"));
-        let mut skip_target = false;
         for (index, word) in args.iter().enumerate() {
-            if skip_target {
-                skip_target = false;
-                continue;
-            }
-            if word == ">" {
-                skip_target = true;
-                continue;
-            }
             let redirect = word == "<";
             let target = if redirect {
                 args.get(index + 1)
@@ -222,7 +239,7 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
             };
             if reads {
                 if let Some(file) = ctx.secret_in(target) {
-                    return Some(refusal(verb, &file, ctx));
+                    return Some(refusal(verb, &file, &ctx));
                 }
             }
         }
@@ -230,14 +247,21 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
         for (index, word) in words[..at].iter().enumerate() {
             if word == "<" {
                 if let Some(file) = words.get(index + 1).and_then(|t| ctx.secret_in(t)) {
-                    return Some(refusal("redirect", &file, ctx));
+                    return Some(refusal("redirect", &file, &ctx));
                 }
             }
         }
         if words.first().is_some_and(|w| w == "<") {
             if let Some(file) = words.get(1).and_then(|t| ctx.secret_in(t)) {
-                return Some(refusal("redirect", &file, ctx));
+                return Some(refusal("redirect", &file, &ctx));
             }
+        }
+        if verb == "cd"
+            && words[command_start..at]
+                .iter()
+                .all(|wrapper| matches!(wrapper.as_str(), "command" | "builtin" | "--"))
+        {
+            ctx.chdir(args);
         }
     }
     None

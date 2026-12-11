@@ -24,7 +24,7 @@ fn name(value: &str) -> bool {
 }
 
 /// Read only the prefix of each regular key or token file in the supplied directory.
-fn patterns(config: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
+fn patterns(config: &Path, diagnostic: &mut impl Write) -> io::Result<Vec<(String, Vec<u8>)>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(config)? {
         let entry = entry?;
@@ -32,13 +32,25 @@ fn patterns(config: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
         let Some(file) = file.to_str().filter(|file| name(file)) else {
             continue;
         };
-        if !(file.ends_with(".key") || file.ends_with(".token")) || !entry.file_type()?.is_file() {
+        if !(file.ends_with(".key") || file.ends_with(".token")) {
             continue;
         }
         let mut prefix = Vec::new();
-        File::open(entry.path())?
-            .take(PREFIX as u64)
-            .read_to_end(&mut prefix)?;
+        let read = entry.file_type().and_then(|kind| {
+            if kind.is_file() {
+                File::open(entry.path())?
+                    .take(PREFIX as u64)
+                    .read_to_end(&mut prefix)?;
+            }
+            Ok(())
+        });
+        if read.is_err() {
+            writeln!(
+                diagnostic,
+                "secret-watchdog: skipped unreadable credential {file}"
+            )?;
+            continue;
+        }
         prefix.truncate(
             prefix
                 .iter()
@@ -60,8 +72,9 @@ fn scan(
     session: &str,
     offset: u64,
     mut out: impl Write,
+    diagnostic: &mut impl Write,
 ) -> io::Result<()> {
-    let mut patterns = patterns(config)?;
+    let mut patterns = patterns(config, diagnostic)?;
     let mut transcript = File::open(transcript)?;
     let end = transcript.metadata()?.len();
     if offset > end {
@@ -116,6 +129,7 @@ pub fn run(args: &[OsString], out: impl Write, mut diagnostic: impl Write) -> i3
                 session,
                 offset,
                 out,
+                &mut diagnostic,
             )
             .is_ok()
             {

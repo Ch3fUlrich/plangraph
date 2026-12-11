@@ -109,3 +109,41 @@ fn a_host_without_the_installed_binary_sends_the_message() {
         [Some(1)]
     );
 }
+
+#[test]
+fn the_registered_credential_guard_blocks_a_fixture_read() {
+    let home = tempfile::tempdir().unwrap();
+    install(home.path());
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/settings.json");
+    let settings: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let hook = &settings["hooks"]["PreToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["matcher"] == "Bash|Read|Grep")
+        .expect("credential read matcher")["hooks"][0];
+    assert_eq!(hook["onFailure"], "block");
+    let mut child = Command::new("sh")
+        .args(["-c", hook["command"].as_str().unwrap()])
+        .env("HOME", home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        &mut child.stdin.take().unwrap(),
+        "{}",
+        json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Read",
+            "tool_input": {"file_path": "~/.config/plangraph/fixture.key"},
+        })
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("fixture.key"));
+}

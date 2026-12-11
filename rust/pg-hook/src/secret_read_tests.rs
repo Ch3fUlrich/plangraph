@@ -231,3 +231,87 @@ fn the_hook_reads_the_pre_tool_use_payload_and_answers_two_on_a_refusal() {
         0
     );
 }
+
+#[test]
+fn shell_read_guard_follows_literal_directory_changes() {
+    let f = fixture();
+    for cmd in [
+        "cd ~/.config/plangraph && cat client.key",
+        "cd ~/.config; cd plangraph; head client.key",
+        "cd ~/.config/plangraph && bash -c 'cat client.key'",
+        "cd ~/.config/plangraph && (cd ~/work); cat client.key",
+        "cd ~/.config/plangraph # fixture\ncat client.key",
+        "command cd ~/.config/plangraph && cat client.key",
+    ] {
+        assert!(
+            bash(&f, cmd).is_some_and(|reason| reason.contains("client.key")),
+            "{cmd}"
+        );
+    }
+    assert_eq!(
+        bash(&f, "cd ~/.config/plangraph && cd ~/work && cat notes.txt"),
+        None
+    );
+    assert_eq!(bash(&f, "(cd ~/.config/plangraph); cat client.key"), None);
+}
+
+#[test]
+fn shell_read_guard_checks_operands_across_descriptor_redirects() {
+    let f = fixture();
+    for cmd in [
+        "cat 2>&1 ~/.config/plangraph/client.key",
+        "2>&1 cat ~/.config/plangraph/client.key",
+        "cat ~/.config/plangraph/client.key >&2",
+        "cat 2>&1 < ~/.config/plangraph/client.key",
+    ] {
+        assert!(
+            bash(&f, cmd).is_some_and(|reason| reason.contains("client.key")),
+            "{cmd}"
+        );
+    }
+}
+
+#[test]
+fn heredoc_data_is_ignored_and_commands_after_its_end_are_checked() {
+    let f = fixture();
+    for cmd in [
+        "cat <<'EOF'\ncat ~/.config/plangraph/client.key\nEOF\n",
+        "cat <<-EOF\n\tcat ~/.config/plangraph/client.key\n\tEOF\n",
+        "cat <<ONE <<\"TWO\"\ncat ~/.config/plangraph/client.key\nONE\ncat ~/.config/plangraph/client.key\nTWO\n",
+    ] {
+        assert_eq!(bash(&f, cmd), None, "{cmd}");
+    }
+    for cmd in [
+        "cat <<EOF\nliteral text\nEOF\ncat ~/.config/plangraph/client.key",
+        "cat <<EOF\n$(cat ~/.config/plangraph/client.key)\nEOF\n",
+    ] {
+        assert!(bash(&f, cmd).is_some(), "{cmd}");
+    }
+}
+
+#[test]
+fn inventory_and_noncredential_source_files_are_allowed() {
+    let f = fixture();
+    let inventory = f.config.join("fleet-bus/inventory.json");
+    fs::create_dir_all(inventory.parent().unwrap()).unwrap();
+    fs::write(&inventory, "{}").unwrap();
+    let ctx = Context::new(&f.home, None, &f.home.join("work"));
+    assert_eq!(
+        check_tool("Read", &json!({"file_path": inventory}), &ctx),
+        None
+    );
+    for cmd in [
+        "cat ~/.config/plangraph/fleet-bus/inventory.json",
+        "source ~/work/setup.env",
+        ". ~/work/setup.env",
+    ] {
+        assert_eq!(bash(&f, cmd), None, "{cmd}");
+    }
+    assert!(bash(&f, "source ~/.config/plangraph/plangraph.env").is_some());
+    #[cfg(unix)]
+    {
+        fs::remove_file(&inventory).unwrap();
+        std::os::unix::fs::symlink(f.config.join("client.key"), &inventory).unwrap();
+        assert!(check_tool("Read", &json!({"file_path": inventory}), &ctx).is_some());
+    }
+}
