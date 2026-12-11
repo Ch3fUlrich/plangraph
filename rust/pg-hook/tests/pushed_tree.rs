@@ -241,3 +241,31 @@ fn push_file_size_uses_pushed_exemption_when_checkout_has_none() {
     let output = hook(root, &[&head], false);
     assert!(output.status.success(), "{output:?}");
 }
+
+/// Push checks the same committed range as writers even from a clean checkout.
+#[test]
+fn push_refuses_a_trailing_blank_line_in_inherited_history() {
+    let (dir, _) = fixture();
+    let root = dir.path();
+    fs::write(root.join("notes.txt"), "clean\n\n").unwrap();
+    commit(root);
+    fs::write(root.join("topic.txt"), "unrelated change\n").unwrap();
+    let head = commit(root);
+    git(root, &["switch", "main"]);
+
+    fs::write(root.join(".gitattributes"), "*.txt -whitespace\n").unwrap();
+    commit(root);
+
+    let refused = hook(root, &[&head], false);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("notes.txt:2: new blank line at EOF"),
+        "{refused:?}"
+    );
+
+    git(root, &["switch", "topic"]);
+    fs::write(root.join("notes.txt"), "clean\n").unwrap();
+    let fixed = commit(root);
+    let accepted = hook(root, &[&fixed], false);
+    assert!(accepted.status.success(), "{accepted:?}");
+}

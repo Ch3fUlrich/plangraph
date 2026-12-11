@@ -338,10 +338,16 @@ def folded_heads(prs, parts):
 
 
 def commit_gate(head, remote_ref="", remote_sha="", *, open_prs=True):
-    """Check commit trailers and, when enabled, foreign open-PR parents."""
+    """Check pushed whitespace, commit trailers and enabled open-PR parent checks."""
     base = git_out("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
     if not base:
         print("pre-push: origin/main unavailable: commit gate refused", file=sys.stderr)
+        return 1
+    # Match the writer's merge-base diff against the pushed tree.
+    diff = git(f"--attr-source={head}", "diff", "--check", f"{base}...{head}", "--")
+    if diff.returncode:
+        sys.stderr.write((diff.stdout + diff.stderr).decode("utf-8", "replace"))
+        print("pre-push: diff-check failed: push refused", file=sys.stderr)
         return 1
     command = [PYTHON, str(TOOLS / "ci_commit_gate.py"), "check", "--base", base, "--head", head]
     result = subprocess.run(command, capture_output=True, text=True)
