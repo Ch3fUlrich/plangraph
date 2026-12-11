@@ -1,0 +1,1 @@
+- **LE-ROLLOUT-RUNBOOK-SIMULATES-THE-REAL-MERGE:** Train settlement can run the exact B6 merge-verification step from its handoff before applying the deploy plan.

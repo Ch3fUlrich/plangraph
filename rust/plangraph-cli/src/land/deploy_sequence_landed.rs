@@ -1,5 +1,5 @@
 //! Preserve the rollout journal across the transition from a train head to its landed SHA.
-use super::{Fault, Sequence, Step};
+use super::{journal::Journal, Fault, Sequence, State, Step};
 use crate::land::git;
 use std::path::Path;
 
@@ -25,6 +25,33 @@ impl<'a> Sequence<'a> {
             revision: landed,
         });
         self
+    }
+
+    /// Revalidate a completed merge verification on a settlement rerun.
+    pub(in crate::land::deploy_train) fn completed_landing(
+        &self,
+        apply: bool,
+    ) -> Result<bool, Fault> {
+        let step = Step::VerifyMerge;
+        if self.status()?.state(step) != State::Done {
+            return Ok(false);
+        }
+        let _lock = crate::atomic::try_lock(self.path).map_err(Fault::journal)?;
+        let journal = Journal::load(self.path)?;
+        if journal.state(self.revision, step) != State::Done {
+            return Ok(false);
+        }
+        self.check_landing(step)?;
+        journal.check_landing(self.revision, step, self.landed_for(step))?;
+        if apply {
+            let scope = self
+                .scope
+                .ok_or_else(|| Fault::Refused("rollout requires explicit host scope".into()))?;
+            scope.validate()?;
+            self.authority
+                .require(self.token, scope, self.step_revision(step), (self.clock)())?;
+        }
+        Ok(true)
     }
 
     /// Use the landed revision for post-merge authority and host actions.

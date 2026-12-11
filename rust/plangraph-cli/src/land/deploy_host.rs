@@ -216,6 +216,11 @@ impl Step<'_> {
                 return Err(format!("{} failed", argv.join(" ")));
             }
         }
+        self.invocation(unit)
+    }
+
+    /// Read the invocation started by a host deployment.
+    fn invocation(&self, unit: &str) -> Result<Option<String>, String> {
         let (_, id) = self.sys.run(&[
             "systemctl",
             "--user",
@@ -287,6 +292,14 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     let unit = need("unit")?;
     match need("op")?.as_str() {
         "check" => step.check(&unit),
+        "install" if unit == crate::keeper_deploy::KEEPER => {
+            step.require_landed()?;
+            let config = std::env::var_os("PG_KEEPER_DEPLOY_CONFIG")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| step.sys.home().join(".config/plangraph/keeper-deploy.json"));
+            crate::keeper_deploy::run_landed(&config, &step.rev)?;
+            Ok(step.invocation(&unit)?.into_iter().collect())
+        }
         "install" => Ok(step.install(&unit)?.into_iter().collect()),
         "read" => Ok(vec![
             serde_json::to_string(&step.read(&unit)?).map_err(|e| e.to_string())?
