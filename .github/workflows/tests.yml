@@ -447,7 +447,7 @@ jobs:
               python tools/affected_tests.py --base "$BASE_SHA" --local --files-only --keep-local-bound --skip-postgres --run -n auto --maxfail 10
             else
               # The Postgres job runs these files; the live keeper is Postgres, so they do not run on SQLite again.
-              PYTEST_ADDOPTS="--ignore=tests/contract $(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py | xargs grep -L sqlite3 | sed 's/^/--ignore=/' | tr '\n' ' ')"
+              PYTEST_ADDOPTS="--ignore=tests/contract $(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py | sed 's/^/--ignore=/' | tr '\n' ' ')"
               export PYTEST_ADDOPTS
               python tools/affected_tests.py --base "$BASE_SHA" --full --run -n auto --maxfail 10
             fi
@@ -713,12 +713,14 @@ jobs:
         with:
           seconds: 585
           command: |
-            FILES=$(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py \
-                    | xargs grep -L sqlite3 | tr '\n' ' ')
+            mapfile -t FILES < <({
+              printf '%s\n' tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
+              grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
+            } | sort -u)
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
-              PYTEST_SHARD= python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES --run --collect-only
+              PYTEST_SHARD= python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract "${FILES[@]}" --run --collect-only
             else
-              PYTEST_SHARD= python -m pytest -q --collect-only tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES
+              PYTEST_SHARD= python -m pytest -q --collect-only tests/contract "${FILES[@]}"
             fi
       - name: pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)
         timeout-minutes: 30
@@ -731,15 +733,15 @@ jobs:
           command: |
             durations=deploy/ci-watch/pytest-durations-postgres.json
             if [ -f "$durations" ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/$durations"; fi
-            # keeper modules that never open the SQLite file directly
-            FILES=$(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py \
-                    | xargs grep -L sqlite3 | tr '\n' ' ')
+            mapfile -t FILES < <({
+              printf '%s\n' tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
+              grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
+            } | sort -u)
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
-              python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES --run -n auto --maxfail 10
+              python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract "${FILES[@]}" --run -n auto --maxfail 10
               exit $?
             fi
-            # test_projector_ddl.py names sqlite3 (its SQLite cases) but also carries the Postgres cases
-            python tools/affected_tests.py --base "$BASE_SHA" --full --within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES --run -n auto --maxfail 10
+            python tools/affected_tests.py --base "$BASE_SHA" --full --within tests/contract "${FILES[@]}" --run -n auto --maxfail 10
       - name: Upload Postgres per-test durations
         if: always()
         timeout-minutes: 3

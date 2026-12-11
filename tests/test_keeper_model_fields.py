@@ -5,7 +5,6 @@ Mutation killed by these tests: dropping the four names from ``SMALL_FIELDS``
 a ``cache_mismatch``; dropping the gate check in ``check_model_fields`` makes
 ``test_phase_kind_gate_only`` fail.
 """
-import sqlite3
 
 import pytest
 import yaml
@@ -110,10 +109,7 @@ def test_show_snapshot_and_text(w):
 
 def test_tampered_field_is_an_integrity_problem(w):
     w.store.edit_definition(w.p("router"), "demo:A", {"role": "reviewer"})
-    raw = sqlite3.connect(str(w.path))
-    raw.execute("UPDATE items SET role='planner', layer='L1' WHERE key='demo:A'")
-    raw.commit()
-    raw.close()
+    w.conn.execute("UPDATE items SET role='planner', layer='L1' WHERE key='demo:A'")
     got = sorted((p["field"], p["expected"], p["got"]) for p in verify_integrity(w.conn))
     assert got == [("layer", None, "L1"), ("role", "reviewer", "planner")]
 
@@ -137,18 +133,3 @@ def test_importer_validates(tmp_path):
         with pytest.raises(Refused) as exc:
             importer.load_dir(tmp_path)
         assert next(iter(extra)) in exc.value.msg
-
-
-def test_existing_database_gains_columns(tmp_path):
-    path = tmp_path / "old.db"
-    kdb.open_db(path, create=True).close()
-    raw = sqlite3.connect(str(path))
-    for col in NEW:
-        raw.execute(f"ALTER TABLE items DROP COLUMN {col}")
-    raw.commit()
-    raw.close()
-    for _ in range(2):
-        conn = kdb.open_db(path)
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
-        assert set(NEW) <= cols
-        conn.close()

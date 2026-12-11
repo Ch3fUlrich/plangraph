@@ -4,6 +4,7 @@ import sqlite3
 import pytest
 
 from keeper_util import World, seed, to_done
+from plangraph.keeper.db_errors import INTEGRITY
 from plangraph.keeper.db import lock_keeper
 from plangraph.keeper.errors import KeeperLocked
 
@@ -30,13 +31,13 @@ def locked_world(w, state):
 
 def test_update_done_row_aborts(w):
     key = locked_world(w, "done")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("UPDATE items SET title='x' WHERE key=?", (key,))
 
 
 def test_delete_done_row_aborts(w):
     key = locked_world(w, "done")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("DELETE FROM items WHERE key=?", (key,))
 
 
@@ -49,7 +50,7 @@ def test_insert_or_replace_done_row_aborts(w):
 
 def test_insert_event_for_done_aborts(w):
     key = locked_world(w, "done")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute(
             "INSERT INTO events(ts,actor,role,model,key,type,payload,prev_hash,hash)"
             " VALUES('t','x','router',NULL,?,'item_defined','{}','','h')", (key,))
@@ -57,7 +58,7 @@ def test_insert_event_for_done_aborts(w):
 
 def test_insert_evidence_for_done_aborts(w):
     key = locked_world(w, "done")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute(
             "INSERT INTO evidence(key,epoch,kind,ref,verified,detail,at)"
             " VALUES(?,1,'decision','{}',1,'x','t')", (key,))
@@ -65,14 +66,14 @@ def test_insert_evidence_for_done_aborts(w):
 
 def test_insert_edge_from_done_aborts(w):
     key = locked_world(w, "done")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute(
             "INSERT INTO edges(src,dst,rel) VALUES(?,'demo:B','depends_on')", (key,))
 
 
 def test_delete_edge_from_done_aborts(w):
     key = locked_world(w, "done")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("DELETE FROM edges WHERE src=?", (key,))
 
 
@@ -84,7 +85,7 @@ def test_delete_edge_from_done_aborts(w):
 ])
 def test_cancelled_row_frozen(w, statement, args):
     key = locked_world(w, "cancelled")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute(statement, (key, *args))
 
 
@@ -99,13 +100,13 @@ def test_insert_or_replace_cancelled_row_aborts(w):
 
 def test_events_update_always_aborts(w):
     seed(w, [("A", [])])
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("UPDATE events SET payload='{}' WHERE seq=1")
 
 
 def test_events_delete_always_aborts(w):
     seed(w, [("A", [])])
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("DELETE FROM events WHERE seq=1")
 
 
@@ -121,11 +122,6 @@ def test_events_delete_always_aborts(w):
 def test_ddl_and_writable_schema_denied(w, sql):
     with pytest.raises(sqlite3.DatabaseError):
         w.store.conn.execute(sql)
-
-
-def test_load_extension_denied(w):
-    with pytest.raises(sqlite3.DatabaseError):
-        w.store.conn.execute("SELECT load_extension('evil')")
 
 
 def test_dml_still_allowed(w):

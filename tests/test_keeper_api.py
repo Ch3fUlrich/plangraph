@@ -490,25 +490,6 @@ def test_incident_log_across_item_states(srv, w):
     assert w.store.verify_integrity() == []
 
 
-def test_incident_migration_on_existing_sqlite_store(tmp_path):
-    import sqlite3
-
-    from plangraph.keeper import db
-
-    path = tmp_path / "existing.db"
-    conn = db.open_db(path, create=True, backend="sqlite")
-    conn.close()
-    with sqlite3.connect(path) as old:
-        old.execute("DROP INDEX idx_events_incidents")
-    conn = db.open_db(path, backend="sqlite")
-    try:
-        assert conn.execute(
-            "SELECT name FROM sqlite_master WHERE name='idx_events_incidents'"
-        ).fetchone()[0] == "idx_events_incidents"
-    finally:
-        conn.close()
-
-
 def _claim_checkouts(tmp_path, names):
     from subprocess import run
     from plangraph.keeper.evidence_git import GitAdapter

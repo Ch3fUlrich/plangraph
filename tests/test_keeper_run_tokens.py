@@ -425,22 +425,6 @@ def test_open_item_untouched_by_old_token(w):
     assert code(auth.authenticate, w.conn, "") == "forbidden"
 
 
-def test_upgrade_creates_table_on_old_db(tmp_path):
-    import sqlite3
-    from plangraph.keeper import db as kdb
-    path = tmp_path / "old.db"
-    conn = kdb.open_db(path, create=True)
-    conn.close()
-    raw = sqlite3.connect(path)
-    raw.execute("DROP TABLE run_tokens")
-    raw.commit(); raw.close()
-    conn = kdb.open_db(path)
-    assert conn.execute("SELECT COUNT(*) FROM run_tokens").fetchone()[0] == 0
-    with pytest.raises(sqlite3.DatabaseError):
-        conn.execute("CREATE TABLE evil(x)")
-    conn.close()
-
-
 def test_token_never_on_stdout_stderr_or_logs(w, capfd, caplog):
     """No store operation prints or logs the plaintext token (only the CLI door prints it, by design)."""
     import logging

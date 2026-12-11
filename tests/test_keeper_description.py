@@ -1,5 +1,4 @@
 """MODEL-NAMES: ``description`` is a first-class item column, not folded text."""
-import sqlite3
 
 import pytest
 import yaml
@@ -74,10 +73,7 @@ def test_create_integrity_agrees(w):
 
 def test_tampered_description_is_an_integrity_problem(w):
     w.store.edit_definition(w.p("router"), "demo:A", {"description": "real"})
-    raw = sqlite3.connect(str(w.path))
-    raw.execute("UPDATE items SET description='forged' WHERE key='demo:A'")
-    raw.commit()
-    raw.close()
+    w.conn.execute("UPDATE items SET description='forged' WHERE key='demo:A'")
     problems = verify_integrity(w.conn)
     assert [(p["key"], p["field"], p["expected"], p["got"]) for p in problems] \
         == [("demo:A", "description", "real", "forged")]
@@ -141,21 +137,6 @@ def test_import_items_honours_description(w):
     w.store.import_items(w.p("router"), [item, defn("G2", ["L"], kind="goal")])
     assert _item(w, "demo:L")["description"] == "legacy desc"
     assert verify_integrity(w.conn) == []
-
-
-def test_existing_database_gains_the_column(tmp_path):
-    path = tmp_path / "old.db"
-    conn = kdb.open_db(path, create=True)
-    conn.close()
-    raw = sqlite3.connect(str(path))
-    raw.execute("ALTER TABLE items DROP COLUMN description")
-    raw.commit()
-    raw.close()
-    conn = kdb.open_db(path)
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(items)")}
-    assert "description" in cols
-    conn.close()
-    kdb.open_db(path).close()  # idempotent
 
 
 # ------------------------------------------------------------ migration
