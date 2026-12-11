@@ -161,6 +161,9 @@ answer one real failure.
    (`elapsed < 1.0 s`) and :145 (`sleep(1100 ms)`);
    plangraph-cli/src/ci_watch/batch_delivery_tests.rs:228 (`elapsed < 10 s`);
    pg-spawnd/src/evidence_tests.rs:189 (10 s ready wait for two child processes).
+   Reconciliation restart tests resolve the daemon binary before spawning
+   their stand-ins. A pipe keeps each stand-in alive until the fixture kills
+   and reaps it, so a cold build or a busy host cannot expire the live case.
 4. Write-then-exec fixtures use `executable_test_support::write_executable`, never
    `fs::write` plus `Command`: a parallel test that forks while the file is open
    for writing makes the exec fail with "Text file busy" (ETXTBSY). Examples:
