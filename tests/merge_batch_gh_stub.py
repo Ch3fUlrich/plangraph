@@ -149,6 +149,14 @@ elif ARGV[0] == "api":  # the REST calls the tool makes: add labels, update titl
             names += [f"Python tests, Postgres keeper: contract and storage (shard {i} of 3)" for i in (1, 2, 3)]
             names += [f"Rust workspace tests (shard {i} of 3)" for i in (1, 2, 3)]
             jobs = [{"name": n, "status": "completed", "conclusion": "success"} for n in names]
+            for job in jobs:
+                if job["name"].startswith("Python tests, SQLite"):
+                    step = "pytest (affected_tests.py run)"
+                elif job["name"].startswith("Python tests, Postgres"):
+                    step = "pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)"
+                else:
+                    continue
+                job["steps"] = [{"name": step, "status": "completed", "conclusion": "success"}]
             run_match = re.search(r"/runs/(\d+)/", endpoint_get)
             if run_match:
                 jobs = S.get("run_jobs", {}).get(run_match[1], jobs)
