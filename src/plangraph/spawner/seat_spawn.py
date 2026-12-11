@@ -214,11 +214,13 @@ def _close_queue(service, queued, **fields):
     return record
 
 def admit(service, options, *, card=None, preview=False):
+    """Find an eligible host, including the selected leg's measured readiness."""
     """Enforce disk and RAM admission even without overflow configuration."""
     from plangraph.planner.route_policy import refuse_card_sandbox
     from .prompt_input import review_source_cwd, workspace_review
     refuse_card_sandbox(card)   # before the dry-run preview, placement or forwarding
     role = options.get('role', 'implement')
+    selected_leg = options.get('leg') or getattr(getattr(options.get('_plan'), 'first_leg', None), 'id', None)
     review_workspace = workspace_review(card, role)
     declared_bundle = isinstance(card, dict) and 'review_bundle' in card
     if declared_bundle and not review_workspace:
@@ -297,6 +299,8 @@ def admit(service, options, *, card=None, preview=False):
             return 'local readiness missing or malformed' if check_general else None
         if refusal := overflow.startup_refusal(row, needs_cargo):
             return refusal
+        if refusal := overflow.readiness_leg_refusal(row, selected_leg):
+            return refusal
         if native and row['fresh'] and row.get('sandbox_ok') is False:
             return overflow.sandbox_refusal(row)
         if not check_general:
@@ -363,7 +367,7 @@ def admit(service, options, *, card=None, preview=False):
                                        remote_first=remote_first, local_refusal=health,
                                        host_order=tuple(config.get('hosts', {})), compare_local=compare_local,
                                        local_fallback=local_host.get('placement_fallback', False),
-                                       last_resort=development_last_resort)
+                                       last_resort=development_last_resort, leg=selected_leg)
             placement = dict(host=decision.host or local, reason=decision.reason,
                              free_mb=rows[decision.host]['mem_available_mb'] if decision.host else memory)
             if preview:

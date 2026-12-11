@@ -215,7 +215,7 @@ def _disk_refusal(row):
 
 def decide(local_mem_mb, role_mb, floor_mb, ready_records, public, *,
             remote_first=False, local_refusal=None, host_order=(),
-            compare_local=False, local_fallback=False, last_resort=False):
+            compare_local=False, local_fallback=False, last_resort=False, leg=None):
     """Select from config-enriched readiness records; age is computed on read.
 
     ``last_resort`` records why an orchestrator is running a development role
@@ -231,7 +231,7 @@ def decide(local_mem_mb, role_mb, floor_mb, ready_records, public, *,
     candidates, refused = [], []
     records = ready_records.items() if remote_first else sorted(ready_records.items())
     for index, (name, row) in enumerate(records):
-        reason = row.get('refusal')
+        reason = row.get('refusal') or readiness_leg_refusal(row, leg)
         if not reason:
             if not row.get('ssh'):
                 reason = 'no_route'
@@ -284,6 +284,37 @@ def read_readiness(name):
     if data['host'] != name:
         raise ValueError('host mismatch')
     return {**data, 'fresh': fresh(dict(data, ok=True))}
+
+
+def readiness_leg_refusal(record, leg):
+    """Use a fresh explicit refusal for the exact leg, including its probe's reason."""
+    from .host_ready_source import SERVED_LEGS_INTERVAL
+    checked = record.get('served_legs_checked_at')
+    rows = record.get('served_legs')
+    if not isinstance(leg, str) or type(checked) not in (int, float) or not isinstance(rows, dict):
+        return None
+    sample = rows.get(leg)
+    if (0 <= time.time() - checked < SERVED_LEGS_INTERVAL
+            and isinstance(sample, dict) and sample.get('served') is False):
+        return f"leg_not_served: {leg} ({sample.get('reason') or 'unknown'})"
+    return None
+
+
+def local_unserved_models():
+    """Build local route exclusions from exact legs the readiness sweep found unusable."""
+    from plangraph.planner.legs import leg_active, spawnable_legs
+    name = os.environ.get('PLANGRAPH_HOST_NAME') or os.environ.get('PLANGRAPH_HOST')
+    if not name:
+        return {}
+    try:
+        record = read_readiness(name)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    by_model = {}
+    for leg in spawnable_legs():
+        if leg.harness == 'opencode' and leg_active(leg):
+            by_model.setdefault(leg.model, []).append(readiness_leg_refusal(record, leg.id))
+    return {model: reasons[0] for model, reasons in by_model.items() if all(reasons)}
 
 
 def worker_host_refusal(name, state=None):
@@ -345,7 +376,8 @@ def ready_records(config, role='implement'):
             row = dict(host)
             data = read_readiness(name)
             row.update({key: data.get(key) for key in ('ok', 'live_runs', 'mem_available_mb', 'disk_free_gb', 'fresh',
-                                                     'sandbox_ok', 'sandbox_error', 'run_root_ok', 'target_dir_ok')})
+                                                     'sandbox_ok', 'sandbox_error', 'run_root_ok', 'target_dir_ok',
+                                                     'served_legs', 'served_legs_checked_at')})
             if data.get('work_drives') is not None:
                 row['work_drives'] = data['work_drives']
         except (OSError, ValueError, KeyError, TypeError, AttributeError):

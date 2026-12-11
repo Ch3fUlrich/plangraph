@@ -505,6 +505,23 @@ def test_controller_takes_a_development_role_only_after_every_worker_refuses(orc
     assert 'host-b: failed readiness' in placement['reason']
 
 
+def test_pinned_leg_placement_skips_host_without_the_model(setup, monkeypatch):
+    """A host's own unavailable result takes precedence over greater memory headroom."""
+    service, _, remote = setup
+    leg = 'opencode-go-deepseek-v4-flash'
+    rows = {
+        name: dict(ssh=name, ok=True, fresh=True, live_runs=0, mem_available_mb=memory,
+                   role_mb=2048, floor_mb=3000, served_legs_checked_at=1000,
+                   served_legs={leg: dict(served=served, reason='probe_ok' if served else 'not_listed')})
+        for name, memory, served in [('ash', 20000, False), ('birch', 8000, True)]
+    }
+    monkeypatch.setattr(overflow.time, 'time', lambda: 1001)
+    monkeypatch.setattr(overflow, 'ready_records', lambda config, role: rows)
+    record = service.admit_spawn({'role': 'review', 'leg': leg, 'prompt': 'task'})
+    assert record['host'] == 'birch'
+    assert remote.call_args.args[0] == 'birch'
+
+
 def test_orchestration_route_record(orchestration, monkeypatch):
     from plangraph.planner.routing import SpawnPlan
     service, _, remote, _, _ = orchestration

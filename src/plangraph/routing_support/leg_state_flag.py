@@ -23,7 +23,9 @@ def default_reader():
     """Use the host's launch listener when reading remote leg availability."""
     from .leg_state import LegAdapter, _default_store, tcp_gateway_probe
     from .quota_snapshots import CACHE_S, QuotaGate, from_env
-    reader = LegAdapter(_default_store(), from_env(), enabled=enabled(), gateway_probe=tcp_gateway_probe)
+    from plangraph.spawner.overflow import local_unserved_models
+    reader = LegAdapter(_default_store(), from_env(), enabled=enabled(),
+                        gateway_probe=tcp_gateway_probe, host_probes=local_unserved_models)
     # A local snapshot can change between routing and launch. Cache only the remote API.
     original, gate = reader.leg_status, QuotaGate(ttl_s=0 if os.environ.get('QUOTA_SNAPSHOT_DB') else CACHE_S)
     def status(model, **scope):

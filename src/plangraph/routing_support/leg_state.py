@@ -556,6 +556,13 @@ class DiscoveryFailed(list):
         self.reason = reason
 
 
+def harness_error_reason(text):
+    """Name a managed-service collision while leaving other diagnostics to the caller."""
+    if re.search(r'Managed service port \d+ on \S+ is already in use', str(text or ''), re.I):
+        return 'managed_service_port_conflict'
+    return None
+
+
 def routing_status(status):
     """Keep legacy harness cooldowns for outages and auth distinct from quota."""
     evidence = status.get('evidence') or {}
@@ -631,12 +638,14 @@ class LegAdapter:
     """
 
     def __init__(self, store, provider, models=None, *, enabled=False,
-                 clock=time.monotonic, ttl_s=60, gateway_probe=None):
+                 clock=time.monotonic, ttl_s=60, gateway_probe=None, host_probes=None):
         """Cache management evidence and optional launch listener checks for one TTL."""
         self.store, self.provider = store, provider
         self.models = self.standalone_models if models is None else models
         self.enabled, self.clock, self.ttl_s = enabled, clock, ttl_s
         self.gateway_probe = gateway_probe
+        self.host_probes = host_probes
+        self._host_refusals = {}
         self._launch_addresses, self._listeners = {}, {}
         self._at, self._states, self._served = None, {}, set()
         self._quarantined = set()
@@ -653,7 +662,7 @@ class LegAdapter:
                                     text=True, timeout=8, shell=False, check=True,
                                     env=drop_parent_only_env(dict(os.environ, PATH=harness_path(os.environ))))
         except (OSError, subprocess.SubprocessError) as exc:
-            return DiscoveryFailed(type(exc).__name__)
+            return DiscoveryFailed(harness_error_reason(getattr(exc, 'stderr', None)) or type(exc).__name__)
         return result.stdout.splitlines()
     @staticmethod
     def identity(model):
@@ -697,6 +706,7 @@ class LegAdapter:
             self._auth_error = None
             self._listeners.clear()
             self._launch_addresses.clear()
+            self._host_refusals = self.host_probes() if self.host_probes is not None else {}
             try:
                 states = self.provider.snapshot()
                 listed = self.models() if callable(self.models) else self.models
@@ -713,6 +723,8 @@ class LegAdapter:
             except Exception as exc:
                 self._error = f'leg_state_snapshot_error: {type(exc).__name__}: {_redact(str(exc))}'
             self._at = now
+        if refusal := self._host_refusals.get(leg):
+            return dict(state='down', reason='not_served_on_host', evidence=dict(reason=refusal))
         if not self._auth_error and self._gateway_unreachable(leg):
             return dict(state='down', reason='gateway_unreachable', evidence=None)
         if self._error:

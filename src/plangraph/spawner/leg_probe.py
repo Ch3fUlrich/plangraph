@@ -381,6 +381,8 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rec
                 ok, reason, infra, excerpt = False, 'probe infra: sandbox denied a write', True, ''
             elif not quota:
                 serving = await asyncio.to_thread(_leg_serving, runner, leg, previous)
+                if leg.harness == 'opencode':
+                    reason = leg_state.harness_error_reason(stderr) or reason
     except asyncio.CancelledError:
         launch_state.cancel()
         raise
@@ -539,7 +541,7 @@ async def before_launch(runner, leg, role, dry_run, budget=None, *, route_state_
     if booked := limit():
         return booked
     skip = admission()
-    if (skip or '').startswith('auth_refused:') or skip in ('not_listed', 'gateway_unreachable'):
+    if (skip or '').startswith('auth_refused:') or skip in ('not_listed', 'not_served_on_host', 'gateway_unreachable'):
         return skip  # A model call cannot restore the catalog entry or listener.
     snapshot_error = (skip or '').startswith('leg_state_snapshot_error:')
     if not snapshot_error and (not ttl or role not in ('implement', 'fix')):

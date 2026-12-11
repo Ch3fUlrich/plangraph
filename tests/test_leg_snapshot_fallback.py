@@ -68,6 +68,30 @@ def test_launch_listener_checked_before_snapshot_recovery(
         production_reader.cache_clear()
 
 
+def test_default_route_reader_uses_local_failed_model_probe(tmp_path, monkeypatch):
+    """A listed model with a failed probe is unavailable on the recording host."""
+    from plangraph.planner.legs import DEFAULT_LEGS
+    from plangraph.spawner import overflow
+    leg = next(leg for leg in DEFAULT_LEGS if leg.id == 'opencode-go-deepseek-v4-flash')
+    monkeypatch.setenv('PLANGRAPH_HOST_NAME', 'fixture')
+    monkeypatch.setattr(overflow, 'read_readiness', lambda name: {
+        'served_legs_checked_at': time.time(),
+        'served_legs': {leg.id: dict(served=False, reason='probe_failed')},
+    })
+    monkeypatch.setattr(leg_state, '_default_store', lambda: leg_state.LegStateStore(tmp_path / 'legs'))
+    monkeypatch.setattr(leg_state.LegAdapter, 'standalone_models', staticmethod(lambda: [leg.model]))
+    monkeypatch.setattr(quota_snapshots, 'from_env', lambda: SimpleNamespace(snapshot=lambda: {
+        'opencode-go': SimpleNamespace(available=True, stale=False),
+    }))
+    production_reader.cache_clear()
+    try:
+        state = production_reader()(leg.model)
+        assert state['state'] == 'down' and state['reason'] == 'not_served_on_host'
+        assert 'probe_failed' in state['evidence']['reason']
+    finally:
+        production_reader.cache_clear()
+
+
 @pytest.mark.parametrize(('listed', 'reason'), [
     (False, 'not_listed'),
     (True, 'provider_inactive'),
