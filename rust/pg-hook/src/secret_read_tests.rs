@@ -310,6 +310,7 @@ fn shell_read_guard_follows_literal_directory_changes() {
         "cd ~/.config/plangraph && cat client.key",
         "cd ~/.config; cd plangraph; head client.key",
         "cd ~/.config/plangraph && bash -c 'cat client.key'",
+        "cd ~/.config/plangraph && bash -lc 'cat client.key'",
         "cd ~/.config/plangraph && (cd ~/work); cat client.key",
         "cd ~/.config/plangraph # fixture\ncat client.key",
         "command cd ~/.config/plangraph && cat client.key",

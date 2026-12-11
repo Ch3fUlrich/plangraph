@@ -38,6 +38,19 @@ impl PartIn {
     }
 }
 
+impl From<&Part> for PartIn {
+    /// Recover the original READY bindings when rebuilding a frozen train part.
+    fn from(part: &Part) -> Self {
+        Self {
+            pr: part.pr,
+            head: part.head.clone(),
+            parent: part.parent.clone(),
+            receipt: part.receipt.clone(),
+            own_base: part.own_base.clone(),
+        }
+    }
+}
+
 impl PartReceipt {
     pub(super) fn check_for_part(&self, pr: u64, head: &str) -> Result<(), String> {
         if self.head != head || !pg_worker_core::run::record::valid_run_id(&self.run_id) {

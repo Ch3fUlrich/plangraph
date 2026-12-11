@@ -18,6 +18,12 @@
 # See deploy/systemd/README.md.
 
 # --- unit families -------------------------------------------------------------------------------
+[[unit]]
+name = "plangraph-host-sync"
+files = ["plangraph-host-sync.service", "plangraph-host-sync.timer"]
+hosts = ["all"]
+env_files = ["host-sync.env"]
+first_run = "the host-sync timer reports an installed SHA or a finding in the attended inbox"
 
 [[unit]]
 name = "liveness-watchdog"

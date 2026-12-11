@@ -73,11 +73,13 @@ impl RustBuild {
         found
     }
 
-    /// The settings of this process: the host's file under `$HOME`, then the environment.
+    /// The settings of this process: the host's file under its home, then the environment.
     pub fn current() -> Self {
-        let text = std::env::var_os("HOME").and_then(|home| {
-            std::fs::read_to_string(std::path::Path::new(&home).join(HOST_FILE)).ok()
-        });
+        let text = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .and_then(|home| {
+                std::fs::read_to_string(std::path::Path::new(&home).join(HOST_FILE)).ok()
+            });
         Self::resolve(text.as_deref(), &|key| std::env::var(key).ok())
     }
 
@@ -91,8 +93,8 @@ impl RustBuild {
     }
 
     /// Jobs of one build among `running` builds on `cores` threads. `min_jobs` is the floor
-    /// while the builds fit; beyond that each gets an equal share (at least one), so the jobs
-    /// of all running builds never sum to more than the threads.
+    /// while the builds fit. Each build needs at least one job, so the total can exceed the
+    /// threads only when there are more builds than threads.
     pub fn jobs(&self, cores: usize, running: usize) -> usize {
         let running = running.max(1);
         let share = (cores / running).max(1);

@@ -56,6 +56,13 @@ pub fn repository(remote: &str) -> Result<String, String> {
     Ok(repo)
 }
 
+/// Match the forge's head repository to an origin slug regardless of name capitalization.
+pub(crate) fn same_head_repository(pull: &Value, repository: &str) -> bool {
+    pull["head"]["repo"]["full_name"]
+        .as_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case(repository))
+}
+
 pub(super) fn capped_log(reader: impl Read) -> std::io::Result<(Vec<u8>, bool)> {
     let mut bytes = Vec::new();
     reader.take((LOG_CAP + 1) as u64).read_to_end(&mut bytes)?;

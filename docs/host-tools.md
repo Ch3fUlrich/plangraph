@@ -387,8 +387,9 @@ check waits. The final record includes waited milliseconds. The
 `cargo.queue` oversight check reports a host when a wait exceeds ten minutes
 or the last hour's wait time exceeds observed build time.
 
-Fast checks on a one-slot host can lease the shared primary. Queue reads
-expire inactive records after seven days and preserve usable samples alongside
+A one-slot pool reports busy to checks that need a dedicated slot. An owned
+check can use the native writer supervisor's private lease. Queue reads expire
+inactive records after seven days and preserve usable samples alongside
 unreadable rows.
 
 The scheduled oversight observer runs independently of the Keeper service

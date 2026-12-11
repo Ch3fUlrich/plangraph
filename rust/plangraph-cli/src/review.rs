@@ -422,7 +422,7 @@ fn spawn_one_seat(
             Ok(seat)
         })
         .collect::<Result<_, String>>()?;
-    if args.seats
+    if requires_distinct_families(args.seats, alternate)
         && outcomes
             .iter()
             .filter(|seat| !seat.family.is_empty() && seat.family != "unknown")
@@ -434,6 +434,23 @@ fn spawn_one_seat(
         return Err(format!("SEAT {slot}/{total} verdict=MISSING second family"));
     }
     Ok(outcomes)
+}
+
+/// Determine whether this spawn has to return a pair of different model families.
+fn requires_distinct_families(seats: bool, alternate: Option<&str>) -> bool {
+    seats && alternate.is_none()
+}
+
+#[cfg(test)]
+mod seat_family_tests {
+    use super::requires_distinct_families;
+
+    #[test]
+    fn a_pinned_replacement_does_not_have_to_return_a_pair() {
+        assert!(requires_distinct_families(true, None));
+        assert!(!requires_distinct_families(true, Some("replacement")));
+        assert!(!requires_distinct_families(false, None));
+    }
 }
 
 pub fn format_approval(

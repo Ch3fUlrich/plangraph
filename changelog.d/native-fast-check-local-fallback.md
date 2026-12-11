@@ -1,0 +1,1 @@
+- Native writers retry the same head in their private Cargo target when a remote pool has no dedicated fast-check slot.
