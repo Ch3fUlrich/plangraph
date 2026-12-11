@@ -13,6 +13,7 @@ fn check_error_becomes_blind_finding_and_exit_0() {
     let state = tempfile::tempdir().unwrap();
     let store = Store::new(state.path());
     let runtime = Runtime {
+        env: Default::default(),
         home: state.path().into(),
         host: "fixture".into(),
         roles: BTreeSet::from(["worker".into()]),
@@ -62,6 +63,7 @@ fn stale_finding_checks_prior_heartbeat_then_clears_after_recovery() {
     let state = tempfile::tempdir().unwrap();
     let store = Store::new(state.path());
     let runtime = Arc::new(Runtime {
+        env: Default::default(),
         home: state.path().into(),
         host: "fixture".into(),
         roles: BTreeSet::new(),

@@ -1,0 +1,1 @@
+- Report accepted, green PR heads still waiting to merge after an hour.

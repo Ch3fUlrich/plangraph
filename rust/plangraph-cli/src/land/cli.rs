@@ -348,7 +348,9 @@ pub(super) fn run_inner(
                         .map(PathBuf::from)
                         .unwrap_or_else(|| home.join(".config"))
                         .join("plangraph/keeper.json");
-                    packet.require_review(&config, &need("item")?, &need("review-run")?, python)?;
+                    let run = need("review-run")?;
+                    packet.require_review(&config, &need("item")?, &run, python)?;
+                    super::delta::record_admission(home, &delta.train_sha, &run)?;
                 }
                 if cmd == "review" {
                     let run_id = packet.dispatch(&repo, &need("item")?, python)?;

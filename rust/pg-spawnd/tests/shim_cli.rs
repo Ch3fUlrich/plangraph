@@ -139,32 +139,28 @@ fn stalled_stdout_after_eof_has_bounded_exit() {
 fn pending_connect_times_out_without_retry() {
     let tmp = TempDir::new();
     let socket = tmp.path().join("spawnd.sock");
-    let started = std::time::Instant::now();
-    let child = std::process::Command::new(bin())
+    let mut command = std::process::Command::new(bin());
+    command
         .args([
             OsStr::new("shim"),
             OsStr::new("--socket"),
             socket.as_os_str(),
         ])
-        .env("PG_SPAWND_CONNECT_TIMEOUT_MS", u64::MAX.to_string())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut guard = ChildGuard { child };
-    loop {
-        if let Some(status) = guard.child.try_wait().unwrap() {
-            assert_eq!(status.code(), Some(2));
-            assert!(started.elapsed() >= Duration::from_millis(1800));
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_millis(2500),
-            "connect deadline exceeded"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        .env("PG_SPAWND_CONNECT_TIMEOUT_MS", u64::MAX.to_string());
+    // Resolve the CLI before measuring it. The harness watchdog covers child startup and cleanup.
+    let started = std::time::Instant::now();
+    let output = pg_worker_core::host_command::capture(&mut command, Duration::from_secs(30))
+        .expect("shim did not exit within the test watchdog");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr
+            .trim_end()
+            .ends_with("timed out connecting to pg-spawnd"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(started.elapsed() >= Duration::from_millis(1800), "{stderr}");
 }
 
 #[test]

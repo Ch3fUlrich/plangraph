@@ -1,0 +1,1 @@
+- The scheduled Keeper merge jobs retry refresh timeouts with backoff. Reconcile reports a running scan as refresh_pending and keeps the last proposal batch until a subsequent tick can finish. Deploy the updated plangraph CLI on the timer host.

@@ -150,14 +150,16 @@ impl HygieneReport {
             if let Some((rule, floor)) = rule {
                 self.summary.alarm = true;
                 if rule == DISK_HYGIENE_ZERO_PROGRESS {
-                    self.summary
-                        .error
-                        .get_or_insert_with(|| "disk hygiene zero progress".into());
+                    self.summary.error.get_or_insert_with(|| {
+                        self.process_reader
+                            .clone()
+                            .unwrap_or_else(|| "disk hygiene zero progress".into())
+                    });
                 }
                 kept.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
                 kept.truncate(5);
                 alerts.push(json!({"rule": rule, "device": row.device, "end_free_bytes": free,
-                    "floor_bytes": floor, "freed_bytes": row.freed_bytes, "observed_at": row.observed_at, "kept": kept}));
+                    "floor_bytes": floor, "freed_bytes": row.freed_bytes, "observed_at": row.observed_at, "kept": kept, "process_reader": self.process_reader}));
             }
         }
         alerts

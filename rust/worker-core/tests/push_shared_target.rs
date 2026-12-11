@@ -9,6 +9,8 @@ fn preflight_overrides_private_target_and_holds_shared_lease() {
     let output = test_python::command()
         .current_dir(&repo)
         .env("PYTHONPATH", repo.join("src"))
+        .env_remove(pg_worker_core::cargo_build_target::PIN_ENV)
+        .env_remove(pg_worker_core::cargo_build_target::BUILD_MOUNTS)
         .env("PLANGRAPH_CARGO_TARGET_DIR", tmp.path().join("shared"))
         .env("CARGO_TARGET_DIR", tmp.path().join("private"))
         .args(["-c", r#"
@@ -19,13 +21,15 @@ from plangraph.spawner.host_ready import cargo_lease, shared_cargo_target
 spec = importlib.util.spec_from_file_location('preflight', 'tools/preflight.py')
 p = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(p)
+shared = Path(os.environ['PLANGRAPH_CARGO_TARGET_DIR'])
+assert shared_cargo_target() == shared
 seen = []
 def run(command, cwd, env):
     if command[:2] == ['cargo', 'build']:
         # pg-policy builds in a directory of its own inside the shared target.
-        assert Path(env['CARGO_TARGET_DIR']).parent == shared_cargo_target() / 'policy-bin'
+        assert Path(env['CARGO_TARGET_DIR']).parent == shared / 'policy-bin'
     else:
-        assert env['CARGO_TARGET_DIR'] == str(shared_cargo_target())
+        assert env['CARGO_TARGET_DIR'] == str(shared)
     assert env['CARGO_INCREMENTAL'] == '0'
     if command[0] == 'cargo':
         try:

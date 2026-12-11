@@ -354,22 +354,16 @@ fn a_check_run_leases_an_own_pool_slot_before_the_writers_primary() {
     // Writers keep their shared lease of the primary while both checks run.
     assert!(try_shared_lease(&primary).unwrap().is_some());
 
-    // With every pool slot taken, a third check shares the primary with the writers.
-    let third = acquire_check_slot(&primary, 3, "check-3", None).unwrap();
-    assert_eq!(
-        (third.path.as_path(), third.exclusive()),
-        (primary.as_path(), false)
-    );
-    let writer = try_shared_lease(&primary).unwrap();
-    assert!(writer.is_some(), "a writer proceeds beside the check");
-    assert!(
-        try_exclusive_lease(&primary).unwrap().is_none(),
-        "reclaim waits"
-    );
-    let fourth = acquire_check_slot(&primary, 3, "check-4", None).unwrap();
-    assert_eq!(fourth.slot_index, 0);
-    drop((third, fourth, writer));
+    // Writers and reclaim retain their normal primary lease behavior.
+    let third = acquire_check_slot(&primary, 3, "check-3", None).unwrap_err();
+    assert_eq!(third.kind(), std::io::ErrorKind::WouldBlock);
+    let writer = try_shared_lease(&primary).unwrap().unwrap();
+    assert!(try_exclusive_lease(&primary).unwrap().is_none());
+    drop(writer);
     assert!(try_exclusive_lease(&primary).unwrap().is_some());
+    drop(first);
+    let fourth = acquire_check_slot(&primary, 3, "check-4", None).unwrap();
+    assert_eq!(fourth.slot_index, 1);
 }
 
 #[test]
@@ -377,15 +371,29 @@ fn a_check_run_on_a_one_slot_pool_never_holds_the_primary_exclusively() {
     use pg_worker_core::cargo_cache::try_shared_lease;
     let tmp = tempfile::tempdir().unwrap();
     let primary = tmp.path().join("cache/cargo-target");
-    let lease = acquire_check_slot(&primary, 1, "check", None).unwrap();
-    assert_eq!((lease.slot_index, lease.exclusive()), (0, false));
-    assert!(try_shared_lease(&primary).unwrap().is_some());
+    let busy = acquire_check_slot(&primary, 1, "check", None).unwrap_err();
+    assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
+    assert!(!primary.exists());
+    std::fs::create_dir_all(primary.parent().unwrap()).unwrap();
+    let writer = try_shared_lease(&primary).unwrap().unwrap();
     assert!(!primary.with_file_name("cargo-target.lease.json").exists());
-    drop(lease);
-
-    // Reclaim holding the primary is the one state that makes a check wait.
+    drop(writer);
     let reclaim = acquire_slot(&primary, 1, "reclaim", None).unwrap();
     let busy = acquire_check_slot(&primary, 1, "check", None).unwrap_err();
     assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
     drop(reclaim);
+}
+
+/// A saturated check pool must refuse admission without touching the primary.
+#[test]
+fn a_saturated_check_pool_leaves_the_primary_unopened() {
+    let temp = tempfile::tempdir().unwrap();
+    let primary = temp.path().join("cache/cargo-target");
+    let slot = acquire_check_slot(&primary, 2, "holder", None).unwrap();
+    assert_eq!(slot.slot_index, 1);
+    let error = acquire_check_slot(&primary, 2, "waiting", None).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert!(!primary.exists(), "admission touched the primary");
+    let lock = pg_worker_core::cargo_cache::lease_lock_path(&primary).unwrap();
+    assert!(!lock.exists(), "admission opened the primary lock");
 }

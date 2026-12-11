@@ -54,6 +54,10 @@ READY_GIT_LIMIT = 25
 FORCE_STALE_MAX = 500
 BRIEF_DECISIONS = 6
 BRIEF_STALE_MAX = 240
+_CLOCK_EVENTS = (
+    f"SELECT seq, key, type, payload FROM events WHERE {DEFINITION_EVENTS}"
+    " UNION ALL SELECT seq, key, type, payload FROM events WHERE type='premise_reconfirmed'"
+)
 
 
 def _read_warm_lanes(git, project, key, head):
@@ -99,11 +103,12 @@ class _ClockReader:
 
     Per item it keeps the last recorded description, the D-ids a migrated description
     carried over from its note, and the anchor: the seq of its creation or of its last
-    *recorded* premise change.  A rehome copies all three from ``rehomed_from``.  Evidence is
+    *recorded* premise change, along with the initial note citations and confirmation floor.
+    A rehome inherits those from ``rehomed_from``. Evidence is
     read only where an event records a value: a creation's description, the ``after`` side of
     an audit pair that differs from its ``before``, a top-level description (a recorded null
     clears it) that differs from the last recorded one, and the criteria ledger row of the
-    event's seq and key.  A ``fields`` entry alone, a note and metadata prove no change; a
+    event's seq and key. A ``fields`` entry alone, operational notes and metadata prove no change. A
     migrated description moves neither anchor nor clock, and its carried ids stay out of a
     later description edit until that edit drops them.
     """
@@ -111,9 +116,14 @@ class _ClockReader:
     def __init__(self, amendments):
         self.amendments = amendments
         self.description, self.anchor, self.carried = {}, {}, {}
+        self.notes, self.reconfirmed = {}, {}
 
     def read(self, kind, key, seq, payload):
         """The D-id numbers one event's recorded premise changes publish."""
+        if kind == "premise_reconfirmed":
+            for did in src.decision_ids(payload.get("decision")):
+                self.reconfirmed[key] = max(self.reconfirmed.get(key, -1), _num(did))
+            return []
         if kind == "item_created":
             origin = payload.get("rehomed_from")
             text = payload.get("description")
@@ -122,9 +132,16 @@ class _ClockReader:
                 self.carried[key] = set(self.carried.get(origin, ()))
                 if origin in self.anchor:
                     self.anchor[key] = self.anchor[origin]
+                if origin in self.notes:
+                    self.notes[key] = self.notes[origin]
+                if origin in self.reconfirmed:
+                    self.reconfirmed[key] = self.reconfirmed[origin]
                 return []
             self.anchor[key] = seq
-            return [_num(did) for did in src.decision_ids(text)]
+            notes = src.decision_ids(payload.get("premise_note"))
+            if notes:
+                self.notes[key] = notes
+            return [_num(did) for did in src.decision_ids(text) + notes]
         if payload.get("migrated"):
             text = payload.get("description")
             if isinstance(text, str):
@@ -209,16 +226,16 @@ class ContextMixin:
         return out
 
     def _decision_clock(self):
-        """``{"seqs", "marks", "last"}``: running max D-id over definition events.
+        """Replay the shared definition watermark and each item's confirmation floor.
 
         ``marks[i]`` is the highest D-id a recorded premise value introduced up to
         ``seqs[i]`` (see :class:`_ClockReader`); ``last`` maps a key to the seq of its
         creation or last recorded premise change, inherited on a rehome.  Rebuilt
-        whenever the (count, max, sum of seq) of definition events changes.
+        whenever the (count, max, sum of seq) of definition or confirmation events changes.
         """
         row = self.conn.execute(
             "SELECT COUNT(*) AS n, MAX(seq) AS m, COALESCE(SUM(seq), 0) AS s"
-            f" FROM events WHERE {DEFINITION_EVENTS}").fetchone()
+            f" FROM ({_CLOCK_EVENTS}) AS clock_events").fetchone()
         stamp = (row["n"], row["m"], row["s"])
         clock = self._ctx_clock_box.get("clock")
         if clock is not None and clock["stamp"] == stamp:
@@ -229,16 +246,18 @@ class ContextMixin:
             for row in self.conn.execute(
                 "SELECT seq, key, original_text, new_text FROM criteria_amendments")})
         mark = -1
-        for row in self.conn.execute(
-                f"SELECT seq, key, type, payload FROM events WHERE {DEFINITION_EVENTS}"
-                " ORDER BY seq"):
+        for row in self.conn.execute(f"{_CLOCK_EVENTS} ORDER BY seq"):
             ids = reader.read(row["type"], row["key"], row["seq"], _payload(row["payload"]))
+            if row["type"] == "premise_reconfirmed":
+                continue
             if ids:
                 mark = max(mark, *ids)
             clock["seqs"].append(row["seq"])
             clock["marks"].append(mark)
         clock["last"] = reader.anchor
         clock["carried"] = reader.carried
+        clock["notes"] = reader.notes
+        clock["reconfirmed"] = reader.reconfirmed
         self._ctx_clock_box["clock"] = clock
         return clock
 
@@ -258,6 +277,7 @@ class ContextMixin:
         return mark if mark >= 0 else None
 
     def _premise_context(self, item, inputs):
+        """Apply the same per-item premise and confirmation evidence to reads and claims."""
         key = item["key"]
         book, clock = inputs["book"], inputs["clock"]
         naming = src.decisions_naming(book, key)
@@ -266,16 +286,20 @@ class ContextMixin:
         direct = set(src.decision_ids(item.get("title"), item.get("done_criteria")))
         direct.update(set(src.decision_ids(item.get("description")))
                       - clock["carried"].get(key, set()))
+        direct.update(clock["notes"].get(key, ()))
         # Source is provenance when the recorded decision actually binds this item.
         direct.update(did for did in src.decision_ids(item.get("source")) if did in naming)
         cited = sorted(direct, key=_num)
         mark = self._watermark(item, clock, cited)
+        confirmed = clock["reconfirmed"].get(key)
+        floor = max((value for value in (mark, confirmed) if value is not None), default=None)
         ctx = {
-            "linked_decisions": sorted(set(textual) | set(naming)
+            "linked_decisions": sorted(set(textual) | set(naming) | direct
                                        | set(src.decision_ids(item.get("note"))), key=_num),
-            "superseded_premises": {d: book["superseded"][d] for d in cited
-                                    if book["superseded"].get(d) not in (None, *direct)},
-            "newer_decisions": [d for d in premise_names if mark is not None and _num(d) > mark],
+            "superseded_premises": {
+                old: new for old in cited if (new := book["superseded"].get(old))
+                and new not in direct and (confirmed is None or _num(new) > confirmed)},
+            "newer_decisions": [d for d in premise_names if floor is not None and _num(d) > floor],
         }
         retired_by = book["retired_items"].get(key)
         if contract := (f"item superseded by {retired_by}" if retired_by else superseded_contract(item)):
@@ -547,6 +571,29 @@ class ContextMixin:
                           warnings=groups["warnings"])
 
     # -------------------------------------------------------------- claim
+    def reconfirm(self, principal, key, decision):
+        """Record a router's decision acknowledgement without editing the item."""
+        def record(now):
+            self._require_role(principal, "router")
+            match = src._DID_RE.fullmatch(decision.strip()) if isinstance(decision, str) else None
+            if match is None:
+                raise Refused("validation", "decision must be a D-NNN id")
+            did = f"D-{int(match[1])}"
+            try:
+                with timing.outside_request_lock():
+                    book = src.decision_book(self._adapter("decisions"), fresh=True)
+            except src.DecisionsUnreadable:
+                raise Refused("bad_state", "cannot read decisions file") from None
+            if did not in book["rows"]:
+                raise Refused("not_found", f"no decision {did} in the decisions log")
+            with self._write():
+                item = self._get_or_refuse(key)
+                if item["state"] in views.TERMINAL:
+                    raise Refused("bad_state", f"{key} is {item['state']}")
+                self._append(principal, key, "premise_reconfirmed", {"decision": did}, now)
+            return {"key": key, "reconfirmed": did}
+        return self._run(principal, "reconfirm", key, record)
+
     @staticmethod
     def _force_stale_reason(value):
         """``None`` or the stripped reason; anything else is a validation refusal."""

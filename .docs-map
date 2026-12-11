@@ -6,6 +6,7 @@ rust/pg-hook/** -> docs/rust-hooks.md
 rust/pg-mcp/** -> docs/keeper/mcp-rust.md
 rust/pg-probe/** -> docs/context-probes.md
 rust/pg-reap/** -> docs/pg-reap.md
+rust/plangraph-cli/src/feeder/form.rs -> docs/writer-feeder.md
 src/plangraph/fleet_sync/** -> docs/fleet-sync.md
 src/plangraph/keeper/** -> docs/KEEPER.md
 src/plangraph/routing_support/clients.py -> docs/lean-review-harness.md
@@ -32,3 +33,9 @@ tests/fixtures/operator_turns/** -> docs/operator-turns-v1.md
 rust/plangraph-cli/src/lessons.rs -> CONTRIBUTING.md
 rust/plangraph-cli/src/lessons/** -> CONTRIBUTING.md
 rust/plangraph-cli/src/site/** -> docs/site-config.md
+rust/plangraph-cli/src/oversight/** -> docs/host-tools.md
+rust/plangraph-cli/src/ci_watch/open_heads.rs -> docs/host-tools.md
+rust/plangraph-cli/tests/oversight_ready.rs -> docs/host-tools.md
+rust/plangraph-cli/src/fast_check_queue.rs -> docs/host-tools.md
+src/plangraph/config/improve_protected_paths.json -> docs/routing.md
+rust/pg-spawnd/src/native_writer_prompt.rs -> docs/native-codex-writer.md

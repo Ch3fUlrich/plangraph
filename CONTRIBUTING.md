@@ -727,10 +727,13 @@ existing Python command retained as a launcher. Added allowlist entries need
 base-revision OPERATOR authority; D-5840 and D-5830 do not count. See
 [the migration plan](docs/PY-TO-RUST-MIGRATION-PLAN.md) for the index and first ports.
 
-The pre-push hook checks commit trailers on `origin/main..head` before scrub and
-preflight. It queries open PR heads and checks
-foreign merges when gh/network access is available; offline pushes still run the
-local trailer gate and explicitly report the skipped open-PR check.
+The pre-push hook runs `git diff --check origin/main...head` on the committed
+tree and checks commit trailers on `origin/main..head` before scrub and
+preflight. It queries open PR heads and checks foreign merges when gh/network
+access is available; offline pushes still run the local trailer gate and
+explicitly report the skipped open-PR check. Whitespace diagnostics show the
+path, line and Git rule. Refused pushes outside a native writer run leave a private event for
+`plangraph oversight run --check friction.untracked`.
 For a landing train re-push, keep the folded parts' head SHAs in the train PR's
 part table. `merge_batch push` uses the batch's saved part heads for the first
 push, before the batch PR exists. See [the commit gate](docs/ci-gate.md).
@@ -832,7 +835,8 @@ denies:
   shell running the loop. Wait on the PID or unit, or use the background mode.
 - Bare `pytest` / `cargo test` runs when host opt-in `pgtest-required` is present (`docs/TESTING.md`).
 - A `cargo` build, check, test, clippy or run whose resolved target directory (through `cd`, `-C`,
-  `--manifest-path`, `CARGO_TARGET_DIR`, `pgtest`, `env -S`) lies in a main checkout or
+  `--manifest-path`, `CARGO_TARGET_DIR`, `pgtest`, `env -C`, `env -S`, and Cargo
+  `-C DIR` or `-CDIR`) lies in a main checkout or
   `.claude/worktrees` (`docs/TESTING.md`).
 
 ## Skill lint (`tools/skill-rules.py`)
@@ -845,6 +849,13 @@ config keys they name, never from absolute paths.
 `tools/apply_batch.py` also accepts a role-l1 token that holds a router-written apply grant
 (`pg grant-apply NAME PROJECT`); the keeper refuses any key outside the granted projects and posts
 one `granted_apply` report line per applied batch to `routing`.
+
+When developing an apply batch, use `--dry-run` to check its shape and run the
+checkout's Keeper definition-text guards without contacting Keeper. Use
+`--dry-run --preview` to check the batch against current Keeper state. Split
+large atomic batches into dependency-closed groups of at most 100 operations.
+If a mutation reports an unknown outcome, reconcile its operation fingerprint
+against Keeper history before retrying. [Batch reference](docs/BATCH.md)
 
 The Bash and context guards have a fail-closed fleet registration and an
 isolated missing-file, crash, and timeout fixture. [Guard hooks](docs/guard-hooks.md)

@@ -160,7 +160,7 @@ fn failed_pr_rescan_updates_one_task_and_defines_once() {
     let mut calls = 0;
     for _ in 0..2 {
         let rows = scan(&mut gh, "o/r", temp.path(), &BTreeMap::new(), false, |t| {
-            assert_eq!(t.priority, 10);
+            assert_eq!(t.priority, 0);
             calls += 1;
             Ok(true)
         })

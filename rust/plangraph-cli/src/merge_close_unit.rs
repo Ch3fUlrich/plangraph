@@ -8,13 +8,13 @@
 //! finds it held ends at once with `merge_close_busy` and exit 0.
 use crate::feeder::Env;
 use crate::merge_close::{
-    scheduled_pass, Pass, Refresh, ScheduleTiming, CONTINUE_WINDOW_SECS, PASS_BUDGET,
-    PENDING_LIMIT, SCHEDULED_REFRESH_WAIT, WAIT_SWITCH,
+    refresh_wait, scheduled_pass, Pass, Refresh, ScheduleTiming, CONTINUE_WINDOW_SECS, PASS_BUDGET,
+    PENDING_LIMIT, SCHEDULED_REFRESH_WAIT,
 };
 use serde_json::json;
 use std::cell::Cell;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The pending count and the epoch second of the pass that last ended pending.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -46,17 +46,6 @@ fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
-}
-
-/// The refresh wait: `PG_MERGE_CLOSE_REFRESH_WAIT_SECS` (whole seconds) or the default.
-fn refresh_wait(env: &Env) -> Result<Duration, String> {
-    match env.get(WAIT_SWITCH).map(|v| v.trim()) {
-        None | Some("") => Ok(SCHEDULED_REFRESH_WAIT),
-        Some(v) => v
-            .parse::<u64>()
-            .map(Duration::from_secs)
-            .map_err(|_| format!("{WAIT_SWITCH} must be whole seconds")),
-    }
 }
 
 /// The lock file beside the state: `<state file name>.lock`, never the state file itself, whose
@@ -101,7 +90,7 @@ pub fn run_unit(env: &Env, state: &Path, continue_only: bool, project: Option<&s
     {
         return 0;
     }
-    let wait = match refresh_wait(env) {
+    let wait = match refresh_wait(env, SCHEDULED_REFRESH_WAIT) {
         Ok(wait) => wait,
         Err(reason) => {
             eprintln!("merge-close: {reason}");

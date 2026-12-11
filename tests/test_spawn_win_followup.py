@@ -32,7 +32,7 @@ def test_agy_argv_unchanged(is_nt, prompt):
     cmd = build_standalone_fallback_command('agy', prompt, 'test')
     before = list(cmd)
     assert json.loads(launch_stdin_payload(cmd, prompt, 'agy.exe', is_nt=is_nt))['message']['content'] == prompt
-    assert cmd == before == ['agy', '--dangerously-skip-permissions', '--model', 'test', '-p', '',
+    assert cmd == before == ['agy', '--model', 'test', '-p', '',
                             '--input-format', 'stream-json', '--output-format', 'stream-json']
 
 

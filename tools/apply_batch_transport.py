@@ -71,8 +71,10 @@ class Session:
                 code, msg = self._parse_error(raw, exc.code)
                 if body is not None and not (400 <= exc.code < 500 and exc.code != 408):
                     code = "unknown outcome"
+                    msg = f"HTTP {exc.code}"
             except Exception:
-                raise self.ApiError("unknown outcome" if body is not None else "unreachable", "unreadable refusal") from None
+                raise self.ApiError("unknown outcome" if body is not None else "unreachable",
+                                    f"HTTP {exc.code}: unreadable refusal") from None
             raise self.ApiError(code, msg) from None
         except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             raise self.ApiError("unknown outcome" if body is not None else "unreachable", exc.__class__.__name__) from None

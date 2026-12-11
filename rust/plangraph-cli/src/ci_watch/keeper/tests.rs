@@ -7,7 +7,9 @@ fn keeper_cancel_classifies_only_known_status_and_error_pairs() {
     let conflict = json!({"error":"conflict","msg":format!("{key} has active dependents")});
     assert_eq!(
         cancel_refusal(409, key, &conflict),
-        Some(Cancellation::ActiveDependents)
+        Some(Cancellation::Refused(format!(
+            "HTTP 409 conflict {key} has active dependents"
+        )))
     );
     assert_eq!(cancel_refusal(503, key, &conflict), None);
     assert_eq!(
@@ -33,7 +35,7 @@ impl Keeper for Recorded {
     fn show(&mut self, key: &str) -> Result<Option<Value>> {
         Ok(self.items.get(key).cloned())
     }
-    fn create(&mut self, item: Value) -> Result<()> {
+    fn create(&mut self, item: Value) -> CreateResult<()> {
         self.creates.push(item.clone());
         self.items.insert(
             format!("plangraph:{}", item["id"].as_str().unwrap()),
@@ -159,7 +161,7 @@ fn the_selected_key_is_on_disk_when_the_create_is_issued() {
         fn show(&mut self, key: &str) -> Result<Option<Value>> {
             self.inner.show(key)
         }
-        fn create(&mut self, item: Value) -> Result<()> {
+        fn create(&mut self, item: Value) -> CreateResult<()> {
             self.on_disk_at_create = Some(
                 super::super::load_tasks(&self.path)
                     .unwrap()
@@ -195,5 +197,80 @@ fn the_selected_key_is_on_disk_when_the_create_is_issued() {
         keeper.on_disk_at_create,
         Some(Some("plangraph:CI-FIX-example-R900".to_owned())),
         "the key was only in memory when the create went out"
+    );
+}
+
+#[test]
+fn forbidden_create_keeps_its_reason_and_is_attempted_once() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let token = dir.path().join("fixture-token");
+    std::fs::write(&token, "test-token").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let env = BTreeMap::from([
+        (
+            "PG_URL".into(),
+            format!("http://{}", listener.local_addr().unwrap()),
+        ),
+        ("PG_TOKEN_FILE".into(), token.display().to_string()),
+    ]);
+    let stop = AtomicBool::new(false);
+    let creates = AtomicUsize::new(0);
+    let path = dir.path().join("tasks.jsonl");
+    let mut task = task();
+    let (first, second) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let request = line.clone();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let (status, body) = if request.starts_with("POST ") {
+                    creates.fetch_add(1, Ordering::Relaxed);
+                    ("403 Forbidden", r#"{"error":"forbidden","msg":"only the project owner may create lanes"}"#)
+                } else if request.contains(PARENT) {
+                    ("200 OK", r#"{"state":"open"}"#)
+                } else {
+                    ("404 Not Found", r#"{"error":"not_found"}"#)
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let first = define(&env, &mut task, &path);
+        let second = define(&env, &mut task, &path);
+        stop.store(true, Ordering::Relaxed);
+        (first, second)
+    });
+    assert_eq!(first, Ok(false));
+    assert_eq!(second, Ok(false));
+    assert_eq!(creates.load(Ordering::Relaxed), 1);
+    let ledger = std::fs::read_to_string(dir.path().join("create-refusals.json")).unwrap();
+    assert!(
+        ledger.contains("only the project owner may create lanes"),
+        "{ledger}"
     );
 }

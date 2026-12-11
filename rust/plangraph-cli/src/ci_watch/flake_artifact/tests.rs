@@ -173,7 +173,7 @@ impl keeper::Keeper for Keeper {
             .then(|| json!({"state":"done"})))
     }
 
-    fn create(&mut self, item: Value) -> Result<()> {
+    fn create(&mut self, item: Value) -> keeper::CreateResult<()> {
         self.items.push(item);
         if std::mem::take(&mut self.lose_create_reply) {
             return Err("fixture lost the create response".into());

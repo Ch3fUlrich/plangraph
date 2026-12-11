@@ -10,6 +10,10 @@ import pytest
 from _split_ci_environment import python_test_env
 
 
+# A loaded runner can spend more than 20 seconds starting PowerShell alone.
+POWERSHELL_TIMEOUT_SECONDS = 90
+
+
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     remote = tmp_path / 'remote.git'
@@ -158,15 +162,30 @@ def test_shims():
 
 @pytest.mark.parametrize('verb', ['ack', 'status', 'unanswered'])
 def test_powershell_shim_refuses_missing_native_cli(tmp_path, verb):
+    """Require the native-only PowerShell verbs to fail clearly without a CLI."""
     shell = shutil.which('pwsh') or (shutil.which('powershell') if os.name == 'nt' else None)
     if shell is None:
         pytest.skip('PowerShell is unavailable')
     shim = Path(__file__).resolve().parents[1] / 'tools' / 'fleet-msg.ps1'
     env = {**os.environ, 'PLANGRAPH_BIN': str(tmp_path / 'unavailable-native.exe')}
     result = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-File', str(shim), verb],
-                            capture_output=True, text=True, env=env, timeout=20)
+                            capture_output=True, text=True, env=env, timeout=POWERSHELL_TIMEOUT_SECONDS)
     assert result.returncode == 127, result.stderr
     assert 'native plangraph executable not found' in result.stderr
+
+
+def test_powershell_shim_allows_loaded_runner_startup(tmp_path, monkeypatch):
+    """Exercise the PowerShell test with a simulated slow shell startup."""
+    monkeypatch.setattr(shutil, 'which', lambda executable: executable)
+
+    def finish_after_startup(args, *, timeout, **kwargs):
+        assert args[0] == 'pwsh'
+        if timeout < 60:
+            raise subprocess.TimeoutExpired(args, timeout)
+        return subprocess.CompletedProcess(args, 127, '', 'native plangraph executable not found')
+
+    monkeypatch.setattr(subprocess, 'run', finish_after_startup)
+    test_powershell_shim_refuses_missing_native_cli(tmp_path, 'ack')
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX shim execution requires a POSIX shell')

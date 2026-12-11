@@ -176,13 +176,19 @@ fn execute_with(
         cap,
     };
     // Report incomplete process evidence once per run.
-    let degraded = std::cell::RefCell::new(None);
+    let reader_fault = std::cell::RefCell::new(None);
     let inventory = |end| {
-        inventory(end).inspect(|rows| {
-            if let Some(fault) = &rows.degraded {
-                degraded.borrow_mut().get_or_insert_with(|| fault.clone());
-            }
-        })
+        inventory(end)
+            .inspect(|rows| {
+                if let Some(fault) = &rows.degraded {
+                    reader_fault
+                        .borrow_mut()
+                        .get_or_insert_with(|| fault.clone());
+                }
+            })
+            .inspect_err(|error| {
+                *reader_fault.borrow_mut() = Some(error.to_string());
+            })
     };
     let tick = (budget.clock)();
     let initial = inventory(budget.start + budget.rank_for);
@@ -309,12 +315,12 @@ fn execute_with(
         }
     }
     report.sync_timing(budget);
-    if let Some(fault) = degraded.take() {
+    if let Some(fault) = reader_fault.take() {
         report.summary.alarm = true;
+        if apply {
+            report.summary.error.get_or_insert_with(|| fault.clone());
+        }
         report.process_reader = Some(fault);
-    }
-    if let Some(fault) = &report.process_reader {
-        eprintln!("ALERT disk hygiene: {fault}");
     }
     let diagnostic_start = (budget.clock)();
     if diagnostic_start < end {
@@ -367,6 +373,11 @@ fn run() -> io::Result<()> {
     }
     println!("{}", String::from_utf8_lossy(&bytes?));
     queued?;
+    if report.summary.error.is_none() {
+        if let Some(fault) = &report.process_reader {
+            eprintln!("ALERT disk hygiene: {fault}");
+        }
+    }
     report
         .summary
         .error
