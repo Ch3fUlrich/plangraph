@@ -20,10 +20,14 @@ fn defaults_build_incrementally_and_the_jobs_of_all_builds_fit_the_threads() {
         for running in 1..=2 * cores {
             let jobs = found.jobs(cores, running);
             assert!(jobs >= 1);
-            assert!(
-                running * jobs <= cores.max(running),
-                "{running} builds x {jobs} jobs on {cores} threads"
-            );
+            if running <= cores {
+                assert!(
+                    running * jobs <= cores,
+                    "{running} builds x {jobs} jobs on {cores} threads"
+                );
+            } else {
+                assert_eq!(jobs, 1, "each oversubscribed build gets one job");
+            }
             if running * 2 <= cores {
                 assert!(jobs >= 2, "the floor holds while the builds fit");
             }
@@ -126,6 +130,50 @@ fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// Detect a numeric Cargo setting in a Rust or Python assignment.
+fn hard_codes_cargo_setting(line: &str) -> bool {
+    ["CARGO_INCREMENTAL", "CARGO_BUILD_JOBS"].iter().any(|key| {
+        line.match_indices(key).any(|(at, _)| {
+            let suffix = &line[at + key.len()..];
+            let quoted = suffix.starts_with(['"', '\'']);
+            let rest = suffix
+                .trim_start_matches(['"', '\'', ')', ']'])
+                .trim_start();
+            let value = rest.strip_prefix([',', '=']).or_else(|| {
+                if quoted {
+                    rest.strip_prefix(':')
+                } else {
+                    None
+                }
+            });
+            value.is_some_and(|value| {
+                value
+                    .trim_start()
+                    .trim_start_matches(['"', '\''])
+                    .starts_with(|c: char| c.is_ascii_digit())
+            })
+        })
+    })
+}
+
+#[test]
+fn cargo_setting_gate_detects_numeric_assignments_including_python_dicts() {
+    for line in [
+        "else {'CARGO_INCREMENTAL': '0'}",
+        r#"command.env("CARGO_INCREMENTAL", "0")"#,
+        "export CARGO_BUILD_JOBS=4",
+    ] {
+        assert!(hard_codes_cargo_setting(line), "{line}");
+    }
+    for line in [
+        r#"env.get("CARGO_INCREMENTAL", configured)"#,
+        "if CARGO_INCREMENTAL == 0",
+        "CARGO_INCREMENTAL: 0",
+    ] {
+        assert!(!hard_codes_cargo_setting(line), "{line}");
+    }
+}
+
 /// No build path hard-codes its own cargo settings: product sources reach `CARGO_INCREMENTAL`
 /// and the job count only through the builder in `rust_build.rs`; Python callers run
 /// `plangraph rust-build env`.
@@ -138,28 +186,22 @@ fn no_build_path_hard_codes_cargo_settings() {
     sources(&root.join("tools"), &mut files);
     let mut found = Vec::new();
     for file in files {
-        // The builder itself, and the fixed four-job scratch jobs of the CI runner (CI never
-        // builds incrementally and the jobs run in their own container).
-        if file.ends_with("worker-core/src/rust_build.rs")
-            || file.ends_with("tools/dell_ci_jobs.py")
-        {
+        if file.ends_with("worker-core/src/rust_build.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         for (number, line) in text.lines().enumerate() {
-            let hard = ["CARGO_INCREMENTAL", "CARGO_BUILD_JOBS"].iter().any(|key| {
-                line.match_indices(key).any(|(at, _)| {
-                    let rest = line[at + key.len()..].trim_start_matches(['"', '\'', ')', ']']);
-                    let rest = rest.trim_start();
-                    let value = rest.strip_prefix([',', '=']).map(str::trim_start);
-                    !rest.starts_with("==")
-                        && value.is_some_and(|v| {
-                            v.trim_start_matches(['"', '\''])
-                                .starts_with(|c: char| c.is_ascii_digit())
-                        })
-                })
-            });
-            if hard {
+            // The two isolated CI scratch builds use a fixed four-job budget.
+            if file.ends_with("tools/dell_ci_jobs.py")
+                && matches!(
+                    line.trim(),
+                    r#""PYTHONPATH": "/work/src", "CARGO_BUILD_JOBS": "4", "LANG": "C.UTF-8"}"#
+                        | r#"export CARGO_TARGET_DIR="$scratch/target" CARGO_BUILD_JOBS=4"#
+                )
+            {
+                continue;
+            }
+            if hard_codes_cargo_setting(line) {
                 found.push(format!(
                     "{}:{}",
                     file.strip_prefix(&root).unwrap().display(),

@@ -1,7 +1,7 @@
 //! Forge operations for landing trains, with exact-head checks before each mutation.
 use super::train::Manifest;
 use super::{cli, git, push};
-use crate::ci_watch::github::{command, Gh, Github};
+use crate::ci_watch::github::{command, same_head_repository, Gh, Github};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -49,20 +49,10 @@ impl LandingForge for Forge {
         super::join_check::train_candidate(&self.check_home, repo, &self.gh.repo, manifest)
     }
     fn open_trains(&mut self) -> Result<Vec<Pull>, String> {
-        let mut trains = self
+        let rows = self
             .gh
-            .pages("pulls?state=open&base=main&per_page=100", None)?
-            .into_iter()
-            .filter(|row| {
-                row["head"]["repo"]["full_name"] == self.gh.repo
-                    && row["head"]["ref"]
-                        .as_str()
-                        .is_some_and(push::is_train_branch)
-            })
-            .map(|row| self.parse(&row))
-            .collect::<Result<Vec<_>, _>>()?;
-        trains.sort_by_key(|pull| pull.number);
-        Ok(trains)
+            .pages("pulls?state=open&base=main&per_page=100", None)?;
+        self.matching_trains(rows)
     }
 
     /// Verify a READY part still names the open pull request's current head.
@@ -201,7 +191,7 @@ impl Forge {
 
     /// Decode a same-repository PR without accepting a lookalike branch in a fork.
     fn parse(&self, row: &Value) -> Result<Pull, String> {
-        if row["head"]["repo"]["full_name"] != self.gh.repo {
+        if !same_head_repository(row, &self.gh.repo) {
             return Err("tick: train PR belongs to another repository".into());
         }
         Ok(Pull {
@@ -219,6 +209,22 @@ impl Forge {
                 .ok_or("tick: invalid PR head")?
                 .into(),
         })
+    }
+
+    /// Retain this repository's train branches in PR number order.
+    fn matching_trains(&self, rows: Vec<Value>) -> Result<Vec<Pull>, String> {
+        let mut trains = rows
+            .iter()
+            .filter(|row| {
+                same_head_repository(row, &self.gh.repo)
+                    && row["head"]["ref"]
+                        .as_str()
+                        .is_some_and(push::is_train_branch)
+            })
+            .map(|row| self.parse(row))
+            .collect::<Result<Vec<_>, _>>()?;
+        trains.sort_by_key(|pull| pull.number);
+        Ok(trains)
     }
 
     /// Apply one forge mutation through the existing command adapter.
@@ -268,4 +274,33 @@ pub(super) fn publish_parallel(
     }
     decision["pulls"] = json!(pulls);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forge_train_ownership_is_case_insensitive_without_accepting_forks() {
+        let forge = Forge {
+            gh: Gh {
+                repo: "owner/repo".into(),
+            },
+        };
+        let head = "a".repeat(40);
+        let mut row = json!({
+            "number":7, "head":{"ref":"land/train-fixture","sha":head,
+            "repo":{"full_name":"Owner/Repo"}}
+        });
+        assert_eq!(forge.parse(&row).unwrap().head, head);
+        let owned = row.clone();
+        row["head"]["repo"]["full_name"] = json!("Fork/Repo");
+        assert!(forge.parse(&row).is_err());
+        let fork = row.clone();
+        row["head"]["repo"] = Value::Null;
+        assert!(forge.parse(&row).is_err());
+        let listed = forge.matching_trains(vec![fork, owned, row]).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].head, head);
+    }
 }

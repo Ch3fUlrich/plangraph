@@ -152,6 +152,25 @@ fn write_with(
     bytes: &[u8],
     prepare: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<()> {
+    replace_with(path, |file| {
+        file.write_all(bytes)?;
+        prepare(file)
+    })
+}
+
+/// Atomically copy a regular file, retaining its permissions and streaming its contents.
+pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    regular(from)?;
+    let mut source = File::open(from)?;
+    let permissions = source.metadata()?.permissions();
+    replace_with(to, |file| {
+        io::copy(&mut source, file)?;
+        file.set_permissions(permissions)
+    })
+}
+
+/// Stage file contents next to their destination before replacing the name.
+fn replace_with(path: &Path, prepare: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     regular(path)?;
     let parent = path
         .parent()
@@ -162,8 +181,7 @@ fn write_with(
         parent
     };
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(bytes)?;
-    prepare(file.as_file())?;
+    prepare(file.as_file_mut())?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|e| e.error)?;
     #[cfg(unix)]

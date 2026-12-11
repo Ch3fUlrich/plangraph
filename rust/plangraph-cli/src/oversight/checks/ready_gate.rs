@@ -6,7 +6,7 @@ pub(super) type Required = Vec<(String, Option<u64>)>;
 /// Read the branch's required contexts and app restrictions.
 pub(super) fn required_checks(gh: &mut impl Github) -> Result<Required, String> {
     let settings = gh.value("branches/main/protection/required_status_checks")?;
-    settings["checks"]
+    let mut required: Required = settings["checks"]
         .as_array()
         .ok_or("main required checks unavailable")?
         .iter()
@@ -19,13 +19,32 @@ pub(super) fn required_checks(gh: &mut impl Github) -> Result<Required, String> 
                 row["app_id"].as_u64(),
             ))
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    if let Some(contexts) = settings["contexts"].as_array() {
+        for context in contexts {
+            let name = context.as_str().ok_or("required context missing name")?;
+            if !required.iter().any(|(listed, _)| listed == name) {
+                required.push((name.into(), None));
+            }
+        }
+    }
+    Ok(required)
 }
 
 pub(super) enum Gate {
     Green,
     Red(String),
     Pending,
+}
+
+/// Require a complete green observation through the same gate as the accepted-head checks.
+pub(crate) fn release_gate(gh: &mut impl Github, head: &str) -> Result<(), String> {
+    let required = required_checks(gh)?;
+    match gates(gh, head, &required)? {
+        Gate::Green => Ok(()),
+        Gate::Red(name) => Err(format!("required check {name} failed")),
+        Gate::Pending => Err("required checks are missing, incomplete or unavailable".into()),
+    }
 }
 
 /// Name a failing required context for the exact head even when another context is still pending.

@@ -105,7 +105,7 @@ fn worker_and_temporal_helper_share_the_cached_target() {
     // Every later step (worker tests and the temporal helper) reads the one exported dir.
     assert_eq!(steps.matches("CARGO_TARGET_DIR=").count(), 2);
     let cache = steps
-        .split("uses: actions/cache@v4\n")
+        .split("uses: actions/cache/restore@v4\n")
         .nth(1)
         .unwrap()
         .split("      - ")

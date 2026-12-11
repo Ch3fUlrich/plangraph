@@ -5,8 +5,8 @@ the build-host registry to run a joined check before opening its CI pull
 request. The worker fetches the advertised ref and checks the frozen head
 in a scratch checkout. The check has a ten-minute budget and runs the
 fixed inventory in `join-regressions.toml` along with the affected checks.
-Failures name the candidate and its parts. When a failure names a changed
-path, the preflight includes the matching part.
+Failures name the candidate and its parts. The preflight uses changed paths
+reported on either output stream to identify a matching part.
 
 CI Watch adds a named pytest selector after observing it in two distinct
 train PRs. Retries of one PR count once. The joined check validates replayed
