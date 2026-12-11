@@ -27,7 +27,7 @@ def test_daemon_ports_are_bound_not_fixed(tmp_path):
         for n in range(2):
             folder = tmp_path / str(n)
             folder.mkdir()
-            world = World(folder, backend="sqlite")
+            world = World(folder)
             worlds.append(world)
             doors.append(Doors(world, folder))
         ports = [door.server.server_address[1] for door in doors]

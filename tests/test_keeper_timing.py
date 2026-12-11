@@ -78,7 +78,7 @@ def test_whoami_accounts_for_auth_wait_and_actual_holder(tmp_path, monkeypatch, 
     from test_keeper_api import call
     from test_keeper_snapshot_writer import _server, _until
 
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     seed(world, [("A", [])])
     server = _server(tmp_path, world, debounce=0.02)
     lock, publication, writer = server.lock, server.snapshot_publication, server.snapshot_writer
@@ -182,7 +182,7 @@ def test_lock_wait_coverage_and_reported_millisecond_ties(missing_ns, covered, b
 def test_api_hold_includes_encode_write_and_no_payload(method, meter, monkeypatch, tmp_path):
     clock, out = meter
     sentinel = "PRIVATE_SENTINEL"
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     try:
         handler = object.__new__(api.KeeperHandler)
         handler.path = f"/v1/{'show' if method == 'GET' else 'claim'}/{sentinel}?q={sentinel}"
@@ -236,7 +236,7 @@ def test_threshold_only_read_write_and_finally(meter):
 
 def test_snapshot_bytes_writer_parts_and_closed_stderr(meter, tmp_path, monkeypatch):
     clock, out = meter
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     try:
         seed(world, [("A", [])])
         server = SimpleNamespace(store=world.store, system=world.p("system"),
@@ -280,7 +280,7 @@ def test_snapshot_bytes_writer_parts_and_closed_stderr(meter, tmp_path, monkeypa
 
 def test_reaper_tick_record_submit_and_changelog(meter, tmp_path, monkeypatch):
     clock, out = meter
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     try:
         seed(world, [("A", [])])
         def append(*args):

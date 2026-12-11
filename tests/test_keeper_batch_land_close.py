@@ -28,7 +28,7 @@ def seat_record(root, run, key, head):
 
 @pytest.mark.parametrize("dependency_in_train", [False, True])
 def test_verified_landing_records_unmet_dependency_and_can_settle(tmp_path, dependency_in_train):
-    w = World(tmp_path, backend="sqlite")
+    w = World(tmp_path)
     try:
         seed(w, [("PARENT", []), ("CHILD", ["PARENT"])])
         router = w.p("router")
@@ -68,7 +68,7 @@ def test_verified_landing_records_unmet_dependency_and_can_settle(tmp_path, depe
 @pytest.mark.parametrize("legacy", [False, True])
 def test_deploy_step_is_journaled_between_evidence_and_close_parts(tmp_path, legacy):
     """Require a deploy receipt for new trains and preserve the legacy cursor."""
-    w = World(tmp_path, backend="sqlite")
+    w = World(tmp_path)
     try:
         seed(w, [("ONE", [])])
         router = w.p("router")
@@ -157,7 +157,7 @@ def batch(tmp_path):
     """Parts A, B and C (standard) and the batch item BATCH (tier none), all in review, landed as one batch PR."""
     (tmp_path / "w").mkdir()
     (tmp_path / "repo").mkdir()
-    w = World(tmp_path / "w", backend="sqlite")
+    w = World(tmp_path / "w")
     w.store.require_seats = True  # the refusal tests below run with the seat gate on
     token = auth.add_principal(w.conn, "spawner", "spawner", [])
     w.principals["spawner"] = auth.authenticate(w.conn, token)

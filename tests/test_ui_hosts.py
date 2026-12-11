@@ -133,7 +133,7 @@ def test_persisted_registry_snapshot_hosts_page(tmp_path, monkeypatch):
     from plangraph.spawner.service import SpawnService
 
     monkeypatch.setenv("PLANGRAPH_SPAWN_STATE", str(tmp_path / "spawn"))
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     try:
         world.store.upsert_bus_hosts([
             dict(host=h, node_id=h, key_id=h, endpoint=None,

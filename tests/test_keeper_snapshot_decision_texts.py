@@ -18,7 +18,7 @@ def _legacy(adapter, ids):
 
 @pytest.mark.parametrize("unreadable", [False, True])
 def test_snapshot_and_changelog_match_per_id_bytes(tmp_path, monkeypatch, unreadable):
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     path = tmp_path / "decisions.md"
     path.write_text("| D-1 | scope |  Closed.  Closes: demo:A |\n"
                     "| D-2 | scope | |\n| D-2 | scope | " + "long " * 150 + " |\n")
@@ -132,13 +132,13 @@ def test_anchored_read_call_pins():
         assert hits == expected
     source = '\n'.join(p.read_text() for p in root.glob("*.py"))
     calls = re.findall(r"\b(?:context_sources|src)\.(decision_texts|decision_book)\(", source)
-    assert sorted(calls) == ["decision_book"] * 4 + ["decision_texts"] * 2
+    assert sorted(calls) == ["decision_book"] * 5 + ["decision_texts"] * 2
 
 
 @pytest.mark.parametrize("path_kind", ["none", "text_only", "unreadable", "row", "canonical",
                                       "read_error", "decode_error"])
 def test_decision_text_failure_paths(tmp_path, monkeypatch, path_kind):
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     path = tmp_path / "decisions.md"
     path.write_text("| D-1 | scope | first |\n| D-2 | scope | second |\n")
     adapter = DecisionsAdapter(path)
@@ -156,6 +156,7 @@ def test_decision_text_failure_paths(tmp_path, monkeypatch, path_kind):
                 raise OSError("book read failed")
             raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte")
 
+        monkeypatch.setattr(world.store, "_indexed_deliveries", lambda _items: {})
         monkeypatch.setattr(context_sources, "decision_book", failed_book)
         expected = {}
     else:

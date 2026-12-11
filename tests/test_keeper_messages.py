@@ -25,7 +25,7 @@ from contextlib import contextmanager
 
 @pytest.mark.parametrize("body", [[1], 42, [], False])
 def test_ack_rejects_non_object_body_at_http_and_store(tmp_path, body):
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     try:
         handler = object.__new__(api.KeeperHandler)
         handler.server = SimpleNamespace(store=world.store, lock=RLock())
