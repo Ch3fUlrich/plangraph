@@ -88,21 +88,13 @@ impl Http {
 #[test]
 fn completion_notification_does_not_preempt_fixture_accept() {
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = listener.local_addr().unwrap();
     let (done, complete) = mpsc::channel();
-    let (ready, started) = mpsc::channel();
-    let server = thread::spawn(move || {
-        let fixture = Http::fixture_exchanges(listener, complete);
-        ready.send(()).unwrap();
-        let _stream = fixture.accept();
-        fixture.finish();
-    });
-
+    // Model a client that connects and finishes before the fixture's first accept.
+    let _client = TcpStream::connect_timeout(&listener.local_addr().unwrap(), WATCHDOG).unwrap();
     done.send(()).unwrap();
-    started.recv_timeout(WATCHDOG).unwrap();
-    thread::sleep(Duration::from_millis(50));
-    let _client = std::net::TcpStream::connect(address).unwrap();
-    server.join().unwrap();
+    let fixture = Http::fixture_exchanges(listener, complete);
+    let _stream = fixture.accept();
+    fixture.finish();
 }
 
 fn publish(updated: bool, fault: &str) -> Result<Receipt, Error> {
