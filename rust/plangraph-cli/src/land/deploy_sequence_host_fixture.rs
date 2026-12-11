@@ -48,12 +48,12 @@ impl Backup {
             digest: Sha256::digest(&temporary).into(),
             size: temporary.len(),
             bytes: temporary,
-            revision: c.revision.into(),
+            revision: c.train_revision.into(),
         })
     }
 
     fn verify(&self, c: Context<'_>) -> Result<(), Fault> {
-        if self.revision != c.revision
+        if self.revision != c.train_revision
             || self.bytes.len() != self.size
             || self.digest != <[u8; 32]>::from(Sha256::digest(&self.bytes))
         {
@@ -145,19 +145,19 @@ impl<'a> Fleet<'a> {
 
     fn baseline(&self, c: Context<'_>) -> Result<[bool; 2], Fault> {
         match &self.host(c).baseline {
-            Some((revision, jobs)) if revision == c.revision => Ok(*jobs),
+            Some((revision, jobs)) if revision == c.train_revision => Ok(*jobs),
             _ => Err(refuse(c, "scheduled-job baseline absent for this revision")),
         }
     }
 
     fn record_effect(&mut self, c: Context<'_>) {
         let journal = super::super::super::journal::Journal::load(self.journal).unwrap();
-        let entry = journal.last(c.revision, c.step).unwrap();
+        let entry = journal.last(c.train_revision, c.step).unwrap();
         assert_eq!(
             (entry.state, entry.direction),
             (State::Started, c.direction)
         );
-        assert_eq!(entry.revision, c.revision);
+        assert_eq!(entry.revision, c.train_revision);
         self.effects.push(HostReceipt::from_context(c));
     }
 }
@@ -286,7 +286,7 @@ impl Backend for Fleet<'_> {
         match c.step {
             Step::HoldTimers if c.direction == Direction::Forward => {
                 host.baseline
-                    .get_or_insert_with(|| (c.revision.into(), host.jobs));
+                    .get_or_insert_with(|| (c.train_revision.into(), host.jobs));
                 host.jobs = [false; 2];
             }
             Step::HoldTimers | Step::ReleaseTimers => {

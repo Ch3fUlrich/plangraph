@@ -1,7 +1,7 @@
 //! Local file probes for the host install dry run.
 use crate::deploy_manifest::{scan::systemd_words, UnitEntry};
 use crate::host_sync::release::{
-    artifacts_dir as release_artifacts_dir, binary_dir as release_binary_dir,
+    artifacts_dir as release_artifacts_dir, binary_dir as release_binary_dir, cargo_path,
     executable as release_executable,
 };
 use crate::host_sync::{is_executable, resolve_on_path};
@@ -304,6 +304,9 @@ pub(super) fn check_unit(repo: &Path, home: &Path, entry: &UnitEntry) -> Vec<Str
 pub(super) fn check_binary(repo: &Path, home: &Path, name: &str) -> Vec<String> {
     let mut findings = Findings::new();
     let path = std::env::var_os("PATH");
+    if !is_executable(&cargo_path(home, path.as_deref())) {
+        missing(&mut findings, "binary", "cargo");
+    }
     if resolve_on_path("host-sync", path.as_deref()).is_none() {
         missing(&mut findings, "binary", "host-sync");
     }
