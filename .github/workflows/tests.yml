@@ -213,7 +213,7 @@ jobs:
           CHANGELOG_BASE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event_name == 'pull_request' && 'origin/main' || 'HEAD~1' }}
         run: python3 tools/check_changelog_docs.py
 
-  # Not a required job: it needs Docker Hub and PyPI, so the gate and the landing do not wait for it.
+  # The gate and landing do not wait for this external container and PyPI smoke test.
   readme-clean:
     name: 'Clean container: README 15-minute path'
     continue-on-error: true
@@ -224,7 +224,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run README 15-minute path in a clean Python 3.12 container
         run: |
-          docker run --rm -v "${{ github.workspace }}:/src:ro" python:3.12 bash -c '
+          image=python:3.12
+          if ! timeout 90 docker pull "$image"; then
+            image=public.ecr.aws/docker/library/python:3.12
+            timeout 90 docker pull "$image"
+          fi
+          docker run --pull=never --rm -v "${{ github.workspace }}:/src:ro" "$image" bash -c '
             set -euo pipefail
             CLONE_CONFIG=$(mktemp)
             printf "[safe]\n\tdirectory = /src\n\tdirectory = /src/.git\n" > "$CLONE_CONFIG"
