@@ -21,6 +21,7 @@ mod cut_preflight_tests;
 mod cut_ref;
 #[cfg(test)]
 mod cut_tests;
+pub(crate) mod delivery;
 pub mod delta;
 pub mod deploy;
 pub mod deploy_apply;
@@ -97,6 +98,7 @@ mod remerge;
 pub mod require_migration;
 #[cfg(test)]
 mod require_migration_tests;
+pub(crate) mod reseat;
 pub mod resolve;
 #[cfg(test)]
 mod resolve_tests;

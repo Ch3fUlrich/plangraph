@@ -93,8 +93,11 @@ fn the_projection_uses_exact_heads_and_keeps_missing_prs_in_the_overdue_list() {
         "owner/repo",
         &mut source,
         pulls,
-        receipts,
-        &BTreeSet::from([expired]),
+        Projection {
+            receipts,
+            uncounted: &BTreeSet::from([expired]),
+            frozen: &BTreeMap::new(),
+        },
         3760,
     )
     .unwrap();
@@ -115,6 +118,39 @@ fn the_projection_uses_exact_heads_and_keeps_missing_prs_in_the_overdue_list() {
     assert!(rows
         .iter()
         .any(|row| matches!(row.status, Status::ReviewUncounted)));
+}
+
+#[test]
+fn a_landed_train_delivers_its_frozen_part_even_after_the_part_pr_moves() {
+    let old_part = "f".repeat(40);
+    let moved_part = "b".repeat(40);
+    let merged_train = "a".repeat(40);
+    let mut source = Fixture {
+        main: merged_train.clone(),
+        red: "c".repeat(40),
+        train: merged_train.clone(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let rows = project(
+        dir.path(),
+        "owner/repo",
+        &mut source,
+        vec![json!({"number":1,"draft":true,"head":{"sha":moved_part}})],
+        Projection {
+            receipts: BTreeMap::from([(
+                old_part.clone(),
+                Receipt {
+                    at: 100,
+                    ..Receipt::default()
+                },
+            )]),
+            uncounted: &BTreeSet::new(),
+            frozen: &BTreeMap::from([(merged_train, vec![old_part])]),
+        },
+        3760,
+    )
+    .unwrap();
+    assert!(rows.is_empty());
 }
 
 #[test]

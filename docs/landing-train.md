@@ -393,8 +393,8 @@ Provide `--accept-dir DIR` and optionally `--single-seat LEGS` to compare the
 historical receipt with the current train seat policy. The oversight runner
 takes the corresponding settings from `PG_LAND_ACCEPT_DIR` and
 `PG_LAND_SINGLE_SEAT`. A historically accepted head with an available answer
-that no longer counts under the current policy is named for follow-up.
-
+that no longer counts is queued for native recheck on the owning worker.
+See [accepted heads and seat policy changes](landing-train/LE-ACCEPTED-HEADS-WAIT-WITHOUT-A-TRAIN.md).
 See [alpha intake](landing-train/ALPHA-GATHERS-EVERY-WRITER-HEAD-BY-CODE.md) for automatic writer integration.
 See [accepted-only beta candidates](landing-train/TRAIN-LEAVES-A-STUCK-BATCH-BEHIND.md) for writer range replay and the adaptive cap.
 See [joined preflight](landing-train/CI-TRAIN-REDS-FOUND-BEFORE-CI.md) for the regression inventory and build-host check.

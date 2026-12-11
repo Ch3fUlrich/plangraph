@@ -30,6 +30,14 @@ impl AcceptGate {
                 .collect(),
         }
     }
+
+    /// Identify the effective acceptance rule independently of the answer directory.
+    pub(crate) fn policy_key(&self) -> String {
+        let mut single = self.single_seat.clone();
+        single.sort_unstable();
+        single.dedup();
+        format!("{REQUIRED_LEGS:?} {single:?}")
+    }
 }
 
 #[derive(Debug)]
