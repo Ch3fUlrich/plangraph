@@ -13,13 +13,12 @@ fn accept_source(connection: &Connection) -> rusqlite::Result<&'static str> {
     })
 }
 
-/// The landings whose parts were joined from verified history; before any collection, every landing counts as the
-/// first collector's equality join did.
-fn joined_source(connection: &Connection) -> rusqlite::Result<&'static str> {
+/// Landings with a proved join, using the legacy equality join before the first collection.
+fn joined_source(connection: &Connection, accept: &str) -> rusqlite::Result<String> {
     Ok(if table_exists(connection, "throughput_train_join")? {
-        "throughput_train_join"
+        "throughput_train_join".into()
     } else {
-        "(SELECT repo,landed_sha FROM landing)"
+        format!("(SELECT repo,sha AS landed_sha FROM {accept})")
     })
 }
 
@@ -43,7 +42,7 @@ impl Db {
         let query = |sql: &str| query(&transaction, sql, repo);
         let accept = accept_source(&transaction).map_err(database_error)?;
         let quota_table = quota_source(&transaction).map_err(database_error)?;
-        let joined = joined_source(&transaction).map_err(database_error)?;
+        let joined = joined_source(&transaction, accept).map_err(database_error)?;
         // Verified samples are always reported; whether the train's parts are all there is told apart.
         let complete = format!(
             "EXISTS(SELECT 1 FROM {joined} j WHERE j.repo=l.repo AND j.landed_sha=l.landed_sha)"
