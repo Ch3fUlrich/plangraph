@@ -3,6 +3,8 @@ use crate::writer_control::STOPPED;
 use serde_json::{json, Value};
 #[path = "native_writer_nav.rs"]
 pub(crate) mod nav;
+#[path = "native_writer_prompt.rs"]
+mod prompt_text;
 #[path = "native_writer_quota.rs"]
 pub(crate) mod quota;
 #[path = "native_writer_review_record.rs"]
@@ -302,7 +304,8 @@ fn lifecycle(
             .then(|| record["review"]["text"].as_str().unwrap_or("").to_owned());
         let launch = match open {
             Some(text) => format!(
-                "{prompt}\nOpen findings of the last review on this worktree; fix them:\n{text}\n"
+                "{prompt}\nOpen findings of the last review on this worktree; evaluate them:\n{}\n",
+                prompt_text::quote("REVIEW", &text)
             ),
             None => match latest_push_failure(record) {
                 Some(failure) => {
@@ -447,7 +450,10 @@ fn resume(
             .map(|entry| entry.message.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
-        format!("Parent steering messages for this run:\n\n{steer}\n\n{prompt}")
+        format!(
+            "Parent steering messages for this run:\n\n{}\n\n{prompt}",
+            prompt_text::quote("STEERING", &steer)
+        )
     };
     record["resumes"] = json!(record["resumes"].as_u64().unwrap_or(0) + 1);
     timing::execute_turn(driver, record, Some(session), &prompt)?;
@@ -733,7 +739,7 @@ fn writer_attempt(
             record["round_stop"] = json!("no_session");
             return Ok(3);
         }
-        resume(driver, record, &session, &format!("The review of your head {head} requests changes. Fix every confirmed HIGH and MED finding with a test that fails without the fix, or refute it with evidence in your final message; commit and end your turn; keep this session.\n----- review -----\n{text}\n----- end of review -----"))?;
+        resume(driver, record, &session, &format!("The review of your head {head} requests changes. Fix every confirmed HIGH and MED finding with a test that fails without the fix, or refute it with evidence in your final message; commit and end your turn; keep this session.\n{}", prompt_text::quote("REVIEW", &text)))?;
     }
 }
 #[cfg(test)]
