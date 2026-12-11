@@ -128,11 +128,23 @@ fn with_input(mut command: Command, input: &[u8], step: &str) -> Result<Vec<u8>,
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| format!("cut: {step}: {err}"))?;
-    let mut stdin = child.stdin.take().expect("piped standard input");
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| format!("cut: {step}: missing child input pipe"))?;
+    collect_with_writer(child, move || stdin.write_all(input), step)
+}
+
+/// Drain the child concurrently with the input writer and collect both results.
+fn collect_with_writer(
+    child: std::process::Child,
+    write_input: impl FnOnce() -> std::io::Result<()> + Send,
+    step: &str,
+) -> Result<Vec<u8>, String> {
     let (write, output) = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(input));
+        let writer = scope.spawn(write_input);
         let output = child.wait_with_output();
-        (writer.join().expect("write commit message"), output)
+        (writer.join(), output)
     });
     let output = output.map_err(|err| format!("cut: {step}: {err}"))?;
     if !output.status.success() {
@@ -141,8 +153,36 @@ fn with_input(mut command: Command, input: &[u8], step: &str) -> Result<Vec<u8>,
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    write.map_err(|err| format!("cut: {step}: {err}"))?;
+    write
+        .map_err(|_| format!("cut: {step}: input writer panicked"))?
+        .map_err(|err| format!("cut: {step}: {err}"))?;
     Ok(output.stdout)
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn cut_reports_a_broken_pipe_and_a_panicked_input_writer() {
+        let child = || {
+            Command::new("git")
+                .arg("--version")
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let broken = collect_with_writer(
+            child(),
+            || Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+            "fixture input",
+        )
+        .unwrap_err();
+        assert!(broken.starts_with("cut: fixture input:"), "{broken}");
+        let panic = collect_with_writer(child(), || panic!("fixture failure"), "fixture input")
+            .unwrap_err();
+        assert_eq!(panic, "cut: fixture input: input writer panicked");
+    }
 }
 
 /// Dispatch the plain cut command from land-train.
