@@ -125,6 +125,19 @@ run and attempt, and lists every refusal: `moved_head`, `stale_base`, `replay_mi
 `migration_regressed`, `migration_missing` (a schema rise without a matching `MIGRATION <version>` on an approval for this head), and
 `main_not_green`. On full-tier pull requests, `ci-gate` also runs `plangraph land-train require-migration` to refuse a schema-raising PR whose body omits `MIGRATION <version>`.
 
+## Replan after a train lands
+
+`land-train plan --main SHA --trains FILE` reads a JSON array of train observations in CI completion order
+and prints JSON actions. A green train on the current main can land first. One stale running or green train
+needs a remerge, several need one combined build, and a red train goes through the existing part split.
+Each observation carries the train name, the main commit it contains (`main_in`), and its CI state.
+
+Fetch main before running `land-train remerge --main SHA` with the branch and the same proof inputs as
+`verify`. Give the replacement manifest a new `--out` path. The command checks the expected branch head
+and fetched main, replays the merge, and records it for the train delta review. The original parts and
+receipts are reused. Push the replacement head through the train hook, then obtain full CI and delta
+acceptance for that head.
+
 ## Push a built train
 
 The builder defaults to `land/train-NAME` and saves the ordered part heads in
@@ -133,8 +146,8 @@ land/train-NAME` to push to origin with the installed hook, the manifest and
 fast preflight. The hook uses the installed `plangraph land-train check-chain` command on `PATH`.
 Push and replay use the same chain validator. It allows single-parent `Train N: resolve` and
 `Train N: drop` commits with `Writer` and `Harness` trailers. The ordered
-second parents must still match the manifest, including merges later reverted
-by a drop. Use `Dropped-Part: <key>` and the canonical revert body to record
+second parents must match the manifest, including merges later reverted by a drop. After the ordered
+parts, a remerge can use a first-parent commit of main as its second parent. Use `Dropped-Part: <key>` and the canonical revert body to record
 a dropped part.
 
 Run a hand-started train resolver from its worktree with
