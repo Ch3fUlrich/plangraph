@@ -1,0 +1,1 @@
+- Host readiness accepts Codex hooks the user has trusted, so a host with such a hook can run Codex writers.

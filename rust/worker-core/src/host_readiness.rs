@@ -231,6 +231,48 @@ pub fn check(config: &Config, scratch: &Path, runner: &mut impl Runner) -> Repor
     }
 }
 
+/// Every hook of the user's hooks.json has the trust record Codex writes when the user accepts it.
+/// Codex compares the recorded hash itself and skips a hook that changed since, so a record is enough.
+fn user_hooks_trusted(codex_home: &Path, config: &toml::Value) -> bool {
+    let state = match config.get("hooks") {
+        None => None,
+        Some(toml::Value::Table(hooks)) if hooks.keys().all(|key| key == "state") => {
+            hooks.get("state")
+        }
+        Some(_) => return false,
+    };
+    let file = codex_home.join("hooks.json");
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) => return e.kind() == io::ErrorKind::NotFound,
+    };
+    let hooks: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let Some(events) = hooks["hooks"].as_object() else {
+        return false;
+    };
+    events.iter().all(|(event, groups)| {
+        let mut name = String::new();
+        for c in event.chars() {
+            if c.is_ascii_uppercase() && !name.is_empty() {
+                name.push('_');
+            }
+            name.push(c.to_ascii_lowercase());
+        }
+        groups.as_array().is_some_and(|groups| {
+            groups.iter().enumerate().all(|(g, group)| {
+                let count = group["hooks"].as_array().map_or(0, Vec::len);
+                count > 0
+                    && (0..count).all(|h| {
+                        let key = format!("{}:{name}:{g}:{h}", file.display());
+                        state
+                            .and_then(|state| state.get(&key)?.get("trusted_hash")?.as_str())
+                            .is_some_and(|hash| !hash.is_empty())
+                    })
+            })
+        })
+    })
+}
+
 pub fn settings(codex_home: &Path, project: &Path, sandbox: String) -> io::Result<Config> {
     let text = fs::read_to_string(codex_home.join("config.toml"))?;
     let config: toml::Value = text.parse().map_err(io::Error::other)?;
@@ -250,16 +292,14 @@ pub fn settings(codex_home: &Path, project: &Path, sandbox: String) -> io::Resul
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    // Trust hashes are CLI-owned. Fail closed for hooks instead of guessing its storage schema.
-    let hooks_absent = config.get("hooks").is_none()
+    let hooks_trusted = user_hooks_trusted(codex_home, &config)
         && local.as_ref().is_none_or(|c| c.get("hooks").is_none())
-        && !codex_home.join("hooks.json").exists()
         && !project.join(".codex/hooks.json").exists()
         && config.get("plugins").is_none();
     Ok(Config {
         sandbox,
         project_trusted: trusted,
-        hooks_trusted: hooks_absent,
+        hooks_trusted,
         update_prompt_disabled: config
             .get("check_for_update_on_startup")
             .and_then(toml::Value::as_bool)
