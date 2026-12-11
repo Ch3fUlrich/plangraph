@@ -32,6 +32,39 @@ use std::time::Duration;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) use checks::ready::observe as landing_waiting;
+pub(crate) use checks::ready::release_gate;
+
+/// Deliver one release finding per host, revision and step, counting repeat observations.
+pub(crate) fn release_failure(
+    home: &Path,
+    host: &str,
+    sha: &str,
+    step: &str,
+    error: &str,
+) -> Result<(), String> {
+    let store = Store::new(&home.join(".local/state/plangraph/oversight"));
+    let reading = inbox::Reading {
+        host,
+        check: "host-sync",
+        probe: None,
+        dedup: "<host>:<check>:<normalized reason>",
+        to: &["attended-impl".into()],
+        now: SystemClock.now(),
+        period: 0,
+        clear_after: 1,
+    };
+    let subject = format!("{sha}:{step}");
+    let mut signal = finding::Signal::new(
+        &subject,
+        finding::Severity::Warn,
+        &format!("{sha} {step}: {error}"),
+    );
+    signal.evidence = serde_json::json!({"host": host, "sha": sha, "step": step, "error": error});
+    store.edit(|inbox| {
+        inbox.observe_with_coverage(&reading, vec![signal], false);
+        Ok(())
+    })
+}
 
 const USAGE: &str = "usage: plangraph oversight run --due | run --check ID | inbox --role ROLE [--json] [--open] | ack ID --item KEY [--lesson LE] [--fix SHA] | handoff-check";
 

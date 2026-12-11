@@ -172,7 +172,27 @@ the selected SSH route has a confirmed outage.
 
 ## Host release binaries
 
-Use `host-sync --refresh-main REPO` for the host timer's main-checkout update
+Configure `host-sync.json` in the Plangraph configuration directory with the
+absolute `repo` checkout path, the `github_repo` slug, this `host` ID, the
+`canary` ID, and the absolute `shared_state` directory mounted on every
+host. Set `whoami` and `spawn` to argv arrays for the read-only Keeper
+identity check and a dry-run spawn. The optional `units` array names tracked
+user service or timer files to publish. The optional `with_keeper_backup`
+flag includes the Keeper backup binary. Set PATH and the pinned Cargo target
+in `host-sync.env`.
+
+Only the exact main tip with green required checks can roll out. The canary
+publishes a shared receipt after health passes. A failed activation restores
+the prior checkout, binaries, stamps and managed unit files, marks the SHA bad
+and requests one revert pull request. A Keeper schema change holds the release
+before activation. Read each host’s failures with
+`plangraph oversight inbox --role attended-impl`.
+
+
+The `plangraph-host-sync.timer` runs `plangraph host-sync run` from the installed
+binary. Install the tracked service and timer after configuring the host; this
+replaces the hand-placed timer service command. For an explicit checkout update,
+`host-sync --refresh-main REPO` performs a main-checkout fast-forward
 and release install. It retries an unsuccessful fetch up to three times and
 uses a ref advanced by a concurrent fetch after a ref-lock race. It fast-forwards
 only, checks the installed artifacts and prints `at <main> installed <rust-tree>`

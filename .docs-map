@@ -133,3 +133,5 @@ rust/plangraph-cli/src/land/join-regressions.toml -> docs/landing-train.md
 rust/plangraph-cli/src/ci_watch/train_reds*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/delivery.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/reseat*.rs -> docs/landing-train.md
+rust/plangraph-cli/src/host_sync_release/rollout*.rs -> deploy/systemd/README.md
+rust/plangraph-cli/tests/host_sync_rollout.rs -> deploy/systemd/README.md
