@@ -7,6 +7,7 @@ rust/pg-mcp/** -> docs/keeper/mcp-rust.md
 rust/pg-probe/** -> docs/context-probes.md
 rust/pg-reap/** -> docs/pg-reap.md
 rust/plangraph-cli/src/feeder/form.rs -> docs/writer-feeder.md
+rust/plangraph-cli/src/feeder/batch_admission.rs -> docs/writer-feeder.md
 src/plangraph/fleet_sync/** -> docs/fleet-sync.md
 src/plangraph/keeper/** -> docs/KEEPER.md
 src/plangraph/routing_support/clients.py -> docs/lean-review-harness.md
