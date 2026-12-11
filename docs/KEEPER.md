@@ -52,7 +52,8 @@ optional tables. Keeper storage error groups report PostgreSQL driver errors.
 
 The one-time SQLite copy command was removed after the cutover. Use the
 [keeper backup procedure](keeper-backup.md) for the live schema. Quota alarms
-read the separate gateway snapshot through routing support.
+read the separate gateway snapshot through routing support, which also builds
+the gateway container fallback.
 Event types: `item_created, item_defined, claimed, delegated, released, lease_expired, evidence_added, submitted,
 changes_requested, review_passed, cancelled, priority_set, kind_set, incident_appended`. `items.state`, `epoch`, `claimed_by`, … are a CACHE written in the same
 transaction as the event; `verify_integrity` proves cache == fold. Retired exec run fences are uncapped per card and survive close; delayed parks without an observed state cannot overwrite newer attempt state writes, and park state moves follow the forward table while legal parks release claims. See `adr-exec-ownership.md`.

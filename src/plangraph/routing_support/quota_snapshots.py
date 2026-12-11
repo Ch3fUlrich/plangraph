@@ -124,6 +124,13 @@ def _history(db):
     return rows
 
 
+def quota_container_script(query):
+    """Build the read-only gateway fallback for a quota history query."""
+    return ('const D=require("better-sqlite3");'
+            'const d=new D("/app/data/storage.sqlite",{readonly:true});'
+            f'console.log(JSON.stringify(d.prepare({json.dumps(query)}).all(process.argv[2]||"")));')
+
+
 def quota_history_rows(db_path, query, since_iso):
     """Fetch bounded history from the gateway's read-only SQLite snapshot."""
     con = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
