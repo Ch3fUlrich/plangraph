@@ -33,8 +33,18 @@ pub(crate) fn refusal_reason(message: &str) -> Option<&'static str> {
 /// admitted `item_keys` and the mark that they were admitted. Only this verb sets the mark.
 pub(crate) fn execute(
     args: &[String],
+    input: impl Read,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    execute_with(args, input, out, admit_lane)
+}
+
+/// Parse, validate, and print the CLI request using the supplied admission boundary.
+fn execute_with(
+    args: &[String],
     mut input: impl Read,
     out: &mut dyn Write,
+    admit: impl FnOnce(&Path, &Args) -> Result<Args, ToolError>,
 ) -> Result<(), String> {
     let [flag, state] = args else {
         return Err(USAGE.into());
@@ -61,7 +71,7 @@ pub(crate) fn execute(
     }
     // The options no host state decides are refused before any run record is read.
     crate::native_writer_host::check_launch_card(&args["card"])?;
-    let admitted = admit_lane(&PathBuf::from(state), &args)
+    let admitted = admit(&PathBuf::from(state), &args)
         .map_err(|error| error.into_error_data().message.into_owned())?;
     writeln!(out, "{}", admitted["card"]).map_err(|error| error.to_string())
 }
@@ -95,12 +105,31 @@ pub(crate) fn card_keys(card: &Value, inherited: Option<String>) -> Vec<String> 
 /// keys replace the card's `item_keys`, with the mark that they were admitted; any `item_keys`
 /// or mark the caller sent is dropped.
 pub(crate) fn admit_lane(state: &Path, args: &Args) -> Result<Args, ToolError> {
+    admit_with(
+        state,
+        args,
+        std::env::var("PLANGRAPH_SPAWN_ITEM").ok(),
+        pg_spawnd::lane_keeper::admit,
+    )
+}
+
+/// Check local ownership first, confirm the keys with Keeper, then mark the returned card.
+fn admit_with(
+    state: &Path,
+    args: &Args,
+    inherited_item: Option<String>,
+    keeper: impl FnOnce(
+        &[String],
+        Option<&Path>,
+        Option<&str>,
+    ) -> Result<(), pg_spawnd::lane_guard::Refusal>,
+) -> Result<Args, ToolError> {
     use pg_spawnd::lane_guard::{admit_launch, LaunchRequest};
     let card = &args["card"];
     let prompt = args["prompt"]
         .as_str()
         .ok_or_else(|| parameter("prompt must be a string"))?;
-    let extra = card_keys(card, std::env::var("PLANGRAPH_SPAWN_ITEM").ok());
+    let extra = card_keys(card, inherited_item);
     let keys = admit_launch(&LaunchRequest {
         prompt,
         extra: &extra,
@@ -109,7 +138,7 @@ pub(crate) fn admit_lane(state: &Path, args: &Args) -> Result<Args, ToolError> {
     .and_then(|keys| {
         let repo = card["repo"].as_str().map(Path::new);
         let reason = card["lane_override_reason"].as_str();
-        pg_spawnd::lane_keeper::admit(&keys, repo, reason)?;
+        keeper(&keys, repo, reason)?;
         Ok(keys)
     })
     .map_err(|refusal| match refusal.code {
@@ -129,6 +158,12 @@ pub(crate) fn admit_lane(state: &Path, args: &Args) -> Result<Args, ToolError> {
     }
     card.insert("lane_admitted".into(), Value::Bool(true));
     Ok(admitted)
+}
+
+/// Admit against fixture run records and a Keeper response with no open lanes.
+#[cfg(test)]
+pub(crate) fn admit_fixture(state: &Path, args: &Args) -> Result<Args, ToolError> {
+    admit_with(state, args, None, |_, _, _| Ok(()))
 }
 
 #[cfg(test)]

@@ -141,7 +141,7 @@ range even when the train has moved ahead of public main.
 The changed-line check takes effect once the comparison base contains the
 policy (D-7209). From that base it inspects each proposed commit, using the
 automatic-merge comparison for two-parent merges. Both checks classify source
-using its suffix or the interpreter in the committed shebang. The added-file check also
+using its suffix or the interpreter in the committed shebang of a text prefix. The added-file check also
 runs on the range that installs the policy. Deletions pass.
 
 Adding Python lines requires a `Python-Edit: D-id reason` trailer with an
