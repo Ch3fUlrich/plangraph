@@ -242,6 +242,7 @@ def _add_writes(sub):
     define.add_argument("key", nargs="?")
     define.add_argument("--file", required=True)
     define.add_argument("--edit", action="store_true")
+    define.add_argument("--check", action="store_true", help="validate a create batch without writing")
     define.add_argument("--tier", choices=("standard", "high", "none"),
                         default=None, help="override review_tier on create")
 

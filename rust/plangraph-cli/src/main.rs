@@ -158,6 +158,9 @@ fn run() -> i32 {
             return 2;
         }
     };
+    if matches!(args.as_slice(), [keeper, define, ..] if keeper == "keeper" && define == "define") {
+        return plangraph_cli::keeper_define::run(&effective, &args[2..]);
+    }
     if matches!(args.as_slice(), [keeper, events, ..] if keeper == "keeper" && events == "events") {
         return match plangraph_cli::keeper_events::cli(&effective, &args[2..]) {
             Ok(page) => {

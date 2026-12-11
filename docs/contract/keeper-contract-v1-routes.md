@@ -126,6 +126,15 @@ description is missing. State starts `open`. Errors: `400 validation|cycle`,
 `403` (project scope, cross-project dependency, tier), `409 conflict|locked`
 (key exists). Atomic: any failure creates nothing.
 
+Set `check: true` in the object body to validate a create batch with the same
+authorisation and graph checks. Success returns `{checked:[keys]}`. Independent
+row errors are reported together. A check does not create definitions, events,
+or write receipts. The check is a preview of the current graph, so a later
+create runs the validators again.
+
+Run `plangraph keeper define --check --file FILE` or `pg define --check --file FILE`
+before submitting a definition file. Both commands use the Keeper service.
+
 ### `POST /v1/import_items`
 Router. Same body; honours `state` = `open|claimed|in_review` (claimed items get
 epoch 1 and `claimed_by = owner`). `done`/`cancelled` are `400`. [Created].

@@ -124,7 +124,11 @@ def cmd_grant_apply(args, session):
 
 
 def cmd_define(args, session):
+    """Create, edit, or validate definitions in a JSON file."""
     from .cli_verbs import _refuse, write
+    check = getattr(args, "check", False)
+    if check and args.edit:
+        return _refuse("--check validates creates and cannot be combined with --edit")
     path = Path(args.file)
     payload = json.loads(path.read_text(encoding="utf-8"))
     if args.edit:
@@ -139,12 +143,15 @@ def cmd_define(args, session):
     # The store checks decisions after duplicate/conflict/lock refusals.
     checked = [item for item in items if isinstance(item, dict)
                and item.get("kind") != "decision"] if isinstance(items, list) else []
-    if error := creation_error(checked):
+    if not check and (error := creation_error(checked)):
         return _refuse(error)
     if tier := getattr(args, "tier", None):
         for definition in (items if isinstance(items, list) else [items]):
             if isinstance(definition, dict):
                 definition["review_tier"] = tier
+    if check:
+        return write(session, "create_items", {"items": items, "check": True},
+                     lambda r: f"checked {len(r['checked'])} item(s)")
     return write(session, "create_items", {"items": items},
                   lambda r: fmt.result_text("create_items", r))
 

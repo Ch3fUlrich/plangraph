@@ -44,6 +44,9 @@ Read before a landing, a close, or a keeper verb.
   claims) and l1 role (`claim`, `define`, `incident`, `evidence`, `release`, `heartbeat`; a claim
   holds a 2 h lease). `define --file` takes `{"items": [{"project", "id", ...}]}`; a new item
   needs a goal reaching it through `depends_on`; add the gate edge yourself.
+- When a brief produces definition JSON, run `pg define --check --file FILE` before
+  submission so Keeper reports invalid rows before applying the batch.
+  Source: `rust/plangraph-cli/tests/keeper_define_check.rs::define_check_reports_batch_errors_without_creating_items_or_events`.
 - Closing after a rollout is one command, run once per train, never a reason to wait:
   `plangraph land-train finish --pr <n> --previous-main <sha> --data-repo <data checkout>
   --deploy host=<h>,unit=<u> --note 'rollout done, schema <n>'` with `PG_LAND_KEEPER_ROUTER` and
