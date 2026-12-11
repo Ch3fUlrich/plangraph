@@ -1,5 +1,4 @@
-//! `land-train join-check`: replay a linear batch onto the train head in a private scratch checkout and
-//! run the entry-set checks on the combined tree, leaving the caller's repository untouched.
+//! Replay a linear batch onto the train head and check the joined tree in a private checkout.
 use super::cut_gate::{pin_env, resolve};
 use super::git;
 use std::collections::{BTreeMap, BTreeSet};
@@ -257,6 +256,11 @@ pub(super) fn join(
     let train_head = resolve(CMD, repo, train_head)?;
     let batch_base = resolve(CMD, repo, batch_base)?;
     let batch_head = resolve(CMD, repo, batch_head)?;
+    if !git::is_ancestor(repo, &batch_base, &batch_head)? {
+        return Err(format!(
+            "join refused: batch base {batch_base} is not an ancestor of batch head {batch_head}"
+        ));
+    }
     let range = format!("{batch_base}..{batch_head}");
     let commits = git::commits(repo, &range)?;
     if commits.is_empty() {
@@ -372,4 +376,25 @@ pub fn run_cli(
         "join ok: {count} commits checked on {}, checks passed (scratch head not retained)",
         short(&train_head),
     )])
+}
+
+#[test]
+fn rejects_an_unrelated_batch_base_before_replay() {
+    use super::build_tests::g;
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path();
+    g(path, &["init", "-q"]);
+    g(path, &["commit", "--allow-empty", "-qm", "train"]);
+    let head = g(path, &["commit-tree", "HEAD^{tree}", "-m", "batch"]);
+    let train = g(path, &["rev-parse", "HEAD"]);
+    let checks = EntrySet {
+        script: Path::new("unused"),
+        python: &|| panic!("checks must not run for a divergent base"),
+    };
+    let error = join(path, &train, &train, &head, &checks).unwrap_err();
+    assert_eq!(
+        error,
+        format!("join refused: batch base {train} is not an ancestor of batch head {head}")
+    );
+    assert_eq!(g(path, &["rev-parse", "HEAD"]), train);
 }
