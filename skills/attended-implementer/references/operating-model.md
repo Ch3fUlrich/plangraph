@@ -160,6 +160,13 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 - Most frictions are known ones. Search the whole keeper first and reopen or extend; a new item only when
   nothing matches, and it states everything its writer needs: `skills/plangraph-oversight/references/item-standard.md`.
   The same standard holds for old items: fill in what is missing before they go into a batch.
+- Review seats are Muse Ember and SubQ Savant, both at max effort, the cheapest fast pair of two families (owner,
+  2026-12-11, D-7206). SubQ trains on what it reads: never give it private code.
+- A session start never fails, and a working successor retires its predecessor (owner, 2026-12-11, D-7205); test the
+  start with a dry run before the ready step. The successor runs on Opus at medium effort.
+- The basic-analysis project has its own writer limit and does not count in the fleet's (D-7205). A small fix such as a
+  version pin gets no extra full CI run.
+- Builds reuse earlier work on every host: incremental, one warm target per writer, one cargo command at a time.
 - All code is Rust; the whole code base moves to Rust. Python is frozen: no new or changed Python, a fix becomes
   a Rust implementation and the Python is deleted (owner, 2026-12-11, D-7207). One implementation per
   capability; no duplicate names.
