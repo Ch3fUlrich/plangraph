@@ -1,0 +1,1 @@
+Register the credential-read guard and check shell operands across directory changes, descriptor redirects, and here-documents. Allow the fleet-bus inventory without granting access through credential symlinks.
