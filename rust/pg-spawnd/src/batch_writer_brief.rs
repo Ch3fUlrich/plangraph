@@ -101,6 +101,13 @@ impl RunValues {
         }
         // The live list of the checkout, never a copy: an edit of one of these needs a router Gate-Edit D-id.
         // The real checkout of the caller is read first; `WORKTREE` may be a display value.
+        // The word budget bounds the prose of the run values; the item trailers grow with the batch and
+        // the gate path list is the checkout's own, so neither counts.
+        let words = brief[run_start..]
+            .lines()
+            .filter(|line| !line.starts_with("Plan-Item:"))
+            .map(|line| line.split_whitespace().count())
+            .sum::<usize>();
         let paths = match crate::brief_gate_paths::read(&checkout.to_string_lossy())? {
             Some(paths) => Some(paths),
             None => crate::brief_gate_paths::read(&worktree)?,
@@ -113,7 +120,6 @@ impl RunValues {
             )
             .unwrap();
         }
-        let words = brief[run_start..].split_whitespace().count();
         if words > RUN_WORD_LIMIT {
             return Err(format!(
                 "batch writer Run values must contain at most {RUN_WORD_LIMIT} words (got {words})"

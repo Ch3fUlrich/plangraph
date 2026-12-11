@@ -204,15 +204,23 @@ fn borrows_plain_text_unchanged() {
     assert!(matches!(render(text).unwrap(), Cow::Borrowed(brief) if brief == text));
 }
 
+/// The prose of the run values and its non-item trailers count; the item trailers and the gate paths do not.
+fn prose_words(run: &str) -> usize {
+    run.lines()
+        .filter(|line| !line.starts_with("Plan-Item:") && !line.starts_with("GATE_PATHS"))
+        .map(|line| line.split_whitespace().count())
+        .sum()
+}
+
 #[test]
-fn run_values_count_includes_trailers_and_refuses_over_budget() {
+fn run_values_count_prose_and_refuse_over_budget() {
     let checkout = tempfile::tempdir().unwrap();
     let mut input = fixture();
     let text = format!("{PREFIX}{input}");
     let rendered = render_in(&text, checkout.path()).unwrap();
     let (items, run) = rendered.split_once("# Run values\n").unwrap();
     assert!(items.contains("### demo:FIXTURE"));
-    let words = run.split_whitespace().count();
+    let words = prose_words(run);
     let trailer = input["run"]["trailers"][1].as_str().unwrap().to_owned();
     for max in [150, 151] {
         input["run"]["trailers"][1] = json!(format!("{trailer}{}", " word".repeat(max - words)));
@@ -224,6 +232,19 @@ fn run_values_count_includes_trailers_and_refuses_over_budget() {
             assert!(result.unwrap_err().contains("at most 150 words"));
         }
     }
+}
+
+#[test]
+fn a_batch_of_twenty_items_is_not_refused_for_its_item_trailers() {
+    let checkout = tempfile::tempdir().unwrap();
+    let mut input = fixture();
+    let trailers = input["run"]["trailers"].as_array_mut().unwrap();
+    for n in 0..20 {
+        trailers.push(json!(format!("Plan-Item: plangraph:ITEM-{n}-WITH-A-LONG-KEY")));
+    }
+    let text = format!("{PREFIX}{input}");
+    let rendered = render_in(&text, checkout.path()).unwrap();
+    assert!(rendered.contains("Plan-Item: plangraph:ITEM-19-WITH-A-LONG-KEY"));
 }
 
 #[test]
