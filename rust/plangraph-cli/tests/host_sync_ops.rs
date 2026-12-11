@@ -17,7 +17,7 @@ fn host_sync_installs_and_checks_controller_ops() {
     fs::write(ops.join("required-roles.json"), "[]").unwrap();
     for name in ["handoff-check", "resume-digest", "fleet-name"] {
         pg_worker_core::executable_test_support::write_executable(
-            &tools.join(name),
+            tools.join(name),
             "#!/bin/sh\nexit 0\n",
         );
     }
