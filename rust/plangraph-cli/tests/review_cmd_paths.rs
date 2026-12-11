@@ -41,7 +41,8 @@ fn newline_file_name_is_refused_before_any_seat() {
     let head = git(&work, &["rev-parse", "HEAD"]);
     let (out, log) = review_in_repo(&work, tmp.path(), &base, &head);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid diff path"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("invalid Git diff path"), "{stderr}");
     assert!(!fs::read_to_string(&log)
         .map(|l| l.contains("\"spawn\""))
         .unwrap_or(false));

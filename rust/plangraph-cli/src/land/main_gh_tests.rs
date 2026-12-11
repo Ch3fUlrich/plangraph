@@ -34,20 +34,23 @@ fn the_matrix_file_names_every_job_of_the_workflow() {
             "the README job is not required in tier {tier}"
         );
     }
-    assert_eq!(
-        matrix.tiers["self"]
-            .values()
-            .filter(|s| *s == "sqlite")
-            .count(),
-        4
-    );
-    assert_eq!(
-        matrix.tiers["hosted"]
-            .values()
-            .filter(|s| *s == "sqlite")
-            .count(),
-        3
-    );
+    for (tier, general_shards) in [("self", 4), ("hosted", 3)] {
+        for (suite, name, shards) in [
+            ("python", "general", general_shards),
+            ("postgres", "Postgres keeper: contract and storage", 3),
+        ] {
+            let jobs = &matrix.tiers[tier];
+            assert_eq!(
+                jobs.values().filter(|value| *value == suite).count(),
+                shards,
+                "{suite} in tier {tier}"
+            );
+            for shard in 1..=shards {
+                let job = format!("Python tests, {name} (shard {shard} of {shards})");
+                assert_eq!(jobs.get(&job).map(String::as_str), Some(suite), "{job}");
+            }
+        }
+    }
 }
 
 /// A recorded listing: one push run with a failed first attempt and a green second one.

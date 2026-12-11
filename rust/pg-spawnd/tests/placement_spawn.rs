@@ -412,7 +412,7 @@ fn registered_mimo_diff(routed: u64, prepared: Option<u64>, fits: bool) {
     assert_eq!(row["attempts"][0]["skip_reason"], "prompt_too_large");
     let err = row["error"].as_str().unwrap();
     assert!(
-        err.contains("inline_diff_failed: prompt_too_large:")
+        err.starts_with("prompt_too_large: inline_diff_oversized:")
             && err.contains("max_request_tokens 10"),
         "{err}"
     );
