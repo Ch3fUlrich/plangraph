@@ -54,7 +54,7 @@ that `demo:LOCAL-1` reaches `done`.
 ```bash
 (
 set -euo pipefail
-POSTGRES_ID=$(docker run --rm -d -p 127.0.0.1::5432 \
+POSTGRES_ID=$(docker run --rm -d -p 127.0.0.1:0:5432 \
   -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=keeper postgres:16)
 trap 'docker stop "$POSTGRES_ID" >/dev/null' EXIT
 for _ in $(seq 1 30); do
