@@ -187,16 +187,19 @@ pub fn regressions(repo: &Path, base: &str, head: &str) -> Result<Vec<String>, S
             }
         }
     }
-    for row in current.values() {
+    for (name, row) in &current {
         let old = counts(repo, base, row)?;
+        // A row binds new lines from the base that holds it; the change that adds the row is judged by its allowance.
+        let binding = previous.contains_key(name);
         for (path, lines) in counts(repo, head, row)? {
             let count: usize = lines.values().sum();
             let budget = row.allowed.get(&path).copied().unwrap_or_default();
-            let added = lines.iter().any(|(line, count)| {
-                old.get(&path)
-                    .and_then(|prior| prior.get(line))
-                    .is_none_or(|prior| count > prior)
-            });
+            let added = binding
+                && lines.iter().any(|(line, count)| {
+                    old.get(&path)
+                        .and_then(|prior| prior.get(line))
+                        .is_none_or(|prior| count > prior)
+                });
             if added || count > budget {
                 errors.push(format!(
                     "{path}: retired {} ({}) has {count} match(es), allowance {budget}{}",
