@@ -1,81 +1,22 @@
 //! Group oversized inline review diffs by top-level directory and aggregate group seat verdicts.
-use crate::{
-    errors::ToolError,
-    launch::LaunchSpec,
-    prompt::{
-        diff_cap, leg_max_request_tokens, oversized_reason, resolve_inline_diff_target,
-        InlineDiffError,
-    },
-    prompt_git::{list_changed_files, read_diff},
-};
-use pg_worker_core::{
-    hosts::RepoEntry,
-    review_split as core,
-    run::{record::valid_run_id, record_io::atomic_write_private},
-    workspace::DiffRef,
-};
+use crate::errors::ToolError;
+#[cfg(test)]
+use crate::prompt::InlineDiffError;
+use pg_worker_core::run::{record::valid_run_id, record_io::atomic_write_private};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 pub(crate) use pg_worker_core::review_split::{group_banner, parse_verdict_text, SeatVerdict};
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn plan_groups_from_measured(
     files: Vec<(String, Vec<u8>)>,
     leg: &Value,
     original: &str,
     mandatory: bool,
 ) -> Result<Vec<Vec<String>>, InlineDiffError> {
-    core::plan_groups_from_measured(files, leg, original, mandatory)
+    pg_worker_core::review_split::plan_groups_from_measured(files, leg, original, mandatory)
         .map_err(InlineDiffError::Oversized)
-}
-
-pub(crate) fn plan_groups_for_repo(
-    repo: &RepoEntry,
-    diff: &DiffRef,
-    leg: &Value,
-    original: &str,
-    mandatory: bool,
-) -> Result<Vec<Vec<String>>, InlineDiffError> {
-    let files = list_changed_files(repo, diff)?;
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let cap = diff_cap(leg);
-    let max_tokens = leg_max_request_tokens(leg);
-    let mut measured = Vec::with_capacity(files.len());
-    for file in files {
-        let single = DiffRef {
-            repo_id: diff.repo_id.clone(),
-            base_sha: diff.base_sha.clone(),
-            head_sha: diff.head_sha.clone(),
-            paths: Some(vec![file.clone()]),
-        };
-        let bytes = read_diff(repo, &single, cap).map_err(|err| match err {
-            InlineDiffError::TooLarge => oversized_reason(cap, max_tokens, Some(&file)),
-            other => other,
-        })?;
-        measured.push((file, bytes));
-    }
-    plan_groups_from_measured(measured, leg, original, mandatory)
-}
-
-pub(crate) fn plan_review_groups(
-    args: &Value,
-    leg: &Value,
-    launch: &LaunchSpec,
-    repos: &BTreeMap<String, RepoEntry>,
-    enabled: bool,
-) -> Result<Option<Vec<Vec<String>>>, InlineDiffError> {
-    let effective = crate::prompt::effective_prompt_leg(leg, launch);
-    let leg = effective.as_ref();
-    let Some((diff, repo, text, mandatory)) =
-        resolve_inline_diff_target(args, leg, launch, repos, enabled)?
-    else {
-        return Ok(None);
-    };
-    let groups = plan_groups_for_repo(repo, &diff, leg, &text, mandatory)?;
-    Ok((!groups.is_empty()).then_some(groups))
 }
 
 pub(crate) fn seat_verdict(state: &Path, record: &Value) -> SeatVerdict {
@@ -203,6 +144,9 @@ pub(crate) fn save_seat_group(state: &Path, envelope: &Value) -> Result<(), Tool
         "seat_group": id,
         "runs": runs,
         "groups": envelope["groups"],
+        "manifest": envelope["manifest"],
+        "manifest_digest": envelope["manifest_digest"],
+        "part_attempts": envelope["part_attempts"],
         "status": envelope["status"],
         "verdict": envelope["verdict"],
         "passed": envelope["passed"],
@@ -277,263 +221,6 @@ pub(crate) fn unstarted_groups(
     envelope["incomplete"] = json!(true);
     save_seat_group(state, &envelope)?;
     Ok(envelope)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn spawn_rust_split_groups(
-    runs: &crate::runs::Runs,
-    state: &Path,
-    args: &crate::placement::Args,
-    host: &str,
-    role: &Value,
-    plan: &Value,
-    leg: &Value,
-    cwd: &Path,
-    dry: bool,
-    groups: &[Vec<String>],
-    launch: &mut impl FnMut(&Path, &Value) -> Result<LaunchSpec, ToolError>,
-) -> Result<Value, ToolError> {
-    use pg_worker_core::run::record::{new_job_id, new_run_id};
-    if groups.is_empty() {
-        return Err(ToolError::Refused {
-            kind: crate::errors::RefusalKind::Spawn,
-            message: "review split: no changed files in the diff range".into(),
-            legs: vec![],
-        });
-    }
-    let seat_group_id = format!("seats-{}", &new_run_id()["run-".len()..]);
-    let total = groups.len();
-    let mut run_ids = Vec::with_capacity(total);
-    let mut held = Vec::new();
-    for (idx, group_paths) in groups.iter().enumerate() {
-        let index = idx + 1;
-        let started = (|| -> Result<String, ToolError> {
-            let group_args = admit_group(
-                state,
-                plan,
-                index,
-                dry,
-                args,
-                &mut held,
-                &mut crate::seat_admission::Live { state, args },
-            )?;
-            let args = &group_args;
-            let (run_id, job_id) = (new_run_id(), new_job_id());
-            let mut spec = launch(
-                state,
-                &json!({
-                    "run_id":run_id,"job_id":job_id,"role":role,"dry_run":dry,"leg":leg,
-                    "writer_families":args.get("writer_families").cloned().unwrap_or(json!([])),
-                    "review_of":args.get("review_of"),
-                    "prompt":args["prompt"],"card":args["card"],"cwd":cwd.to_string_lossy(),"state":state.to_string_lossy()
-                }),
-            )?;
-            let review = crate::prompt::prepare_launch_group(
-                args,
-                leg,
-                &mut spec,
-                dry,
-                Some((index, total, group_paths)),
-            )?;
-            runs.start_prepared(
-                state,
-                args,
-                host,
-                role,
-                plan,
-                leg,
-                &run_id,
-                &job_id,
-                spec,
-                review.as_ref(),
-                &json!({}),
-                dry,
-                Some((&seat_group_id, index, total, group_paths)),
-            )?;
-            Ok(run_id)
-        })();
-        match started {
-            Ok(run_id) => run_ids.push(run_id),
-            Err(error) if dry => return Err(error),
-            // A fallback seat gets no second fallback: it fails its group with the ids it started.
-            Err(error) if args.get(crate::seat_fallback::FLAG) == Some(&json!(true)) => {
-                return unstarted_groups(state, &seat_group_id, &run_ids, total, error)
-            }
-            // The group could not start: this and every later group's paths go to both fallback
-            // seats, and the runs already started keep their ids in the same seat group.
-            Err(_) => {
-                return crate::spawn::cover_with_fallback(
-                    state,
-                    args,
-                    host,
-                    runs,
-                    role,
-                    &run_ids,
-                    total,
-                    Some(&groups[idx..].concat()),
-                )
-            }
-        }
-    }
-    finish_group_seats(
-        state,
-        &seat_group_id,
-        &run_ids,
-        args.get("wait_seconds"),
-        dry,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn spawn_adapter_split_groups(
-    runs: &crate::runs::Runs,
-    state: &Path,
-    args: &crate::placement::Args,
-    host: &str,
-    role: &Value,
-    plan: &Value,
-    leg: &Value,
-    cwd: &Path,
-    dry: bool,
-    prepared: &LaunchSpec,
-    launch: &mut impl FnMut(&Path, &Value) -> Result<LaunchSpec, ToolError>,
-) -> Result<Value, ToolError> {
-    use pg_worker_core::run::record::{new_job_id, new_run_id};
-    let diff_ref = &args["card"]["diff_ref"];
-    let repo_root = diff_ref["repo"]
-        .as_str()
-        .filter(|p| Path::new(p).is_dir())
-        .ok_or_else(|| ToolError::Internal("invalid diff_ref repo".into()))?;
-    let base_rev = diff_ref["base"]
-        .as_str()
-        .ok_or_else(|| ToolError::Internal("invalid diff_ref base".into()))?;
-    let head_rev = diff_ref["head"]
-        .as_str()
-        .ok_or_else(|| ToolError::Internal("invalid diff_ref head".into()))?;
-    let base_sha = pg_worker_core::run::scrub::resolve_commit_sha(Path::new(repo_root), base_rev)
-        .ok_or_else(|| ToolError::Internal("inline diff git failed".into()))?;
-    let head_sha = pg_worker_core::run::scrub::resolve_commit_sha(Path::new(repo_root), head_rev)
-        .ok_or_else(|| ToolError::Internal("inline diff git failed".into()))?;
-    let repo_entry = RepoEntry {
-        root: repo_root.to_owned(),
-        worktrees_root: String::new(),
-        remote: String::new(),
-        python: None,
-        import_roots: vec![],
-        cache_env: Default::default(),
-        live_dir: None,
-        health_checks: None,
-    };
-    let diff = DiffRef {
-        repo_id: "repo".into(),
-        base_sha,
-        head_sha,
-        paths: None,
-    };
-    let prompt = args["prompt"].as_str().unwrap_or("");
-    let composed = prepared
-        .prompt
-        .as_deref()
-        .ok_or_else(|| ToolError::Internal("split preparation has no composed prompt".into()))?;
-    let effective = crate::prompt::effective_prompt_leg(leg, prepared);
-    let leg = effective.as_ref();
-    let groups = plan_groups_for_repo(
-        &repo_entry,
-        &diff,
-        leg,
-        composed,
-        crate::prompt::is_inline_only(leg),
-    )
-    .map_err(|e| match e {
-        InlineDiffError::TooLarge | InlineDiffError::Oversized(_) => ToolError::Refused {
-            kind: crate::errors::RefusalKind::Spawn,
-            message: e.to_string(),
-            legs: vec![],
-        },
-        other => ToolError::Internal(other.to_string()),
-    })?;
-    if groups.is_empty() {
-        return Err(ToolError::Refused {
-            kind: crate::errors::RefusalKind::Spawn,
-            message: "review split: no changed files in the diff range".into(),
-            legs: vec![],
-        });
-    }
-    let seat_group_id = format!("seats-{}", &new_run_id()["run-".len()..]);
-    let total = groups.len();
-    let mut run_ids = Vec::with_capacity(total);
-    let mut held = Vec::new();
-    for (idx, group_paths) in groups.iter().enumerate() {
-        let index = idx + 1;
-        let started = (|| -> Result<String, ToolError> {
-            let (run_id, job_id) = (new_run_id(), new_job_id());
-            let mut child_args = admit_group(
-                state,
-                plan,
-                index,
-                dry,
-                args,
-                &mut held,
-                &mut crate::seat_admission::Live { state, args },
-            )?;
-            child_args["card"]["diff_ref"]["paths"] = json!(group_paths);
-            let group_prompt = format!("{}{}", group_banner(index, total, group_paths), prompt);
-            child_args["prompt"] = json!(group_prompt);
-            let mut spec = launch(
-                state,
-                &json!({
-                    "run_id":run_id,"job_id":job_id,"role":role,"dry_run":dry,"leg":leg,
-                    "writer_families":child_args.get("writer_families").cloned().unwrap_or(json!([])),
-                    "review_of":child_args.get("review_of"),
-                    "prompt":child_args["prompt"],"card":child_args["card"],"cwd":cwd.to_string_lossy(),"state":state.to_string_lossy()
-                }),
-            )?;
-            let review = crate::prompt::prepare_launch(&child_args, leg, &mut spec, dry)?;
-            runs.start_prepared(
-                state,
-                &child_args,
-                host,
-                role,
-                plan,
-                leg,
-                &run_id,
-                &job_id,
-                spec,
-                review.as_ref(),
-                &json!({}),
-                dry,
-                Some((&seat_group_id, index, total, group_paths)),
-            )?;
-            Ok(run_id)
-        })();
-        match started {
-            Ok(run_id) => run_ids.push(run_id),
-            Err(error) if dry => return Err(error),
-            // A fallback seat gets no second fallback: it fails its group with the ids it started.
-            Err(error) if args.get(crate::seat_fallback::FLAG) == Some(&json!(true)) => {
-                return unstarted_groups(state, &seat_group_id, &run_ids, total, error)
-            }
-            Err(_) => {
-                return crate::spawn::cover_with_fallback(
-                    state,
-                    args,
-                    host,
-                    runs,
-                    role,
-                    &run_ids,
-                    total,
-                    Some(&groups[idx..].concat()),
-                )
-            }
-        }
-    }
-    finish_group_seats(
-        state,
-        &seat_group_id,
-        &run_ids,
-        args.get("wait_seconds"),
-        dry,
-    )
 }
 
 pub(crate) fn finish_group_seats(

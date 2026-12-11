@@ -420,7 +420,7 @@ impl Host {
             &[super::WRITER_MODEL],
             &trusted_python,
         )?;
-        let max_min = 60;
+        let max_min = 60_u32;
         let brief_keys = context::item_keys(&self.brief);
         let item = writer["item_key"].as_str().or(match brief_keys.as_slice() {
             [key] => Some(key.as_str()),
@@ -480,6 +480,33 @@ impl Host {
             self.review_prompt((base, diff_base), head, prev, &families, &versioned, &skill)?;
         let prompt_path = self.reviews.join(format!("review-{tag}.prompt.txt"));
         atomic_write_private(&prompt_path, prompt.as_bytes()).map_err(|e| e.to_string())?;
+        if pg_worker_core::review_split::needs_review_parts(&self.cwd, base, head)? {
+            card["diff_ref"]["base"] = json!(base);
+            card["review_criteria_digest"] =
+                json!(pg_worker_core::review_split::digest(self.brief.as_bytes()));
+            if let Some(previous) = previous {
+                card["review_previous_head"] = previous["head"].clone();
+            }
+            let prompt =
+                self.review_prompt((base, base), head, prev, &families, &versioned, &skill)?;
+            let group = pg_worker_core::review_split::dispatch_review_parts(
+                &self.cwd,
+                card,
+                &prompt,
+                &families,
+                u64::from(max_min) * 60,
+                false,
+            )?;
+            let paths = crate::review_citation::diff_paths(&self.cwd, Some(base), head);
+            return review_group::verdict(
+                &self.state,
+                &group,
+                head,
+                &paths,
+                &families,
+                self.python_src.as_deref(),
+            );
+        }
         let serialized_card = card.to_string();
         let mut command = review_command(self);
         command

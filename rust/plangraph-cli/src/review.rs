@@ -165,7 +165,7 @@ fn spawner_command(repo_root: &Path) -> Command {
     cmd
 }
 
-fn resolve_state_dir(cli_state: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn resolve_state_dir(cli_state: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = cli_state {
         return Some(p.to_path_buf());
     }
@@ -672,6 +672,36 @@ pub fn execute(args: &ReviewArgs) -> Result<i32, String> {
     } else {
         None
     };
+
+    if pg_worker_core::review_split::needs_review_parts(
+        &resolved.repo_root,
+        &resolved.base_sha,
+        &resolved.head_sha,
+    )? {
+        let card = make_card(
+            &resolved.repo_root,
+            &resolved.base_sha,
+            &resolved.head_sha,
+            &args.items,
+            None,
+        );
+        let prompt = build_base_prompt(
+            &resolved.base_sha,
+            &resolved.head_sha,
+            &args.items,
+            focus_text.as_deref(),
+            None,
+        );
+        let group = pg_worker_core::review_split::dispatch_review_parts(
+            &resolved.repo_root,
+            card,
+            &prompt,
+            &families,
+            args.wait_s,
+            args.dry_run,
+        )?;
+        return crate::review_join::write_approval(args, &resolved, &families, &group);
+    }
 
     let tmp = tempfile::tempdir().map_err(|e| format!("tempdir failed: {e}"))?;
     let state_dir = resolve_state_dir(args.state.as_deref())

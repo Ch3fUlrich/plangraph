@@ -155,6 +155,27 @@ pub(crate) fn prepare_launch_group(
     dry: bool,
     group: Option<(usize, usize, &[String])>,
 ) -> Result<Option<crate::cli_review::Dispatch>, crate::errors::ToolError> {
+    prepare_transport(args, leg, launch, dry, group, false)
+}
+
+/// Prepare the existing transport while letting the executor attach the scoped patch.
+pub(crate) fn prepare_part_launch(
+    args: &crate::placement::Args,
+    leg: &Value,
+    launch: &mut LaunchSpec,
+    dry: bool,
+) -> Result<Option<crate::cli_review::Dispatch>, crate::errors::ToolError> {
+    prepare_transport(args, leg, launch, dry, None, true)
+}
+
+fn prepare_transport(
+    args: &crate::placement::Args,
+    leg: &Value,
+    launch: &mut LaunchSpec,
+    dry: bool,
+    group: Option<(usize, usize, &[String])>,
+    part: bool,
+) -> Result<Option<crate::cli_review::Dispatch>, crate::errors::ToolError> {
     let role = args
         .get("role")
         .and_then(Value::as_str)
@@ -184,6 +205,9 @@ pub(crate) fn prepare_launch_group(
             }
             Ok(dispatch)
         };
+    }
+    if part {
+        return Ok(None);
     }
     let review_args = serde_json::json!(args);
     let mode = configured_mode(role);

@@ -321,6 +321,9 @@ pub(crate) fn spawn(
     {
         return Err(ToolError::Internal("route adapter returned no leg".into()));
     }
+    if role == "review" && args["card"]["review_parts"] == true {
+        return crate::review_part_families::dispatch(state, args, host, runs, &plan);
+    }
     use crate::seat_admission::ReviewRoute;
     let (plan, slot) = if role == "review" && args.get("dry_run") != Some(&json!(true)) {
         match crate::seat_admission::admit_review_route(state, args, plan)? {

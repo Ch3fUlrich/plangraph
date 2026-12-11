@@ -1,0 +1,150 @@
+//! Run independent family slots through the ordinary spawner and the part executor.
+use crate::{
+    errors::ToolError,
+    placement::{parameter, Args},
+    runs::Runs,
+};
+use serde_json::{json, Value};
+use std::path::Path;
+
+/// Start the required family slots together, carrying each executor receipt intact.
+pub(crate) fn dispatch(
+    state: &Path,
+    args: &Args,
+    host: &str,
+    runs: &Runs,
+    route: &Value,
+) -> Result<Value, ToolError> {
+    let candidates = route["legs"]
+        .as_array()
+        .ok_or_else(|| parameter("review route has no legs"))?;
+    use pg_worker_core::review_split as core;
+    let required = core::REQUIRED_PART_FAMILIES;
+    let families = required
+        .iter()
+        .map(|family| {
+            candidates
+                .iter()
+                .find(|leg| leg["family"] == *family)
+                .cloned()
+                .ok_or_else(|| parameter(format!("no admitted {family} reviewer for split scopes")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut scopes = crate::review_part_scope::joint_plan(args, &families)?;
+    let cwd = args["card"]["review_checkout"]
+        .as_str()
+        .map(Path::new)
+        .filter(|cwd| cwd.is_absolute())
+        .ok_or_else(|| parameter("split review requires a checkout"))?;
+    if crate::cli_review::git(cwd, &["rev-parse", "HEAD"])? != scopes.plan.manifest.head
+        || !crate::cli_review::git(cwd, &["status", "--porcelain", "--untracked-files=no"])?
+            .is_empty()
+    {
+        return Err(parameter("split review checkout does not match its head"));
+    }
+    if let Some(previous) = args["card"]["review_previous_head"]
+        .as_str()
+        .filter(|head| pg_worker_core::lane_delete::valid_sha(head))
+    {
+        if crate::cli_review::git(
+            cwd,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                previous,
+                &scopes.plan.manifest.head,
+            ],
+        )
+        .is_ok()
+        {
+            if let Some(history) = core::read_review_history(state, previous).map_err(parameter)? {
+                scopes.reused = core::reusable_part_receipts(&scopes.plan.manifest, &history);
+            }
+        }
+    }
+    let scopes = &scopes;
+    let groups = std::thread::scope(|thread| {
+        let handles: Vec<_> = families
+            .into_iter()
+            .map(|leg| {
+                let mut route = route.clone();
+                route["first_leg"] = leg.clone();
+                thread.spawn(move || {
+                    let dry = args.get("dry_run") == Some(&json!(true));
+                    crate::review_part_executor::run(
+                        runs,
+                        state,
+                        args,
+                        host,
+                        &json!("review"),
+                        &route,
+                        &leg,
+                        cwd,
+                        dry,
+                        scopes,
+                        &mut |state, request| {
+                            crate::launch::LaunchAdapter::from_env().request(
+                                state,
+                                request,
+                                std::time::Duration::from_secs(30),
+                            )
+                        },
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .map_err(|_| parameter("review family dispatcher failed"))?
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    let manifest = &groups[0]["manifest"];
+    if !manifest.is_object() || groups.iter().any(|group| group["manifest"] != *manifest) {
+        return Err(parameter("review families returned different manifests"));
+    }
+    let seats: Vec<_> = groups
+        .iter()
+        .flat_map(|group| group["seats"].as_array().into_iter().flatten())
+        .cloned()
+        .collect();
+    let reused: Vec<_> = groups
+        .iter()
+        .flat_map(|group| group["reused"].as_array().into_iter().flatten())
+        .cloned()
+        .collect();
+    let mut result = json!({
+        "seat_group": groups[0]["seat_group"],
+        "manifest":manifest, "manifest_digest":groups[0]["manifest_digest"],
+        "receipt_run_id":seats.first().map(|seat| &seat["run_id"]),
+        "family_groups":groups, "seats":seats, "reused":reused,
+        "status":"failed", "passed":false, "verdict":"FAIL",
+        "reason":"review_parts_incomplete"
+    });
+    if args.get("dry_run") == Some(&json!(true)) {
+        result["status"] = json!("dry_run");
+        return Ok(result);
+    }
+    let writers: Vec<_> = args
+        .get("writer_families")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let head = &scopes.plan.manifest.head;
+    let verdict = core::validate_review_join(&result, head, &writers).map_err(parameter)?;
+    result["verdict"] = json!(verdict.as_str());
+    core::save_review_history(state, &result, head).map_err(parameter)?;
+    if verdict == core::SeatVerdict::Pass {
+        core::publish_review_join(state, &result, head).map_err(parameter)?;
+        result["status"] = json!("completed");
+        result["passed"] = json!(true);
+        result["reason"] = Value::Null;
+    }
+    Ok(result)
+}

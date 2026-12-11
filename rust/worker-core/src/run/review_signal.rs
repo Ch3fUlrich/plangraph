@@ -84,6 +84,9 @@ pub fn fields(record: &Value) -> Value {
                     summary["head_acceptance"] = json!({"head":acceptance.get("head"),
                         "accepted_at":acceptance.get("accepted_at"), "seat_runs":acceptance.get("seat_runs")});
                 }
+                if row["review_parts_receipt"].is_object() {
+                    summary["review_parts_receipt"] = row["review_parts_receipt"].clone();
+                }
                 if row["seat_group"].is_string() {
                     summary["seat_group"] = row["seat_group"].clone();
                     summary["seat_run_ids"] = row["seat_run_ids"].clone();

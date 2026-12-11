@@ -188,6 +188,7 @@ fn joined_reviews<'a>(
 
     let mut native = BTreeMap::<_, Option<NativeReview<'_>>>::new();
     let mut head_candidates = Vec::new();
+    let mut joined_heads = BTreeMap::<&str, f64>::new();
     for writer in records
         .iter()
         .filter(|row| row["role"] == "implement" && !signal::is_origin_copy(row))
@@ -201,6 +202,43 @@ fn joined_reviews<'a>(
         };
         // A resumed writer can reset review_rounds while retaining its ordered history.
         for (index, row) in rows(reviews).iter().enumerate() {
+            let proof = &row["review_parts_receipt"];
+            if proof.is_object() {
+                let Some(head) = row["head"].as_str() else {
+                    continue;
+                };
+                let Some(at) = acceptance_time(&row["head_acceptance"]["accepted_at"]) else {
+                    continue;
+                };
+                let Some(records) = proof["seats"].as_array() else {
+                    continue;
+                };
+                let ids: Vec<_> = records.iter().map(|seat| seat["run_id"].clone()).collect();
+                if row["verdict"] == "ACCEPT"
+                    && row["head_acceptance"]["head"] == head
+                    && row["head_acceptance"]["seat_runs"] == json!(ids)
+                    && window.contains(&at)
+                    && pg_worker_core::review_split::validate_review_join(proof, head, &[])
+                        .is_ok_and(|verdict| {
+                            verdict == pg_worker_core::review_split::SeatVerdict::Pass
+                        })
+                    && records.iter().all(|record| {
+                        record["run_id"]
+                            .as_str()
+                            .and_then(|id| candidates.get(id))
+                            .is_some_and(|terminal| {
+                                terminal.head == record["head_sha"].as_str()
+                                    && terminal.leg == record["chosen_leg"]["id"].as_str()
+                            })
+                    })
+                {
+                    joined_heads
+                        .entry(head)
+                        .and_modify(|first| *first = first.min(at))
+                        .or_insert(at);
+                }
+                continue;
+            }
             let group_ids = rows(&row["seat_run_ids"]);
             let seats = if group_ids.len() > 1 {
                 rows(&row["seats"])
@@ -249,7 +287,7 @@ fn joined_reviews<'a>(
             }
         }
     }
-    let mut heads = BTreeMap::<_, f64>::new();
+    let mut heads = joined_heads;
     for (head, at, ids) in head_candidates {
         if !ids.is_empty()
             && window.contains(&at)

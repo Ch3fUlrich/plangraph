@@ -158,6 +158,26 @@ impl<'a> ReviewPacket<'a> {
         run: &str,
         python: &dyn Fn() -> std::process::Command,
     ) -> Result<(), String> {
+        use pg_worker_core::review_split::{read_review_join, validate_review_join, SeatVerdict};
+        if let Some(state) = crate::review::resolve_state_dir(None) {
+            if let Some(group) = read_review_join(&state, &self.artifact.train_sha)? {
+                let writers: Vec<_> = self.excluded.iter().cloned().collect();
+                if group["receipt_run_id"] == run && group["manifest"]["base"] == self.artifact.base
+                {
+                    let seats = group["seats"]
+                        .as_array()
+                        .ok_or("train split review witnesses missing")?;
+                    if seats.iter().all(|seat| {
+                        seat["review_replay_digest"] == self.diff_sha256 && seat["item_key"] == item
+                    }) && validate_review_join(&group, &self.artifact.train_sha, &writers)?
+                        == SeatVerdict::Pass
+                    {
+                        return Ok(());
+                    }
+                    return Err("train split review binding differs from the replay".into());
+                }
+            }
+        }
         const VERIFY: &str = r#"
 import json, sys
 from plangraph.keeper.config import ConfigError, load_config
@@ -204,6 +224,36 @@ except (ConfigError, OSError, ValueError) as exc:
                 .is_empty()
         {
             return Err("train delta review needs a clean checkout of the train head".into());
+        }
+        if pg_worker_core::review_split::needs_review_parts(
+            &repo,
+            &self.artifact.base,
+            &self.artifact.train_sha,
+        )? {
+            let card = serde_json::json!({
+                "id": item, "item": item, "head_sha": self.artifact.train_sha,
+                "witness_required": true, "review_document": "train_delta",
+                "review_replay_digest": self.diff_sha256, "estimate_tokens": 20000,
+                "diff_ref": {"repo": repo,"base":self.artifact.base,"head":self.artifact.train_sha}
+            });
+            let prompt = format!("Review your part of train replay {}. Read its patch and inspect replay and resolution commits that affected its paths. Report VERDICT: ACCEPT or REQUEST_CHANGES and TEST-GAMING: no or yes.", self.diff_sha256);
+            let writers = self.excluded.iter().cloned().collect::<Vec<_>>();
+            let group = pg_worker_core::review_split::dispatch_review_parts(
+                &repo, card, &prompt, &writers, 3300, false,
+            )?;
+            if pg_worker_core::review_split::validate_review_join(
+                &group,
+                &self.artifact.train_sha,
+                &writers,
+            )? != pg_worker_core::review_split::SeatVerdict::Pass
+            {
+                return Err("train delta review needs a joined split review receipt".into());
+            }
+            return group["receipt_run_id"]
+                .as_str()
+                .filter(|run| pg_worker_core::run::record::valid_run_id(run))
+                .map(str::to_owned)
+                .ok_or_else(|| "train joined receipt has no anchor run".into());
         }
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let prompt = dir.path().join("review.txt");
