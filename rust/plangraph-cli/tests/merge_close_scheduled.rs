@@ -150,20 +150,29 @@ esac
             .filter(|line| line.contains("apply"))
             .count()
     };
+    let assert_pending = |output: std::process::Output, pending: u32| {
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let line = String::from_utf8(output.stdout).unwrap();
+        let columns: Vec<_> = line.trim_end().split('\t').collect();
+        assert_eq!(columns.len(), 3, "{line:?}");
+        assert_eq!(columns[0], "refresh_pending");
+        assert!(columns[1].parse::<u64>().is_ok(), "{line:?}");
+        assert_eq!(columns[2], format!("{pending}/3"));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            stderr.contains(&format!("pending in {pending} runs in a row")),
+            pending >= 3,
+            "{stderr:?}"
+        );
+    };
     fs::write(&mode, "running").unwrap();
-    for (expected, line) in [
-        (0, "refresh_pending\t0\t1/3"),
-        (0, "refresh_pending\t0\t2/3"),
-        (1, "refresh_pending\t0\t3/3"),
-    ] {
-        let output = run(&[]);
-        assert_eq!(output.status.code(), Some(expected), "{output:?}");
-        assert!(String::from_utf8(output.stdout).unwrap().contains(line));
+    for pending in 1..=4 {
+        assert_pending(run(&[]), pending);
     }
     assert_eq!(closes(), 0);
     assert!(fs::read_to_string(&state)
         .unwrap()
-        .contains("\"pending\":3"));
+        .contains("\"pending\":4"));
     // A ready pass continues the pending scan (resume), closes work and resets the streak.
     fs::write(&mode, "ready").unwrap();
     let output = run(&[]);
@@ -180,11 +189,7 @@ esac
         .contains("\"pending\":0"));
     // The count starts over after a reset.
     fs::write(&mode, "running").unwrap();
-    let output = run(&[]);
-    assert_eq!(output.status.code(), Some(0));
-    assert!(String::from_utf8(output.stdout)
-        .unwrap()
-        .contains("refresh_pending\t0\t1/3"));
+    assert_pending(run(&[]), 1);
     // The continuation run reads the same state and resumes; with no pending pass it does nothing.
     fs::write(&mode, "ready").unwrap();
     let output = run(&["--continue"]);
@@ -195,6 +200,13 @@ esac
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
     assert_eq!(fs::read_to_string(&log).unwrap(), before);
+    fs::write(&mode, "failed").unwrap();
+    let output = run(&[]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("keeper merge index refresh failed"));
+    assert_eq!(closes(), 2);
 }
 
 #[test]
