@@ -88,6 +88,9 @@ pub fn run_cli(args: &[OsString]) -> i32 {
     if matches!(args.first(), Some(flag) if flag == "--install-release") {
         return release::run(&args[1..]);
     }
+    if matches!(args.first(), Some(flag) if flag == "--refresh-main") {
+        return release::refresh_main::run(&args[1..]);
+    }
     if matches!(args.first(), Some(flag) if flag == "--check-release") {
         return release::check(&args[1..]);
     }
@@ -107,7 +110,7 @@ pub fn run_cli(args: &[OsString]) -> i32 {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}");
-            eprintln!("usage: host-sync [--data-dir PATH] [--bin-dir PATH] | --install-release REPO | --check-release REPO HEAD [--with-keeper-backup] | --plan-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --apply-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --install-env FAMILY | --install-host-policy SOURCE | --check-protoc | --install-wsl-guard POLICY HOST");
+            eprintln!("usage: host-sync [--data-dir PATH] [--bin-dir PATH] | --refresh-main REPO [--with-keeper-backup] | --install-release REPO | --check-release REPO HEAD [--with-keeper-backup] | --plan-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --apply-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --install-env FAMILY | --install-host-policy SOURCE | --check-protoc | --install-wsl-guard POLICY HOST");
             return 2;
         }
     };
