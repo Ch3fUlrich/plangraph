@@ -341,7 +341,7 @@ def _worker_claim(store, principal, body, need):
 
 ROUTER_VERBS = {"mint_run_token": _mint_run_token,
                 "reconfirm": lambda store, principal, body, need:
-                    store.reconfirm(principal, need(body, "key"), need(body, "decision")),
+                    store.reconfirm(principal, need(body, "key"), body.get("decision")),
                 "close_merged": lambda store, principal, body, need: store.close_merged(
                     principal, body.get("key"), body.get("decision_id"),
                     # Omission requests recovery; explicit JSON null is malformed.
