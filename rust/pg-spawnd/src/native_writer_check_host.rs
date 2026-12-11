@@ -61,14 +61,15 @@ impl Host {
     /// Run the shared checks on the chosen host, then export only a passing receipt.
     pub(super) fn remote_fast_checks(&self, host: &str, head: &str) -> Result<Output, String> {
         let base = self.git(&["rev-parse", "--verify", "refs/remotes/origin/main"])?;
+        let writer_base = self.git(&["rev-parse", "--verify", &self.base_pin()])?;
         let oid = |value: &str| {
             matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
         };
-        if !oid(head) || !oid(&base) {
+        if !oid(head) || !oid(&base) || !oid(&writer_base) {
             return Err("host-run fast checks require full commit IDs".into());
         }
         let remote_command = format!(
-            "test \"$(git rev-parse HEAD)\" = {head} && PLANGRAPH_CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" plangraph fast-checks --owned-worktree --base {base} && plangraph fast-checks --export-stamp {head}"
+            "test \"$(git rev-parse HEAD)\" = {head} && PLANGRAPH_CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" plangraph fast-checks --owned-worktree --retry-unchanged --retry-base {writer_base} --base {base} && plangraph fast-checks --export-stamp {head}"
         );
         let run_key = format!("{}-{}-{}", self.run_id, &head[..12], std::process::id());
         self.command("plangraph")

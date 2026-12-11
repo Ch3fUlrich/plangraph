@@ -783,3 +783,14 @@ def test_full_runs_the_whole_suite_through_the_timeout_harness(tmp_path, monkeyp
 @pytest.mark.parametrize('base_args', [['--base', ''], []], ids=['empty-base', 'absent-base'])
 def test_full_runs_with_empty_or_absent_base(tmp_path, monkeypatch, base_args):
     _run_full_with_stub(tmp_path, monkeypatch, base_args)
+
+
+def test_native_checks_keep_the_first_failure_for_scoped_replay(fx):
+    """The native check owns the only replay, after checking the test's source path."""
+    fx.env["PG_AFFECTED_SINGLE_ATTEMPT"] = "1"
+    fx.write(FLAKY)
+    fx.commit()
+    result = fx.run()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert len(fx.invocations()) == 1
+    assert "FAILED tests/test_x.py::test_flaky" in result.stdout

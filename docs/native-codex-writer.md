@@ -333,3 +333,8 @@ reported Cargo targets and pytest node IDs.
 If the deferred-slice handoff is refused, the writer record keeps the error
 under `writer_slices` with the commit it refers to. The committed head proceeds
 to checks and review.
+
+Native checks replay a named failure once when the test file is outside the
+diff from the writer's admitted base. A passing replay records a flake in the
+head's check log. Changed tests and failures without a usable test name keep
+their original outcomes.

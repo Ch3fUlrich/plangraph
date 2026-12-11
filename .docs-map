@@ -68,3 +68,4 @@ rust/pg-repo-sync/tests/support/sync.rs -> docs/host-tools.md
 rust/pg-spawnd/src/native_writer_check_host.rs -> docs/SPAWNER.md
 rust/plangraph-cli/src/fast_check_affected.rs -> docs/native-codex-writer.md
 rust/plangraph-cli/src/fast_check_red.rs -> docs/native-codex-writer.md
+rust/plangraph-cli/src/fast_check_retry.rs -> docs/native-codex-writer.md

@@ -3,6 +3,8 @@
 mod red;
 #[path = "fast_check_replay.rs"]
 mod replay;
+#[path = "fast_check_retry.rs"]
+mod retry;
 use pg_worker_core::cargo_build_target::PIN_ENV;
 use pg_worker_core::fast_check_stamp as stamp;
 use stamp::Check;
@@ -249,12 +251,19 @@ fn execute(args: &[String]) -> Result<()> {
     let mut owned = false;
     let mut train = false;
     let mut rust_test_plan = false;
+    let mut retry_unchanged = false;
+    let mut retry_base = None;
     let mut files = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--plan" => dry = true,
             "--train" => train = true,
+            "--retry-unchanged" => retry_unchanged = true,
+            "--retry-base" => {
+                index += 1;
+                retry_base = Some(args.get(index).ok_or("--retry-base requires a revision")?);
+            }
             "--rust-test-plan" => rust_test_plan = true,
             "--owned-worktree" => owned = true,
             "--base" => {
@@ -268,6 +277,9 @@ fn execute(args: &[String]) -> Result<()> {
             flag => return Err(format!("unknown argument {flag}")),
         }
         index += 1;
+    }
+    if retry_base.is_some() && !retry_unchanged {
+        return Err("--retry-base requires --retry-unchanged".into());
     }
     if rust_test_plan {
         if owned || train || files.is_some() {
@@ -298,6 +310,9 @@ fn execute(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
+    let retry_paths = retry_base
+        .map(|base| gate::inputs(&root, base, None, true).map(|(_, paths)| paths))
+        .transpose()?;
     replay::verify(&root, &base)?;
     // Git's diff guard does not report CRLF consistently across core.whitespace settings.
     for path in &paths {
@@ -382,6 +397,10 @@ fn execute(args: &[String]) -> Result<()> {
             }
             command.arg("--show-output");
         }
+        let range_start = red_tests.len();
+        if retry_unchanged && step.label == "affected-tests" {
+            command.env("PG_AFFECTED_SINGLE_ATTEMPT", "1");
+        }
         let status = if let Some((pin, encoded, _mount, target, cargo_path)) = &cargo {
             if let Some(path) = cargo_path {
                 command.env("PATH", path);
@@ -419,6 +438,26 @@ fn execute(args: &[String]) -> Result<()> {
             }
         }
         .map_err(|error| error.to_string())?;
+        let mut success = status.success();
+        if retry_unchanged && status.code() == Some(1) && red_tests.len() > range_start {
+            let lease = cargo.as_ref().map(|(_, _, _, target, _)| target);
+            let still_red = red_tests
+                .split_off(range_start)
+                .into_iter()
+                .filter(|failure| {
+                    !retry::replay(
+                        &root,
+                        retry_paths.as_deref().unwrap_or(&paths),
+                        &step,
+                        &command,
+                        failure,
+                        lease,
+                    )
+                })
+                .collect::<Vec<_>>();
+            success = still_red.is_empty();
+            red_tests.extend(still_red);
+        }
         let seconds = tick.elapsed().as_secs_f64();
         #[rustfmt::skip]
         println!(
@@ -428,10 +467,14 @@ fn execute(args: &[String]) -> Result<()> {
         );
         checks.push(stamp::Check {
             label: step.label.clone(),
-            rc: status.code().unwrap_or(-1),
+            rc: if success {
+                0
+            } else {
+                status.code().unwrap_or(-1)
+            },
             seconds,
         });
-        if !status.success() {
+        if !success {
             failures.push(step.label);
             if !test {
                 break;
