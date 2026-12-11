@@ -1,0 +1,1 @@
+- Apply the native pre-push Cargo cap to shared slot artifacts and preserve legacy private run targets.

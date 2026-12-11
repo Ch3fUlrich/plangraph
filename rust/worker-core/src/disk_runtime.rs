@@ -302,14 +302,18 @@ pub fn pre_push_cargo(
     checkout: &Path,
     pin: &crate::cargo_build_target::Placement,
 ) -> io::Result<()> {
+    pre_push_cargo_with_cap(checkout, pin, crate::cargo_pool::configured_cap_bytes())
+}
+
+/// Check the admitted slot against the given cap, reclaiming shared output if needed.
+fn pre_push_cargo_with_cap(
+    checkout: &Path,
+    pin: &crate::cargo_build_target::Placement,
+    cap: u64,
+) -> io::Result<()> {
     pin.revalidate()?;
     let target = &pin.primary;
-    let cap = crate::cargo_pool::configured_cap_bytes();
-    let measure = || match crate::disk_hygiene::scan(target) {
-        Ok((bytes, _)) => Ok(bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !target.exists() => Ok(0),
-        Err(error) => Err(error),
-    };
+    let measure = || crate::cargo_pool_trim::pool_slot_size(target);
     if measure()? < cap {
         return Ok(());
     }
