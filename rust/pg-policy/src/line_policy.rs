@@ -1,12 +1,12 @@
 //! Check changed lines per commit, starting when the line policy entered the history.
-use super::{blocked_suffix, git, matches};
+use super::{blocked_language, git, matches, BlockedLanguage};
 use regex::Regex;
-use std::path::Path;
 
 const INSTALL_PATH: &str = "rust/pg-policy/src/line_policy.rs";
 
 struct Edit<'a> {
     path: &'a str,
+    language: BlockedLanguage,
     added: Option<u64>,
     deleted: Option<u64>,
 }
@@ -14,9 +14,7 @@ struct Edit<'a> {
 impl Edit<'_> {
     /// Python has a separate rule for declared ports and operator trailers.
     fn python(&self) -> bool {
-        Path::new(self.path)
-            .extension()
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case("py"))
+        matches!(self.language, BlockedLanguage::Python)
     }
 }
 
@@ -65,7 +63,7 @@ fn diff(commit: &str, parents: usize, format: &str, paths: &[&str]) -> Result<St
 }
 
 /// Read machine-delimited numstat records, preserving tabs and newlines in paths.
-fn edits(stats: &str) -> Result<Vec<Edit<'_>>, String> {
+fn edits<'a>(stats: &'a str, commit: &str) -> Result<Vec<Edit<'a>>, String> {
     let mut edits = Vec::new();
     let count = |field: &str| -> Result<Option<u64>, String> {
         if field == "-" {
@@ -83,9 +81,10 @@ fn edits(stats: &str) -> Result<Vec<Edit<'_>>, String> {
         else {
             return Err("malformed numstat record".into());
         };
-        if blocked_suffix(path) {
+        if let Some(language) = blocked_language(path, commit) {
             edits.push(Edit {
                 path,
+                language,
                 added: count(added)?,
                 deleted: count(deleted)?,
             });
@@ -200,7 +199,7 @@ pub(super) fn check(
         let commit = words.next().ok_or("missing revision in checked history")?;
         let parents = words.count();
         let stats = diff(commit, parents, "--numstat", &[])?;
-        let mut edits = edits(&stats)?;
+        let mut edits = edits(&stats, commit)?;
         for edit in &mut edits {
             // Numstat writes "-" for both counts on binary paths, including deletions.
             if edit.added.is_none()

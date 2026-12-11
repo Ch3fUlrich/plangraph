@@ -80,17 +80,29 @@ fn matches(path: &str, pattern: &str) -> bool {
     )
 }
 
-/// Return whether this path has a suffix covered by the language policy.
-fn blocked_suffix(path: &str) -> bool {
-    Path::new(path).extension().is_some_and(|e| {
-        BLOCKED.contains(&format!(".{}", e.to_string_lossy().to_lowercase()).as_str())
-    })
+enum BlockedLanguage {
+    Python,
+    Other,
 }
 
-/// Recognize blocked extensions and extensionless scripts on the committed revision.
+/// Return whether the committed path contains a blocked source language.
 fn blocked(path: &str, revision: &str) -> bool {
-    if blocked_suffix(path) {
-        return true;
+    blocked_language(path, revision).is_some()
+}
+
+/// Classify source by its suffix or committed interpreter line.
+fn blocked_language(path: &str, revision: &str) -> Option<BlockedLanguage> {
+    if let Some(suffix) = Path::new(path).extension().and_then(|ext| ext.to_str()) {
+        if BLOCKED
+            .iter()
+            .any(|blocked| suffix.eq_ignore_ascii_case(&blocked[1..]))
+        {
+            return Some(if suffix.eq_ignore_ascii_case("py") {
+                BlockedLanguage::Python
+            } else {
+                BlockedLanguage::Other
+            });
+        }
     }
     // Bound the read and terminate git rather than materializing large blobs.
     use std::io::Read;
@@ -101,7 +113,7 @@ fn blocked(path: &str, revision: &str) -> bool {
         .stderr(Stdio::null())
         .spawn()
     else {
-        return false;
+        return None;
     };
     let mut prefix = Vec::new();
     let read = child
@@ -113,16 +125,19 @@ fn blocked(path: &str, revision: &str) -> bool {
     let _ = child.kill();
     let _ = child.wait();
     if read.is_err() || prefix.contains(&0) {
-        return false;
+        return None;
     }
-    let Ok(text) = std::str::from_utf8(&prefix) else {
-        return false;
-    };
-    let line = text.lines().next().unwrap_or("");
-    line.strip_prefix("#!").is_some_and(|s| {
-        Regex::new(r"(?:^|[/\s])(?:python(?:\d+(?:\.\d+)*)?|sh|bash|node)(?:\s|$)")
-            .unwrap()
-            .is_match(s)
+    let line = prefix.split(|byte| *byte == b'\n').next()?;
+    let shebang = std::str::from_utf8(line).ok()?.strip_prefix("#!")?;
+    let interpreter = Regex::new(r"(?:^|[/\s])(python(?:\d+(?:\.\d+)*)?|sh|bash|node)(?:\s|$)")
+        .unwrap()
+        .captures(shebang)?
+        .get(1)?
+        .as_str();
+    Some(if interpreter.starts_with("python") {
+        BlockedLanguage::Python
+    } else {
+        BlockedLanguage::Other
     })
 }
 

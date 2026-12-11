@@ -133,8 +133,9 @@ The gate reads operator grants from the merge base of the selected range. This
 keeps the native writer's language and Class-Search checks on the same admitted
 range even when the train has moved ahead of public main.
 
-The changed-line check starts with the commit that installs it. It inspects
-each later commit in the range, using the automatic-merge comparison for
+The changed-line check uses the file suffix and, for other names, the interpreter
+declared in the committed shebang. It inspects commits in the range starting
+with the installation commit and uses the automatic-merge comparison for
 two-parent merges. Deletions pass. Adding Python lines requires either a
 `Python-Edit: D-id reason` trailer with an operator decision from the base, or
 `Python-Edit: port capability` on a commit that removes more Python lines than

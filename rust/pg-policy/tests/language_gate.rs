@@ -148,7 +148,13 @@ fn native_range_uses_the_admitted_base_for_language_and_authority() {
 }
 
 /// Exercise changed-line policy from before its installation through the proposed edit.
-fn line_edit(path: &str, replacement: &str, trailer: &str, allowlist: &str) -> Output {
+fn line_edit(
+    path: &str,
+    header: &str,
+    replacement: &str,
+    trailer: &str,
+    allowlist: &str,
+) -> Output {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     git(root, &["init", "-q"]);
@@ -159,11 +165,19 @@ fn line_edit(path: &str, replacement: &str, trailer: &str, allowlist: &str) -> O
         "D-5912 | OPERATOR\nD-5999 | ROUTER\n",
     )
     .unwrap();
-    fs::write(root.join(path), "# old\n# second\n# third\n").unwrap();
+    fs::write(
+        root.join(path),
+        format!("{header}# old\n# second\n# third\n"),
+    )
+    .unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "base"]);
     let base = git(root, &["rev-parse", "HEAD"]);
-    fs::write(root.join(path), "# inherited\n# second\n# third\n").unwrap();
+    fs::write(
+        root.join(path),
+        format!("{header}# inherited\n# second\n# third\n"),
+    )
+    .unwrap();
     git(root, &["commit", "-qam", "finished before the freeze"]);
     fs::create_dir_all(root.join("rust/pg-policy/src")).unwrap();
     fs::write(
@@ -173,7 +187,7 @@ fn line_edit(path: &str, replacement: &str, trailer: &str, allowlist: &str) -> O
     .unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "install changed-line gate"]);
-    fs::write(root.join(path), replacement).unwrap();
+    fs::write(root.join(path), format!("{header}{replacement}")).unwrap();
     git(root, &["commit", "-qam", &format!("edit\n\n{trailer}")]);
     Command::new(env!("CARGO_BIN_EXE_pg-policy"))
         .current_dir(root)
@@ -185,11 +199,11 @@ fn line_edit(path: &str, replacement: &str, trailer: &str, allowlist: &str) -> O
 #[test]
 fn added_lines_in_existing_blocked_languages_are_checked() {
     for path in ["existing.py", "existing.sh", "existing.js"] {
-        let result = line_edit(path, "# changed\n# second\n# third\n", "", "");
+        let result = line_edit(path, "", "# changed\n# second\n# third\n", "", "");
         assert!(!result.status.success(), "{path}: policy accepted the edit");
         assert!(String::from_utf8_lossy(&result.stdout).contains(path));
     }
-    assert!(line_edit("existing.py", "# second\n", "", "")
+    assert!(line_edit("existing.py", "", "# second\n", "", "")
         .status
         .success());
 }
@@ -217,21 +231,51 @@ fn python_additions_require_a_base_decision_or_a_declared_rust_port() {
             true,
         ),
     ] {
-        let result = line_edit("existing.py", replacement, trailer, "");
+        let result = line_edit("existing.py", "", replacement, trailer, "");
         assert_eq!(result.status.success(), accepted, "{trailer}: {result:?}");
     }
 }
 
 #[test]
 fn non_python_line_edits_can_use_a_base_operator_allowlist_entry() {
-    assert!(line_edit("existing.sh", "# changed\n", "", "")
+    assert!(line_edit("existing.sh", "", "# changed\n", "", "")
         .status
         .success());
     let result = line_edit(
         "existing.js",
+        "",
         "# changed\n# second\n# third\n",
         "",
         "existing.js | D-5912 approved exception\n",
     );
     assert!(result.status.success(), "{result:?}");
+}
+
+#[test]
+fn modified_scripts_are_checked_by_their_committed_shebang() {
+    for (path, shebang, rule) in [
+        ("existing", "#!/usr/bin/env python3\n", "D-7207"),
+        ("existing.txt", "#!/usr/bin/env -S python3 -I\n", "D-7207"),
+        ("existing", "#!/bin/sh\n", "D-4691"),
+        ("existing.txt", "#!/usr/bin/env node\n", "D-4691"),
+    ] {
+        let result = line_edit(path, shebang, "# changed\n# second\n# third\n", "", "");
+        let diagnostic = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            !result.status.success() && diagnostic.contains(rule),
+            "{path}: {diagnostic}"
+        );
+    }
+    let python = "#!/usr/bin/env python3\n";
+    assert!(!line_edit("existing", python, "# changed\n", "", "")
+        .status
+        .success());
+    assert!(line_edit("existing", python, "# second\n", "", "")
+        .status
+        .success());
+    assert!(
+        line_edit("existing", "", "# changed\n# second\n# third\n", "", "")
+            .status
+            .success()
+    );
 }

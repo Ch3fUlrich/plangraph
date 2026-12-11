@@ -1,0 +1,1 @@
+- Apply the changed-line gate to scripts identified by their committed shebang, including Python scripts without a .py suffix.
