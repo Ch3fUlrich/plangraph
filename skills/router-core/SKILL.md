@@ -86,3 +86,5 @@ answer; never edit its output to pass.
 
 ## Cost (D-297, claude-saving)
 Writers: the spawner implement route (rule 3.53 order). Reviews: Claude Sonnet or OpenCode DeepSeek (rule 3.56 (3)). No Sonnet research.
+
+Run `plangraph router ruling-row ROW.txt` before recording a ruling or proposing a change about the system's cause, size or time. Use the structured citation in [Routing](../../docs/routing.md#checking-measured-rulings).

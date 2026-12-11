@@ -1,7 +1,7 @@
 //! Router batch mode: one command for a batch PR's GO row, one row file for several grants and
 //! one grouped ask, so the router works a batch in one step instead of one script per item.
 //!
-//! `plangraph router go-row|grant-rows|ask-group INPUT.json [OUT]` print (or write) the text.
+//! `plangraph router go-row|grant-rows|ask-group|ruling-row INPUT.json [OUT]` print (or write) the text.
 //! The keeper plan batch is `tools/apply_batch.py` (dry run, atomic apply, every refused entry
 //! listed); the procedure that ties these together is the batch section of
 //! `skills/router-core/SKILL.md`.
@@ -319,9 +319,14 @@ fn keeper_family_table(
 /// `plangraph router (go-row|grant-rows|ask-group) INPUT.json [OUT]`.
 pub fn run(args: &[String]) -> i32 {
     let (Some(verb), Some(input)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: plangraph router go-row|grant-rows|ask-group INPUT.json [OUT]");
+        eprintln!(
+            "usage: plangraph router go-row|grant-rows|ask-group|ruling-row INPUT.json [OUT]"
+        );
         return 2;
     };
+    if verb == "ruling-row" && args.len() == 2 {
+        return crate::router_ruling::run(input);
+    }
     let text = match verb.as_str() {
         "go-row" => read(input)
             .and_then(|i: GoInput| {

@@ -441,3 +441,19 @@ expressions over normalized repository-relative paths. The list covers the
 existing gate and landing-verifier paths, CI workflows, metric definitions,
 telemetry writers, discovery policy, and the list itself. Add evaluation
 assets to this list when they enter the repository.
+
+### Checking measured rulings
+
+Run `plangraph router ruling-row ROW.txt` before recording a ruling or proposing a change
+about the system's cause, size or time. The checker recognizes the labels `cause:`, `size:`
+and `time:` in prose or in a decision row. Put each citation on its own line or in its own
+table cell. For example:
+
+```text
+Measured: source=telemetry:query-12 metric=wait value=20 unit=minutes repo=owner/name state=completed
+```
+
+Use a result reference from `keeper`, `telemetry`, `ci` or `ledger`. Values must be finite
+numbers. Set `PLANGRAPH_OWN_REPOS` to a comma-separated list of any additional project
+repositories besides the checkout's origin. The check accepts a completed citation to one
+of those repositories. A missing or invalid citation exits 2.
