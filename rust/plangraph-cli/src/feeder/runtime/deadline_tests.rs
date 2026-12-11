@@ -20,6 +20,8 @@ fn release_record_requires_one_request_for_the_seed_epoch() {
 fn deadline_compensates_before_launch_and_retains_after_spawn() {
     use pg_worker_core::executable_test_support::write_private_executable;
 
+    let phase_secs = 3;
+    let phase = Duration::from_secs(phase_secs);
     for scenario in [
         "claim",
         "launch",
@@ -48,7 +50,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
         [ -z "$data" ] || exit 1
         if [ "$SCENARIO" = fair ] && [ -f "$FIXTURE/held-6" ]; then
           printf '202\n' > "$FIXTURE/held-2"
-          /bin/sleep 8
+          /bin/sleep "$((8 * PHASE_SECS))"
         fi
         printf '{"items":[]}\n200' ;;
       'claim?fmt=json'|'release?fmt=json')
@@ -59,7 +61,8 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
           epoch=${expected##*-}
           held="$FIXTURE/held-$epoch"
           if [ "$action" = claim ]; then
-            if [ "$epoch" = 2 ] && { [ "$SCENARIO" = claim ] || [ "$SCENARIO" = next_claim ]; }; then /bin/sleep 8; fi
+            if [ "$epoch" = 1 ] && [ "$SCENARIO" = between ]; then /bin/sleep 0.85; fi
+            if [ "$epoch" = 2 ] && { [ "$SCENARIO" = claim ] || [ "$SCENARIO" = next_claim ]; }; then /bin/sleep "$((8 * PHASE_SECS))"; fi
             printf '%s\n' "$epoch" > "$held" || exit 1
             printf '{"epoch":%s}\n200' "$epoch"
           else
@@ -69,7 +72,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
               printf '{"error":"epoch_stale"}\n409'
               exit 0
             fi
-            if [ "$SCENARIO" = fair ] && { [ "$epoch" = 1 ] || [ "$epoch" = 6 ]; }; then /bin/sleep 8; fi
+            if [ "$SCENARIO" = fair ] && { [ "$epoch" = 1 ] || [ "$epoch" = 6 ]; }; then /bin/sleep "$((8 * PHASE_SECS))"; fi
             /bin/rm "$held" || exit 1
             printf '{}\n200'
           fi
@@ -86,9 +89,9 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
     [ "$1:$2:$3" = "-m:plangraph.spawner.cli:spawn" ] || exit 1
     printf 'launch\n' >> "$FIXTURE/calls" || exit 1
     case "$SCENARIO" in
-      launch) /bin/sleep 8; exit 1 ;;
+      launch) /bin/sleep "$((8 * PHASE_SECS))"; exit 1 ;;
       malformed) printf 'truncated receipt'; exit 0 ;;
-      between) /bin/sleep 1.2 ;;
+      between) /bin/sleep "$((PHASE_SECS + 1))" ;;
       fair|next_claim) ;;
       *) exit 1 ;;
     esac
@@ -99,6 +102,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
         let env = Env::from([
             ("PATH".into(), d.path().display().to_string()),
             ("SCENARIO".into(), scenario.into()),
+            ("PHASE_SECS".into(), phase_secs.to_string()),
             ("FIXTURE".into(), d.path().display().to_string()),
             ("PG_URL".into(), "http://fixture.invalid".into()),
             ("PG_TOKEN_FILE".into(), at("token").display().to_string()),
@@ -148,10 +152,11 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
             policy.batch_max_items = 1;
         }
         let now = Instant::now();
-        let hard = now + Duration::from_secs(4);
+        let hard = now + phase * 4;
         let _guard = Deadlines {
-            work: now + Duration::from_secs(1),
-            launch: now + Duration::from_secs(2),
+            work: now + phase,
+            // A launch near the work cutoff still has time for the intentionally delayed receipt.
+            launch: now + phase * 3,
             hard,
         }
         .install();
@@ -169,9 +174,13 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
         );
         let calls = fs::read_to_string(at("calls")).unwrap();
         let launch_count = calls.lines().filter(|line| *line == "launch").count();
-        assert_eq!(launch_count, usize::from(scenario != "claim"), "{row}");
+        assert_eq!(
+            launch_count,
+            usize::from(scenario != "claim"),
+            "{scenario}: {row}"
+        );
         if matches!(scenario, "between" | "next_claim" | "fair") {
-            assert_eq!(row["decision"], "spawned", "{row}");
+            assert_eq!(row["decision"], "spawned", "{scenario}: {row}");
             assert_eq!(row["started"][0]["run"]["run_id"], "fixture-run", "{row}");
             assert_eq!(row["slots"], 1, "{row}");
             if scenario != "between" {

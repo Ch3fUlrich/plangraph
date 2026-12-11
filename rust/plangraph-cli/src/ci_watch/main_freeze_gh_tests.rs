@@ -174,12 +174,12 @@ fn a_train_failure_reaches_its_recorded_writer_and_defines_no_fix_lane() {
         json!({"prs": {"7": "batch35"}, "writers": {"batch35": "writer-1"}, "successors": {"writer-1": "writer-2"}}).to_string(),
     )
     .unwrap();
-    let script = dir.path().join("deliver.sh");
-    pg_worker_core::executable_test_support::write_executable(
-        &script,
-        "#!/bin/sh\necho \"$1\" > \"$2.sent\"\n",
+    let script = pg_worker_core::executable_test_support::write_ready_script(
+        dir.path(),
+        "deliver.sh",
+        "#!/bin/sh\n[ \"$#\" -gt 0 ] || exit 0\necho \"$1\" > \"$2.sent\"\n",
     );
-    let _env = ENV.lock().unwrap();
+    let env = ENV.lock().unwrap();
     std::env::set_var("CI_WATCH_DELIVER_CMD", &script);
     let mut task = Task {
         key: "plangraph:CI-FIX-1".into(),
@@ -199,10 +199,10 @@ fn a_train_failure_reaches_its_recorded_writer_and_defines_no_fix_lane() {
     let handled = route_or_define(dir.path(), &mut task, 100, |_| {
         keeper_called = true;
         Ok(true)
-    })
-    .unwrap();
+    });
     std::env::remove_var("CI_WATCH_DELIVER_CMD");
-    assert!(handled && !keeper_called, "no unassigned fix lane");
+    drop(env);
+    assert!(handled.unwrap() && !keeper_called, "no unassigned fix lane");
     let records = load_failures(dir.path()).unwrap();
     assert_eq!(
         records[0].delivered_to.as_deref(),
