@@ -365,6 +365,8 @@ The same inbox alarms exact accepted heads that have waited outside a train
 for more than an hour. Run `plangraph land-train waiting --repo DIR` to see the
 current state and age of the repository’s accepted heads, including those with
 draft, red, conflicting, or missing pull requests.
+The listing shows green pull requests as pending while the forge computes
+mergeability.
 
 Fast checks acquire a dedicated Cargo pool slot. When every check slot is
 leased, the admission record names the lock, holder PID, and run while the

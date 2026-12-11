@@ -11,6 +11,8 @@ fn lists_wait_reasons_and_alarms_after_the_hour_outside_a_train() {
             "conflict #3",
         ),
         (Status::NoPullRequest, "no pull request"),
+        (Status::Pending(4), "gate or mergeability pending #4"),
+        (Status::Ready(5), "ready #5"),
         (Status::ReviewUncounted, "acceptance no longer counted"),
     ] {
         let row = Waiting::new("fixture-head".into(), 100, 3760, state);

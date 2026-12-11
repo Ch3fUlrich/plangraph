@@ -377,6 +377,9 @@ their paths when the local objects are available, pending gates, and missing
 PRs. Heads outside a train show an alarm after one hour. The same observation
 feeds the `pr.ready` oversight check.
 
+A pull request with green required checks stays pending until the forge
+confirms it is mergeable.
+
 Provide `--accept-dir DIR` and optionally `--single-seat LEGS` to compare the
 historical receipt with the current train seat policy. The oversight runner
 takes the corresponding settings from `PG_LAND_ACCEPT_DIR` and

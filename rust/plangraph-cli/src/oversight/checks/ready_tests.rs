@@ -4,6 +4,8 @@ struct Fixture {
     main: String,
     red: String,
     train: String,
+    conclusion: &'static str,
+    mergeable: Value,
 }
 
 impl Github for Fixture {
@@ -11,7 +13,7 @@ impl Github for Fixture {
         Ok(if endpoint.contains("check-runs") {
             vec![
                 json!({"head_sha": self.red, "name":"ci-gate", "status":"completed",
-                "conclusion":"failure","app":{"id":10}}),
+                "conclusion":self.conclusion,"app":{"id":10}}),
             ]
         } else {
             Vec::new()
@@ -37,7 +39,7 @@ impl Github for Fixture {
                 json!({"checks":[{"context":"waiting", "app_id":10},{"context":"ci-gate", "app_id":10}]})
             }
             "pulls/2" => {
-                json!({"head":{"sha":self.red},"state":"open","mergeable":true,"draft":false})
+                json!({"head":{"sha":self.red},"state":"open","mergeable":self.mergeable,"draft":false})
             }
             path if path.starts_with("compare/") => {
                 // Every other accepted head diverged from main and the train.
@@ -61,6 +63,8 @@ fn the_projection_uses_exact_heads_and_keeps_missing_prs_in_the_overdue_list() {
         main: main.clone(),
         red: red.clone(),
         train: train.clone(),
+        conclusion: "failure",
+        mergeable: json!(true),
     };
     let receipts = [
         main,
@@ -153,4 +157,28 @@ fn reports_the_exact_paths_of_a_conflicting_merge_without_changing_head() {
     assert_eq!(conflict_paths(repo, &base, &head), ["conflicted file"]);
     assert_eq!(git(&["rev-parse", "HEAD"]), head);
     assert!(git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn a_green_gate_is_ready_when_the_pull_is_mergeable_and_pending_while_unknown() {
+    let head = "c".repeat(40);
+    let mut source = Fixture {
+        main: "a".repeat(40),
+        red: head.clone(),
+        train: "b".repeat(40),
+        conclusion: "success",
+        mergeable: json!(true),
+    };
+    let repo = tempfile::tempdir().unwrap();
+    let pull = json!({"number":2,"draft":false,"head":{"sha":head}});
+    let mut required = Some(vec![("ci-gate".into(), Some(10))]);
+    assert!(matches!(
+        pull_status(repo.path(), &mut source, &pull, &head, &mut required).unwrap(),
+        Status::Ready(2)
+    ));
+    source.mergeable = Value::Null;
+    assert!(matches!(
+        pull_status(repo.path(), &mut source, &pull, &head, &mut required).unwrap(),
+        Status::Pending(2)
+    ));
 }
