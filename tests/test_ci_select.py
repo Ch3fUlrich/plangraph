@@ -115,7 +115,8 @@ def test_workflow_gate_needs_every_always_job():
     needs = wf["jobs"]["ci-gate"]["needs"]
     for job in ci_select.ALWAYS:
         assert job in needs
-        assert "needs" not in wf["jobs"][job]
+        assert wf["jobs"][job]["needs"] == "select"
+        assert "needs.select.outputs.duplicate == ''" in wf["jobs"][job]["if"]
         assert not _runs(job, "pull_request", "lane/batch-part", draft=True, action="synchronize")
         assert _runs(job, "pull_request", "lane/batch-part", action="synchronize")
         assert not _runs(job, "pull_request", action="edited", changes=("body",))
@@ -448,7 +449,8 @@ def test_push_queue_and_schedule_events_run_the_selection(event):
 
 
 def test_a_manual_dispatch_runs_full():
-    assert full_run_required("workflow_dispatch")
+    assert full_run_required("workflow_dispatch", head_ref="batch/train")
+    assert not full_run_required("workflow_dispatch", head_ref="codex/part")
 
 
 def _selection_only_needs():
@@ -518,7 +520,8 @@ def test_a_labelled_part_on_a_batch_head_runs_the_affected_selection():
 
 def test_a_train_runs_everything_whatever_its_labels():
     assert full_run_required("pull_request", "main", "land/train-20261121-3", [])
-    assert full_run_required("pull_request", "main", "land/train-20261121-3", [ci_select.PART_LABEL])
+    assert full_run_required("pull_request", "main", "land/train-20261121-3", [ci_select.FULL_LABEL])
+    assert not full_run_required("pull_request", "main", "land/train-20261121-3", [ci_select.PART_LABEL])
     assert not full_run_required("pull_request", "lane/base", "land/train-x", [])
 
 
@@ -526,14 +529,15 @@ def test_a_part_stays_affected_only_even_with_a_stray_full_label_but_never_a_tra
     labels = [ci_select.PART_LABEL, ci_select.FULL_LABEL]
     assert not full_run_required("pull_request", "main", "batch/part-x", labels)
     assert not full_run_required("pull_request", "main", "lane/x", labels)
-    assert full_run_required("pull_request", "main", "land/train-1", labels)
+    assert not full_run_required("pull_request", "main", "land/train-1", labels)
 
 
 def test_a_part_run_is_selection_in_the_gate_and_a_train_run_must_be_full(capsys):
     needs = json.dumps(_selection_only_needs())
     base = ["gate", "--needs", needs, "--event", "pull_request", "--base-ref", "main"]
     assert ci_select.main(base + ["--head-ref", "batch/part-x", "--labels", '["land-part"]']) == 0
-    assert ci_select.main(base + ["--head-ref", "land/train-1", "--labels", '["land-part"]']) == 1
+    assert ci_select.main(base + ["--head-ref", "land/train-1", "--labels", '["land-part"]']) == 0
+    assert ci_select.main(base + ["--head-ref", "land/train-1", "--labels", '["ci-full"]']) == 1
     assert "merge candidate ran the affected selection" in capsys.readouterr().err
 
 
@@ -690,3 +694,23 @@ def test_part_pr_shared_configuration_defers_full_selection(capsys):
     assert "full=false" in captured.out
     assert "pytest-postgres=false" in captured.out
     assert "full run deferred to the train:" in captured.err
+
+
+@pytest.mark.parametrize("state", ["success", "failure"])
+def test_opened_and_labelled_candidate_share_the_completed_full_result(state):
+    """The label run reflects the original full gate for the literal same merge."""
+    merge = "b" * 40
+    receipt = {
+        "context": "train-ci", "state": state,
+        "description": f"{merge} pr 17 run 5 attempt 1",
+        "creator": {"login": "github-actions[bot]"},
+    }
+    assert ci_select.pr_full_duplicate([receipt], merge, 17, 6) == state
+    assert ci_select.pr_full_duplicate([receipt], "c" * 40, 17, 6) is None
+    assert ci_select.pr_full_duplicate([receipt], merge, 18, 6) is None
+    assert ci_select.pr_full_duplicate([receipt], merge, 17, 5) is None
+    assert ci_select.pr_full_duplicate([], merge, 17, 6) is None
+    assert ci_select.full_run_required("pull_request", "main", "codex/part", ["ci-full"])
+    assert not ci_select.full_run_required("pull_request", "main", "land/train-part", ["land-part"])
+    selection = {"result": "success", "outputs": {"duplicate": state}}
+    assert bool(ci_select.gate({"select": selection}, require_full=True)) == (state == "failure")

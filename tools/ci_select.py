@@ -316,14 +316,15 @@ PART_LABEL = "land-part"
 
 
 def full_run_required(event: str, base_ref: str = "", head_ref: str = "", labels=()) -> bool:
-    """Whether this event must run the full suite: a manual workflow_dispatch, or a pull request into main
-    that is a train head (TRAIN_PREFIX) or labelled FULL_LABEL and not a part (PART_LABEL). A same-repository
-    default-branch pull request whose verified dispatch reuse fails is forced full by the workflow before
-    this predicate. Every other event runs the affected selection: batch/* heads, parts, lanes, merge_group,
+    """Whether this event must run the full suite: a manual dispatch on a train ref, or a pull request into main
+    that is a train head (TRAIN_PREFIX) or labelled FULL_LABEL. Part pull requests always
+    use the affected selection. Every other event runs the affected selection: unlabelled batch/* heads, lanes, merge_group,
     and the push to main, whose merged train already ran the full suite."""
     names = set(labels or ())
-    return event == "workflow_dispatch" or (event == "pull_request" and base_ref == "main" and (
-        head_ref.startswith(TRAIN_PREFIX) or (FULL_LABEL in names and PART_LABEL not in names)))
+    if event == "workflow_dispatch":
+        return head_ref.startswith(("batch/", "train/", TRAIN_PREFIX))
+    return event == "pull_request" and base_ref == "main" and (
+        PART_LABEL not in names and (head_ref.startswith(TRAIN_PREFIX) or FULL_LABEL in names))
 
 
 #: Commit-status contexts of the landing mode ``tested-ff`` (LAND-MODE-TESTED-FF). ``land-auth`` is the
@@ -500,6 +501,20 @@ def _reused_dispatch(outputs):
             and all(outputs.get(suite) == "false" for suite in SUITES))
 
 
+def pr_full_duplicate(statuses, merge, pr, run_id):
+    """Read a completed result of this workflow on the same PR merge commit."""
+    if not re.fullmatch(r"[0-9a-f]{40}", merge) or not all(map(_positive_id, (pr, run_id))):
+        return None
+    for status in statuses:
+        if status.get("context") != "train-ci" or status.get("creator", {}).get("login") != "github-actions[bot]":
+            continue
+        match = re.fullmatch(rf"{merge} pr {pr} run ([1-9][0-9]*) attempt [1-9][0-9]*", status.get("description", ""))
+        if match and int(match[1]) != run_id:
+            state = status.get("state")
+            return state if state in {"success", "failure"} else None
+    return None
+
+
 def gate(needs: dict, require_full: bool = False) -> list[str]:
     if not isinstance(needs, dict) or "select" not in needs or not isinstance(needs["select"], dict):
         return ["select: missing"]
@@ -513,6 +528,10 @@ def gate(needs: dict, require_full: bool = False) -> list[str]:
     if not isinstance(outputs, dict):
         outputs = {}
 
+    if require_full and outputs.get("duplicate") == "success":
+        return []
+    if require_full and outputs.get("duplicate") == "failure":
+        return ["ci-gate: the completed full run of this pull request and head failed"]
     problems: list[str] = []
     # A proven full run still requires the current run's fast jobs.
     if require_full and outputs.get("full") != "true" and outputs.get("tested") != "true":
@@ -789,6 +808,9 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--head-ref", default="", help="Pull request head branch name")
         sub.add_argument("--labels", default="[]", help="JSON list of the pull request label names")
 
+    select_parser.add_argument("--pr-number", type=int, default=0)
+    select_parser.add_argument("--merge", default="")
+    select_parser.add_argument("--run-id", type=int, default=0)
     select_parser.add_argument("--statuses", default=None, help="JSON list of the commit statuses of the pushed commit")
     select_parser.add_argument("--tree", default="", help="tree id of the pushed commit")
     select_parser.add_argument("--land-creator-id", type=int, default=None, help="id of the land App's bot user")
@@ -877,6 +899,15 @@ def main(argv: list[str] | None = None) -> int:
         evidence = evidence or (None if args.full or args.event != "push" else _text_only_merge(os.environ.get("GITHUB_SHA", "")))
         if evidence:
             selection = {s: False for s in SUITES} | {"full": False}
+        duplicate = None
+        if candidate and args.event == "pull_request" and args.statuses:
+            try:
+                with open(args.statuses, encoding="utf-8") as handle:
+                    duplicate = pr_full_duplicate(json.load(handle), args.merge, args.pr_number, args.run_id)
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass  # only a verifiable completed result can replace the suite
+        if duplicate:
+            selection = dict.fromkeys((*SUITES, "full"), False)
         packages = []
         # Rust jobs test only the changed crates and their dependents. Without the line the whole workspace runs:
         # a full run, a Rust input outside rust/ (read by tests of any crate) or no package list.
@@ -887,6 +918,8 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 packages = []
         output_str = _selection_output(selection, packages, evidence, affected)
+        if duplicate:
+            output_str += f"duplicate={duplicate}\n"
         sys.stdout.write(output_str)
         gh_out = os.environ.get("GITHUB_OUTPUT")
         if gh_out:

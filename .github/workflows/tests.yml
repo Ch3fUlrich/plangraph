@@ -1,6 +1,6 @@
 name: tests
 run-name: >-
-  ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && format('PR metadata check {0}', github.run_id) || (github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'lane/') && !github.event.changes.base) && format('Draft lane check {0}', github.run_id) || format('Tests: {0}', github.event.pull_request.title || github.ref_name) }}
+  ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && format('PR metadata check {0}', github.run_id) || (github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'lane/') && !github.event.changes.base) && format('Draft lane check {0}', github.run_id) || github.event.action == 'labeled' && format('Label check {0}', github.run_id) || format('Tests: {0}', github.event.pull_request.title || github.ref_name) }}
 
 on:
   pull_request:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 # The full suite runs exactly once, on the merge candidate into main: a train head (land/train-*) or a pull
-# request labelled ci-full at merge time, or a manual dispatch. Every other event runs the affected selection
+# request labelled ci-full at merge time, or a manual dispatch on a train ref. Every other event runs the affected selection
 # (tools/ci_select.py full_run_required): batch/* heads, parts (label land-part), lanes, the merge queue and the
 # push to main, which selects from the pushed-over sha to the pushed sha. Rust jobs then test only the changed
 # crates and the crates that depend on them (select output rust-packages; empty means the whole workspace).
@@ -24,7 +24,7 @@ on:
 # Title/body edits keep the base-pinned policy check under its own name and never share a full run's
 # concurrency group. Dispatches also get a unique group. A label event never cancels the active run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title))) && github.run_id || 'pr' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title))) && github.run_id || 'pr' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' && !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title)) }}
 
 permissions:
@@ -44,6 +44,7 @@ jobs:
       browser: ${{ steps.sel.outputs.browser }}
       full: ${{ steps.sel.outputs.full }}
       affected: ${{ steps.sel.outputs.affected }}
+      duplicate: ${{ steps.sel.outputs.duplicate }}
       tested: ${{ steps.sel.outputs.tested }}
       evidence: ${{ steps.sel.outputs.evidence }}
       rust-packages: ${{ steps.sel.outputs.rust-packages }}
@@ -70,8 +71,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_ACTION: ${{ github.event.action }}
         run: |
           # Verify before running checkout code. The archive policy is PR-only and still needs its base-pinned check.
           if [ "$REUSE_FULL" = true ] && [ -n "$CI_FULL_DISPATCH_ACTOR_ID" ] &&
@@ -87,7 +90,11 @@ jobs:
             exit 0
           fi
           extra=()
-          if [ "${{ github.event_name }}" = push ] && [ -n "$LAND_CREATOR_ID" ]; then
+          if [ "${{ github.event_name }}" = pull_request ] && [ "${PR_ACTION:-}" = labeled ]; then
+            if gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" > "$RUNNER_TEMP/statuses.json"; then
+              extra=(--statuses "$RUNNER_TEMP/statuses.json" --pr-number "$PR_NUMBER" --merge "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID")
+            fi
+          elif [ "${{ github.event_name }}" = push ] && [ -n "$LAND_CREATOR_ID" ]; then
             if gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/statuses?per_page=100" > "$RUNNER_TEMP/statuses.json"; then
               extra=(--statuses "$RUNNER_TEMP/statuses.json" --tree "$(git rev-parse '${{ github.sha }}^{tree}')" \
                 --land-creator-id "$LAND_CREATOR_ID")
@@ -102,7 +109,8 @@ jobs:
   # the private word list never enters CI; output is path:line:rule only. Runs on every change.
   scrub:
     name: 'Public scrub: no private names or secrets'
-    if: *run-suites
+    needs: select
+    if: ${{ !cancelled() && needs.select.outputs.duplicate == '' && needs.select.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -117,7 +125,8 @@ jobs:
   # that only shrinks vs the base: PR origin/main, push the pushed-over sha, else HEAD~1.
   file-size:
     name: 'File size limit (400 lines)'
-    if: *run-suites
+    needs: select
+    if: ${{ !cancelled() && needs.select.outputs.duplicate == '' && needs.select.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -130,7 +139,8 @@ jobs:
   # D-4691: added production source must be Rust unless explicitly allowlisted.
   new-code-lang:
     name: 'New code is Rust'
-    if: *run-suites
+    needs: select
+    if: ${{ !cancelled() && needs.select.outputs.duplicate == '' && needs.select.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -144,7 +154,8 @@ jobs:
   # D-653: every change -> CHANGELOG.md + docs (.docs-map)
   changelog-docs:
     name: 'Changelog fragment and docs'
-    if: *run-suites
+    needs: select
+    if: ${{ !cancelled() && needs.select.outputs.duplicate == '' && needs.select.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1075,13 +1086,16 @@ jobs:
       - uses: actions/checkout@v4
         if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'lane/') && !github.event.changes.base) || (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title)) }}
         with: {fetch-depth: 0, persist-credentials: false}
+      - name: Reuse completed full PR gate
+        if: ${{ needs.select.outputs.duplicate != '' }}
+        run: printf '%s\n' 'Full PR checks already ran on this merge commit.'
       - name: Gate
         if: *run-suites
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           python3 tools/ci_select.py gate --needs "$NEEDS_JSON" --event "$EVENT" \
@@ -1153,3 +1167,14 @@ jobs:
           text=$(python3 tools/ci_select.py ci-full --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" \
             --tested-tree "$(git rev-parse 'HEAD^{tree}')" --head-tree "$(git rev-parse "$PR_HEAD^{tree}")") || exit 0
           gh api "repos/${{ github.repository }}/statuses/$PR_HEAD" -f state=success -f context=ci-full -f description="$text"
+      - name: Record the full PR gate result
+        if: ${{ always() && !cancelled() && github.event_name == 'pull_request' && needs.select.outputs.full == 'true' && needs.select.outputs.tested != 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RESULT: ${{ job.status == 'success' && 'success' || 'failure' }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$PR_HEAD" -f state="$RESULT" -f context=train-ci \
+            -f description="$GITHUB_SHA pr $PR_NUMBER run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"

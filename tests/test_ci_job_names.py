@@ -54,12 +54,15 @@ def test_job_readers_accept_new_and_old_names():
     assert not land.shard_named({f"{land.SHARD_DISPLAY['pytest']} (shard 2 of 3)"}, "pytest", 0)
 
 
-def _evaluate(expression, *, event="pull_request", action="", head="", draft=False, changes=(), run_id=42):
+def _evaluate(expression, *, event="pull_request", action="", head="", draft=False, changes=(), run_id=42, head_sha="fixture-head", duplicate=""):
     """Evaluate the small subset of Actions expressions used by the workflow admission conditions."""
     expr = expression.replace("&&", " and ").replace("||", " or ")
     expr = re.sub(r"!(?!=)", " not ", expr)
     expr = re.sub(r"\btrue\b", "True", re.sub(r"\bfalse\b", "False", expr))
     expr = re.sub(r"(?:always|success)\(\)", "True", expr)
+    expr = expr.replace("cancelled()", "False")
+    expr = expr.replace("needs.select.outputs.duplicate", repr(duplicate))
+    expr = expr.replace("needs.select.outputs.tested", repr(""))
     draft_lane = event == "pull_request" and draft and head.startswith("lane/") and "base" not in changes
     metadata = event == "pull_request" and action == "edited" and "base" not in changes and (
         "title" in changes or "body" in changes)
@@ -71,6 +74,8 @@ def _evaluate(expression, *, event="pull_request", action="", head="", draft=Fal
         "event.changes.body": "body" in changes,
         "event.changes.title": "title" in changes,
         "event.pull_request.draft": draft,
+        "event.pull_request.head.sha": head_sha,
+        "sha": "fixture-merge",
         "event.pull_request.title": "Example PR",
         "head_ref": head,
         "ref": "refs/pull/7/merge",
@@ -155,8 +160,8 @@ def test_body_and_title_edits_run_the_policy_check_in_isolated_concurrency():
         assert _render(WORKFLOW["run-name"], **context) == "PR metadata check 42"
         concurrency = WORKFLOW["concurrency"]
         assert not _value(concurrency["cancel-in-progress"], **context)
-        assert _render(concurrency["group"], **context) == "tests-refs/pull/7/merge-42"
-        assert _render(concurrency["group"], run_id=43, **context) == "tests-refs/pull/7/merge-43"
+        assert _render(concurrency["group"], **context) == "tests-refs/pull/7/merge-fixture-head-42"
+        assert _render(concurrency["group"], run_id=43, **context) == "tests-refs/pull/7/merge-fixture-head-43"
 
         steps = {step.get("name"): step for step in JOBS["ci-gate"]["steps"]}
         assert not _value(steps["Gate"]["if"], **context)
@@ -173,7 +178,7 @@ def test_base_edits_and_unclassified_events_keep_the_full_check_and_group():
         assert _render(WORKFLOW["run-name"], **context) != "PR metadata check 42"
         concurrency = WORKFLOW["concurrency"]
         assert _value(concurrency["cancel-in-progress"], **context) == (action != "labeled")
-        assert _render(concurrency["group"], **context) == "tests-refs/pull/7/merge-pr"
+        assert _render(concurrency["group"], **context) == "tests-refs/pull/7/merge-fixture-head-pr"
 
 
 def test_newest_full_ci_decides_even_after_a_verified_metadata_run(monkeypatch):
@@ -234,6 +239,18 @@ def test_newest_full_ci_decides_even_after_a_verified_metadata_run(monkeypatch):
 
     jobs[42] = [{"name": "ci-pr-description", "status": "in_progress"}]
     assert build.tests_runs("o/r", 7, head, api) == [full]
+    duplicate = dict(run, id=43, display_title="Label check 43")
+    runs.insert(0, duplicate)
+    jobs[43] = [
+        {"name": "Select suites for this change", "conclusion": "success"},
+        {"name": "ci-gate", "conclusion": "success", "steps": [
+            {"name": "Reuse completed full PR gate", "conclusion": "success"},
+        ]},
+        {"name": "Rust workspace tests (shard 1 of 3)", "conclusion": "skipped"},
+    ]
+    assert build.tests_runs("o/r", 7, head, api) == [full]
+    assert land.require_full_run("o/r", head, "batch/x") == []
+
 
 
 def test_description_policy_is_not_a_ci_rollup_verdict():
