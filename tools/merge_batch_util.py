@@ -803,3 +803,5 @@ def close_merged_items():
         print(f"merge-close not run: {exc}", file=sys.stderr)
         return
     sys.stderr.write(proc.stdout + proc.stderr)
+    if proc.returncode:
+        print(f"merge-close not run to completion: exit {proc.returncode}", file=sys.stderr)

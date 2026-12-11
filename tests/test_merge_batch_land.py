@@ -656,6 +656,7 @@ def test_land_runs_the_merge_close_job_once_and_never_fails_on_it(env, exit_code
 
 def test_land_without_the_job_binary_still_lands(env):
     res = land(env, pushed(env))
+    # The configured executable here has no merge-close command (exit 2); a missing one reads "not run".
     assert res.returncode == 0 and "merge-close not run" in res.stderr
 
 

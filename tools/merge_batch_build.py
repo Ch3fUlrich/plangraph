@@ -413,6 +413,9 @@ def landing_preconditions(st, parts, migration_ranges, problems=()):
         if not isinstance(answer.get("problems"), list) or any(not isinstance(p, str) for p in answer["problems"]):
             raise ValueError("keeper did not return a list of landing precondition failures")
         problems.extend(answer["problems"])
+    except LandingJournalUnavailable as exc:
+        # An executable without the journal command cannot refuse anything; the push continues unjournaled.
+        print(f"keeper landing journal unavailable: {exc}; push will continue", file=sys.stderr)
     except (MergeBatchError, ValueError, AttributeError) as exc:
         problems.append(f"cannot check keeper landing preconditions: {exc} (retry after checking plangraph env check)")
     try:
