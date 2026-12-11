@@ -1,6 +1,7 @@
 //! Hourly throughput collection in the landing database, with UTC daily rollups.
 mod ancestry;
 mod database;
+mod readiness;
 mod report;
 mod runs;
 pub mod weekly;
@@ -348,6 +349,9 @@ fn execute(home: &Path, env: &Env, args: &[String]) -> Result<Value, String> {
             &db, env, repo, project, reference, Path::new(keeper), timestamp(start)?..timestamp(end)?,
         ),
         [verb, repo] if verb == "report" => db.report(repo),
+        [verb, repo, project, keeper] if verb == "observe-ready" => {
+            readiness::observe(&db, env, repo, project, Path::new(keeper))
+        }
         [verb, repo, project, reference, keeper] if verb == "tick" => {
             let end = Utc::now().timestamp().div_euclid(HOUR) * HOUR;
             db.check_landing()?;
@@ -359,7 +363,7 @@ fn execute(home: &Path, env: &Env, args: &[String]) -> Result<Value, String> {
             let end = end.min(start.saturating_add(31 * 24 * HOUR));
             collect(&db, env, repo, project, reference, Path::new(keeper), start..end)
         }
-        _ => Err("usage: plangraph throughput collect FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT FROM_UTC UNTIL_UTC | throughput tick FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT | throughput report FORGE_REPO".into()),
+        _ => Err("usage: plangraph throughput collect FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT FROM_UTC UNTIL_UTC | throughput tick FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT | throughput observe-ready FORGE_REPO KEEPER_PROJECT KEEPER_SNAPSHOT | throughput report FORGE_REPO".into()),
     }
 }
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Observe the live Keeper ready predicate for throughput telemetry
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/code/plangraph
+EnvironmentFile=%h/.config/plangraph/plangraph.env
+EnvironmentFile=%h/.config/plangraph/throughput.env
+ExecStart=%h/.local/bin/plangraph throughput observe-ready ${PLANGRAPH_THROUGHPUT_REPO} ${PLANGRAPH_THROUGHPUT_PROJECT} ${PLANGRAPH_THROUGHPUT_SNAPSHOT}
+TimeoutStartSec=90
+UMask=0077

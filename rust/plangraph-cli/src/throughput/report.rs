@@ -128,9 +128,10 @@ impl Db {
             (SELECT COALESCE(SUM(json_array_length(l.parts)),0) FROM landing l WHERE l.repo=h.repo
                 AND unixepoch(l.landed_at)>=h.bucket AND unixepoch(l.landed_at)<h.through) AS batches_merged
             FROM throughput_hourly h WHERE h.repo=?1 ORDER BY h.bucket")?;
+        let readiness = super::readiness::report(&transaction, repo)?;
         transaction.commit().map_err(database_error)?;
         Ok(
-            json!({"days":days,"hours":hours,"trains":trains,"writers":writers,"models":models,"quota":quota,"week_over_week":weeks}),
+            json!({"days":days,"hours":hours,"trains":trains,"writers":writers,"models":models,"quota":quota,"week_over_week":weeks,"readiness":readiness}),
         )
     }
 }

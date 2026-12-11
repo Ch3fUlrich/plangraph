@@ -50,6 +50,30 @@ values from `PLANGRAPH_THROUGHPUT_REPO`, `PLANGRAPH_THROUGHPUT_PROJECT` and
 `PLANGRAPH_THROUGHPUT_SNAPSHOT`. The main ref and published keeper snapshot
 need to be refreshed by their owners.
 
+## Observed readiness waits
+
+The separate `pg-throughput-ready.timer` runs
+`plangraph throughput observe-ready FORGE_REPO KEEPER_PROJECT KEEPER_SNAPSHOT`
+every minute. It reads the complete live agent-ready groups from Keeper using
+`PG_URL` and `PG_TOKEN_FILE` from `plangraph.env`, then records the observation
+in the landing database. The published snapshot supplies only the initial
+Keeper event cursor. The live ready predicate supplies the readiness decision,
+including accepted train parents and the freshness of the work inventory.
+
+Both blocked-to-ready and ready-to-blocked transitions carry the previous
+observation time and current observation time. The possible transition starts
+at the beginning of the previous read and ends at the completion of the
+current read. Missing or stale evidence, an event cursor moving during a read,
+multiple events between polls, and delays over three minutes leave coverage gaps.
+Train and inventory changes can show up on a later poll even when the Keeper
+event cursor is stable. Transitions entirely between polls are unobserved.
+
+The readiness report shows observation and transition counts. It pairs the
+first bracketed ready episode with each recorded item's first landing, then
+reports eligible, covered and unknown landings and separate medians for the
+lower and upper wait bounds. Old landings without live observations remain
+in the coverage denominator.
+
 ## Parts, landing rows and quota windows
 
 A train joins one acceptance per verified included head. The database stores

@@ -107,6 +107,7 @@ rust/plangraph-cli/src/throughput.rs -> docs/throughput-telemetry.md
 rust/plangraph-cli/src/throughput/database.rs -> docs/throughput-telemetry.md
 rust/plangraph-cli/src/throughput/ancestry.rs -> docs/throughput-telemetry.md
 rust/plangraph-cli/src/throughput/report.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/src/throughput/readiness*.rs -> docs/throughput-telemetry.md
 rust/plangraph-cli/src/throughput/runs.rs -> docs/throughput-telemetry.md
 rust/plangraph-cli/tests/throughput_train* -> docs/throughput-telemetry.md
 rust/plangraph-cli/src/ci_watch/timing/** -> docs/ci-watch.md
