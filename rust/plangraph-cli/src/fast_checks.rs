@@ -24,7 +24,8 @@ mod selector;
 #[path = "fast_check_target.rs"]
 mod target;
 use target::{
-    jail_binary, resolve_cargo_target, resolve_placement, run_step, slot_wait, POOL_BUSY,
+    jail_binary, resolve_cargo_target, resolve_placement, run_step, slot_wait, Held,
+    LEASED_SLOT_ENV, POOL_BUSY,
 };
 
 #[cfg(test)]
@@ -280,13 +281,16 @@ fn execute(args: &[String]) -> Result<()> {
                 .as_deref()
                 .map(|value| value.to_str().unwrap_or("")),
         )?;
-        let target = resolve_cargo_target(
-            &root,
-            &pin.primary,
-            &format!("fast-checks {}", &head[..12]),
-            wait,
-            &mount,
-        )?;
+        let target = match std::env::var_os(LEASED_SLOT_ENV) {
+            Some(named) => Held::inherited(&pin.primary, Path::new(&named))?,
+            None => Held::leased(resolve_cargo_target(
+                &root,
+                &pin.primary,
+                &format!("fast-checks {}", &head[..12]),
+                wait,
+                &mount,
+            )?),
+        };
         // Every step, the Python ones too, finds cargo on a host whose PATH lacks rustup's bin.
         let cargo_path = pg_worker_core::cargo_bin::child_path();
         Some((pin, encoded, mount, target, cargo_path))
@@ -317,6 +321,7 @@ fn execute(args: &[String]) -> Result<()> {
             command.env("CLASS_SEARCH_BASE", &base);
         }
         command
+            .env_remove(LEASED_SLOT_ENV)
             .args(&step.args[1..])
             .current_dir(&root)
             .env("FILESIZE_REQUIRE_BASE", &base)

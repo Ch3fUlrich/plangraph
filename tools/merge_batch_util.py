@@ -1,7 +1,6 @@
 """Plumbing for tools/merge_batch.py: git/gh subprocess wrappers, batch state files, PR records."""
 from __future__ import annotations
 
-import ast
 import json
 import os
 import re
@@ -107,7 +106,14 @@ def items_in(text):
     for match in ITEM_RE.finditer(text or ""):
         if match.group(1) not in found:
             found.append(match.group(1))
-    return found
+    kept = drop_bare_twins(found)
+    return [key for key in found if key in kept]
+
+
+def drop_bare_twins(keys):
+    """Drop a key without its project when the same id is also named with one (one commit of a part forgot it)."""
+    qualified = {key.split(":", 1)[1] for key in keys if ":" in key}
+    return {key for key in keys if ":" in key or key not in qualified}
 
 
 def part_items(st, rec, *, require_keys=True):
@@ -117,7 +123,7 @@ def part_items(st, rec, *, require_keys=True):
     from plangraph.keeper.evidence_git import plan_items  # the keeper's reading of a commit's trailers
 
     messages = git("log", "--format=%B%x1d", f"{merge}^1..{head}", cwd=wt).stdout.split("\x1d")
-    keys = {key for message in messages for key in plan_items(message)}
+    keys = drop_bare_twins({key for message in messages for key in plan_items(message)})
     if (require_keys and not keys) or any(not re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", key) for key in keys):
         raise MergeBatchError(f"part #{rec['pr']} needs a Plan-Item for its keeper-bound review")
     return keys
@@ -160,7 +166,7 @@ def train_key_lists(st):
         origin = f"origin/{st.get('base') or 'main'}"
         known = git("rev-parse", "--verify", "-q", f"{origin}^{{commit}}", cwd=wt, ok=(0, 1)).returncode == 0
         found, held = train_trailer_keys(GitAdapter(), wt, head, [base, *([origin] if known else [])])
-        delivered, deferred = (delivered | set(found)) - set(held), set(held)
+        delivered, deferred = drop_bare_twins((delivered | set(found)) - set(held)), set(held)
     if re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", st.get("plan") or ""):
         delivered.add(st["plan"])
     return sorted(delivered), sorted(deferred)
@@ -187,20 +193,10 @@ def keeper_migration(st):
     def latest(rev):
         if not git("ls-tree", rev, "--", path, cwd=cwd).stdout:
             return 0
+        from plangraph.keeper.schema_pg import registry_version
         try:
-            tree = ast.parse(git("show", f"{rev}:{path}", cwd=cwd).stdout)
-            registry, = [node.value for node in tree.body if isinstance(node, ast.Assign)
-                         and any(isinstance(target, ast.Name) and target.id == "MIGRATIONS"
-                                 for target in node.targets)]
-            versions = [entry.args[0].value for entry in registry.elts
-                        if isinstance(entry, ast.Call) and isinstance(entry.func, ast.Name)
-                        and entry.func.id == "Migration"]
-            if (not versions or len(versions) != len(registry.elts)
-                    or any(type(version) is not int for version in versions)
-                    or versions != list(range(1, len(versions) + 1))):
-                raise ValueError("migration versions must be consecutive from 1")
-            return versions[-1]
-        except (SyntaxError, AttributeError, IndexError, ValueError) as exc:
+            return registry_version(git("show", f"{rev}:{path}", cwd=cwd).stdout)
+        except ValueError as exc:
             raise MergeBatchError(f"keeper migration version is unreadable at {rev}: {exc}") from None
 
     previous, current = latest(base), latest(head)

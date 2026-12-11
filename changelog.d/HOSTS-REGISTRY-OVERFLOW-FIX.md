@@ -1,6 +1,1 @@
-The generated host registry lists `plangraph` as a public repository when the
-registry has no `public_repos` key (an explicit list still wins), and carries a
-per-host `remote_placement` switch that defaults to off: a registry-derived host
-refuses remote work with "remote placement closed" until its entry sets it to
-`true`. The doctor's SSH source probe gives WSL and Windows hosts a longer budget,
-matching `plangraph_agent_ps`.
+Placement no longer forces a benchmark-bearing spawn local: the catalog database routes legs on the controller and a remote run needs only card and prompt, so a ready workstation is picked by free RAM. The review leg probe launches with its own scratch cargo target instead of failing disk_low on the shared build admission.

@@ -7,6 +7,10 @@
 //! `[host_run]` table of the site config.
 use super::config::{expand, HostRun, SiteConfig};
 use pg_worker_core::host_command;
+use pg_worker_core::host_profile::{
+    home_form, Drive,
+    DriveRole::{Build, Worktree},
+};
 use pg_worker_core::hosts::{HostEntry, HostRegistry, Transport};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -104,7 +108,12 @@ pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
         path.push_str(quoted.trim_matches('"'));
         path.push(':');
     }
-    let root = sh_quote(plan.root);
+    // A profile checkout may start with $HOME, which the host's shell expands.
+    let root = if plan.root.starts_with("$HOME/") {
+        remote_value("checkout", plan.root)?
+    } else {
+        sh_quote(plan.root)
+    };
     let mut s = String::from("set -e\n");
     s += &format!(
         "cd {root}\ngit fetch -q {} {}\n",
@@ -193,6 +202,40 @@ fn feed(mut command: Command, input: &[u8]) -> Result<i32, String> {
     Ok(status.code().unwrap_or(1))
 }
 
+/// GiB free on `path` of the host, measured there; `None` when the path is absent or unreadable.
+fn remote_free_gb(prefix: &[String], path: &str) -> Option<u64> {
+    let script = format!(
+        "df -Pk -- \"{}\" 2>/dev/null | tail -n 1\n",
+        home_form(path)
+    );
+    let mut child = command(prefix, &["bash", "-s"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(script.as_bytes()).ok()?;
+    let out = child.wait_with_output().ok()?;
+    let line = String::from_utf8_lossy(&out.stdout);
+    let kib: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+    Some(kib >> 20)
+}
+
+/// The running pick count of a host's role, kept in the state directory so round-robin rotates
+/// across runs; it is advanced by this call.
+fn next_cursor(home: &Path, host: &str, role: &str) -> u64 {
+    let dir = crate::paths::state(home).join("host-profile-cursor");
+    let file = dir.join(format!("{host}-{role}"));
+    let current = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0);
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(&file, (current + 1).to_string());
+    }
+    current
+}
+
 pub struct Outcome {
     pub host: String,
     pub head: String,
@@ -211,13 +254,59 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
     let host = registry
         .resolve(&host_name)
         .ok_or_else(|| format!("host {host_name} is not in the host registry"))?;
-    let repo = host.repo(&cfg.host_run.repo).ok_or_else(|| {
-        format!(
-            "host {} has no repo {} in the registry",
-            host.id, cfg.host_run.repo
-        )
-    })?;
+    let profile = super::host_profile::load_for_host(home, cfg, &host.id)?;
+    // The checkout holds the local checkout's history: the profile's checkout of the repository
+    // its origin names, else the registry's one repository.
+    let origin = git(&req.checkout, &["remote", "get-url", "origin"])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    let profiled = profile
+        .as_ref()
+        .zip(origin.as_deref())
+        .and_then(|(p, origin)| p.checkout_for_origin(origin))
+        .map(|(_, path)| path.to_owned());
+    let root = match profiled {
+        Some(path) => path,
+        None => host
+            .repo(&cfg.host_run.repo)
+            .ok_or_else(|| {
+                format!(
+                    "host {} has no repo {} in the registry",
+                    host.id, cfg.host_run.repo
+                )
+            })?
+            .root
+            .clone(),
+    };
     let prefix = route(host)?;
+    let root = home_form(&root);
+    let mut effective = cfg.host_run.clone();
+    if let Some(profile) = &profile {
+        if let Some(bin) = profile.python_bin() {
+            effective.path_prepend.insert(0, home_form(&bin));
+        }
+        // Each role takes the profile's rule over the drives as they measure on that host now.
+        let free = |drive: &Drive| remote_free_gb(&prefix, &drive.path);
+        for (role, tail) in [(Build, "plangraph/cargo-target"), (Worktree, "plangraph")] {
+            if profile.drives_for(role).is_empty() {
+                continue;
+            }
+            let cursor = next_cursor(home, &host.id, role.name());
+            let drive = profile.pick(role, cursor, &free).ok_or_else(|| {
+                format!(
+                    "host profile: no {} drive with room on {}",
+                    role.name(),
+                    host.id
+                )
+            })?;
+            let dir = format!("{}/{tail}", home_form(drive.path.trim_end_matches('/')));
+            match role {
+                Build => effective.target_dir = dir,
+                _ => effective.work_dir = dir,
+            }
+        }
+    }
     let head = git(&req.checkout, &["rev-parse", "HEAD"])?;
     if !head.status.success() {
         return Err("checkout has no HEAD commit".into());
@@ -253,9 +342,9 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
         }
     }
     let text = script(
-        &cfg.host_run,
+        &effective,
         &Plan {
-            root: &repo.root,
+            root: &root,
             name: &name,
             git_ref: if on_base { &head } else { &git_ref },
             bundle: (!on_base).then_some(bundle_path.as_str()),

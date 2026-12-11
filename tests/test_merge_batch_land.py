@@ -450,6 +450,9 @@ def test_keeper_migration_needs_a_head_bound_go_marker(env):
     result = env.run("go-req", "--name", "g1")
     assert result.returncode == 0, result.stderr
     assert "; MIGRATION 2;" in result.stdout
+    assert "plangraph keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE" in result.stdout
+    pr_body = env.load()["prs"]["100"]["body"]
+    assert "\nMIGRATION 2\n" in pr_body and "plangraph keeper-restart" in pr_body
 
     approval = env.tmp / "approval.txt"
     approval.write_text(f"HEAD: {head}\nVERDICT: PASS\n")
@@ -789,3 +792,12 @@ def test_an_approved_by_line_covers_parts_without_seat_runs(monkeypatch, tmp_pat
     else:
         with pytest.raises(mbl.MergeBatchError, match="lacks a keeper-bound review"):
             mbl.require_part_seats(st, str(approval))
+
+
+def test_a_bare_key_is_dropped_only_beside_its_qualified_twin(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import merge_batch_util as mbu
+
+    assert mbu.drop_bare_twins({"plangraph:ITEM", "ITEM"}) == {"plangraph:ITEM"}
+    assert mbu.drop_bare_twins({"plangraph:ITEM", "OTHER"}) == {"plangraph:ITEM", "OTHER"}
+    assert mbu.items_in("Plan-Item: ITEM\n\nPlan-Item: plangraph:ITEM\nPlan-Item: OTHER\n") == ["plangraph:ITEM", "OTHER"]

@@ -35,7 +35,7 @@ Read before a landing, a close, or a keeper verb.
   model family reviews it before its first use. The rollback is dry-run too.
 - A step whose precondition fails stops the run; it is not retried by hand.
 - Keeper: read the live schema version and the build's before any restart. A restart on an older
-  schema than the code needs is refused; migrate first, or leave the keeper as it is.
+  schema than the code needs is refused; on a schema rise, name `MIGRATION <version>` on the PR/GO and deploy with `plangraph keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE`, never a plain restart.
 - The feeder (`feeder.off` and its unit) stays off until the owner switches it on.
 
 ## Keeper

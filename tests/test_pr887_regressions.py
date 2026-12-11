@@ -280,3 +280,37 @@ def test_empty_shard_still_succeeds(monkeypatch, request):
     session = SimpleNamespace(exitstatus=pytest.ExitCode.NO_TESTS_COLLECTED)
     conftest.pytest_sessionfinish(session, session.exitstatus)
     assert session.exitstatus == pytest.ExitCode.OK
+
+
+def test_sqlite_pytest_step_records_telemetry_and_slowest_tests_and_has_headroom():
+    workflow = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text())
+    job = workflow['jobs']['pytest']
+    assert job['timeout-minutes'] >= 30
+    step = next(s for s in job['steps'] if s.get('name') == 'pytest')
+    assert step['timeout-minutes'] >= 25
+    assert int(step['with']['seconds']) >= 1485
+    assert step['env']['PYTEST_SHARD_SLOWEST_OUT'] == '${{ runner.temp }}/pytest-slowest.txt'
+    assert step['env']['PYTEST_SHARD_TELEMETRY_OUT'] == '${{ runner.temp }}/pytest-shard-telemetry.json'
+    upload = next(
+        s for s in job['steps']
+        if str(s.get('uses', '')).startswith('actions/upload-artifact')
+        and s.get('with', {}).get('name') == 'pytest-shard-telemetry-${{ matrix.shard }}'
+    )
+    assert upload['if'] == 'always()'
+    assert upload['with']['path'] == '${{ runner.temp }}/pytest-shard-telemetry.json'
+
+
+def test_bounded_step_keeps_command_status_when_telemetry_write_fails(tmp_path):
+    action = yaml.safe_load((ROOT / '.github/actions/bounded-step/action.yml').read_text())
+    script = action['runs']['steps'][0]['run']
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    (bin_dir / 'python3').write_text('#!/bin/sh\nexit 1\n')
+    (bin_dir / 'python3').chmod(0o755)
+    for command, expected in [('exit 0', 0), ('exit 3', 3)]:
+        env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
+                   RUNNER_TEMP=str(tmp_path), CI_STEP_COMMAND=command, CI_STEP_SECONDS='30',
+                   PYTEST_SHARD_TELEMETRY_OUT=str(tmp_path / 'telemetry.json'))
+        result = subprocess.run(['bash', '-e', '-c', script], env=env, capture_output=True, text=True)
+        assert result.returncode == expected, result.stdout + result.stderr
+        assert f'CI step exit status: {expected}' in result.stdout

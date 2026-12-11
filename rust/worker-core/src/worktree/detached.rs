@@ -59,6 +59,35 @@ impl Detached {
     }
 }
 
+/// Bring the persistent checkout `src` of `repo` to `head`, in place.
+///
+/// Only files that differ between the old and new head change, so the unchanged ones keep their
+/// mtime and cargo, which compares mtimes with its fingerprints, rebuilds only the changed crates
+/// and their dependents. A missing or unusable `src` is created again. The caller must hold the
+/// cargo slot the checkout belongs to: nothing else may use `src` meanwhile.
+pub fn refresh_persistent(repo: &Path, src: &Path, head: &str) -> Result<(), GitError> {
+    check_rev(head)?;
+    let _lock = mutation_lock(repo)?;
+    let target = src.to_string_lossy().into_owned();
+    if src.join(".git").exists()
+        && git(src, &["checkout", "-q", "--detach", "-f", head]).is_ok()
+        && git(src, &["clean", "-fdq"]).is_ok()
+    {
+        return Ok(());
+    }
+    // Not a usable checkout: forget it and add a fresh one.
+    let _ = std::fs::remove_dir_all(src);
+    let _ = git(repo, &["worktree", "prune"]);
+    if let Some(parent) = src.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    git(
+        repo,
+        &["worktree", "add", "--detach", "-f", "--", &target, head],
+    )
+    .map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,5 +110,44 @@ mod tests {
         assert!(!path.exists());
         let listed = git(dir.path(), &["worktree", "list", "--porcelain"]).unwrap();
         assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
+    }
+    #[test]
+    fn a_persistent_checkout_moves_in_place_and_keeps_unchanged_files_untouched() {
+        let (dir, _init) = repo();
+        write(dir.path(), "keep.rs", "unchanged\n");
+        let first = commit_all(dir.path(), "keep");
+        write(dir.path(), "README.md", "second\n");
+        let second = commit_all(dir.path(), "second");
+        let holder = tempfile::tempdir().unwrap();
+        let src = holder.path().join("slot-1.src");
+        refresh_persistent(dir.path(), &src, &first).unwrap();
+        let stamp = |name: &str| {
+            std::fs::metadata(src.join(name))
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        let kept = stamp("keep.rs");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        refresh_persistent(dir.path(), &src, &second).unwrap();
+        assert_eq!(git(&src, &["rev-parse", "HEAD"]).unwrap(), second);
+        assert_eq!(
+            std::fs::read_to_string(src.join("README.md")).unwrap(),
+            "second\n"
+        );
+        assert_eq!(stamp("keep.rs"), kept, "an unchanged file kept its mtime");
+        write(&src, "stray.txt", "left by a run\n");
+        refresh_persistent(dir.path(), &src, &first).unwrap();
+        assert!(
+            !src.join("stray.txt").exists(),
+            "untracked leftovers are cleaned"
+        );
+        std::fs::remove_dir_all(&src).unwrap();
+        refresh_persistent(dir.path(), &src, &second).unwrap();
+        assert_eq!(
+            git(&src, &["rev-parse", "HEAD"]).unwrap(),
+            second,
+            "a missing checkout is added again"
+        );
     }
 }

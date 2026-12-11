@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod detached;
-pub use detached::Detached;
+pub use detached::{refresh_persistent, Detached};
 
 const PREFIX: &str = "attempt/";
 

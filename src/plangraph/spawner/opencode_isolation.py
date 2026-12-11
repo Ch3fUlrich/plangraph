@@ -38,6 +38,7 @@ GO_AUTH_DB_ENV = 'PLANGRAPH_OPENCODE_GO_AUTH_DB'
 #: env_redact.unavailable_reason so the run ends not_served, never a crash.
 GO_ABSENT_REASON = ('not_served_on_host: opencode-go credential query or install failed '
                     '(no row / inactive or store error; D-4196)')
+META_ABSENT_REASON = 'not_served_on_host: META_API_KEY is not set'
 
 
 def go_source_db(environ=None):
@@ -140,6 +141,8 @@ def review_credential_reason(model, job_dir, child_env, reason=None):
     child_env['XDG_DATA_HOME'] = job_dir
     if model.startswith('opencode-go/') and not install_go_credential(job_dir):
         return GO_ABSENT_REASON
+    if model.startswith('meta/') and not str(child_env.get('META_API_KEY') or '').strip():
+        return META_ABSENT_REASON
     return reason
 
 

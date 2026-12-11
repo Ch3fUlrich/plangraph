@@ -42,12 +42,20 @@ mod finish_cli;
 pub mod finish_row;
 mod full_stamp;
 pub mod git;
+mod go_statement;
+#[cfg(test)]
+mod go_statement_tests;
 pub mod go_verify;
+#[cfg(test)]
+mod go_verify_schema_tests;
 #[cfg(test)]
 mod go_verify_tests;
 mod join_check;
 #[cfg(test)]
 mod join_check_tests;
+pub mod keeper_schema;
+#[cfg(test)]
+mod keeper_schema_tests;
 pub mod lane_cleanup;
 mod lane_guard;
 mod lane_probe;
@@ -63,6 +71,9 @@ mod push;
 pub mod registrar;
 #[cfg(test)]
 mod registrar_tests;
+pub mod require_migration;
+#[cfg(test)]
+mod require_migration_tests;
 pub mod resolve;
 #[cfg(test)]
 mod resolve_tests;

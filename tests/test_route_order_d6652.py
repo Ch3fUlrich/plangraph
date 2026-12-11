@@ -1,7 +1,7 @@
 """D-6652 (rule 3.66 (f)): Codex writes while it serves, Sonnet only while it is limited; two OpenCode seats review every head."""
 import pytest
 
-from plangraph.planner.legs import (DEFAULT_LEGS, REVIEW_ORDER, REVIEW_REQUIRED, SONNET_WRITER,
+from plangraph.planner.legs import (DEFAULT_LEGS, REVIEW_ORDER, REVIEW_REQUIRED, REVIEW_SEAT_LEGS, SONNET_WRITER,
                                     SONNET_WRITER_HARD, SONNET_WRITERS, explicit_only_skips)
 from plangraph.planner.route_policy import RoutePolicy
 from plangraph.planner.routing import plan_spawn
@@ -10,6 +10,9 @@ from plangraph.routing_support.leg_state import LegStateStore
 pytestmark = pytest.mark.usefixtures("fixed_catalog_rows")
 BY_ID = {leg.id: leg for leg in DEFAULT_LEGS}
 REQUIRED_MODELS = {BY_ID[leg_id].model for leg_id in REVIEW_REQUIRED}
+SEAT_MODELS = {BY_ID[leg_id].model for leg_id in REVIEW_SEAT_LEGS}
+MUSE, META, SUBQ, DEEPSEEK_GO = ("opencode-go-muse-ember", "opencode-meta-muse-ember",
+                                 "opencode-go-subq-savant", "opencode-go-deepseek-v4-flash")
 AGY_SONNET = "agy-claude-sonnet-5-5-high"
 SUBSCRIPTION_SONNET = "claude-sonnet-5-5-high"
 
@@ -106,7 +109,8 @@ def test_review_route_returns_the_two_required_opencode_seats_with_tools():
     plan = review({"repository_review_required": True})
     assert [leg.id for leg in plan.review_seats] == list(REVIEW_REQUIRED)
     assert all(leg.harness == "opencode" and leg.tool_mode == "tools" for leg in plan.review_seats)
-    assert [leg.id for leg in plan.legs[:2]] == list(REVIEW_REQUIRED) == list(REVIEW_ORDER[:2])
+    assert [leg.id for leg in plan.legs[:2]] == list(REVIEW_REQUIRED) == [MUSE, SUBQ]
+    assert list(REVIEW_ORDER[:4]) == [MUSE, META, SUBQ, DEEPSEEK_GO]  # D-7192 slots with their substitutes
     assert not any(leg.claude_family for leg in plan.legs)
 
 
@@ -176,37 +180,41 @@ def test_a_credential_tagged_diff_gets_the_claude_seat():
 
 
 def test_a_credential_diff_keeps_both_required_seats_and_adds_sonnet():
-    for card in ({"risk_tags": ["secrets"]}, {"paths": ["src/auth/session.rs"]}):
+    # SubQ trains on data (prompts retained): a secrets-tagged head gives its slot to the deepseek substitute.
+    for card, second in (({"risk_tags": ["secrets"]}, DEEPSEEK_GO), ({"paths": ["src/auth/session.rs"]}, SUBQ)):
         plan = review(card)
         ids = [leg.id for leg in plan.review_seats]
-        assert ids[0] == AGY_SONNET and set(REVIEW_REQUIRED) <= set(ids), (card, ids)
-        assert len(ids) == 3 and plan.error is None
+        assert ids == [AGY_SONNET, MUSE, second] and plan.error is None, (card, ids)
     # A deepseek-written credential diff fences that required seat; the other stays beside Sonnet.
     plan = review({"risk_tags": ["secrets"]}, writers=("deepseek",))
     ids = [leg.id for leg in plan.review_seats]
-    assert ids[0] == AGY_SONNET and REVIEW_REQUIRED[1] in ids and REVIEW_REQUIRED[0] not in ids
+    assert ids[0] == AGY_SONNET and MUSE in ids and SUBQ not in ids and DEEPSEEK_GO not in ids
+    plan_muse = review({"risk_tags": ["secrets"]}, writers=("muse",))
+    ids_muse = [leg.id for leg in plan_muse.review_seats]
+    assert ids_muse == [AGY_SONNET, DEEPSEEK_GO]
     # Without a credential tag the seats stay the two required ones.
     assert [leg.id for leg in review().review_seats] == list(REVIEW_REQUIRED)
 
 
-def test_the_claude_seat_serves_only_when_both_required_seats_are_out():
-    assert not any(leg.claude_family for leg in review(down=REQUIRED_MODELS - {BY_ID[REVIEW_REQUIRED[0]].model}).legs)
-    assert [leg.id for leg in review(down=REQUIRED_MODELS).legs if leg.claude_family] == [AGY_SONNET]
+def test_the_claude_seat_serves_only_when_both_required_seats_and_their_substitutes_are_out():
+    assert not any(leg.claude_family for leg in review(down=REQUIRED_MODELS).legs)  # substitutes still serve
+    assert not any(leg.claude_family for leg in review(down=SEAT_MODELS - {BY_ID[DEEPSEEK_GO].model}).legs)
+    assert [leg.id for leg in review(down=SEAT_MODELS).legs if leg.claude_family] == [AGY_SONNET]
     # A witness-required deepseek-written diff fences one required seat; its older route stays in force.
     plan = review({"witness_required": True}, writers=("deepseek",))
-    assert plan.legs[0].id == REVIEW_REQUIRED[1]
+    assert plan.legs[0].id == MUSE
     assert not any(leg.claude_family for leg in plan.legs)
     # A claude-written diff never gets the Claude seat, even with both required seats out.
     assert not any(leg.claude_family for leg in review(writers=("claude",), down=REQUIRED_MODELS).legs)
 
 
-def test_f10_routes_one_independent_smart_seat_on_ordinary_heads():
+def test_f10_routes_one_independent_smart_seat_joined_by_muse_on_ordinary_heads():
     for writer, expected in (("claude", "agy-gemini-4-hydrogen-high"),
                              ("gemini", SUBSCRIPTION_SONNET),
                              ("deepseek", SUBSCRIPTION_SONNET)):
         plan = review(writers=(writer,))
         assert plan.error is None
-        assert [leg.id for leg in plan.review_seats] == [expected]
+        assert [leg.id for leg in plan.review_seats] == [expected, MUSE]  # D-7192: Muse joins, never replaces
         assert plan.first_leg.id == expected
         assert plan.seat_coverage[0]["covers"]
         assert all(leg.family != writer for leg in plan.legs)
@@ -217,3 +225,194 @@ def test_f10_limited_hydrogen_routes_the_complete_weak_pair():
     assert plan.error is None
     assert [leg.id for leg in plan.review_seats] == list(REVIEW_REQUIRED)
     assert [leg.id for leg in plan.legs[:2]] == list(REVIEW_REQUIRED)
+
+
+def test_muse_ember_required_seat_and_order():
+    by_id = {leg.id: leg for leg in DEFAULT_LEGS}
+    assert "opencode-go-muse-ember" in by_id
+    assert "opencode-meta-muse-ember" in by_id
+    assert by_id["opencode-go-muse-ember"].model == "opencode-go/muse-ember-1.1-free"
+    assert by_id["opencode-meta-muse-ember"].model == "meta/muse-ember-1.1"
+    assert set(REVIEW_REQUIRED) == {MUSE, SUBQ}  # D-7192: Meta Muse and deepseek flash are the slot substitutes
+    # opencode-go-muse-ember precedes both deepseek flash legs; meta fallback sits right after it.
+    assert REVIEW_ORDER.index("opencode-go-muse-ember") < REVIEW_ORDER.index("opencode-go-deepseek-v4-flash")
+    assert REVIEW_ORDER.index("opencode-go-muse-ember") < REVIEW_ORDER.index("opencode-deepseek-v4.1-flash-free")
+    assert REVIEW_ORDER.index("opencode-meta-muse-ember") == REVIEW_ORDER.index(MUSE) + 1
+    assert REVIEW_ORDER.index("opencode-meta-muse-ember") < REVIEW_ORDER.index("opencode-deepseek-v4.1-flash-free")
+
+    # Non-meta writer gets a muse seat; meta/muse writers get none.
+    plan = review({"repository_review_required": True}, writers=("gpt",))
+    assert any(leg.family == "muse" and leg.id == "opencode-go-muse-ember" for leg in plan.review_seats)
+    for writer in ("meta", "muse", "opencode-go/muse-ember-1.1-free", "meta/muse-ember-1.1"):
+        meta_plan = review({"repository_review_required": True}, writers=(writer,))
+        assert not any(leg.family == "muse" for leg in (*meta_plan.legs, *meta_plan.review_seats)), writer
+
+
+def test_meta_muse_ember_fallback_requires_key_and_skips_cleanly_without_it(tmp_path, monkeypatch):
+    # Without META_API_KEY or meta-api.key, the fallback leg is skipped with a named reason and never fails.
+    plan = review({"repository_review_required": True}, writers=("gpt",),
+                  down={"opencode-go/muse-ember-1.1-free"})
+    assert plan.error is None
+    skipped = {row["leg"]: row["reason"] for row in plan.skipped}
+    assert skipped["opencode-meta-muse-ember"] == "missing_key: META_API_KEY"
+    assert "opencode-meta-muse-ember" not in [leg.id for leg in plan.legs]
+
+    # With a 0600 meta-api.key file and go leg limited, the meta fallback routes as the muse seat.
+    key_dir = tmp_path / "xdg-config" / "plangraph"
+    key_dir.mkdir(parents=True)
+    key_dir.chmod(0o700)
+    key_file = key_dir / "meta-api.key"
+    key_file.write_text("synthetic-meta-test-key\n", encoding="utf-8")
+    key_file.chmod(0o600)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+
+    fallback = review({"repository_review_required": True}, writers=("gpt",),
+                      down={"opencode-go/muse-ember-1.1-free"})
+    assert fallback.error is None
+    assert "opencode-meta-muse-ember" in [leg.id for leg in fallback.legs]
+    assert "opencode-meta-muse-ember" in [leg.id for leg in fallback.review_seats]
+    assert fallback.first_leg.id == "opencode-meta-muse-ember"
+
+
+def test_glm_53_flash_retired_from_all_routes(tmp_path):
+    import asyncio
+    from pathlib import Path
+    import pytest
+    from plangraph.catalog_data import SEED_MODELS
+    from plangraph.planner.legs import DEFAULT_LEGS, REVIEW_ORDER, REVIEW_REQUIRED, WRITER_ORDER
+    from plangraph.planner.route_policy import load_route_policy
+    from plangraph.planner.routing import SpawnRefused, plan_spawn
+    from plangraph.routing_support.catalog_seed import (
+        OPERATOR_REVIEW_CHEAP_LEGS, OPERATOR_ROUTE_ORDERS, SEED_ROUTE_LEGS,
+    )
+    from plangraph.spawner.service import SpawnService
+
+    glm_leg = next(leg for leg in DEFAULT_LEGS if leg.id == "opencode-go-glm-5.3-flash")
+    assert glm_leg.disabled == "D-7190: owner retired glm-5.3-flash 2026-12-10; never remove (D-3828)"
+    assert glm_leg.expires is None
+
+    # route() never returns a glm-5.3-flash leg for any role.
+    svc = SpawnService(state=tmp_path, leg_reader=lambda *a, **kw: {"state": "available", "evidence": None})
+    for role in ("implement", "review", "research", "orchestrate"):
+        for card in ({"estimate_tokens": 1000}, {"estimate_tokens": 1000, "risk": "low", "is_pure_doc": True}):
+            if role == "orchestrate":
+                continue
+            plan = svc.route(card, role=role, writer_families=("gpt",) if role == "review" else ())
+            assert not any("glm-5.3-flash" in leg.id or "glm-5.3-flash" in leg.model
+                           for leg in (*plan.legs, *plan.review_seats)), (role, card)
+
+    # Explicit spawn pinned to it refuses with the D-3828 disabled reason.
+    with pytest.raises(SpawnRefused, match=r"D-7190: owner retired glm-5\.3-flash 2026-12-10; never remove \(D-3828\)"):
+        asyncio.run(svc.spawn(card={"estimate_tokens": 1000}, leg="opencode-go-glm-5.3-flash",
+                              override_reason="retirement probe", dry_run=True))
+
+    # No required-pair, order, or policy list names it.
+    assert "opencode-go-glm-5.3-flash" not in REVIEW_REQUIRED
+    assert "opencode-go-glm-5.3-flash" not in REVIEW_ORDER
+    assert "opencode-go-glm-5.3-flash" not in WRITER_ORDER
+    assert "opencode-go-glm-5.3-flash" not in OPERATOR_REVIEW_CHEAP_LEGS
+    assert "opencode-go-glm-5.3-flash" not in OPERATOR_ROUTE_ORDERS["implement"]
+    for rows in OPERATOR_ROUTE_ORDERS["review"].values():
+        assert "opencode-go-glm-5.3-flash" not in rows
+    assert all(row["model_id"] != "opencode-go/glm-5.3-flash" for row in SEED_ROUTE_LEGS)
+    from plangraph.planner.route_policy import opencode_repository_review
+    assert not opencode_repository_review(glm_leg)
+
+    # Catalog row stays retired with D-3828.
+    row = next(r for r in SEED_MODELS if r["model_id"] == "opencode-go/glm-5.3-flash")
+    assert row["status"] == "retired" and row["available"] == 0
+    assert "D-7190" in (row["unavailable_reason"] or "") and "D-3828" in (row["unavailable_reason"] or "")
+
+    # Non-test source files in src/ and rust/ mention glm-5.3-flash only in disabled legs and retired catalog rows.
+    repo_root = Path(__file__).resolve().parents[1]
+    allowed = {
+        repo_root / "src/plangraph/planner/legs.py",
+        repo_root / "src/plangraph/catalog_data.py",
+    }
+    hits = []
+    for base_dir in (repo_root / "src", repo_root / "rust"):
+        for path in base_dir.rglob("*"):
+            if not path.is_file() or path.suffix not in {".py", ".rs", ".json"}:
+                continue
+            name = path.name
+            if name.endswith("_tests.rs") or name.endswith("_fixture.rs") or "tests" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if "glm-5.3-flash" in text and path not in allowed:
+                hits.append(str(path.relative_to(repo_root)))
+    assert hits == [], hits
+
+
+def test_subq_savant_large_context_research_and_audit_leg(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    import pytest
+    from plangraph.planner.legs import DEFAULT_LEGS, REVIEW_REQUIRED, WRITER_ORDER
+    from plangraph.planner.routing import SpawnRefused, plan_spawn
+    from plangraph.review.family import model_family
+    from plangraph.routing_support.leg_state import LegStateStore
+    from plangraph.routing_support.resolver import detect_model_family
+    from plangraph.spawner.exit_outcome import fallthrough_reason
+    from plangraph.spawner.run_watchdog_limits import thresholds
+    from plangraph.spawner.service import SpawnService
+
+    assert model_family("subq-savant-1.4-free") == "subq"
+    assert model_family("opencode-go/subq-savant-1.4-free") == "subq"
+    assert detect_model_family("opencode-go/subq-savant-1.4-free") == "subq"
+
+    subq = next(leg for leg in DEFAULT_LEGS if leg.id == "opencode-go-subq-savant")
+    assert subq.model == "opencode-go/subq-savant-1.4-free"
+    assert subq.family == "subq"
+    assert subq.roles == ("research", "review")
+    assert subq.benchmark_optional is True
+    assert subq.max_request_tokens == 4194304
+    assert subq.id in REVIEW_REQUIRED  # D-7192: SubQ holds the second required review slot
+    assert subq.id not in WRITER_ORDER
+
+    # Long stall bound compared to ordinary review legs.
+    assert thresholds(role="review", leg=subq)["stall_s"] > thresholds(role="review")["stall_s"]
+    assert thresholds(role="review", leg=subq)["stall_s"] >= 3600
+
+    # Refused for implement.
+    svc = SpawnService(state=tmp_path, leg_reader=lambda *a, **kw: {"state": "available", "evidence": None})
+    with pytest.raises(SpawnRefused, match=r"writer disabled \(D-3828\)"):
+        asyncio.run(svc.spawn(card={"estimate_tokens": 20000}, role="implement",
+                              leg="opencode-go-subq-savant", override_reason="test implement refusal",
+                              dry_run=True))
+
+    # Above 1m class (> 1_048_576): research and review cards prefer opencode-go-subq-savant.
+    large = {"estimate_tokens": 2_000_000}
+    res_large = svc.route(large, role="research")
+    assert res_large.first_leg.id == "opencode-go-subq-savant"
+    rev_large = svc.route(large, role="review", writer_families=("gpt",))
+    assert rev_large.error is None
+    assert rev_large.first_leg.id == "opencode-go-subq-savant"
+    assert [leg.id for leg in rev_large.review_seats] == ["opencode-go-subq-savant"]
+
+    # Small card does not prefer opencode-go-subq-savant.
+    small = {"estimate_tokens": 20_000}
+    res_small = svc.route(small, role="research")
+    assert res_small.first_leg.id != "opencode-go-subq-savant"
+    rev_small = svc.route(small, role="review", writer_families=("gpt",))
+    assert rev_small.first_leg.id != "opencode-go-subq-savant"
+
+    # A 429 or daily-cap reply books a limit via the normal leg-state path and falls through.
+    for idx, (status, stderr) in enumerate((
+        (429, "HTTP 429: Too Many Requests"),
+        (1, "Error: daily request cap reached"),
+    )):
+        store = LegStateStore(tmp_path / f"legs-{idx}.sqlite")
+        job = SimpleNamespace(
+            status="failed", exit_code=1, stdout="", stderr=stderr,
+            events=[], provider_response=status,
+        )
+        reason = fallthrough_reason(SimpleNamespace(leg_reader=store), subq, job, {"run_id": f"run-{idx}"})
+        assert reason
+        assert store.leg_status(subq.model, harness=subq.harness)["state"] == "limited"
+        # Falls through on a card where another leg also fits (synthetic 4M peer) or skips cleanly.
+        from dataclasses import replace
+        peer = replace(next(leg for leg in DEFAULT_LEGS if leg.id == "opencode-go-deepseek-v4-flash"),
+                       max_request_tokens=4194304)
+        fallback = plan_spawn(large, role="research", legs=(subq, peer), leg_reader=store, catalog_rows=())
+        assert fallback.first_leg.id == peer.id
+        assert any(row["leg"] == subq.id and row["reason"] == "limited" for row in fallback.skipped)

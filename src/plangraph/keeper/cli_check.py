@@ -235,20 +235,23 @@ def add_go_row_parser(sub):
 
 def cmd_go_row(args):
     """``pg go-row check``: prints ``accept`` or ``refuse: <code>: <reason>``; exit 0 or 2."""
-    from .evidence_pr import train_trailer_keys
+    from .evidence_pr import train_migration_rise, train_trailer_keys
     from .store_runs import go_row_check
 
     row = args.row
     if row is None:
         row = open(args.file, encoding="utf-8").read() if args.file else sys.stdin.read()
     row = row.strip()
-    delivered = deferred = None
+    delivered = deferred = expected_migration = None
     if args.head:
         try:
-            delivered, deferred = train_trailer_keys(GitAdapter(), args.repo, args.head, args.exclude)
+            adapter = GitAdapter()
+            delivered, deferred = train_trailer_keys(adapter, args.repo, args.head, args.exclude)
+            expected_migration = train_migration_rise(adapter, args.repo, args.head, args.exclude)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             print(f"refuse: go_row_train_unreadable: {exc}")
             return 2
-    ok, reason = go_row_check(row, delivered=delivered, deferred=deferred or ())
+    ok, reason = go_row_check(row, delivered=delivered, deferred=deferred or (),
+                              expected_migration=expected_migration)
     print("accept" if ok else f"refuse: {reason}")
     return EXIT_OK if ok else 2

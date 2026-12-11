@@ -121,7 +121,7 @@ after every connected worker refuses. That local fallback is recorded with
 names every refusal.
 Spawn records carry `placement` with `host`, `reason`, and `free_mb`. Route planning accepts
 a placement snapshot. Other eligible spawns try SSH overflow when local admission refuses.
-Dry runs launch nothing; a workspace review's dry run still records the `placement` host. Private or unknown repositories and local benchmark databases stay local.
+Dry runs launch nothing; a workspace review's dry run still records the `placement` host. Private or unknown repositories stay local; a local benchmark database does not keep a spawn local.
 Repository-required reviews that use the existing checkout apply orchestration fallback
 health thresholds. In-worker native reviews with a disposable checkout can run locally
 without host registration if worker placement is allowed and the host meets disk and RAM limits.
@@ -173,7 +173,7 @@ failure diagnostics do not book cooldowns, mark legs down or emit LEG_REFUSED; o
 recognized availability/quota evidence does. Review `usage_limit:`/`credit_limit:` labels book only when their payload is recognized quota evidence (for example `error: usage limit reached`/`error: credits exhausted`); a Codex `You've hit your usage limit ... try again at <date>` line books every Codex leg until that time (`limited_until <reset>`); a label plus `task diagnostic` does not book. Writer
 generic failures keep their stop rule; cancellation, safety refusals and watchdog
 terminals still stop immediately. Safety refusal attempts precede provider-stop classification without overwriting distinct terminal reasons; specific unavailable diagnostics outrank generic provider stops. Provider-stop responses pass through spawner redaction before being added to attempts, including safety refusals. OOM wrapper marker lines (including prefixed telemetry) are not failure reasons. A `plangraph_oom` envelope on stderr is recorded only as an event and removed from the captured stderr, so each failed attempt keeps its own reason and a later attempt's OOM line cannot overwrite it.
-Plain stdout, including text saying 429, is never provider evidence; `not_served_on_host` is a host fact and is never booked as a 429 down window.
+Plain stdout, including text saying 429, is never provider evidence; `not_served_on_host` and missing-key skips (`missing_key`) are host configuration facts and are never booked as 429 down windows.
 
 ### SHA-named run-tree primitive (SPAWNER-RUN-TREE-S1)
 
@@ -630,7 +630,7 @@ then is removed. Empty or whitespace-only agy responses produce an explicit
 gain a served-model witness or count as a passing seat. No empty-output retry
 can replace the required repository-access review.
 
-Review hard walls default to 25 minutes and implement/fix to 90 minutes; progressing runs retain these prior budgets. Read-only git status/diff/log and GitHub run/status polling do not count as tool loops. Queue expiry preserves records owned by live or unobservable supervisors.
+Review hard walls default to 25 minutes and implement/fix to 90 minutes; progressing runs retain these prior budgets (`opencode-go-subq-savant` raises the stall/max watchdog thresholds to 60/90 minutes for long-context first tokens). Daily-cap and `HTTP 429` refusals book via the standard leg-state store and fall through to the next eligible leg. Read-only git status/diff/log and GitHub run/status polling do not count as tool loops. Queue expiry preserves records owned by live or unobservable supervisors.
 
 Every emitted context pack includes this rule within its size cap: new code is Rust with Rust tests; no new Python or shell file; an allowlist line needs an operator D-id. The planner brief template carries the same rule (D-5912).
 

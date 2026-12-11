@@ -40,13 +40,14 @@ def test_implement_order_efforts_and_limited_fallthrough(catalog):
     from plangraph.routing_support.catalog_seed import OPERATOR_ROUTE_ORDERS
     assert OPERATOR_ROUTE_ORDERS['implement'] == (
         'cx-gpt-6.2-sol-medium', 'cx-gpt-6.2-astra', 'agy-gemini-4-hydrogen-high',
-        'opencode-deepseek-v4.1-flash-free', 'opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash')
+        'opencode-deepseek-v4.1-flash-free', 'opencode-go-deepseek-v4-flash',
+        'opencode-go-muse-ember')
     legs = [catalog[id] for id in OPERATOR_ROUTE_ORDERS['implement']]
     assert signature(ordered(legs, 'implement')) == [
         ('cx-gpt-6.2-sol-medium', 'medium'), ('cx-gpt-6.2-astra', None),
         ('agy-gemini-4-hydrogen-high', 'high'),
         ('opencode-deepseek-v4.1-flash-free', None), ('opencode-go-deepseek-v4-flash', None),
-        ('opencode-go-glm-5.3-flash', None)]
+        ('opencode-go-muse-ember', None)]
     assert ordered(legs[1:], 'implement') == tuple(legs[1:])  # Cannot resurrect absent Sol.
     assert not ordered([catalog[id] for id in (
         'mimo-v2.6-pro', 'mimo-v2.6-flash', 'cx-gpt-6-luna')], 'implement')
@@ -55,8 +56,10 @@ def test_implement_order_efforts_and_limited_fallthrough(catalog):
 def test_standard_review_order_efforts_and_writer_fence(catalog):
     result = ordered(catalog.values(), 'review', writer_families=('gpt',), diff_tokens=99999)
     assert signature(result) == [
-        ('opencode-go-deepseek-v4-flash', None),   # D-6652 required seats lead
-        ('opencode-go-glm-5.3-flash', None),
+        ('opencode-go-muse-ember', None),   # D-7192 required slots lead, each before its substitute
+        ('opencode-meta-muse-ember', None),
+        ('opencode-go-subq-savant', None),
+        ('opencode-go-deepseek-v4-flash', None),
         ('agy-gemini-4-hydrogen-high', 'high'),
         ('mimo-v2.6-pro', None),
         ('opencode-deepseek-v4.1-flash-free', None),
@@ -68,23 +71,25 @@ def test_standard_review_order_efforts_and_writer_fence(catalog):
         ('agy-gemini-4-argon-medium', 'medium'),
     ]
     assert ordered(result, 'review', writer_families=('claude',),
-                   diff_tokens=99999) == result[:6] + result[8:]
+                   diff_tokens=99999) == result[:8] + result[10:]
 
 
 @pytest.mark.parametrize('order_class', ['high', 'complex'])
 def test_complex_review_sol_terra_hydrogen_and_efforts(catalog, order_class):
     from plangraph.routing_support.catalog_seed import OPERATOR_ROUTE_ORDERS
     assert OPERATOR_ROUTE_ORDERS['review'][order_class] == (
-        'opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash',
-        'agy-gemini-4-hydrogen-high', 'gpt-6.2-sol-medium', 'mimo-v2.6-pro', 'opencode-deepseek-v4.1-flash-free',
+        'opencode-go-muse-ember', 'opencode-meta-muse-ember', 'opencode-go-subq-savant',
+        'opencode-go-deepseek-v4-flash', 'agy-gemini-4-hydrogen-high', 'gpt-6.2-sol-medium', 'mimo-v2.6-pro', 'opencode-deepseek-v4.1-flash-free',
         'agy-gemini-4-neon-medium',
         'agy-claude-sonnet-5-5-high', 'claude-sonnet-5-5-high', 'mimo-v2.6-flash',
         'agy-gemini-4-argon-low', 'agy-gemini-4-argon-medium')
     result = ordered(catalog.values(), 'review', order_class=order_class,
                      writer_families=('gpt',), diff_tokens=1000)
     assert signature(result) == [
-        ('opencode-go-deepseek-v4-flash', None),   # D-6652 required seats lead
-        ('opencode-go-glm-5.3-flash', None),
+        ('opencode-go-muse-ember', None),   # D-7192 required slots lead, each before its substitute
+        ('opencode-meta-muse-ember', None),
+        ('opencode-go-subq-savant', None),
+        ('opencode-go-deepseek-v4-flash', None),
         ('agy-gemini-4-hydrogen-high', 'high'),
         ('mimo-v2.6-pro', None),
         ('opencode-deepseek-v4.1-flash-free', None),
@@ -109,13 +114,13 @@ def test_planning_fable_high(catalog):
 def test_explicit_upstream_roles_keep_full_high_review_order(catalog, order_class, effort, hydrogen):
     """D-6366 review order applies across standard/high/complex classes."""
     ids = ('gpt-6.2-sol-medium', 'mimo-v2.6-pro', 'opencode-deepseek-v4.1-flash-free',
-           'opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash', 'agy-gemini-4-neon-medium',
+           'opencode-go-muse-ember', 'opencode-go-deepseek-v4-flash', 'agy-gemini-4-neon-medium',
            'claude-sonnet-5-5-high', 'mimo-v2.6-flash', 'agy-gemini-4-argon-low', 'agy-gemini-4-argon-medium')
     admitted = [replace(catalog[id], roles=('review',)) for id in ids]
     result = ordered(admitted, 'review', order_class=order_class, writer_families=('gpt',))
     assert signature(result) == [
+        ('opencode-go-muse-ember', None),
         ('opencode-go-deepseek-v4-flash', None),
-        ('opencode-go-glm-5.3-flash', None),
         ('mimo-v2.6-pro', None),
         ('opencode-deepseek-v4.1-flash-free', None),
         ('agy-gemini-4-neon-medium', 'medium'),
@@ -137,7 +142,7 @@ def test_payment_order_unmodified_registry_names_every_drop(catalog):
             cx-gpt-6.2-sol-low cx-gpt-6.2-sol-high cx-gpt-6.2-sol-xhigh cx-gpt-6.2-sol-max
             muse-ember-max claude-fable-5.2-high claude-sonnet-5-5-xhigh''',
         'not_in_order': '''            console-deepseek-flash opencode-go-beam-free agy-gemini-4-hydrogen-medium qodercli-qwen3.8-flash
-            opencode-glm-5.3-flash-free cx-gpt-6-luna opencode-flint-40b-free
+            opencode-glm-5.3-flash-free opencode-go-glm-5.3-flash cx-gpt-6-luna opencode-flint-40b-free
             opencode-big-pickle agy-gpt-oss-120b agy-sonnet-5.5 agy-claude-opus agy-opus-5.5
             omniroute-deepseek-flash omniroute-muse-spark agy-opus
             opencode-go-qwen3.8-max omniroute-grok-4.7 opencode-go-muse-spark
@@ -148,8 +153,10 @@ def test_payment_order_unmodified_registry_names_every_drop(catalog):
             gpt-6.2-astra-high''',
         'writer_family': 'agy-gemini-4-hydrogen-high agy-gemini-4-neon-medium agy-gemini-4-argon-low agy-gemini-4-argon-medium'}
     dropped = {id: reason for reason, ids in reasons.items() for id in ids.split()}
-    assert signature(result) == [('opencode-go-deepseek-v4-flash', None),
-                                 ('opencode-go-glm-5.3-flash', None),
+    assert signature(result) == [('opencode-go-muse-ember', None),
+                                 ('opencode-meta-muse-ember', None),
+                                 ('opencode-go-subq-savant', None),
+                                 ('opencode-go-deepseek-v4-flash', None),
                                  ('gpt-6.2-sol-medium', 'medium'),
                                  ('mimo-v2.6-pro', None),
                                  ('opencode-deepseek-v4.1-flash-free', None),

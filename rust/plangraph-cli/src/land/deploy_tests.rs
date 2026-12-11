@@ -4,10 +4,10 @@ use super::deploy::*;
 use super::deploy_probe::parse_findings;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// One commit on a new branch from main: writes `files`, with `message`; returns the head.
-fn commit(fx: &Fx, files: &[(&str, &str)], message: &str) -> String {
+/// One commit on a new branch from `parent`: writes `files`, with `message`; returns the head.
+fn commit_from(fx: &Fx, parent: &str, files: &[(&str, &str)], message: &str) -> String {
     let p = fx.path();
-    g(p, &["checkout", "-q", "--detach", &fx.base()]);
+    g(p, &["checkout", "-q", "--detach", parent]);
     for (name, text) in files {
         let path = p.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -18,6 +18,11 @@ fn commit(fx: &Fx, files: &[(&str, &str)], message: &str) -> String {
     let head = g(p, &["rev-parse", "HEAD"]);
     g(p, &["checkout", "-q", "main"]);
     head
+}
+
+/// One commit on a new branch from main: writes `files`, with `message`; returns the head.
+fn commit(fx: &Fx, files: &[(&str, &str)], message: &str) -> String {
+    commit_from(fx, &fx.base(), files, message)
 }
 
 struct Dry(BTreeMap<(&'static str, &'static str), Vec<Finding>>);
@@ -208,4 +213,40 @@ fn dry_run_output_is_parsed_strictly() {
     assert!(cmd(&[]).probe("h", "f").is_err());
     let missing = cmd(&["sh", "-c", "echo MISSING file /etc/x; exit 1", "sh"]).probe("h", "f");
     assert_eq!(missing.unwrap_err()[0].name, "/etc/x");
+}
+
+#[test]
+fn a_schema_rise_adds_migration_and_keeper_restart_to_the_deploy_line() {
+    let fx = Fx::new();
+    let schema = "src/plangraph/keeper/schema_pg.py";
+    let two = "MIGRATIONS = (Migration(1, a), Migration(2, b))\n";
+    let three = "MIGRATIONS = (Migration(1, a), Migration(2, b), Migration(3, c))\n";
+    let a = commit(&fx, &[(schema, two)], "v2\n\nPlan-Item: demo:A");
+    let b = commit_from(&fx, &a, &[(schema, three)], "v3\n\nPlan-Item: demo:B");
+    let input = BuildInput {
+        repo: fx.path(),
+        build: "b1".into(),
+        base: a.clone(),
+        parts: vec![part(1, &b, None)],
+        attributes: String::new(),
+        cap: None,
+        resolutions: vec![],
+        protected: vec![],
+    };
+    let manifest = build(&input).unwrap().manifest.unwrap();
+    let mut plan = deploy_plan(
+        &derive(fx.path(), &manifest).unwrap(),
+        &BTreeMap::new(),
+        &hosts(&["alpha"]),
+        &pass(),
+    );
+    plan.keeper_migration =
+        train_migration(fx.path(), &manifest, &super::keeper_schema_tests::python).unwrap();
+    assert_eq!(plan.keeper_migration, Some(3));
+    let line = plan.go_req();
+    assert!(
+        line.contains("MIGRATION 3; keeper deploy: plangraph keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE, never a plain restart"),
+        "{line}"
+    );
+    assert!(!line.contains("systemctl"));
 }

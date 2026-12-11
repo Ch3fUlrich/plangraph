@@ -1,0 +1,43 @@
+# A work host's profile: one file per host, named for its registry id. Placement, the build pool,
+# host readiness and `plangraph host-run` read it; `plangraph host-profile env` writes the unit
+# environment from it. This file is the schema example and must stay valid.
+host = "example-host"
+# The python environment the test tools live in; host-run puts its bin first on PATH.
+python_env = "$HOME/code/plangraph/.venv"
+max_writers = 4
+pool_slots = 3
+
+[traits]
+arch = "x86_64"
+cpus = 16
+ram_gb = 64
+gpu = false
+net = "fast"
+low_power = false
+
+# Per role: most-free | round-robin | ordered | pinned (default most-free).
+[selection]
+build = "round-robin"
+worktree = "ordered"
+
+[[drives]]
+path = "/mnt/build-a"
+roles = ["build", "worktree"]
+order = 1
+min_free_gb = 100
+
+[[drives]]
+path = "/mnt/build-b"
+roles = ["build", "tmp"]
+order = 2
+min_free_gb = 100
+
+[[drives]]
+path = "$HOME/.cache"
+roles = ["cache"]
+order = 3
+
+# The host's checkout of each repository; host-run picks one by the origin of the local checkout.
+[checkouts]
+plangraph = "$HOME/code/plangraph"
+site-data = "$HOME/code/site-data"

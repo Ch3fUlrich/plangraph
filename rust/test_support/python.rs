@@ -42,7 +42,12 @@ pub fn command() -> Command {
         )
         .env("PYTHONPATH", root.join("src"))
         .env_remove("VIRTUAL_ENV")
-        .env_remove("PYTHONHOME");
+        .env_remove("PYTHONHOME")
+        // A placed spawner run exports its host identity; a test's registry names other hosts.
+        .env_remove("PLANGRAPH_HOST")
+        .env_remove("PLANGRAPH_HOST_NAME")
+        .env_remove("PLANGRAPH_PLACED_HOST")
+        .env_remove("PLANGRAPH_PLACEMENT_REASON");
     if use_venv {
         command.env("VIRTUAL_ENV", venv);
     }

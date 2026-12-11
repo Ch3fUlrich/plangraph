@@ -30,7 +30,7 @@ cleanup when it times out. Preflight chooses the deadline and reports failures.
 When preflight selects `tests/test_hooks_prepush_paths.py`, it builds and stages one `plangraph` CLI before the 420-second step and shares it with pytest workers through `PLANGRAPH_TEST_CLI`.
 Direct pytest and selector runs build once per session when the variable is unset. Set it to a prebuilt executable's path to reuse a build.
 
-`tools/fleet-msg`, `tools/fleet-msg.cmd` and `tools/fleet-msg.ps1` forward `ack`, `status` and `unanswered` to the Rust `fleet-msg` subcommand via `PLANGRAPH_BIN` (default `plangraph` on PATH). PowerShell exits 127 if the binary is missing. Send and read use the Python client.
+`tools/fleet-msg`, `tools/fleet-msg.cmd` and `tools/fleet-msg.ps1` forward `ack`, `status` and `unanswered` to the Rust `fleet-msg` subcommand via `PLANGRAPH_BIN` (default `plangraph` on PATH). PowerShell exits 127 if the binary is missing. Send and read use the Python client. `tools/seat_verdict.py` maintains family regex parity with `src/plangraph/review/family.py` (including `subq`).
 Run `PYTHONPATH=src python3 -m pytest -q tests/test_fleet_msg_ack.py::test_sqlite_upgrade_preserves_ambiguous_rows` to verify that historical rows stay unconfirmed until the addressee acknowledges. For the loopback test, select `tests/test_fleet_msg_ack.py::test_cli_ack_status_and_unanswered`. It uses `PLANGRAPH_BIN`, then `PLANGRAPH_TEST_CLI`, and otherwise builds the CLI with the shared pytest fixture.
 
 The Rust step bound is `max(600, planned test binaries x 15)` seconds times `1 + load/cores`, capped at 3600 (`rust_bound`), and a timeout names the test binary that was running. `CARGO_BUILD_JOBS` follows the free cores (cores minus load, floor 4) unless it is set. `cargo test` runs with `--no-fail-fast`, the Rust family runs every cargo check, and the Python tests still run after a Rust failure, so one pass lists every failing Rust test (`failing test:` lines) and every Python failure. The affected-test selector takes `--parts-union` (preflight passes it): a pushed batch or train selects the tests of every part's changed files. Standalone preflight uses the train and base first-parent histories to find the range.
@@ -139,9 +139,7 @@ refreshes an existing run only on the same head; a new head clears it.
 reviews, CI and the final PLAN block. It refuses absent/stale ACCEPT evidence,
 non-green or missing CI, and workflow edits whose touching commits lack a
 `Gate-Edit: D-<id>` trailer, including edits introduced by merge resolution (a main-into-lane merge that resolves a workflow conflict carries the trailer in its own message: the commit gate refuses it at push and in CI, and `build` refuses a PR head with such a merge before it builds). The batch key appears in both GO-KEYS and the landing merge trailers; part Plan-Items do not
-stand in for the batch's PLAN key. The PR body, GO request, Keeper preparation, and single-PR part count use the parts still active at the pinned train head. `tools/merge_batch.py land` always passes a merge commit `--subject` ending with `(#N)` for the batch PR and refuses a custom `--subject` without `(#N)`. When the keeper schema advances, copy the
-standalone `MIGRATION <version>` field into the GO statement for the exact PR
-head and pass that row with `land --go-row PATH`. See [keeper migrations](docs/keeper-postgres.md#schema-and-migrations).
+stand in for the batch's PLAN key. The PR body, GO request, Keeper preparation, and single-PR part count use the parts still active at the pinned train head. `tools/merge_batch.py land` always passes a merge commit `--subject` ending with `(#N)` for the batch PR and refuses a custom `--subject` without `(#N)`. When the keeper schema advances (computed from `schema_pg.registry_version` without executing branch code), `merge_batch push` writes `MIGRATION <version>` and the `plangraph keeper-restart` deploy rule into the PR body, `go-req` prints both alongside `PLAN`, `ci-gate` enforces the line with `land-train require-migration`, and `land --go-row PATH` requires the standalone `MIGRATION <version>` field on the exact PR head GO row. See [keeper migrations](docs/keeper-postgres.md#schema-and-migrations).
 
 
 After land reports included parts as merged, cleanup
@@ -606,8 +604,9 @@ The Python `tools/hooks/context_guard.py` carries the AutoOS compaction scan in
 `context_compaction.py` and `ready <handoff-path> [--reason cap|router|operator|planned]`.
 Ready requires a sibling `<stem>.card.md` validated by PATH's `handoff-check`
 (or executable `AUTOOS_HANDOFF_CHECK`; waits at most `HANDOFF_CHECK_TIMEOUT_S`, 60 s, and names a
-timeout), records v2 hashes, and best-effort kicks
-the watchdog unless `AUTOOS_READY_KICK=0`. Once `<state_dir>/<session_id>.ready.json`
+timeout), copies the pair to `<stem>.ready-snapshot.md` files, records v2 hashes and snapshot paths, starts the
+successor with `pg-spawnd session-lifecycle successor <marker>` (`AUTOOS_READY_SUCCESSOR_CMD`, `0` disables) and,
+when no launcher starts, kicks the watchdog unless `AUTOOS_READY_KICK=0`. Once `<state_dir>/<session_id>.ready.json`
 exists as a v2 marker for the calling `session_id`, `context_guard.py` (and
 `ctx_guard_session.py`) registered on `PreToolUse` (matcher for all tools, `"*"`)
 denies further tool calls—including subagent calls carrying `agent_id`—with

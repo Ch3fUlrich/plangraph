@@ -1,1 +1,1 @@
-- Add the stock X0 checkout reuse measurement and record its four-sample D1 decision.
+Fast checks keep one persistent checkout per cargo slot (`slot-N.src`), moved to each head in place, so unchanged files keep their mtime and only the changed crates and their dependents rebuild; the slot is leased before the checkout. The pool size is `min(free disk / slot, cores / 4, RAM / 6 GiB)`, at least two by cores and RAM (or `PLANGRAPH_POOL_SLOTS`) instead of a fixed three, and dependencies build with line tables only.

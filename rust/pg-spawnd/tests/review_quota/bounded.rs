@@ -10,9 +10,9 @@ fn exercise_failover(first_command: &str, startup_fault: &str) -> serde_json::Va
         "fixture-deepseek",
         "deepseek",
     );
-    let glm = leg("opencode-go-glm-5.3-flash", "fixture-glm", "zhipu");
+    let muse = leg("opencode-go-muse-ember", "fixture-muse", "muse");
     let plan = json!({
-        "first_leg":first, "legs":[first,alternate,deepseek,glm], "review_seats":[first],
+        "first_leg":first, "legs":[first,alternate,deepseek,muse], "review_seats":[first],
         "smart_review_candidates":[first["id"],alternate["id"]], "reasons":["smart_review_seat"]
     });
     let state = fixture.state.path();

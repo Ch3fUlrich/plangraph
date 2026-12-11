@@ -572,15 +572,17 @@ def test_review_probe_selects_routed_legs_and_excludes_failed_from_route(tmp_pat
     runner = Runner()
     first = asyncio.run(leg_probe.probe_many(runner, all_reviewers=True, timeout=5))
     assert first['ok'] is False
-    assert [row['id'] for row in first['probes']] == [leg_id for leg_id in REVIEW_ORDER if leg_id != REVIEW_NEON]
+    assert [row['id'] for row in first['probes']] == [
+        leg_id for leg_id in REVIEW_ORDER if leg_id not in (REVIEW_NEON, 'opencode-meta-muse-ember')]
     assert all(role == 'review' and prompt == leg_probe.REVIEW_PROMPT for _, role, prompt in seen)
     assert store.leg_status('agy/gemini-4-argon-low')['state'] == 'down'
 
     card = {'estimate_tokens': 1000, 'diff_ref': {'repo': str(tmp_path), 'base': 'a', 'head': 'b'}}
     plan = plan_spawn(card, role='review', writer_families=('openai',), leg_reader=store, catalog_rows=())
     assert not {'agy-gemini-4-argon-low', 'agy-gemini-4-argon-medium'} & {leg.id for leg in plan.legs}
-    assert [leg.id for leg in plan.legs[:3]] == [
-        'opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash', 'agy-gemini-4-hydrogen-high']
+    assert [leg.id for leg in plan.legs[:4]] == [
+        'opencode-go-muse-ember', 'opencode-go-subq-savant', 'opencode-go-deepseek-v4-flash',
+        'agy-gemini-4-hydrogen-high']
     assert any(s['leg'] == 'agy-gemini-4-argon-low' and s['reason'] == 'down' for s in plan.skipped)
 
     # Shared LegAdapter must honor the stored down probe even when the gateway snapshot is healthy.
@@ -597,14 +599,15 @@ def test_review_probe_selects_routed_legs_and_excludes_failed_from_route(tmp_pat
     svc = SpawnService(runner=runner, state=tmp_path, leg_reader=adapter)
     routed = svc.route(card, role='review', writer_families=('openai',), benchmark={})
     assert not {'agy-gemini-4-argon-low', 'agy-gemini-4-argon-medium'} & {leg.id for leg in routed.legs}
-    assert [leg.id for leg in routed.legs[:3]] == ['opencode-go-deepseek-v4-flash', 'opencode-go-glm-5.3-flash', 'agy-gemini-4-hydrogen-high']
+    assert [leg.id for leg in routed.legs[:4]] == ['opencode-go-muse-ember', 'opencode-go-subq-savant',
+                                                   'opencode-go-deepseek-v4-flash', 'agy-gemini-4-hydrogen-high']
 
     failing.clear()
     recovered = asyncio.run(leg_probe.probe_many(runner, all_reviewers=True, timeout=5))
     assert recovered['ok'] is True
     assert store.leg_status('agy/gemini-4-argon-low')['state'] == 'ok'
     after = svc.route(card, role='review', writer_families=('openai',), benchmark={})
-    assert after.legs[2].id == 'agy-gemini-4-hydrogen-high'
+    assert after.legs[3].id == 'agy-gemini-4-hydrogen-high'
     assert 'agy-gemini-4-argon-low' in [leg.id for leg in after.legs]
 
 
@@ -656,7 +659,8 @@ def test_review_probe_coverage_equals_review_route(tmp_path, monkeypatch):
     card = {'estimate_tokens': 1000, 'diff_ref': {'repo': str(tmp_path), 'base': 'a', 'head': 'b'}}
     plan = plan_spawn(card, role='review', writer_families=('openai',), leg_reader=LegStateStore(tmp_path / 'l.sqlite'), catalog_rows=())
     assert [leg.id for leg in plan.legs] == [leg.id for leg in routed_review_legs() if leg.family not in {'gpt', 'claude'}]
-    assert [leg.id for leg in routed_review_legs()] == [leg_id for leg_id in REVIEW_ORDER if leg_id != REVIEW_NEON]
+    assert [leg.id for leg in routed_review_legs()] == [leg_id for leg_id in REVIEW_ORDER
+                                                if leg_id not in (REVIEW_NEON, 'opencode-meta-muse-ember')]  # D-7190: no key, no route
 
 
 def test_named_writer_leg_with_all_reviewers_keeps_writer_probe(tmp_path, monkeypatch):

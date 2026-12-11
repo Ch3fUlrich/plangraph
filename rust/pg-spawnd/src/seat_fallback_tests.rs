@@ -64,7 +64,7 @@ fn a_missing_weak_seat_starts_none() {
 
 /// The launch caller: a full smart leg refuses the queued seat, and the refusal starts both weak seats.
 #[test]
-fn a_refused_queue_starts_deepseek_and_glm_seats() {
+fn a_refused_queue_starts_muse_and_deepseek_seats() {
     let state = tempfile::tempdir().unwrap();
     let _held = admit(
         state.path(),
@@ -117,11 +117,17 @@ fn a_timeout_or_other_refusal_is_told_apart() {
 
 #[test]
 fn ordinary_unpinned_route_uses_the_pair_without_waiting_for_a_busy_smart_seat() {
+    for reason in ["smart_review_seat", "smart_review_muse_seat"] {
+        ordinary_unpinned_route_with_reason(reason);
+    }
+}
+
+fn ordinary_unpinned_route_with_reason(reason: &str) {
     use crate::seat_admission::{admit_review_route, reserve_now, ReviewRoute};
     let state = tempfile::tempdir().unwrap();
     let args = Args::new();
     let mut plan = route(&[HYDROGEN, LEGS[0], LEGS[1]]);
-    plan["reasons"] = json!(["smart_review_seat"]);
+    plan["reasons"] = json!([reason]);
     assert!(matches!(
         admit_review_route(state.path(), &args, plan.clone()),
         Ok(ReviewRoute::Single(_, Some(_)))
@@ -379,4 +385,32 @@ fn a_failed_seat_group_with_a_zero_unstarted_count_is_still_a_failure() {
     assert_ne!(answer["verdict"], "PASS");
     assert_eq!(answer["passed"], false);
     assert_eq!(answer["status"], "failed");
+}
+
+#[test]
+fn the_meta_muse_leg_stands_in_for_an_absent_go_muse_leg() {
+    let plans = seat_plans(&route(&[HYDROGEN, "opencode-meta-muse-ember", LEGS[1]]))
+        .ok()
+        .unwrap();
+    let firsts: Vec<_> = plans
+        .iter()
+        .map(|p| p["first_leg"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(firsts, ["opencode-meta-muse-ember", LEGS[1]]);
+}
+
+#[test]
+fn deepseek_stands_in_for_an_absent_subq_leg() {
+    let plans = seat_plans(&route(&[
+        HYDROGEN,
+        LEGS[0],
+        "opencode-go-deepseek-v4-flash",
+    ]))
+    .ok()
+    .unwrap();
+    let firsts: Vec<_> = plans
+        .iter()
+        .map(|p| p["first_leg"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(firsts, [LEGS[0], "opencode-go-deepseek-v4-flash"]);
 }

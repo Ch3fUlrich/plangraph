@@ -49,6 +49,8 @@ def test_complete_marker_and_status(ready):
     m = json.loads(marker.read_text())
     assert m == dict(v=2, session_id=SID, session_name=None, role=None, launched_at=None,
                      handoff=str(handoff), card=str(card), ctx_tokens=None, reason="cap", agents=None,
+                     handoff_snapshot=str(handoff.with_name("handoff.ready-snapshot.md")),
+                     card_snapshot=str(card.with_name("handoff.card.ready-snapshot.md")),
                      handoff_sha256=hashlib.sha256(handoff.read_bytes()).hexdigest(),
                      card_sha256=hashlib.sha256(card.read_bytes()).hexdigest(),
                      cwd=str(handoff.parent), ts=m["ts"])
@@ -489,3 +491,85 @@ def test_strict_guard_reports_corrupt_ready_state_as_an_outage(ready):
         proc = run_script(hook, _pretooluse_payload(), env=strict, cwd=handoff.parent)
         assert proc.returncode == 1
         assert proc.stdout == ""
+
+
+def _fake_launcher(tmp):
+    out = tmp / "launcher-argv.txt"
+    script = tmp / "fake-launcher"
+    script.write_text(f"#!{sys.executable}\nimport sys\nopen({str(out)!r}, 'w').write(' '.join(sys.argv[1:]))\n")
+    script.chmod(0o755)
+    return script, out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="detached launcher needs POSIX")
+def test_ready_starts_the_successor_directly_and_skips_the_watchdog_kick(ready):
+    handoff, _, _, env, marker, _ = ready
+    tmp = handoff.parent
+    script, out = _fake_launcher(tmp)
+    env = {**env, "AUTOOS_READY_SUCCESSOR_CMD": str(script)}
+    env.pop("AUTOOS_READY_KICK")
+    guard = load_module("context_guard")
+    kicks = []
+    real_run = subprocess.run
+
+    def spy(argv, **kwargs):
+        if argv[0] == "systemctl":
+            kicks.append(argv)
+            raise FileNotFoundError("no systemctl")
+        return real_run(argv, **kwargs)
+
+    with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "run", side_effect=spy):
+        assert guard.cmd_ready([str(handoff)]) == 0
+    for _ in range(100):
+        if out.exists() and out.read_text():
+            break
+        time.sleep(0.05)
+    assert out.read_text() == f"session-lifecycle successor {marker}"
+    assert kicks == [], "the successor step owns the launch; no watchdog kick"
+    assert marker.is_file()
+
+
+def test_ready_falls_back_to_the_watchdog_kick_when_the_launcher_cannot_start(ready, capsys):
+    handoff, _, _, env, marker, _ = ready
+    env = {**env, "AUTOOS_READY_SUCCESSOR_CMD": str(handoff.parent / "missing-launcher")}
+    env.pop("AUTOOS_READY_KICK")
+    guard = load_module("context_guard")
+    kicks = []
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "systemctl":
+            kicks.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "run", side_effect=fake_run), \
+            patch.object(guard.shutil, "which", return_value=str(handoff.parent / "handoff-check")):
+        assert guard.cmd_ready([str(handoff)]) == 0
+    assert len(kicks) == 1
+    assert "kicking the watchdog" in capsys.readouterr().err
+
+
+def test_ready_successor_can_be_disabled(ready):
+    handoff, _, _, env, _, _ = ready
+    script, out = _fake_launcher(handoff.parent)
+    env = {**env, "AUTOOS_READY_SUCCESSOR_CMD": "0"}
+    guard = load_module("context_guard")
+    with patch.dict(os.environ, env, clear=True):
+        assert guard._successor_command() is None
+
+
+def test_ready_snapshots_the_pair_and_hashes_the_snapshots(ready):
+    handoff, card, _, _, marker, run = ready
+    original = (handoff.read_bytes(), card.read_bytes())
+    assert run("ready", str(handoff)).returncode == 0
+    m = json.loads(marker.read_text())
+    snap_handoff, snap_card = Path(m["handoff_snapshot"]), Path(m["card_snapshot"])
+    assert (snap_handoff.name, snap_card.name) == ("handoff.ready-snapshot.md", "handoff.card.ready-snapshot.md")
+    assert (snap_handoff.read_bytes(), snap_card.read_bytes()) == original
+    assert m["handoff_sha256"] == hashlib.sha256(snap_handoff.read_bytes()).hexdigest()
+    assert m["card_sha256"] == hashlib.sha256(snap_card.read_bytes()).hexdigest()
+    # An edit of the original after ready leaves the verified snapshot, and so the recycle source, untouched.
+    handoff.write_bytes(original[0] + b"## Update\n- late finding\n")
+    assert snap_handoff.read_bytes() == original[0]
+    assert m["handoff_sha256"] == hashlib.sha256(snap_handoff.read_bytes()).hexdigest()
+    assert m["handoff_sha256"] != hashlib.sha256(handoff.read_bytes()).hexdigest()

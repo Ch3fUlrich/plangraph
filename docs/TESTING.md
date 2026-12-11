@@ -41,8 +41,16 @@ Pytest CI environment (read by `tests/conftest.py`, implemented in `tests/_split
 - `PYTEST_SHARD=INDEX/COUNT` keeps one shard; an `xdist_group` stays whole in one shard.
 - `PYTEST_SHARD_DURATIONS_FILE`: JSON object of canonical test ID to nonnegative seconds;
   shards are then balanced by recorded duration (unknown tests weigh 1 s) instead of by hash.
+  When `PYTEST_SHARD_BOUND_SECONDS` or `CI_STEP_SECONDS` is set (and in
+  `python3 tests/_split_ci_environment.py --split-check --shards N --durations FILE --bound S`),
+  shard selection fails if any shard's estimate exceeds 70% of the bound (`PYTEST_SHARD_WORKERS`
+  or the active xdist worker count scales parallel test time).
 - `PYTEST_SHARD_DURATIONS_OUT`: path where a fully green run writes the same JSON, summing
   setup, call and teardown per canonical test ID (xdist `@group` suffix removed).
+- `PYTEST_SHARD_SLOWEST_OUT`: path updated incrementally with in-flight and slowest completed
+  tests so `bounded-step` prints them when a shard hits `CI_STEP_SECONDS`.
+- `PYTEST_SHARD_TELEMETRY_OUT`: path where `bounded-step` writes per-shard wall duration, bound,
+  and exit status JSON (uploaded from the `pytest` CI job as `pytest-shard-telemetry-<shard>`).
 - `PYTEST_QUARANTINE_FILE`: JSON ledger mapping a canonical test ID to
   `{"owner": "plangraph:<ITEM-KEY>", "starts": <ISO UTC>, "expires": <ISO UTC>}`. Both
   timestamps must carry a UTC offset and `0 < expires - starts <= 48 h`; the owner must be a

@@ -27,6 +27,7 @@ from pathlib import Path
 
 GATEWAY_KEY_ENV = "AUTOOS_OMNIROUTE_KEY"
 ZEN_KEY_ENV = "OPENCODE_API_KEY"
+META_KEY_ENV = "META_API_KEY"
 _MAX_KEY_BYTES = 8192
 
 # "opencode/<id>-free", after stripping any "#variant" suffix: the only shape
@@ -218,11 +219,44 @@ def _is_zen_free_model(model):
     return _ZEN_FREE_MODEL.fullmatch(model.split("#", 1)[0].strip()) is not None
 
 
+def _meta_key_path(env=None):
+    """Per-host Meta API key path under XDG_CONFIG_HOME or HOME/.config, or None."""
+    source = os.environ if env is None else env
+    config_home = source.get("XDG_CONFIG_HOME")
+    if isinstance(config_home, str) and config_home.strip():
+        return Path(config_home) / "plangraph" / "meta-api.key"
+    home = source.get("HOME") if "HOME" in source else os.environ.get("HOME")
+    if not home and os.name == "nt":
+        home = source.get("USERPROFILE") if "USERPROFILE" in source else os.environ.get("USERPROFILE")
+    if not isinstance(home, str) or not home.strip():
+        return None
+    return Path(home) / ".config" / "plangraph" / "meta-api.key"
+
+
+def _meta_key(env=None):
+    """Meta API key from ~/.config/plangraph/meta-api.key; None when absent or invalid."""
+    try:
+        key_path = _meta_key_path(env)
+        if key_path is None:
+            return None
+        found, key = _read_client_key_file(key_path)
+        return key if found else None
+    except (Exception, SystemExit):
+        return None
+
+
+def has_meta_key(env=None) -> bool:
+    """True when META_API_KEY is configured in env or the validated per-host key file."""
+    source = os.environ if env is None else env
+    return not _absent(source, META_KEY_ENV) or bool(_meta_key(source))
+
+
 def add_host_keys(env, model, *, needs_gateway):
     """Fill `env` in place with host keys the child run needs (D-2759).
 
     The gateway key goes in when `needs_gateway` and env has none; the Zen key
-    only for an ``opencode/<id>-free`` model and only when env has none. An
+    only for an ``opencode/<id>-free`` model and only when env has none; the
+    Meta key only for a ``meta/<id>`` model and only when env has none. An
     existing env value always wins. Never raises (H5): a broken env or helper
     degrades to "no key", never a supervisor crash or a key in an exception.
     """
@@ -235,12 +269,17 @@ def add_host_keys(env, model, *, needs_gateway):
             key = _zen_key(env)
             if key:
                 env[ZEN_KEY_ENV] = key
+        if (isinstance(model, str) and model.split("#", 1)[0].strip().startswith("meta/")
+                and _absent(env, META_KEY_ENV)):
+            key = _meta_key(env)
+            if key:
+                env[META_KEY_ENV] = key
     except (Exception, SystemExit):
         pass  # H5: never raise, never carry a key value outward
 
 
 def redaction_env(base):
-    """Copy of `base` plus both resolvable keys where absent -- redaction only.
+    """Copy of `base` plus resolvable host keys where absent -- redaction only.
 
     Never raises, never returns fewer names than it could (D-2776).
     """
@@ -257,7 +296,7 @@ def redaction_env(base):
                 env[name] = base[name]
             except (Exception, SystemExit):
                 continue  # drop only the item whose read raises
-    for name, resolve in ((GATEWAY_KEY_ENV, _gateway_key), (ZEN_KEY_ENV, _zen_key)):
+    for name, resolve in ((GATEWAY_KEY_ENV, _gateway_key), (ZEN_KEY_ENV, _zen_key), (META_KEY_ENV, _meta_key)):
         try:
             if _absent(env, name):
                 key = resolve(env)

@@ -46,6 +46,13 @@ pub(super) fn inputs(
     Ok((gate, paths))
 }
 
+/// Whether `head` carries the selector, so its check builds with cargo and needs a pool slot.
+pub(super) fn selector_at(root: &Path, head: &str) -> Result<bool> {
+    git(root, &["ls-tree", "--name-only", head, "--", SELECTOR])
+        .map(|listed| !listed.trim().is_empty())
+        .map_err(|error| error.to_string())
+}
+
 fn merge_base(root: &Path, base: &str) -> Result<String> {
     git(root, &["merge-base", "--", base, "HEAD"]).map_err(|error| error.to_string())
 }

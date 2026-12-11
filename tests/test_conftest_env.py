@@ -614,3 +614,176 @@ def test_the_hang_watchdog_ignores_a_test_that_patches_time_monotonic(tmp_path):
     out = result.stdout + result.stderr
     assert 'HUNG' not in out and 'TEST-TIMEOUT' not in out, out
     assert result.returncode == 0 and '1 passed' in out, out
+
+
+def test_pytest_shard_split_tool_enforces_70_percent_bound(tmp_path, monkeypatch, shard_selector):
+    import json
+    from types import SimpleNamespace
+
+    timings = {'a': 6.0, 'b': 5.0, 'c': 5.0}
+    path = tmp_path / 'durations.json'
+    path.write_text(json.dumps(timings), encoding='utf-8')
+    monkeypatch.setenv('PYTEST_SHARD_DURATIONS_FILE', str(path))
+    items = [SimpleNamespace(nodeid=name, get_closest_marker=lambda _: None) for name in ('a', 'b', 'c')]
+
+    monkeypatch.setenv('CI_STEP_SECONDS', '15')
+    shards = [shard_selector(items, f'{index}/2') for index in range(2)]
+    assert [[item.nodeid for item in shard] for shard in shards] == [['a'], ['b', 'c']]
+
+    monkeypatch.setenv('CI_STEP_SECONDS', '14')
+    with pytest.raises(pytest.UsageError, match='70%'):
+        shard_selector(items, '0/2')
+
+    monkeypatch.setenv('PYTEST_SHARD_WORKERS', '2')
+    assert [item.nodeid for item in shard_selector(items, '1/2')] == ['b', 'c']
+
+    script = Path(__file__).resolve().with_name('_split_ci_environment.py')
+    ok = subprocess.run(
+        [sys.executable, str(script), '--split-check', '--shards', '2',
+         '--durations', str(path), '--bound', '15'],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    payload = json.loads(ok.stdout)
+    assert payload['estimates'] == [6.0, 10.0]
+    assert payload['limit_seconds'] == pytest.approx(10.5)
+
+    bad = subprocess.run(
+        [sys.executable, str(script), '--split-check', '--shards', '2',
+         '--durations', str(path), '--bound', '14'],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert bad.returncode == 1
+    assert '70%' in bad.stderr
+
+
+def test_pytest_records_slowest_tests_incrementally_for_timed_out_run(tmp_path):
+    import time
+    (tmp_path / 'test_slow_log.py').write_text(
+        'import time\n'
+        'def test_fast():\n    pass\n'
+        'def test_slow():\n    time.sleep(0.35)\n'
+        'def test_hang():\n    time.sleep(30)\n'
+    )
+    slowest = tmp_path / 'slowest.txt'
+    root = Path(__file__).resolve().parents[1]
+    run_env = dict(_nested_pytest_env(),
+                   PYTHONPATH=os.pathsep.join(str(root / part) for part in ('tests', 'src')),
+                   PYTEST_SHARD_SLOWEST_OUT=str(slowest),
+                   PYTEST_SHARD_SLOWEST_INTERVAL='0.05')
+    proc = subprocess.Popen(
+        [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+         '-p', '_split_ci_environment', 'test_slow_log.py'],
+        cwd=tmp_path, env=run_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            text = slowest.read_text(encoding='utf-8') if slowest.exists() else ''
+            if 'test_slow_log.py::test_slow' in text and 'test_slow_log.py::test_hang' in text:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail(f'slowest output never recorded completed + in-flight tests: {slowest.read_text() if slowest.exists() else "<missing>"}')
+    finally:
+        proc.kill()
+        proc.communicate(timeout=5)
+    recorded = slowest.read_text(encoding='utf-8')
+    assert 'test_slow_log.py::test_slow' in recorded
+    assert 'test_slow_log.py::test_hang' in recorded
+
+
+def test_slowest_flusher_is_one_thread_started_at_configure_and_stopped_at_finish(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    import _split_ci_environment as env
+
+    monkeypatch.setenv('PYTEST_SHARD_SLOWEST_OUT', str(tmp_path / 'slow.txt'))
+    monkeypatch.setenv('PYTEST_SHARD_SLOWEST_INTERVAL', '0.01')
+    # Leave the live session's slowest state (and its own flusher) untouched: monkeypatch restores it.
+    for name, value in (('_SLOWEST_IS_WORKER', False), ('_SLOWEST_LAST_WRITE', 0.0),
+                        ('_SLOWEST_THREAD', None), ('_SLOWEST_STOP', None),
+                        ('_SLOWEST_IN_FLIGHT', {}), ('_SLOWEST_DURATIONS', {})):
+        monkeypatch.setattr(env, name, value)
+    named = lambda: [t for t in threading.enumerate() if t.name == 'pytest-slowest-flush']
+    outer = len(named())
+    config = SimpleNamespace()
+    env.pytest_slowest_configure(config)
+    try:
+        assert len(named()) == outer + 1
+        before = set(threading.enumerate())
+        assert env._SLOWEST_THREAD in before
+        # Events inside a test must never start threads: a test-scope thread guard would call them leaks.
+        env.pytest_runtest_logstart('t.py::test_a', None)
+        env.pytest_runtest_logreport(SimpleNamespace(nodeid='t.py::test_a', duration=0.2, when='call', failed=False))
+        assert set(threading.enumerate()) <= before
+    finally:
+        env.pytest_slowest_sessionfinish(None, 0)
+    assert len(named()) == outer
+
+
+@pytest.mark.parametrize('xdist_args, extra_env, expect_ok', [
+    (['-n', '2'], {}, True),
+    (['-n', 'auto'], {'PYTEST_XDIST_AUTO_NUM_WORKERS': '2'}, True),
+    # Contrast: one worker (or none) must trip the 70% bound, so worker counting is what passes.
+    (['-n', '1'], {}, False),
+    ([], {}, False),
+])
+def test_pytest_shard_xdist_workers_respects_worker_count_for_70_percent_bound(
+        tmp_path, request, xdist_args, extra_env, expect_ok):
+    pytest.importorskip('xdist')
+    import inspect
+    import json
+
+    conftest = request.config.pluginmanager.getplugin(str(Path(__file__).with_name('conftest.py')))
+    assert conftest is not None
+    hooks = vars(conftest)
+    source = 'import os, re, sys, hashlib, pytest\nfrom pathlib import Path\n_PG = False\n'
+    source += "_COMMITTED_QUARANTINE = Path('quarantine.json')\n"
+    source += '\n'.join(inspect.getsource(hooks[name]) for name in (
+        '_oom_worker_count', 'shard_items', 'pytest_collection_modifyitems', 'pytest_sessionfinish'))
+    (tmp_path / 'conftest.py').write_text(source, encoding='utf-8')
+    (tmp_path / 'pytest.ini').write_text('[pytest]\n', encoding='utf-8')
+    (tmp_path / 'test_xdist_shard.py').write_text(
+        'def test_a(): pass\n'
+        'def test_b(): pass\n'
+        'def test_c(): pass\n',
+        encoding='utf-8',
+    )
+    durations = tmp_path / 'durations.json'
+    # Shard 1 gets test_a (6.0s) and test_c (5.0s): 11.0s > 10.5s (70% of 15s) for 1 worker,
+    # but 6.0s <= 10.5s across 2 xdist workers.
+    durations.write_text(json.dumps({
+        'test_xdist_shard.py::test_a': 6.0,
+        'test_xdist_shard.py::test_b': 7.0,
+        'test_xdist_shard.py::test_c': 5.0,
+    }), encoding='utf-8')
+    root = Path(__file__).resolve().parents[1]
+    run_env = dict(
+        _nested_pytest_env(),
+        PYTHONPATH=os.pathsep.join(str(root / part) for part in ('tests', 'src')),
+        PYTEST_SHARD='1/2',
+        PYTEST_SHARD_DURATIONS_FILE=str(durations),
+        CI_STEP_SECONDS='15',
+        **extra_env,
+    )
+    result = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-q', *xdist_args, '--dist', 'loadgroup',
+         '-c', str(tmp_path / 'pytest.ini'), '--confcutdir', str(tmp_path), 'test_xdist_shard.py'],
+        cwd=tmp_path, env=run_env, capture_output=True, text=True, timeout=30,
+    )
+    if expect_ok:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert '2 passed' in result.stdout, result.stdout
+    else:
+        assert result.returncode != 0, result.stdout + result.stderr
+        if not xdist_args:  # an xdist worker crash hides the message, so only the plain run shows it
+            assert '70%' in result.stdout + result.stderr, result.stdout + result.stderr
+
+
+def test_balance_shards_rejects_nonpositive_workers():
+    from _split_ci_environment import balance_shards
+
+    with pytest.raises(pytest.UsageError, match='PYTEST_SHARD_WORKERS'):
+        balance_shards({'a': 1.0}, 2, workers=0)
+

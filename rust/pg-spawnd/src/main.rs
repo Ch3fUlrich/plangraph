@@ -123,6 +123,20 @@ fn main() {
         ));
     }
     #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("session-lifecycle")) {
+        let ops = match pg_spawnd::host_policy::session_ops_dir() {
+            Ok(ops) => ops,
+            Err(error) => {
+                eprintln!("session-lifecycle: {error}");
+                std::process::exit(2);
+            }
+        };
+        std::process::exit(pg_spawnd::session::lifecycle_cli::main(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+            &ops,
+        ));
+    }
+    #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("round-watch")) {
         std::process::exit(pg_spawnd::session::round_cli::main(
             &std::env::args().skip(2).collect::<Vec<_>>(),

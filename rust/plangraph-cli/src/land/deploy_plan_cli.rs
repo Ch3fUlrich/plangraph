@@ -23,7 +23,10 @@ fn registry_roles(registry: &HostRegistry) -> Result<RoleHosts, String> {
         .collect()
 }
 
-pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+pub(super) fn run_cli(
+    flags: &BTreeMap<String, String>,
+    python: &dyn Fn() -> std::process::Command,
+) -> Result<Vec<String>, String> {
     let need = |k: &str| flags.get(k).ok_or_else(|| format!("missing --{k}"));
     let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
     let repo = Path::new(need("repo")?);
@@ -48,16 +51,18 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
             .collect(),
         None => role_hosts.keys().cloned().collect(),
     };
-    let (parts, head) = match flags.get("manifest") {
+    let (parts, head, keeper_migration) = match flags.get("manifest") {
         Some(p) => {
             let manifest: super::train::Manifest =
                 serde_json::from_slice(&read(p)?).map_err(|e| e.to_string())?;
-            (derive(repo, &manifest)?, manifest.train_sha)
+            let mig = train_migration(repo, &manifest, python)?;
+            (derive(repo, &manifest)?, manifest.train_sha, mig)
         }
-        None => (
-            derive_landed(repo, need("base")?, need("head")?)?,
-            need("head")?.clone(),
-        ),
+        None => {
+            let (base, head) = (need("base")?, need("head")?);
+            let mig = super::keeper_schema::rise(repo, base, head, python)?;
+            (derive_landed(repo, base, head)?, head.clone(), mig)
+        }
     };
     let probe: Box<dyn Probe> = match (
         flags.get("probe-cmd"),
@@ -80,7 +85,8 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
         }
         (None, None, _) => Box::new(NoProbe),
     };
-    let plan = plan_with_roles(&parts, &declared, &authorized, &role_hosts, probe.as_ref());
+    let mut plan = plan_with_roles(&parts, &declared, &authorized, &role_hosts, probe.as_ref());
+    plan.keeper_migration = keeper_migration;
     if let Some(out) = flags.get("blockers-out") {
         let text = serde_json::to_vec_pretty(&plan.blocker_items()).map_err(|e| e.to_string())?;
         std::fs::write(out, text).map_err(|e| format!("{out}: {e}"))?;

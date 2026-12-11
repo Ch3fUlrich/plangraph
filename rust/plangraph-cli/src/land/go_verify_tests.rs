@@ -5,7 +5,7 @@ const BASE: &str = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0";
 const HEAD: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
 const TREE: &str = "7777777777777777777777777777777777777777";
 
-fn pins() -> Pins {
+pub(super) fn pins() -> Pins {
     Pins::protected().unwrap()
 }
 
@@ -22,7 +22,7 @@ fn jobs(pins: &Pins, tier: &str, attempt: u32) -> Vec<GoJob> {
 
 /// The evidence of a green train: every part of it agrees on repository, pull request, base, head, tree,
 /// manifest, run and attempt.
-fn green() -> Evidence {
+pub(super) fn green() -> Evidence {
     let p = pins();
     Evidence {
         repo: "owner/name".into(),
@@ -62,6 +62,7 @@ fn green() -> Evidence {
             repo: "owner/name".into(),
             pr: 9,
             head: HEAD.into(),
+            migration: None,
         }],
         delta: Some(DeltaAcceptance {
             run_id: format!("run-{}", "ab".repeat(16)),
@@ -72,10 +73,11 @@ fn green() -> Evidence {
         changed_paths: vec!["rust/plangraph-cli/src/lib.rs".into(), "docs/x.md".into()],
         grants: vec![],
         main: State::Green,
+        keeper_schema: KeeperSchema { base: 27, head: 27 },
     }
 }
 
-fn codes(e: &Evidence) -> Vec<&'static str> {
+pub(super) fn codes(e: &Evidence) -> Vec<&'static str> {
     verify(e, &pins()).iter().map(|r| r.code).collect()
 }
 

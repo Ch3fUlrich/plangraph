@@ -89,6 +89,7 @@ RUST_INPUTS: tuple[str, ...] = (
     "deploy/liveness/router.toml",
     "tools/liveness_watchdog.py",
     "src/plangraph/keeper/errors.py",
+    "src/plangraph/keeper/schema_pg.py",  # the Rust keeper-schema gate embeds its registry reader.
     "src/plangraph/planner/__init__.py",
     "src/plangraph/planner/routing.py",
     "src/plangraph/planner/benchmarks.py",
