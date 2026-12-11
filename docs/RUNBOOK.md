@@ -88,12 +88,6 @@ The daemon rewrites `plan.snapshot.json` after every committed write. Follow the
 [keeper schema backup procedure](keeper-backup.md) to back up PostgreSQL and
 verify that the backup restores.
 
-For a legacy SQLite checkout, the online backup API copies the old database
-file. Keep its snapshot alongside the copy:
-
-    python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()' "$KEEPER/keeper.db" "$KEEPER/backup.db"
-    cp "$KEEPER/plan.snapshot.json" "$KEEPER/backup.snapshot.json"
-
 ## 5. Legacy work and decision closes (X7b)
 Two router-only paths finish work that never sees a reviewer.  Both are for
 **legacy / operator-decided** items; the normal `standard`/`high` review path is

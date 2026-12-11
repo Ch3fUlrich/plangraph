@@ -55,7 +55,7 @@ def rows(env):
 @pytest.fixture
 def journal(env):
     path = env.tmp / "keeper.db"
-    db = open_db(path, create=True, backend="sqlite")
+    db = open_db(path, create=True)
     add_principal(db, "lander", "router", [])
     db.close()
     env.env.update(PLANGRAPH_ENV_FILE=str(env.tmp / "keeper.env"), JOURNAL_DB=str(path),
@@ -83,7 +83,7 @@ if args == ['landing', 'journal']:
             body.pop('receipt_inputs', None)
     if body['action'] == 'landed' and os.environ.get('INTERRUPT_LANDING'):
         sys.exit('interrupted before saving the part outcomes')
-    db = open_db(os.environ['JOURNAL_DB'], backend='sqlite')
+    db = open_db(os.environ['JOURNAL_DB'])
     cfg = Path.home() / '.config/plangraph/keeper.json'
     mirror = json.loads(cfg.read_text()).get('spawner_records_dir') if cfg.is_file() else None
     store = Store(db, ctx={'spawner_records': SpawnerRecordAdapter(mirror)})
@@ -116,7 +116,7 @@ else:
     sweep.chmod(0o755)
 
     def request(action="show", **fields):
-        db = open_db(path, backend="sqlite")
+        db = open_db(path)
         try:
             return Store(db).land(Principal("lander", "router", []),
                                   dict(repo=env.state["repo"], pr=100, action=action, **fields))

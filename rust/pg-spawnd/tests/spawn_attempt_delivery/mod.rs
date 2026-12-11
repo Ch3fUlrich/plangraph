@@ -13,11 +13,11 @@ pub fn check(state: &Path, expected: &[(&str, &str, &str, &str)]) {
 }
 
 pub fn check_rows(state: &Path, expected: &[Value]) {
-    let output = crate::test_python::command()
-        .arg("-c")
+    let output = crate::keeper_postgres::command()
         .arg(
             r#"
 import json
+from contextlib import closing
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -38,7 +38,7 @@ from plangraph.spawner.notify import retry_spawn_attempts
 from plangraph.spawner.stall_watchdog import read_runs
 
 state = Path(sys.argv[1])
-with db.open_db(state / 'attempt-fixture.db', create=True, backend='sqlite') as connection:
+with closing(db.open_db(state / 'attempt-fixture.db', create=True)) as connection:
     principal = auth.authenticate(connection, auth.add_principal(connection, 'fixture', 'system', []))
     store = Store(connection)
     records = read_runs(state)
@@ -99,6 +99,10 @@ with db.open_db(state / 'attempt-fixture.db', create=True, backend='sqlite') as 
         .arg(serde_json::to_string(expected).unwrap())
         .output()
         .unwrap();
+    if output.status.code() == Some(77) {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
     assert!(
         output.status.success(),
         "{}",

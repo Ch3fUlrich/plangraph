@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+#[path = "../../test_support/keeper_postgres.rs"]
+mod keeper_postgres;
 #[cfg(test)]
 #[path = "../../test_support/python.rs"]
 mod test_python;
@@ -52,7 +54,9 @@ fn blocked_peer_alert_reaches_keeper_through_the_watchdog_bridge() {
         }
     }
 
-    let rows = deliver_with_watchdog(state);
+    let Some(rows) = deliver_with_watchdog(state) else {
+        return;
+    };
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["to"], "routing");
     assert_eq!(rows[0]["from"], "system");
@@ -69,10 +73,9 @@ fn blocked_peer_alert_reaches_keeper_through_the_watchdog_bridge() {
     );
 }
 
-fn deliver_with_watchdog(state: &std::path::Path) -> Vec<Value> {
-    let result = test_python::command()
-        .args([
-            "-c",
+fn deliver_with_watchdog(state: &std::path::Path) -> Option<Vec<Value>> {
+    let result = keeper_postgres::command()
+        .arg(
             r#"
 import json, os, sys, threading
 from pathlib import Path
@@ -83,7 +86,7 @@ from plangraph.spawner.stall_watchdog import flush_outbox
 state = Path(sys.argv[1])
 outbox = state / "watchdog/outbox"
 path = state / "keeper.db"
-connection = db.open_db(path, create=True, backend="sqlite")
+connection = db.open_db(path, create=True)
 system_token = auth.add_principal(connection, "system", "system", [])
 store = Store(connection)
 conf = state / "keeper.json"
@@ -122,13 +125,17 @@ finally:
     thread.join(5)
     connection.close()
 "#,
-        ])
+        )
         .arg(state)
         .arg(env!("CARGO_BIN_EXE_plangraph"))
         .output()
         .unwrap();
+    if result.status.code() == Some(77) {
+        eprintln!("{}", String::from_utf8_lossy(&result.stderr));
+        return None;
+    }
     assert!(result.status.success(), "{result:?}");
-    serde_json::from_slice(&result.stdout).unwrap()
+    Some(serde_json::from_slice(&result.stdout).unwrap())
 }
 
 #[test]
@@ -157,7 +164,9 @@ fn disk_hygiene_zero_progress_reaches_keeper() {
             "end_free_bytes": 8, "floor_bytes": 20, "freed_bytes": freed, "kept": kept});
         fs::write(file, serde_json::to_vec(&event).unwrap()).unwrap();
     }
-    let rows = deliver_with_watchdog(state.path());
+    let Some(rows) = deliver_with_watchdog(state.path()) else {
+        return;
+    };
     assert_eq!(rows.len(), 2);
     for (rule, byte) in cases {
         let id = byte.repeat(64);
@@ -204,9 +213,8 @@ fn unrelated_watchdog_event_is_forwarded_unchanged_and_propagates_failure() {
 #[test]
 fn worker_outage_and_clear_reach_keeper_alerts_with_run_ids() {
     let state = tempfile::tempdir().unwrap();
-    let result = test_python::command()
-        .args([
-            "-c",
+    let result = keeper_postgres::command()
+        .arg(
             r#"
 import json, os, subprocess, sys, threading
 from pathlib import Path
@@ -214,7 +222,7 @@ from plangraph.keeper import api, auth, config, db
 from plangraph.keeper.store import Store
 
 root = Path(sys.argv[1])
-connection = db.open_db(root / "keeper.db", create=True, backend="sqlite")
+connection = db.open_db(root / "keeper.db", create=True)
 system_token = auth.add_principal(connection, "system", "system", [])
 store = Store(connection)
 conf = root / "keeper.json"
@@ -262,10 +270,14 @@ finally:
     thread.join(5)
     connection.close()
 "#,
-        ])
+        )
         .arg(state.path())
         .arg(env!("CARGO_BIN_EXE_plangraph"))
         .output()
         .unwrap();
+    if result.status.code() == Some(77) {
+        eprintln!("{}", String::from_utf8_lossy(&result.stderr));
+        return;
+    }
     assert!(result.status.success(), "{result:?}");
 }

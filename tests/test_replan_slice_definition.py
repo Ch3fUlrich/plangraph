@@ -15,7 +15,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "replan_slice_definition.json"
 
 
 def _world(tmp_path):
-    w = World(tmp_path, backend="sqlite")
+    w = World(tmp_path)
     w.store.create_items(w.p("router"), [
         defn("G", project="p", kind="goal", deps=["I"]), defn("I", project="p")])
     return w

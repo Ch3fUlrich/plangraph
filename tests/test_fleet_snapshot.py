@@ -101,7 +101,7 @@ def test_fleet_unknown_counts(runs, spawnd):
 
 def test_fleet_loader_existing_records(tmp_path, monkeypatch, spawnd):
     monkeypatch.setenv("PLANGRAPH_SPAWN_STATE", str(tmp_path))
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     try:
         world.store.upsert_bus_hosts([
             dict(host=h, node_id=h, key_id=h, endpoint=None,

@@ -11,7 +11,7 @@ from plangraph.keeper.snapshot_filter import BLOCKS, FIELDS, PARAMS
 
 @pytest.fixture
 def w(tmp_path):
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     keys = seed(world, [("A", []), ("B", [])])
     to_done(world, keys[1])
     yield world

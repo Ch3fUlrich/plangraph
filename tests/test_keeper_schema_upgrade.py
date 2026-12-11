@@ -1,7 +1,6 @@
-"""A schema-v9 SQLite keeper database (no design-3 tables) upgrades when it is opened."""
+"""PostgreSQL keeper schema migrations."""
 import os
 import re
-import sqlite3
 
 import pytest
 
@@ -20,179 +19,6 @@ EXEC_COLUMNS = ("exec_workflow_id", "exec_run_id", "exec_attempt",
 PG_DSN = os.environ.get("PG_DSN")
 needs_pg = pytest.mark.skipif(not PG_DSN,
                               reason="PG_DSN not set (Postgres service container)")
-
-
-def make_v9(path):
-    """Build a database exactly as schema v9 installed it: today's DDL minus the design-3 part."""
-    assert schema.DESIGN3_DDL in schema.SCHEMA
-    raw = sqlite3.connect(str(path), isolation_level=None)
-    raw.executescript(schema.SCHEMA.replace(schema.DESIGN3_DDL, ""))
-    raw.close()
-
-
-def tables(conn):
-    return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-
-
-def test_schema_version_is_sixteen():
-    assert schema.SCHEMA_VERSION == 29
-
-
-def test_v24_sqlite_upgrade_installs_claim_definition_index(tmp_path):
-    path = tmp_path / "v24.db"
-    kdb.open_db(path, create=True, backend="sqlite").close()
-    raw = sqlite3.connect(path)
-    try:
-        # The claim-definition index is the v25 addition to the v24 schema.
-        raw.execute("DROP INDEX idx_events_definition_seq")
-        assert "idx_events_definition_seq" not in {
-            row[1] for row in raw.execute("PRAGMA index_list(events)")}
-    finally:
-        raw.close()
-
-    conn = kdb.open_db(path, backend="sqlite")
-    try:
-        assert "idx_events_definition_seq" in {
-            row[1] for row in conn.execute("PRAGMA index_list(events)")}
-        columns = conn.execute("PRAGMA index_info(idx_events_definition_seq)")
-        assert [row[2] for row in columns] == ["seq"]
-    finally:
-        conn.close()
-
-
-def test_v15_db_upgrades_to_v16_creates_envelope_tables_and_keeps_chain(tmp_path):
-    """A schema-v15 database (no message_nonces/message_envelopes) upgrades to v16:
-    rows and hash chain kept, new tables created with append-only triggers."""
-    path = tmp_path / "v15.db"
-    conn = kdb.open_db(path, create=True, backend="sqlite")
-    token = auth.add_principal(conn, "router", "router", [])
-    store = Store(conn, clock=Clock())
-    store.create_items(auth.authenticate(conn, token),
-                       [defn("A", [], kind="lane"), defn("GOAL", ["A"], kind="goal")])
-    store.post_message(auth.authenticate(conn, token), **{
-        "from": "relay", "to": "keeper", "body": {"upgrade": "v16"}
-    })
-    before_item = dict(store._item("demo:A"))
-    before_msgs = store.messages(auth.authenticate(conn, token), key="")
-    chain = keeper_events.read_events(conn)
-    conn.close()
-
-    raw = sqlite3.connect(str(path), isolation_level=None)
-    for trg in ("trg_message_nonces_no_update", "trg_message_nonces_no_delete",
-                "trg_message_envelopes_no_update", "trg_message_envelopes_no_delete"):
-        raw.execute(f"DROP TRIGGER IF EXISTS {trg}")
-    raw.execute("DROP TABLE IF EXISTS message_nonces")
-    raw.execute("DROP TABLE IF EXISTS message_envelopes")
-    raw.execute("PRAGMA user_version=15")
-    assert "message_nonces" not in tables(raw)
-    assert "message_envelopes" not in tables(raw)
-    assert "messages" in tables(raw)
-    raw.close()
-
-    conn = kdb.open_db(path, backend="sqlite")
-    assert schema.SCHEMA_VERSION == 29
-    assert "message_nonces" in tables(conn)
-    assert "message_envelopes" in tables(conn)
-    triggers = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
-    assert {"trg_message_nonces_no_update", "trg_message_nonces_no_delete",
-            "trg_message_envelopes_no_update", "trg_message_envelopes_no_delete"} <= triggers
-    row = dict(Store(conn, clock=Clock())._item("demo:A"))
-    assert row == before_item
-    after_msgs = Store(conn, clock=Clock()).messages(auth.authenticate(conn, token), key="")
-    assert [m["hash"] for m in after_msgs] == [m["hash"] for m in before_msgs]
-    assert keeper_events.read_events(conn) == chain
-    assert keeper_events.verify_chain(conn) == []
-    assert keeper_events.verify_integrity(conn) == []
-    conn.close()
-
-
-def test_v14_db_upgrades_to_v15_creates_messages_and_keeps_chain(tmp_path):
-    """A schema-v14 database (no messages table) upgrades to v15 when opened:
-    rows and hash chain kept, messages table created with append-only triggers."""
-    path = tmp_path / "v13.db"
-    conn = kdb.open_db(path, create=True, backend="sqlite")
-    token = auth.add_principal(conn, "router", "router", [])
-    store = Store(conn, clock=Clock())
-    store.create_items(auth.authenticate(conn, token),
-                       [defn("A", [], kind="lane"), defn("GOAL", ["A"], kind="goal")])
-    store.put_card(auth.authenticate(conn, token), "demo:A",
-                   {"outcome": "survive v15 upgrade", "check_kind": "regression"})
-    before_item = dict(store._item("demo:A"))
-    chain = keeper_events.read_events(conn)
-    conn.close()
-
-    raw = sqlite3.connect(str(path), isolation_level=None)
-    for trg in ("trg_messages_no_update", "trg_messages_no_delete"):
-        raw.execute(f"DROP TRIGGER IF EXISTS {trg}")
-    raw.execute("DROP TABLE messages")
-    raw.execute("PRAGMA user_version=13")
-    assert "messages" not in tables(raw)
-    raw.close()
-
-    conn = kdb.open_db(path, backend="sqlite")
-    assert schema.SCHEMA_VERSION == 29
-    assert "messages" in tables(conn)
-    triggers = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
-    assert {"trg_messages_no_update", "trg_messages_no_delete"} <= triggers
-    row = dict(Store(conn, clock=Clock())._item("demo:A"))
-    assert row == before_item
-    assert keeper_events.read_events(conn) == chain
-    assert keeper_events.verify_chain(conn) == []
-    assert keeper_events.verify_integrity(conn) == []
-    conn.close()
-    kdb.open_db(path, backend="sqlite").close()
-
-
-def test_real_v12_missing_exec_columns_upgrades_with_rows_and_chain(tmp_path):
-    path = tmp_path / "v12.db"
-    conn = kdb.open_db(path, create=True, backend="sqlite")
-    token = auth.add_principal(conn, "router", "router", [])
-    store = Store(conn, clock=Clock())
-    store.create_items(auth.authenticate(conn, token),
-                       [defn("A", [], kind="lane"), defn("GOAL", ["A"], kind="goal")])
-    before = dict(store._item("demo:A"))
-    chain = keeper_events.read_events(conn)
-    conn.close()
-    raw = sqlite3.connect(str(path))
-    for column in ("exec_workflow_id", "exec_run_id", "exec_attempt"):
-        raw.execute(f"ALTER TABLE items DROP COLUMN {column}")
-        before.pop(column)
-    raw.execute("PRAGMA user_version=12")
-    raw.commit()
-    assert raw.execute("PRAGMA user_version").fetchone()[0] == 12
-    assert not {"exec_workflow_id", "exec_run_id", "exec_attempt"} & {
-        row[1] for row in raw.execute("PRAGMA table_info(items)")}
-    raw.close()
-    conn = kdb.open_db(path, backend="sqlite")
-    # Keeper versions are code-level SCHEMA_VERSION, not PRAGMA user_version:
-    # production upgrades detect missing columns without reading/writing the pragma.
-    assert schema.SCHEMA_VERSION == 29
-    row = dict(Store(conn, clock=Clock())._item("demo:A"))
-    for column in ("exec_workflow_id", "exec_run_id", "exec_attempt"):
-        assert column in row and row.pop(column) is None
-    assert row == before
-    assert keeper_events.read_events(conn) == chain
-    assert keeper_events.verify_chain(conn) == []
-    assert keeper_events.verify_integrity(conn) == []
-    conn.close()
-
-
-def make_main_jev_schema(path):
-    """Build a database exactly as **main's** schema installed it (#96 RT-P1-JEV-SHADOW,
-    merged as 0f588e1d): the merged DDL minus the exec-ownership columns this lane
-    appends to ``items`` -- jev shadow present, exec columns absent."""
-    exec_ddl = ("    exec_workflow_id TEXT,\n    exec_run_id      TEXT,\n"
-                "    exec_attempt     INTEGER,\n    exec_principal   TEXT,\n"
-                "    exec_retired_runs TEXT,\n")
-    assert exec_ddl in schema.SCHEMA
-    assert schema.JEV_DDL in schema.SCHEMA
-    raw = sqlite3.connect(str(path), isolation_level=None)
-    raw.executescript(schema.SCHEMA.replace(exec_ddl, ""))
-    raw.close()
-
-
-def items_columns(conn):
-    return {row[1] for row in conn.execute("PRAGMA table_info(items)")}
 
 
 @needs_pg
@@ -248,46 +74,6 @@ BUS_TABLES = {"messages", "message_nonces", "message_envelopes", "message_acks",
 OVERSIGHT_TABLES = {"oversight_tokens", "oversight_ops"}
 
 
-def test_fresh_sqlite_db_is_v16_with_oversight_and_bus_tables(tmp_path):
-    conn = kdb.open_db(tmp_path / "fresh.db", create=True, backend="sqlite")
-    assert schema.SCHEMA_VERSION == 29
-    assert (BUS_TABLES | OVERSIGHT_TABLES) <= tables(conn)
-    conn.close()
-
-
-def test_main_v14_sqlite_db_with_oversight_upgrades_to_v16(tmp_path):
-    """Main's shipped shape (v13 + oversight v14, no bus tables) gains the bus tables
-    on open; the oversight tables, rows and hash chain stay."""
-    path = tmp_path / "main-v14.db"
-    conn = kdb.open_db(path, create=True, backend="sqlite")
-    token = auth.add_principal(conn, "router", "router", [])
-    store = Store(conn, clock=Clock())
-    store.create_items(auth.authenticate(conn, token),
-                       [defn("A", [], kind="lane"), defn("GOAL", ["A"], kind="goal")])
-    before_item = dict(store._item("demo:A"))
-    chain = keeper_events.read_events(conn)
-    conn.close()
-
-    raw = sqlite3.connect(str(path), isolation_level=None)
-    for name, in raw.execute("SELECT name FROM sqlite_master WHERE type='trigger'"
-                             " AND (name LIKE 'trg_message%' OR name LIKE 'trg_bus_hosts%')").fetchall():
-        raw.execute(f"DROP TRIGGER {name}")
-    for table in BUS_TABLES:
-        raw.execute(f"DROP TABLE IF EXISTS {table}")
-    raw.execute("PRAGMA user_version=14")
-    assert not BUS_TABLES & tables(raw)
-    assert OVERSIGHT_TABLES <= tables(raw)
-    raw.close()
-
-    conn = kdb.open_db(path, backend="sqlite")
-    assert (BUS_TABLES | OVERSIGHT_TABLES) <= tables(conn)
-    assert dict(Store(conn, clock=Clock())._item("demo:A")) == before_item
-    assert keeper_events.read_events(conn) == chain
-    assert keeper_events.verify_chain(conn) == []
-    assert keeper_events.verify_integrity(conn) == []
-    conn.close()
-
-
 @needs_pg
 def test_pg_fresh_and_main_migration_8_upgrade_to_9(monkeypatch, tmp_path):
     import uuid
@@ -334,46 +120,9 @@ def test_pg_fresh_and_main_migration_8_upgrade_to_9(monkeypatch, tmp_path):
 
 def test_open_without_create_still_refuses_a_non_keeper_file(tmp_path):
     path = tmp_path / "empty.db"
-    sqlite3.connect(str(path)).close()
+    assert not path.exists()
     with pytest.raises(RuntimeError):
         kdb.open_db(path)
-
-
-def test_split_statements_two_statements_on_one_line():
-    """B1: two statements on one line split into distinct executable statements."""
-    sql = "CREATE TABLE t1 (a INT); CREATE TABLE t2 (b TEXT);"
-    stmts = kdb._split_statements(sql)
-    assert len(stmts) == 2
-    assert stmts == ["CREATE TABLE t1 (a INT);", "CREATE TABLE t2 (b TEXT);"]
-    conn = sqlite3.connect(":memory:")
-    for stmt in stmts:
-        conn.execute(stmt)
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert {"t1", "t2"} <= tables
-    conn.close()
-
-
-def test_split_statements_trigger_body_with_inner_semicolons():
-    """B1: trigger body with inner semicolons (BEGIN...END) is preserved as one statement."""
-    sql = """
-    CREATE TABLE src (id INT);
-    CREATE TABLE dst1 (id INT);
-    CREATE TABLE dst2 (id INT);
-    CREATE TRIGGER trg_multi AFTER INSERT ON src
-    BEGIN
-        INSERT INTO dst1 VALUES (NEW.id);
-        INSERT INTO dst2 VALUES (NEW.id);
-    END;
-    INSERT INTO src VALUES (42);
-    """
-    stmts = kdb._split_statements(sql)
-    assert len(stmts) == 5
-    conn = sqlite3.connect(":memory:")
-    for stmt in stmts:
-        conn.execute(stmt)
-    assert conn.execute("SELECT COUNT(*) FROM dst1").fetchone()[0] == 1
-    assert conn.execute("SELECT COUNT(*) FROM dst2").fetchone()[0] == 1
-    conn.close()
 
 
 def _incident_migration_window(steps):
@@ -439,30 +188,6 @@ def test_pg_incident_index_upgrade_preserves_existing_keeper(tmp_path, monkeypat
                 conn.close()
         finally:
             raw.execute(f'DROP SCHEMA IF EXISTS "{name}" CASCADE')
-
-
-def test_v25_sqlite_upgrade_installs_criteria_amendments(tmp_path):
-    path = tmp_path / "v25.db"
-    conn = kdb.open_db(path, create=True, backend="sqlite")
-    token = auth.add_principal(conn, "router", "router", [])
-    store = Store(conn, clock=Clock())
-    store.create_items(auth.authenticate(conn, token), [defn("A"), defn("GOAL", ["A"], kind="goal")])
-    conn.close()
-
-    with sqlite3.connect(path) as raw:
-        raw.execute("DROP TABLE criteria_amendments")
-
-    conn = kdb.open_db(path, backend="sqlite")
-    try:
-        store = Store(conn, clock=Clock())
-        store.edit_definition(auth.authenticate(conn, token), "demo:A",
-                              {"done_criteria": "revised criteria",
-                               "criteria_reason": "Cover retries", "criteria_evidence": "D-123"})
-        assert tuple(conn.execute(
-            "SELECT original_text, new_text FROM criteria_amendments WHERE key='demo:A'"
-        ).fetchone()) == ("criteria", "revised criteria")
-    finally:
-        conn.close()
 
 
 @needs_pg

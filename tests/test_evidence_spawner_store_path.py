@@ -21,7 +21,7 @@ def keeper(tmp_path):
         directory.chmod(0o700)
     cfg = Config({"spawner_records_dir": str(mirror),
                   "runs_dir": str(tmp_path / "runs")}, tmp_path)
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     world.store = Store(world.conn, clock=world.clock, ctx=verifier_context(cfg))
     try:
         (key,) = seed(world, [("ITEM", [])], evidence_kinds=("run-record",))

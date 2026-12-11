@@ -155,7 +155,7 @@ def test_snapshot_producer_excludes_private_view(home, monkeypatch):
         {'host': 'local', 'readable': True, 'agents': [
             {'name': 'live-agent', 'runtime': 'opencode', 'credential': 'excluded'}]},
         unavailable('remote', 'timeout')]})
-    world = World(home / 'keeper', backend='sqlite')
+    world = World(home / 'keeper')
     try:
         snapshot = world.store.snapshot(world.p('reader'))
         server = SimpleNamespace(store=world.store, system=world.p('reader'),
