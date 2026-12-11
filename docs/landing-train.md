@@ -289,3 +289,19 @@ The tests workflow groups events by pull request and head. A completed full
 label event reflects that result. Applying `ci-full` to an affected-only merge
 candidate makes it eligible for a full run. A PR marked `land-part` keeps the
 affected selection.
+
+## Rebuild a red train
+
+Run `plangraph land-train attribute-failure` with the frozen build's
+`--manifest`, `--repo`, Tests `--run` ID and `--attempt` number. Supply the new
+build's `--base`, `--name`, unused `--parts` output path, `--accept-dir`,
+`--grant-digest` and `--snapshot-position`. Supply the original
+`--resolution-log` for a train with adopted conflict resolutions.
+
+The command checks the train replay and reads the failed jobs of that exact
+attempt. When every reported failure has a pytest path owned exclusively by
+the same part, it prints the part number and writes the remaining parts to
+`--parts`. The printed build command uses the new base and selection and goes
+through the normal admission checks. Failures without a unique owner leave the
+selection unwritten. If all parts depend on the implicated part, there is no
+independent train to build.

@@ -142,7 +142,7 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing GitHub {field}"))
 }
 
-fn failed(value: &Value) -> bool {
+pub(crate) fn failed(value: &Value) -> bool {
     matches!(
         value["conclusion"].as_str(),
         Some("failure" | "timed_out" | "startup_failure")

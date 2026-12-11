@@ -47,6 +47,7 @@ mod deploy_timer_block_tests;
 pub mod deploy_train;
 mod docs_fold;
 mod docs_fold_git;
+mod failure_attribution;
 pub mod finish;
 mod finish_cli;
 pub mod finish_row;

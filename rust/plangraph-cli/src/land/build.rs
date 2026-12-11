@@ -70,8 +70,11 @@ fn own_commits(repo: &Path, base: &str, part: &PartIn) -> Result<Vec<String>, St
     git::commits(repo, &format!("{from}..{}", part.head))
 }
 
-/// Report source paths found in more than one included part's own diff.
-pub(super) fn shared_part_paths(repo: &Path, manifest: &Manifest) -> Result<Vec<String>, String> {
+/// Index changed paths by every included part whose own diff touches them.
+pub(super) fn part_path_owners(
+    repo: &Path,
+    manifest: &Manifest,
+) -> Result<BTreeMap<Vec<u8>, Vec<u64>>, String> {
     let mut owners: BTreeMap<Vec<u8>, Vec<u64>> = BTreeMap::new();
     for part in &manifest.parts {
         let from = part_base(repo, &manifest.base, part.parent.as_ref());
@@ -93,14 +96,19 @@ pub(super) fn shared_part_paths(repo: &Path, manifest: &Manifest) -> Result<Vec<
             .split(|&byte| byte == 0)
             .filter(|path| !path.is_empty())
         {
-            if crate::batch_size::part_source_path(&String::from_utf8_lossy(path)) {
-                owners.entry(path.to_vec()).or_default().push(part.pr);
-            }
+            owners.entry(path.to_vec()).or_default().push(part.pr);
         }
     }
-    Ok(owners
+    Ok(owners)
+}
+
+/// Report source paths found in more than one included part's own diff.
+pub(super) fn shared_part_paths(repo: &Path, manifest: &Manifest) -> Result<Vec<String>, String> {
+    Ok(part_path_owners(repo, manifest)?
         .into_iter()
-        .filter(|(_, parts)| parts.len() > 1)
+        .filter(|(path, parts)| {
+            parts.len() > 1 && crate::batch_size::part_source_path(&String::from_utf8_lossy(path))
+        })
         .map(|(path, parts)| {
             let ids: Vec<_> = parts.into_iter().map(|pr| format!("#{pr}")).collect();
             format!(
