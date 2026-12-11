@@ -12,6 +12,9 @@ logs/
 .venv/
 .devstack/
 
+# Cargo leases sit beside their target directory.
+*.plangraph-lock
+
 # Built Git hook
 /tools/hooks/commit-msg
 /tools/hooks/.commit-msg-gate

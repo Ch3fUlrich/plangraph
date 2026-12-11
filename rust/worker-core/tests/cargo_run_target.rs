@@ -20,6 +20,35 @@ fn warm(slot: &Path) {
     fs::write(slot.join("debug/deps/libdep.rlib"), "compiled").unwrap();
 }
 
+/// Acquiring the checkout's Cargo lease leaves its Git status clean.
+#[test]
+fn cargo_lease_does_not_dirty_a_fresh_checkout() {
+    let checkout = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = pg_worker_core::git_test_support::command(checkout.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    fs::write(
+        checkout.path().join(".gitignore"),
+        include_str!("../../../.gitignore"),
+    )
+    .unwrap();
+    let rust = checkout.path().join("rust");
+    fs::create_dir(&rust).unwrap();
+    git(&["add", ".gitignore"]);
+    git(&["commit", "-qm", "fixture checkout"]);
+
+    let target = rust.join("target");
+    let _lease = try_exclusive_lease(&target).unwrap().unwrap();
+    assert!(rust.join("target.plangraph-lock").is_file());
+    assert_eq!(git(&["status", "--porcelain", "--untracked-files=all"]), "");
+}
+
 #[test]
 fn a_run_target_is_seeded_from_an_idle_slot_and_cold_without_one() {
     let tmp = tempfile::tempdir().unwrap();

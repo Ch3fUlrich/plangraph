@@ -361,6 +361,9 @@ trailers and failures that do not reproduce produce a warning with the claiming
 commit and test. The affected test selection still determines whether the head
 passes.
 
+The native writer unit tests share a simulated driver fixture. The fixture is
+included in the test module so check plans can keep using the existing test names.
+
 After the lint and build steps pass, fast checks run each selected test step.
 A red receipt lists the failed steps, and the closing test block names the
 reported Cargo targets and pytest node IDs.
