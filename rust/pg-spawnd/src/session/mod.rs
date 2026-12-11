@@ -42,6 +42,7 @@ mod settings;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod watchdog_writer;
 
 pub(crate) use external_run::agent_roster;
 use paths::{io_text, normalize, read_text, resolve, shell_quote, var, Paths};
@@ -108,7 +109,15 @@ pub fn run(args: Vec<String>, ops: &Path) -> i32 {
     } else {
         Box::new(BufWriter::new(stdout))
     };
-    let result = request::launch(args, &Paths::new(ops), &mut out);
+    let paths = Paths::new(ops);
+    let result = if args
+        .first()
+        .is_some_and(|arg| arg == "watchdog-writer-spec")
+    {
+        watchdog_writer::run(&args[1..], &paths, &mut out)
+    } else {
+        request::launch(args, &paths, &mut out)
+    };
     let flushed = out.flush();
     match result.and_then(|code| flushed.map(|()| code)) {
         Ok(code) => code,

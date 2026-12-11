@@ -290,14 +290,7 @@ pub(super) fn publish(
     spec["job_id"] = json!(sid.map(|id| &id[..8]));
     let path = record_path(request);
     atomic_json(&path, &spec, ".launch-")?;
-    atomic_json(
-        &paths
-            .state
-            .join("launch/sessions")
-            .join(format!("{name}.json")),
-        &spec,
-        ".launch-",
-    )?;
+    atomic_json(&paths.session_spec(name), &spec, ".launch-")?;
     if path == request.spec_path {
         register_child(&paths.state, name, &spec);
     }

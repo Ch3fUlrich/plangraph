@@ -60,12 +60,7 @@ impl Request {
             let saved = if by_role {
                 policy::load(&self.spec_path)
             } else {
-                policy::load(
-                    &paths
-                        .state
-                        .join("launch/sessions")
-                        .join(format!("{source}.json")),
-                )
+                policy::load(&paths.session_spec(source))
             };
             let saved = saved.filter(Value::is_object);
             self.legacy_respawn = by_role || saved.is_some();
@@ -138,7 +133,8 @@ impl Request {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+/// Whether the identifier has the full Claude session UUID shape.
+pub(super) fn valid_id(id: &str) -> bool {
     const UUID_PARTS: [usize; 5] = [8, 4, 4, 4, 12];
     let parts = id.split('-').collect::<Vec<_>>();
     parts.len() == UUID_PARTS.len()
