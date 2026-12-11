@@ -31,7 +31,7 @@ keeper_snapshot = "~/.local/share/plangraph/plan.snapshot.json"
 host = "build-host"                                   # registry id or alias; --host overrides
 repo = "plangraph"                                    # registry repo id = remote main checkout
 base = "origin/main"                                  # HEAD on it travels without a bundle
-jobs = 16                                             # CARGO_BUILD_JOBS on the host
+jobs = 16                                             # ceiling for the automatic Cargo job budget on the host
 target_dir = "$HOME/.cache/plangraph/cargo-target"
 work_dir = "$HOME/.cache/plangraph"                   # disposable worktree host-run-<name>
 path_prepend = ["$HOME/.cargo/bin"]
@@ -80,7 +80,11 @@ allow = ["uv", "uvx", "gitleaks", "shellcheck", "protoc"]   # third-party tools 
 `host-run` ships HEAD as a git bundle of `base..HEAD` when HEAD is not on `base`, checks
 it out in a disposable worktree beside the host's main checkout, runs each command from
 the worktree root, prints its last `tail_lines` lines and `== rc=N`, removes the worktree
-and exits 1 when any command failed. When the product checkout holds `configuration/hosts/<host>.toml`
+and exits 1 when any command failed. The executing host needs a version of
+`plangraph` that supports the host-run build step. Each step uses the shared
+Cargo pool budget with `host_run.jobs` as its ceiling and a floor of two.
+Caller-provided `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` take precedence.
+When the product checkout holds `configuration/hosts/<host>.toml`
 the host's profile applies: the checkout is the profile's `[checkouts]` entry for the repository the
 local checkout's `origin` names (a head of another repository no longer runs in the default clone),
 the profile's `python_env/bin` leads `PATH`, and the cargo target and work directory sit on the

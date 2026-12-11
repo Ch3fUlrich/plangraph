@@ -246,3 +246,8 @@ It also covers the `/mnt/data` entry in the D-5118 disk check and a per-path
 backup and rollback mapping. Deployment evidence includes the backup inventory,
 one probe that shows the resolved paths, and ten runs with disk usage readings
 for `/` and `/tmp` before and after.
+
+A leased Cargo command samples the pool's busy slots at launch. Each gets the
+effective CPU count divided by the busy slots, with a floor of two for both
+`CARGO_BUILD_JOBS` and `RUST_TEST_THREADS`. Explicit environment values win.
+On Linux the build runs at niceness 10 or lower scheduling priority.

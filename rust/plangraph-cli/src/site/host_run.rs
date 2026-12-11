@@ -6,12 +6,12 @@
 //! WSL distribution and checkout root come from the host registry; the rest from the
 //! `[host_run]` table of the site config.
 use super::config::{expand, HostRun, SiteConfig};
-use pg_worker_core::host_command;
 use pg_worker_core::host_profile::{
     home_form, Drive,
     DriveRole::{Build, Worktree},
 };
 use pg_worker_core::hosts::{HostEntry, HostRegistry, Transport};
+use pg_worker_core::{cargo_cache, cargo_pool, host_command};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -132,15 +132,14 @@ pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
         "git worktree add -q --detach \"$W\" {}\ncd \"$W\"\nset +e\n",
         sh_quote(plan.git_ref)
     );
-    s += &format!(
-        "export CARGO_TARGET_DIR={target} CARGO_BUILD_JOBS={} PATH=\"{path}$PATH\"\n",
-        cfg.jobs
-    );
+    s += &format!("export CARGO_TARGET_DIR={target} PATH=\"{path}$PATH\"\n");
     s += "echo \"host-run HEAD $(git log --oneline -1)\"\nfails=0\nL=$(mktemp)\n";
     for command in plan.commands {
         s += &format!(
-            "echo {}\n( {command}\n) >\"$L\" 2>&1\nrc=$?\ntail -n {} \"$L\"\necho \"== rc=$rc\"\n[ \"$rc\" = 0 ] || fails=$((fails+1))\n",
+            "echo {}\nplangraph host-run --build-step {} {} >\"$L\" 2>&1\nrc=$?\ntail -n {} \"$L\"\necho \"== rc=$rc\"\n[ \"$rc\" = 0 ] || fails=$((fails+1))\n",
             sh_quote(&format!("== {command}")),
+            cfg.jobs,
+            sh_quote(command),
             cfg.tail_lines
         );
     }
@@ -153,6 +152,34 @@ pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
         plan.commands.len()
     );
     Ok(s)
+}
+
+/// Execute one host-run command with a shared target lease and the pool's CPU budget.
+pub(super) fn build_step(limit: &str, script: &str) -> Result<i32, String> {
+    let limit: usize = limit
+        .parse()
+        .map_err(|_| "host-run build limit is invalid")?;
+    let primary = PathBuf::from(
+        std::env::var_os("CARGO_TARGET_DIR").ok_or("host-run build target is missing")?,
+    );
+    let primary = std::path::absolute(primary).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&primary).map_err(|error| error.to_string())?;
+    let _lease = cargo_cache::try_shared_lease(&primary)
+        .map_err(|error| error.to_string())?
+        .ok_or("host-run build target is exclusively leased")?;
+    let mut command = Command::new("bash");
+    command.args(["-c", script]);
+    cargo_pool::configure_build_command(
+        &mut command,
+        &primary,
+        cargo_pool::host_cores(),
+        Some(limit),
+    )
+    .map_err(|error| error.to_string())?;
+    let status = pg_worker_core::stall::spawn_retrying(&mut command)
+        .and_then(|mut child| child.wait())
+        .map_err(|error| error.to_string())?;
+    Ok(status.code().unwrap_or(1))
 }
 
 /// How a command reaches the host: argv prefix before the remote program, empty for local.
@@ -341,7 +368,13 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
             return Err(format!("bundle upload to {} failed (exit {code})", host.id));
         }
     }
-    let text = script(
+    let mut text = String::new();
+    for key in ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"] {
+        if let Ok(value) = std::env::var(key) {
+            text += &format!("export {key}={}\n", sh_quote(&value));
+        }
+    }
+    text += &script(
         &effective,
         &Plan {
             root: &root,

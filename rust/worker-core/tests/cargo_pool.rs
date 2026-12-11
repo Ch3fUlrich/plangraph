@@ -389,3 +389,48 @@ fn a_check_run_on_a_one_slot_pool_never_holds_the_primary_exclusively() {
     assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
     drop(reclaim);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn leased_cargo_budget_follows_busy_slots_and_preserves_caller_jobs() {
+    use pg_worker_core::cargo_pool::configure_build_command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("cargo-target");
+    let mut leases = vec![acquire_slot(&primary, 8, "first", None).unwrap()];
+    for (cores, jobs, override_jobs) in [(32, "32", None), (32, "4", None), (8, "2", Some("7"))] {
+        let mut cargo = Command::new("sh");
+        cargo.args([
+            "-c",
+            "printf '%s %s ' \"$CARGO_BUILD_JOBS\" \"$RUST_TEST_THREADS\"; nice",
+        ]);
+        cargo.env_remove("RUST_TEST_THREADS");
+        match override_jobs {
+            Some(value) => cargo.env("CARGO_BUILD_JOBS", value),
+            None => cargo.env_remove("CARGO_BUILD_JOBS"),
+        };
+        configure_build_command(&mut cargo, &primary, cores, None).unwrap();
+        let output = cargo.output().unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let inherited_nice = Command::new("nice").output().unwrap();
+        let inherited_nice: i32 = String::from_utf8(inherited_nice.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            stdout.trim(),
+            format!(
+                "{} {jobs} {}",
+                override_jobs.unwrap_or(jobs),
+                inherited_nice.max(10)
+            )
+        );
+        if leases.len() == 1 {
+            leases.extend(
+                (1..8).map(|i| acquire_slot(&primary, 8, &format!("build-{i}"), None).unwrap()),
+            );
+        }
+    }
+}
