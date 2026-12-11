@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from plangraph._loaded_identity import find_host_tool, is_windows_tool_path, linux_tool_path
+from plangraph._loaded_identity import find_host_tool, harness_path
 
 from .private_io import atomic_write_private
 from .probe_cleanup import LEASE_REQUEST, SHARED_WAIT_S, LeaseWait, LocalLaunchFault
@@ -35,52 +35,6 @@ MAX_AGE = 600
 _sccache_missing_warned = False
 # Mirrors pg_worker_core::cargo_pool::DEFAULT_CARGO_TARGET_CAP_GB (a test pins both).
 DEFAULT_CARGO_TARGET_CAP_GB = 32
-
-
-def _node_version(entry):
-    version = re.fullmatch(r'v([0-9]+)\.([0-9]+)\.([0-9]+)(-.+)?', entry.name)
-    if not version:
-        return (), False, entry.name
-    return tuple(map(int, version.groups()[:3])), version[4] is None, entry.name
-
-
-def harness_path(env, *, native_writer=False):
-    """Find user-installed tools for systemd, a bare PATH, or native Codex admission."""
-    inherited = env.get('PATH', os.defpath)
-    if inherited is None:
-        return os.defpath
-    inherited = linux_tool_path(inherited)
-    system_dirs = {'/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'}
-    path = inherited.split(os.pathsep) if inherited else []
-    if os.name != 'posix':
-        return inherited
-    custom_path = any(entry and entry not in system_dirs for entry in path)
-    if custom_path and not native_writer and not env.get('INVOCATION_ID'):
-        return inherited
-    if custom_path and native_writer and find_host_tool('codex', path=inherited)[0]:
-        return inherited
-    home = Path(env.get('HOME') or Path.home())
-    versions = Path(env.get('NVM_DIR') or home / '.nvm') / 'versions/node'
-    try:
-        node = [] if is_windows_tool_path(versions) else [entry / 'bin' for entry in sorted(
-            (entry for entry in versions.iterdir() if not entry.name.startswith('.')),
-            key=_node_version, reverse=True)]
-    except OSError:
-        node = []
-    installed = [home / '.local/bin', *node, home / '.qoder/entry']
-    added = [str(entry) for entry in installed if not is_windows_tool_path(entry) and entry.is_dir() and str(entry) not in path]
-    if custom_path and not native_writer:
-        # A service may inherit manager additions or an EnvironmentFile PATH.
-        # Keep the inherited lookup order and fill in the user installs.
-        path.extend(added)
-    else:
-        system_start = next((i for i, entry in enumerate(path) if entry in system_dirs), len(path))
-        path[system_start:system_start] = added
-    if native_writer and not find_host_tool('cargo', path=os.pathsep.join(path))[0]:
-        cargo_bin = home / '.cargo/bin'
-        if not is_windows_tool_path(cargo_bin) and cargo_bin.is_dir() and str(cargo_bin) not in path:
-            path.append(str(cargo_bin))
-    return linux_tool_path(os.pathsep.join(path))
 
 
 def cargo_build():

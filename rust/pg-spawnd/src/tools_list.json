@@ -52,12 +52,12 @@
     "bench_db": {
      "type": "string"
     },
-    "card": {
-     "properties": {
     "verbose": {
      "description": "Return the full run record",
      "type": "boolean"
     },
+    "card": {
+     "properties": {
       "cwd": {
        "description": "absolute path to an existing git checkout",
        "type": "string"

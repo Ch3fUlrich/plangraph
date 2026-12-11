@@ -23,7 +23,7 @@ from plangraph.spawner import leg_probe
 def test_launch_listener_checked_before_snapshot_recovery(
         tmp_path, monkeypatch, snapshot_works, launch_port, open_port, expected):
     """The management snapshot vouches only for its own listener."""
-    from plangraph.spawner import gateway_witness
+    from plangraph.routing_support import opencode_overlay
 
     checks, probes = [], []
     model = 'mimo/mimo-v2.6-flash'
@@ -44,7 +44,7 @@ def test_launch_listener_checked_before_snapshot_recovery(
         probes.append(args)
         return dict(ok=True)
 
-    monkeypatch.setattr(gateway_witness, 'review_child_env', lambda model: {
+    monkeypatch.setattr(opencode_overlay, 'review_child_env', lambda model: {
         'OPENCODE_CONFIG_CONTENT': json.dumps({'providers': {'mimo': {'settings': {
             'baseURL': f'http://127.0.0.1:{launch_port}/v1'}}}}),
     })
@@ -85,7 +85,11 @@ def test_default_route_reader_uses_local_failed_model_probe(tmp_path, monkeypatc
     }))
     production_reader.cache_clear()
     try:
-        state = production_reader()(leg.model)
+        # The spawner service supplies the local route exclusions when it builds the reader.
+        from plangraph.routing_support.leg_state_flag import initialize
+        reader = initialize(SimpleNamespace(), production_reader(), lambda reader: None,
+                            overflow.local_unserved_models)
+        state = reader(leg.model)
         assert state['state'] == 'down' and state['reason'] == 'not_served_on_host'
         assert 'probe_failed' in state['evidence']['reason']
     finally:
