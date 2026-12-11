@@ -40,6 +40,7 @@ mod deploy_guard;
 mod deploy_guard_tests;
 pub mod deploy_host;
 mod deploy_host_check;
+mod deploy_parts;
 #[cfg(all(test, unix))]
 mod deploy_path_tests;
 mod deploy_plan_cli;

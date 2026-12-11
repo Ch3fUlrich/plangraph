@@ -89,9 +89,9 @@ and identifies the affected trailer. It reads local Git objects and seat records
 ## Deploy table and computed GO
 
 `plangraph land-train deploy-plan --repo DIR --manifest FILE --authorized-hosts A,B --probe-cmd CMD
-[--declared FILE] [--blockers-out FILE]` derives what each part ships from the part's own commits and
-diff: a unit added or changed under `deploy/systemd`, or an added host binary, is a family of that part
-alone, so a unitless part never waits on another part's unit. Hosts come from the `Deploy-Hosts:` of the
+[--declared FILE] [--blockers-out FILE]` classifies paths across the train and assigns each family to the
+parts that touch it, including replay commits and merge resolutions. The accepted writer range supplies
+each replayed part's item keys and `Deploy:` trailers. Hosts come from the `Deploy-Hosts:` of the
 part's items (`--declared`, item key to hosts), else the `Deploy:` trailers of its commits, and each must be
 authorized. `CMD HOST FAMILY` is the host install dry run: exit 0 with no output passes, and it prints one
 `MISSING binary|file|env|path NAME` line per absent thing. The command prints `deploy: unit@host, ...` for

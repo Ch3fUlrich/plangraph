@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
 };
+#[path = "../../test_support/keeper_schema.rs"]
+mod keeper_schema_fixture;
 #[path = "host_sync_rollout/review.rs"]
 mod review;
 
@@ -232,11 +234,7 @@ fn keeper_schema_change_is_held_before_checkout_or_install() {
     Fixture::git_at(&fixture.repo, &["reset", "--keep", &fixture.tip]);
     let schema = fixture.repo.join("src/plangraph/keeper/schema_pg.py");
     fs::create_dir_all(schema.parent().unwrap()).unwrap();
-    fs::write(
-        schema,
-        "MIGRATIONS = (Migration(1, 'fixture', 'select 1'),)\n",
-    )
-    .unwrap();
+    fs::write(schema, keeper_schema_fixture::registry([1])).unwrap();
     Fixture::git_at(&fixture.repo, &["add", "src"]);
     Fixture::git_at(
         &fixture.repo,
