@@ -292,3 +292,23 @@ pub(super) fn require(gate: &AcceptGate, parts: &[PartIn]) -> Result<Vec<String>
     }
     Ok(lines)
 }
+
+/// Retain only parts tied to a counted answer at the original writer head.
+pub(super) fn counted_parts(
+    gate: &AcceptGate,
+    parts: &[PartIn],
+) -> Result<std::collections::BTreeSet<u64>, String> {
+    let owners = accepts(&gate.dir)?;
+    let accepted = unique(&owners);
+    Ok(parts
+        .iter()
+        .filter(|part| {
+            accepted
+                .get(part.receipt.run_id.as_str())
+                .is_some_and(|(_, answer)| {
+                    answer.head == part.head && counts(gate, &accepted, answer)
+                })
+        })
+        .map(|part| part.pr)
+        .collect())
+}

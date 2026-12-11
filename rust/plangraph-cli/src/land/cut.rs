@@ -77,8 +77,17 @@ pub(super) fn finish(
 
 /// Replay one preflighted source and write its full ID using Git's trailer rules.
 fn pick(checkout: &Path, source: &str) -> Result<(), String> {
-    let output = git::command(checkout, None)
-        .env("GIT_ATTR_NOSYSTEM", "1")
+    pick_at(checkout, source, None)
+}
+
+/// Pick with a fixed committer date when the train verifier must reconstruct the same commit.
+pub(super) fn pick_at(checkout: &Path, source: &str, date: Option<&str>) -> Result<(), String> {
+    let mut pick = git::command(checkout, None);
+    pick.env("GIT_ATTR_NOSYSTEM", "1");
+    if let Some(date) = date {
+        pick.env("GIT_COMMITTER_DATE", date);
+    }
+    let output = pick
         .args(["cherry-pick", "--allow-empty", source])
         .output()
         .map_err(|err| format!("cut: cherry-pick {source}: {err}"))?;
@@ -108,6 +117,9 @@ fn pick(checkout: &Path, source: &str) -> Result<(), String> {
     let message = message.trim_end_matches('\n');
     let rewritten = with_input(trailers, message.as_bytes(), "interpret trailers")?;
     let mut amend = git::command(checkout, None);
+    if let Some(date) = date {
+        amend.env("GIT_COMMITTER_DATE", date);
+    }
     amend.args([
         "commit",
         "--amend",

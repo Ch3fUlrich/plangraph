@@ -37,6 +37,7 @@ pub(super) fn source_parts(manifests: &[Manifest]) -> Result<Vec<PartIn>, String
                 head: part.head.clone(),
                 parent: part.parent.clone(),
                 receipt: part.receipt.clone(),
+                own_base: part.own_base.clone(),
             };
             if let Some(index) = seen.get(&part.pr).copied() {
                 if parts.get(index) != Some(&input) {

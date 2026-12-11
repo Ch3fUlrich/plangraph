@@ -10,7 +10,7 @@ pub const MIN_SIZE: usize = 1;
 pub const MAX_SIZE: usize = 8;
 
 /// The train size: four at the start, plus one after a green train, halved after a red one, within 1 and 8.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct TrainSize(pub usize);
 
 impl Default for TrainSize {

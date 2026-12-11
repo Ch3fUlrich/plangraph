@@ -78,7 +78,7 @@ fn available(repo: &Path, base: &str, active: &[PartIn], stack: &[PartIn]) -> Re
         {
             return Ok(false);
         }
-        if let Some(parent) = &part.parent {
+        if let Some(parent) = part.parent.as_ref().filter(|_| part.own_base.is_none()) {
             if !chain::full_sha(&parent.head)
                 || !stack
                     .iter()
@@ -96,7 +96,9 @@ fn available(repo: &Path, base: &str, active: &[PartIn], stack: &[PartIn]) -> Re
 fn paths(repo: &Path, base: &str, parts: &[PartIn]) -> Result<BTreeSet<Vec<u8>>, String> {
     let mut all = BTreeSet::new();
     for part in parts {
-        all.extend(part_paths(repo, base, &part.head, part.parent.as_ref())?);
+        let base = part.own_base.as_deref().unwrap_or(base);
+        let parent = part.parent.as_ref().filter(|_| part.own_base.is_none());
+        all.extend(part_paths(repo, base, &part.head, parent)?);
     }
     Ok(all)
 }
