@@ -1,0 +1,1 @@
+- Isolate host-run scratch worktrees, bundles and Git refs across invocations. Deploy the updated plangraph CLI on callers.
