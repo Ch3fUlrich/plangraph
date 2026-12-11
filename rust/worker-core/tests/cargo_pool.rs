@@ -272,7 +272,7 @@ fn pool_discovery_counts_slots_and_enforce_pool_trims_idle_slots_without_slot_lo
     assert_eq!(configured_slot_count(&primary), slot_limit());
 
     let mut report = Report::default();
-    let total = enforce_pool(&primary, 2048, true, &mut report).unwrap();
+    let total = enforce_pool(&primary, 2048, None, true, &mut report).unwrap();
     assert!(leased.path.join("debug/blob").exists(), "leased slot kept");
     assert!(total <= 4096 + 2 * 2048, "total {total}");
     assert!(scan(&found[1]).map_or(0, |x| x.0) <= 2048);

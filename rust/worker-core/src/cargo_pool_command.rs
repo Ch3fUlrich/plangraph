@@ -10,11 +10,16 @@ pub fn host_cores() -> usize {
 
 /// Give a build its share of cores under the current leases, including shared use of
 /// the primary. Take the sample at spawn time so newly acquired slots affect later commands.
-/// Builds running now on the pool of `primary`: its slots under an exclusive lease.
+/// Builds running now on the pool of `primary`: its slots and run targets under an exclusive lease.
 pub fn busy_slots(primary: &Path) -> io::Result<usize> {
     let mut busy = 0;
     for slot in try_pool_slots(primary)? {
         if try_exclusive_lease(&slot)?.is_none() {
+            busy += 1;
+        }
+    }
+    for run in crate::cargo_run_target::run_targets(primary) {
+        if try_exclusive_lease(&run)?.is_none() {
             busy += 1;
         }
     }

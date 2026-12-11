@@ -337,9 +337,11 @@ pub(crate) fn hygiene_variants(
 pub fn enforce_pool(
     primary: &Path,
     cap_bytes: u64,
+    state: Option<&Path>,
     apply: bool,
     report: &mut Report,
 ) -> io::Result<u64> {
+    crate::cargo_run_target::sweep_run_targets(primary, state, apply, report)?;
     let (ordinary, review) = pool_slot_sets(primary, report);
     let total = enforce_pool_cap(primary, &ordinary, cap_bytes, apply, report)?;
     Ok(total.saturating_add(enforce_review_slots(
@@ -396,6 +398,12 @@ pub fn slot_lease(primary: &Path, slot: &Path) -> io::Result<Option<(usize, Slot
         let name = slot.file_name().and_then(|n| n.to_str()).unwrap_or("");
         match name.strip_prefix("slot-").map(str::parse::<usize>) {
             Some(Ok(n)) if n > 0 && !name.contains('.') => n,
+            // A run's own target (`run-<id>`) reports as slot 0 beside the primary.
+            None if name.starts_with(crate::cargo_run_target::RUN_PREFIX)
+                && !name.contains('.') =>
+            {
+                0
+            }
             _ => return Ok(None),
         }
     } else {
@@ -433,7 +441,7 @@ fn pid_alive(_: u32) -> bool {
     false
 }
 
-fn run_terminal_or_missing(state: &Path, run_id: &str) -> bool {
+pub(crate) fn run_terminal_or_missing(state: &Path, run_id: &str) -> bool {
     if run_id.is_empty() {
         return true;
     }
@@ -500,6 +508,34 @@ fn reap_stale_leases_with(
         }
     }
     Ok(reaped)
+}
+
+/// The lease of a run's own target `path`, whose cargo lock `flock` the caller already holds.
+pub(crate) fn run_lease(
+    primary: &Path,
+    path: &Path,
+    run_id: &str,
+    flock: ExclusiveLease,
+) -> io::Result<SlotLease> {
+    let lease_file = lease_file_path(path)?;
+    let record = SlotLeaseRecord {
+        run_id: run_id.to_owned(),
+        pid: std::process::id(),
+        acquired_at: unix_secs(),
+    };
+    atomic_write_private(
+        &lease_file,
+        &serde_json::to_vec(&record).map_err(io::Error::other)?,
+    )?;
+    Ok(SlotLease {
+        primary: primary.to_path_buf(),
+        slot_index: 0,
+        path: path.to_path_buf(),
+        run_id: run_id.to_owned(),
+        lease_file: Some(lease_file),
+        _flock: flock,
+        _parent: None,
+    })
 }
 
 /// Acquire an unused slot from `0..count`, reaping stale leases first.

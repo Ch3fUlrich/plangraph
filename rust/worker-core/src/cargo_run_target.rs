@@ -1,0 +1,272 @@
+//! One warm cargo target per native writer run, kept under the pool root of the host's build
+//! target as `run-<id>`. A run never waits for a pool slot: it takes its own target, seeded
+//! from an idle slot's compiled dependencies when one exists and cold otherwise. A resumed run
+//! finds its target again by its id. The target goes with the run: removed when the run
+//! completes, swept when the run is long dead, never while a lock on it is held.
+use crate::{
+    cargo_cache::try_exclusive_lease,
+    cargo_pool::{self, SlotLease},
+    cargo_pool_trim::{remove_guarded_if, slot_size},
+    disk_hygiene::Report,
+};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, SystemTime},
+};
+
+/// Directory-name prefix of a run's target in the pool root.
+pub const RUN_PREFIX: &str = "run-";
+/// Stamp file, touched when a run takes its target; its age is the age of the target.
+const STAMP: &str = ".pg-run-used";
+/// A target whose run record is gone is swept after this idle time.
+const MISSING_GRACE: Duration = Duration::from_secs(3600);
+/// A target of a terminal run (failed, stopped: resumable) is swept after this idle time.
+const TERMINAL_GRACE: Duration = Duration::from_secs(24 * 3600);
+/// A target of a run that still looks live but holds no lock, or of any run when no run state is
+/// known, is swept after this idle time.
+const STALE_GRACE: Duration = Duration::from_secs(48 * 3600);
+
+/// The target directory of `run_id`: the id itself when it already starts with `run-`.
+pub fn run_target_path(primary: &Path, run_id: &str) -> io::Result<PathBuf> {
+    let safe: String = run_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.is_empty() {
+        return Err(io::Error::other("run id is empty"));
+    }
+    let name = if safe.starts_with(RUN_PREFIX) {
+        safe
+    } else {
+        format!("{RUN_PREFIX}{safe}")
+    };
+    Ok(cargo_pool::pool_root(primary)?.join(name))
+}
+
+/// The run targets present in the pool root (real directories only).
+pub fn run_targets(primary: &Path) -> Vec<PathBuf> {
+    let Ok(root) = cargo_pool::pool_root(primary) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(RUN_PREFIX) && !n.contains('.'))
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Take the target of `run_id`: its existing one (a resume), a copy of an idle slot's compiled
+/// dependencies, or an empty one. `copy_budget` is the number of bytes the disk can spare for a
+/// seed copy; a seed larger than that is skipped. Fails at once when another process holds the
+/// target.
+pub fn acquire_run_target(primary: &Path, run_id: &str, copy_budget: u64) -> io::Result<SlotLease> {
+    let dir = run_target_path(primary, run_id)?;
+    let root = dir.parent().expect("run target has a parent");
+    match fs::symlink_metadata(root) {
+        Ok(meta) if !meta.is_dir() => return Err(io::Error::other("pool root is not a directory")),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(root)?,
+        Err(e) => return Err(e),
+    }
+    let lock = try_exclusive_lease(&dir)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "the run's cargo target is held by another process",
+        )
+    })?;
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(io::Error::other("run cargo target is not a directory")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if !seed(primary, &dir, copy_budget) {
+                fs::create_dir(&dir)?;
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    fs::write(dir.join(STAMP), b"")?;
+    cargo_pool::run_lease(primary, &dir, run_id, lock)
+}
+
+/// Cargo's own build locks of `target`, all taken without waiting; `None` when one is held.
+fn hold_cargo_locks(target: &Path) -> Option<Vec<fs::File>> {
+    use std::os::fd::AsRawFd;
+    let mut held = Vec::new();
+    for profile in ["debug", "release"] {
+        let Ok(entries) = fs::read_dir(target.join(profile)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !(name.starts_with(".cargo") && name.ends_with("lock")) {
+                continue;
+            }
+            let file = fs::File::open(entry.path()).ok()?;
+            // SAFETY: flock on a descriptor this function owns.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                return None;
+            }
+            held.push(file);
+        }
+    }
+    Some(held)
+}
+
+/// Copy the compiled dependencies of an idle slot to `dir` and publish them by one rename.
+/// A slot whose lease or cargo locks are held is skipped, and none idle means a cold start.
+fn seed(primary: &Path, dir: &Path, budget: u64) -> bool {
+    let mut sources: Vec<(SystemTime, PathBuf)> = cargo_pool::existing_pool_slots(primary)
+        .into_iter()
+        .filter(|slot| !cargo_pool::is_review_slot(slot))
+        .filter_map(|slot| {
+            let modified = fs::metadata(slot.join("debug")).ok()?.modified().ok()?;
+            Some((modified, slot))
+        })
+        .collect();
+    sources.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    let Some(root) = dir.parent() else {
+        return false;
+    };
+    for (_, source) in sources {
+        let Ok(Some(_lease)) = try_exclusive_lease(&source) else {
+            continue;
+        };
+        let Some(_cargo_locks) = hold_cargo_locks(&source) else {
+            continue;
+        };
+        if slot_size(&source).map_or(true, |bytes| bytes > budget) {
+            continue;
+        }
+        let scratch = root.join(format!(".seed-{}.tmp", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        if fs::create_dir(&scratch).is_err() {
+            continue;
+        }
+        let copied = ["--reflink=auto", "--sparse=auto"].iter().any(|flag| {
+            Command::new("cp")
+                .args(["-a", flag])
+                .arg(source.join("."))
+                .arg(&scratch)
+                .status()
+                .is_ok_and(|s| s.success())
+        }) || Command::new("cp")
+            .arg("-a")
+            .arg(source.join("."))
+            .arg(&scratch)
+            .status()
+            .is_ok_and(|s| s.success());
+        if copied && fs::rename(&scratch, dir).is_ok() {
+            return true;
+        }
+        let _ = fs::remove_dir_all(&scratch);
+    }
+    false
+}
+
+/// Release a run's target and remove it with the run. `false` when someone took the lock first.
+pub fn reclaim_run_target(lease: SlotLease) -> io::Result<bool> {
+    let path = lease.path.clone();
+    drop(lease);
+    let root = path
+        .parent()
+        .ok_or_else(|| io::Error::other("no pool root"))?;
+    let Some(_lock) = try_exclusive_lease(&path)? else {
+        return Ok(false);
+    };
+    remove_guarded_if(root, &path, true, |_| true)
+}
+
+fn run_ended(state: Option<&Path>, name: &str) -> Option<Duration> {
+    let state = state?;
+    let id = name.strip_prefix(RUN_PREFIX).unwrap_or(name);
+    let live = [name, id]
+        .iter()
+        .any(|id| !cargo_pool::run_terminal_or_missing(state, id));
+    if live {
+        return Some(STALE_GRACE);
+    }
+    let known = [name, id]
+        .iter()
+        .any(|id| state.join("runs").join(id).join("record.json").exists());
+    Some(if known { TERMINAL_GRACE } else { MISSING_GRACE })
+}
+
+/// Remove the targets of dead runs: no lock held, no live run record, idle past its grace.
+/// Returns the bytes freed (or that would be, without `apply`).
+pub fn sweep_run_targets(
+    primary: &Path,
+    state: Option<&Path>,
+    apply: bool,
+    report: &mut Report,
+) -> io::Result<u64> {
+    sweep_at(primary, state, apply, SystemTime::now(), report)
+}
+
+#[doc(hidden)]
+pub fn sweep_at_for_tests(
+    primary: &Path,
+    state: Option<&Path>,
+    apply: bool,
+    now: SystemTime,
+    report: &mut Report,
+) -> io::Result<u64> {
+    sweep_at(primary, state, apply, now, report)
+}
+
+fn sweep_at(
+    primary: &Path,
+    state: Option<&Path>,
+    apply: bool,
+    now: SystemTime,
+    report: &mut Report,
+) -> io::Result<u64> {
+    let root = cargo_pool::pool_root(primary)?;
+    let mut freed = 0;
+    for dir in run_targets(primary) {
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        let Some(_lock) = try_exclusive_lease(&dir)? else {
+            continue;
+        };
+        let grace = run_ended(state, &name).unwrap_or(TERMINAL_GRACE);
+        let stamp = fs::metadata(dir.join(STAMP))
+            .or_else(|_| fs::metadata(&dir))
+            .and_then(|m| m.modified())
+            .unwrap_or(now);
+        if now.duration_since(stamp).unwrap_or_default() < grace {
+            continue;
+        }
+        let bytes = slot_size(&dir).unwrap_or(0);
+        if remove_guarded_if(&root, &dir, apply, |_| true)? {
+            freed += bytes;
+            if apply {
+                let _ = fs::remove_file(cargo_pool::lease_file_path(&dir)?);
+            }
+            report
+                .actions
+                .push(format!("{} (dead run target)", dir.display()));
+        }
+    }
+    Ok(freed)
+}

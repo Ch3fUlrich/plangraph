@@ -41,6 +41,8 @@ pub(crate) trait Driver {
     fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String>;
     /// Run the fast checks on `head`; success writes that head's stamp.
     fn fast_checks(&mut self, head: &str) -> Result<(), String>;
+    /// The run is over: release its cargo target, removing it when the run `completed`.
+    fn end_cargo_target(&mut self, _completed: bool) {}
     /// Collect the admission record for this run, including wait duration and holder identity.
     fn cargo_check_waits(&self) -> Option<Value> {
         None
@@ -292,6 +294,7 @@ fn finish(
     if let Err(error) = driver.save(&record) {
         eprintln!("native writer record save failed: {error}");
     }
+    driver.end_cargo_target(record["status"] == "completed");
     record
 }
 pub(crate) fn check_disk_floor(free_gb: u64) -> Result<(), String> {

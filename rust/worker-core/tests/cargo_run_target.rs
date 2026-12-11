@@ -1,0 +1,155 @@
+//! A native writer run's own cargo target: seeded from an idle slot, never waiting, kept for a
+//! resume, swept only when dead.
+#![cfg(unix)]
+use pg_worker_core::{
+    cargo_cache::try_exclusive_lease,
+    cargo_pool,
+    cargo_run_target::{
+        acquire_run_target, reclaim_run_target, run_target_path, sweep_at_for_tests,
+    },
+    disk_hygiene::Report,
+};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
+
+fn warm(slot: &Path) {
+    fs::create_dir_all(slot.join("debug/deps")).unwrap();
+    fs::write(slot.join("debug/deps/libdep.rlib"), "compiled").unwrap();
+}
+
+#[test]
+fn a_run_target_is_seeded_from_an_idle_slot_and_cold_without_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("target");
+    warm(&primary);
+    let seeded = acquire_run_target(&primary, "run-a", u64::MAX).unwrap();
+    assert!(seeded.path.join("debug/deps/libdep.rlib").exists());
+    assert!(
+        primary.join("debug/deps/libdep.rlib").exists(),
+        "the seed stays"
+    );
+    let cold_root = tempfile::tempdir().unwrap();
+    let cold = acquire_run_target(&cold_root.path().join("target"), "run-a", u64::MAX).unwrap();
+    assert!(
+        cold.path.is_dir() && fs::read_dir(&cold.path).unwrap().count() == 1,
+        "only the stamp"
+    );
+    let small = acquire_run_target(&primary, "run-b", 0).unwrap();
+    assert!(
+        !small.path.join("debug").exists(),
+        "a seed over the disk budget is skipped"
+    );
+}
+
+#[test]
+fn the_seed_copy_skips_a_source_whose_lease_or_cargo_lock_is_held() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("target");
+    warm(&primary);
+    {
+        let _held = try_exclusive_lease(&primary).unwrap().unwrap();
+        let run = acquire_run_target(&primary, "run-leased", u64::MAX).unwrap();
+        assert!(
+            !run.path.join("debug").exists(),
+            "a leased source is not copied"
+        );
+    }
+    use std::os::fd::AsRawFd;
+    fs::write(primary.join("debug/.cargo-lock"), "").unwrap();
+    let lock = fs::File::open(primary.join("debug/.cargo-lock")).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let run = acquire_run_target(&primary, "run-cargo-locked", u64::MAX).unwrap();
+    assert!(
+        !run.path.join("debug").exists(),
+        "a source under a cargo build is not copied"
+    );
+    // Unlock explicitly: a concurrent fork may briefly share the descriptor, so a close alone can
+    // leave the flock held.
+    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
+    drop(lock);
+    let run = acquire_run_target(&primary, "run-free", u64::MAX).unwrap();
+    assert!(run.path.join("debug/deps/libdep.rlib").exists());
+}
+
+#[test]
+fn two_runs_get_two_targets_and_a_resume_reuses_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("target");
+    let a = acquire_run_target(&primary, "run-one", u64::MAX).unwrap();
+    let b = acquire_run_target(&primary, "run-two", u64::MAX).unwrap();
+    assert_ne!(a.path, b.path);
+    assert!(
+        acquire_run_target(&primary, "run-one", u64::MAX).is_err(),
+        "held by a live run"
+    );
+    fs::write(a.path.join("kept"), "x").unwrap();
+    let path = a.path.clone();
+    drop(a);
+    let again = acquire_run_target(&primary, "run-one", u64::MAX).unwrap();
+    assert_eq!(again.path, path);
+    assert!(path.join("kept").exists());
+    assert_eq!(path, run_target_path(&primary, "run-one").unwrap());
+    let (_, record) = cargo_pool::slot_lease(&primary, &path).unwrap().unwrap();
+    assert_eq!(
+        record.run_id, "run-one",
+        "a fast check finds its run's target as a leased slot"
+    );
+    assert_eq!(cargo_pool::busy_slots(&primary).unwrap(), 2);
+    assert!(reclaim_run_target(again).unwrap());
+    assert!(!path.exists());
+}
+
+#[test]
+fn the_sweep_keeps_a_live_runs_target_and_removes_a_dead_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("target");
+    let state = tmp.path().join("state");
+    let live = acquire_run_target(&primary, "run-live", u64::MAX).unwrap();
+    let dead = acquire_run_target(&primary, "run-dead", u64::MAX).unwrap();
+    let running = acquire_run_target(&primary, "run-running", u64::MAX).unwrap();
+    let (dead_path, running_path) = (dead.path.clone(), running.path.clone());
+    drop(dead);
+    drop(running);
+    for (id, status) in [
+        ("run-dead", "failed"),
+        ("run-live", "running"),
+        ("run-running", "running"),
+    ] {
+        let dir = state.join("runs").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("record.json"),
+            format!("{{\"status\":\"{status}\"}}"),
+        )
+        .unwrap();
+    }
+    let day = |days: u64| SystemTime::now() + Duration::from_secs(days * 24 * 3600 + 60);
+    let mut report = Report::default();
+    sweep_at_for_tests(&primary, Some(&state), true, day(0), &mut report).unwrap();
+    assert!(
+        dead_path.exists() && running_path.exists(),
+        "recent targets stay"
+    );
+    sweep_at_for_tests(&primary, Some(&state), true, day(1), &mut report).unwrap();
+    assert!(
+        !dead_path.exists(),
+        "a terminal run's idle target is removed"
+    );
+    assert!(
+        running_path.exists(),
+        "an unfinished run keeps its target for two days"
+    );
+    assert!(live.path.exists(), "a held target is never removed");
+    sweep_at_for_tests(&primary, Some(&state), true, day(3), &mut report).unwrap();
+    assert!(
+        !running_path.exists(),
+        "an idle target of a long-silent run goes"
+    );
+    assert!(live.path.exists(), "a held target is never removed");
+}

@@ -565,6 +565,9 @@ impl Driver for Host {
         native_writer::nav::build_default_index(command, commit)
     }
     /// Prepare navigation and record slot admission independently of Codex turn time.
+    fn end_cargo_target(&mut self, completed: bool) {
+        Host::end_cargo_target(self, completed);
+    }
     fn prepare_turn(&mut self, record: &mut Value) -> Result<(), String> {
         #[cfg(test)]
         if test_seam::turn().is_some() {

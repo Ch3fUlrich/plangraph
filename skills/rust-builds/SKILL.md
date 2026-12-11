@@ -16,8 +16,9 @@ only what it changed; your own settings throw that away.
 3. Run one build at a time. Cargo already uses every job it was given; a second build
    in parallel makes both slower and starves the host's other runs.
 4. Never set `CARGO_TARGET_DIR`, `--target-dir`, `CARGO_INCREMENTAL` or
-   `CARGO_BUILD_JOBS`, never `cargo clean`, never delete the target. Your run's target holds
-   compiled dependencies and incremental state from your earlier builds; a path of your own
+   `CARGO_BUILD_JOBS`, never `cargo clean`, never delete the target. Your run's target (one per native writer run, seeded with
+   compiled dependencies from an idle slot, removed when the run completes) holds
+   incremental state from your earlier builds; a path of your own
    starts cold (two minutes, several GB).
 5. Do not edit a build path to set cargo settings. `rust/worker-core/src/rust_build.rs` is the
    one builder; a test (`no_build_path_hard_codes_cargo_settings`) fails on a second one.
