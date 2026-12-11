@@ -106,6 +106,77 @@ fn idle_capacity_watchdog_queues_orchestrator_alarm() {
 }
 
 #[test]
+fn sustained_idle_alarm_requires_ready_work_capacity_and_no_writer() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.json");
+    let mut sample = json!({"pace":0,"budget":1,"ci_failed":0,"ci_total":0,
+        "infra_failed":0,"review_age_hours":0,"review_rounds":0,"critical_idle_hours":0,
+        "coding_vm_runs":0,"worker_idle":true,"host_drift":false,
+        "closes_recent":0,"closes_previous":0,"host_idle_capacity":snapshot()});
+    let active = || {
+        fs::read_to_string(dir.path().join("active"))
+            .unwrap()
+            .contains("writer-host-idle fixture-host")
+    };
+    let tick = |sample: &mut serde_json::Value, observed_at| {
+        sample["host_idle_observed_at"] = json!(observed_at);
+        fs::write(&input, sample.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_flow-watchdog"))
+            .env_remove("PLANGRAPH_WATCHDOG_DELIVERY")
+            .env_remove("PLANGRAPH_FLOW_PUSH")
+            .env_remove("PLANGRAPH_TURN_BUDGET_STATE_DIR")
+            .env_remove("PLANGRAPH_WATCHDOG_PROC_ROOT")
+            .arg(&input)
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let queue: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(dir.path().join("queue.json")).unwrap()).unwrap();
+        queue
+            .iter()
+            .filter(|event| {
+                event["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("writer-host-idle fixture-host")
+            })
+            .count()
+    };
+
+    sample["host_idle_capacity"]["hosts"][0]["table"]["active"] = json!([{
+        "run_id":"run-fixture","pid":1,"start_time":1,"role":"implement","class":"writer",
+        "repo_id":"demo","reservation_mb":2048,"created_ms":1,"bound":false
+    }]);
+    for seconds in [1000, 1300, 1600, 1900] {
+        assert_eq!(tick(&mut sample, seconds), 0);
+    }
+    assert_eq!(tick(&mut sample, 1901), 1);
+    assert!(active());
+    assert_eq!(tick(&mut sample, 2000), 1);
+    // Replay a tick after queue publication but before the active keys were saved.
+    fs::write(dir.path().join("active"), "host-idle fixture-host").unwrap();
+    assert_eq!(tick(&mut sample, 2000), 1);
+
+    sample["host_idle_capacity"]["hosts"][0]["table"]["active"][0]["bound"] = json!(true);
+    assert_eq!(tick(&mut sample, 2100), 1);
+    assert!(!active());
+    sample["host_idle_capacity"]["hosts"][0]["table"]["active"] = json!([]);
+    for seconds in [2200, 2500, 2800, 3100] {
+        assert_eq!(tick(&mut sample, seconds), 1);
+    }
+    assert_eq!(tick(&mut sample, 3101), 2);
+    sample["host_idle_capacity"]["ready_items"] = json!([]);
+    assert_eq!(tick(&mut sample, 3200), 2);
+    assert!(!active());
+    sample["host_idle_capacity"] = snapshot();
+    assert_eq!(tick(&mut sample, 3300), 2);
+    assert_eq!(tick(&mut sample, 4600), 2);
+    assert!(!active());
+}
+
+#[test]
 fn idle_writer_capacity_reuses_admission_caps_and_unmaterialized_ram() {
     use pg_worker_core::{
         hosts::Caps,

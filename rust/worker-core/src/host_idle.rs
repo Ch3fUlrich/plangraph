@@ -3,7 +3,7 @@
 use crate::{
     disk_hygiene::Thresholds,
     hosts::Caps,
-    slots::{writer_capacity, SlotTable},
+    slots::{writer_capacity, SlotClass, SlotTable},
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +49,11 @@ impl Snapshot {
     /// One line per eligible host, sorted by host identifier.
     /// Bad samples are errors, never fabricated free capacity.
     pub fn messages(&self) -> Result<Vec<String>, &'static str> {
+        Ok(self.capacity()?.iter().map(Capacity::message).collect())
+    }
+
+    /// Capacity and writer occupancy from the same validated host observation.
+    pub fn capacity(&self) -> Result<Vec<Capacity>, &'static str> {
         let mut names = BTreeSet::new();
         for host in &self.hosts {
             if !identifier(&host.host)
@@ -78,7 +83,7 @@ impl Snapshot {
         if ready == 0 {
             return Ok(Vec::new());
         }
-        let mut messages = Vec::new();
+        let mut capacity = Vec::new();
         for host in &self.hosts {
             if host.disk_free_bytes < Thresholds::default().alarm_free_bytes
                 || host.load1 >= host.cpus as f64
@@ -93,10 +98,36 @@ impl Snapshot {
                 host.writer_mb,
             );
             if slots > 0 {
-                messages.push(format!("IDLE {} slots={slots} ready={ready}", host.host));
+                capacity.push(Capacity {
+                    host: host.host.clone(),
+                    slots,
+                    ready,
+                    has_writer: host
+                        .table
+                        .active
+                        .iter()
+                        .any(|slot| slot.class == SlotClass::Writer && slot.bound),
+                });
             }
         }
-        messages.sort();
-        Ok(messages)
+        capacity.sort_by(|left, right| left.host.cmp(&right.host));
+        Ok(capacity)
+    }
+}
+
+pub struct Capacity {
+    pub host: String,
+    pub slots: u64,
+    pub ready: usize,
+    pub has_writer: bool,
+}
+
+impl Capacity {
+    /// The immediate spare-capacity diagnostic shared by the CLI and watchdog.
+    pub fn message(&self) -> String {
+        format!(
+            "IDLE {} slots={} ready={}",
+            self.host, self.slots, self.ready
+        )
     }
 }
