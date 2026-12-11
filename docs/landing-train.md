@@ -123,7 +123,10 @@ run and attempt, and lists every refusal: `moved_head`, `stale_base`, `replay_mi
 `job_not_green`, `mixed_attempt`, `stale_attempt`, `workflow_unpinned`, `ci_unbound`, `approval_missing`,
 `delta_missing`, `operator_path_unauthorized` (a gate path without a `Gate-Edit` grant for this head),
 `migration_regressed`, `migration_missing` (a schema rise without a matching `MIGRATION <version>` on an approval for this head), and
-`main_not_green`. On full-tier pull requests, `ci-gate` also runs `plangraph land-train require-migration` to refuse a schema-raising PR whose body omits `MIGRATION <version>`.
+`main_not_green`. On a remerged train, `verify --replay-out FILE` writes the verified
+original base, train head, manifest file SHA-256 and the last replayed main commit (`main_in`).
+GO accepts the original base only when the exact replay proves that the train contains both the
+observed main tip and the matching pull-request base. On full-tier pull requests, `ci-gate` also runs `plangraph land-train require-migration` to refuse a schema-raising PR whose body omits `MIGRATION <version>`.
 
 ## Replan after a train lands
 

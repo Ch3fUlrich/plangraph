@@ -1,0 +1,1 @@
+GO verification accepts a remerged train when protected replay binds its original manifest base and exact tested head to the current pull-request base and main tip. Train verification can export that replay evidence for the GO verifier.

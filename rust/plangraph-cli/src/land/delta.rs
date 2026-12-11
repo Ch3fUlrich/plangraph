@@ -17,6 +17,19 @@ pub struct Delta {
     pub resolutions: Vec<DeltaResolution>,
 }
 
+impl Delta {
+    /// Export GO replay evidence from the verified artifact and its exact manifest.
+    pub(super) fn go_replay(&self, manifest: &[u8]) -> super::go_verify::Replay {
+        super::go_verify::Replay {
+            verified: true,
+            base: self.base.clone(),
+            train_sha: self.train_sha.clone(),
+            manifest: format!("{:x}", Sha256::digest(manifest)),
+            main_in: self.remerges.last().map(|merge| merge.parents[1].clone()),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct DeltaResolution {
     commit: String,
