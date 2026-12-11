@@ -1,0 +1,1 @@
+- All code is Rust: Python is frozen, a Python fix becomes a Rust implementation (AGENTS.md, D-7207).
