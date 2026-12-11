@@ -52,11 +52,10 @@ Read before a landing, a close, or a keeper verb.
   --deploy host=<h>,unit=<u> --note 'rollout done, schema <n>'` with `PG_LAND_KEEPER_ROUTER` and
   `PG_LAND_KEEPER_L1` set to the two keeper CLI wrappers. The dry run prints the GO row (next
   D-id, GO-KEYS from the train commits) and the `go-row check` answer; add `--apply` to open and
-  merge the data PR, write the deploy rows and run one `plangraph merge-close` pass with the
-  system keeper credentials (docs/landing-train.md, "Close a landed train").
-  A `Live:` clause in the done criteria is checked on the live host
-  first. `FLAGGED seats_missing` means the reviewer families were not witnessed: close, and
-  record the backfill as a lesson.
+  merge the data PR, write the deploy rows and run one `plangraph merge-close` pass as the system
+  keeper principal. See the [landing train guide](../../../docs/landing-train.md#close-a-landed-train).
+  Check any `Live:` clause on the live host first. `FLAGGED seats_missing` means the reviewer
+  families were not witnessed: close, and record the backfill as a lesson.
 - Wait for CI with `plangraph wait ci --pr <n>`: it ends with the run, also while `gh` fails
   (the REST runs of the head decide), and a run of failed reads is a named error, not a timeout.
 - Report merged-but-not-live items as deploy debt instead of spending turns on them.
