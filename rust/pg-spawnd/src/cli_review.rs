@@ -14,10 +14,12 @@ pub(crate) use binding::{completed as binding_completed, Dispatch};
 const NEON_MEDIUM: &str = "gemini-4-neon-medium";
 pub(crate) const SONNET_HIGH_MODEL: &str = "claude-sonnet-5-5-high";
 
-/// After the review monitor confirms cancellation, its owner must finish
-/// removing the checkout before the cancellation receipt is published.
-pub(crate) fn cleanup_owner_can_finish(role: &str, job_status: &str) -> bool {
-    role == "review" && job_status == "cancelled"
+/// Join the review owner after its monitor stops. When cancellation races
+/// with exit or timeout, the dispatch marker must fence another leg.
+pub(crate) fn cleanup_owner_can_finish(role: &str, job_status: &str, cancelled: &Path) -> bool {
+    role == "review"
+        && (job_status == "cancelled"
+            || (matches!(job_status, "completed" | "timeout" | "timed_out") && cancelled.is_file()))
 }
 
 pub(crate) fn kind(args: &Args) -> Option<&str> {

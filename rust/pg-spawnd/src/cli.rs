@@ -234,13 +234,20 @@ pub(crate) fn execute(
         .map_err(|error| error.to_string());
     }
     if verb.as_deref() == Some("review-cleanup-owner") {
-        let [role, status] = rest.as_slice() else {
-            return Err("review-cleanup-owner requires role and job status".into());
+        let [role, status, cancelled] = rest.as_slice() else {
+            return Err(
+                "review-cleanup-owner requires role, job status, and the cancellation marker path"
+                    .into(),
+            );
         };
         return writeln!(
             out,
             "{}",
-            crate::cli_review::cleanup_owner_can_finish(role, status)
+            crate::cli_review::cleanup_owner_can_finish(
+                role,
+                status,
+                std::path::Path::new(cancelled)
+            )
         )
         .map_err(|error| error.to_string());
     }

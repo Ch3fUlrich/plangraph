@@ -8,6 +8,13 @@ mod test_python;
 fn codex_review_reaps_hung_tests_before_discarding_its_checkout() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let fixture = tempfile::tempdir().unwrap();
+    let unfenced = std::process::Command::new(env!("CARGO_BIN_EXE_pg-spawnd"))
+        .args(["review-cleanup-owner", "review", "completed"])
+        .arg(fixture.path().join("cancelled"))
+        .output()
+        .unwrap();
+    assert!(unfenced.status.success(), "{unfenced:?}");
+    assert_eq!(unfenced.stdout, b"false\n");
     let codex = fixture.path().join("codex");
     pg_worker_core::executable_test_support::write_executable(
         &codex,
@@ -35,7 +42,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
     peer.connect(str(pathlib.Path(os.environ['CODEX_HOME']) / 'control.sock'))
     peer.sendall((json.dumps({'pid':pid,'start':stat[19],'checkout':os.getcwd()}) + '\n').encode())
     action = peer.makefile('rb').readline().strip()
-if action == b'exit':
+if action in (b'exit', b'exit-cancel'):
     print('FILES READ: sample.txt\nTEST-GAMING: no - searched sample: 0 hits\nVERDICT: ACCEPT')
 else:
     while True:
@@ -127,14 +134,14 @@ async def exercise(mode):
     original_cancel = service.runner.cancel
 
     def cleanup(lease):
-        if mode == 'cancel' and pathlib.Path(lease.name).is_relative_to(service.state):
+        if mode.endswith('cancel') and pathlib.Path(lease.name).is_relative_to(service.state):
             loop.call_soon_threadsafe(cleanup_started.set)
             assert release_cleanup.wait(30), 'fixture did not release checkout cleanup'
         original_cleanup(lease)
 
     async def cancel_job(job_id):
         result = await original_cancel(job_id)
-        if mode == 'cancel':
+        if mode.endswith('cancel'):
             await asyncio.wait_for(cleanup_started.wait(), 30)
         return result
 
@@ -167,9 +174,11 @@ async def exercise(mode):
             child = await asyncio.wait_for(ready, 30)
             checkout = pathlib.Path(child['checkout'])
             assert checkout != source and checkout.is_relative_to(service.state)
-            if mode == 'timeout':
+            if mode.startswith('timeout'):
                 elapsed = 1200
-            elif mode == 'cancel':
+            if mode.endswith('cancel'):
+                if mode != 'cancel':
+                    await asyncio.wait_for(cleanup_started.wait(), 30)
                 service.tasks[record['run_id']] = CleanupTask(service.tasks[record['run_id']])
                 request = asyncio.create_task(service.cancel(record['run_id']))
                 await asyncio.wait_for(cleanup_joined.wait(), 30)
@@ -181,8 +190,9 @@ async def exercise(mode):
             task = service.tasks[record['run_id']]
             await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 30)
             final = service.result(record['run_id'])
-            expected = {'exit': ('completed',), 'timeout': ('timeout','timed_out'), 'cancel': ('cancelled',)}
-            assert final['status'] in expected[mode], (mode, final)
+            expected = ('cancelled',) if mode.endswith('cancel') else {
+                'exit': ('completed',), 'timeout': ('timeout','timed_out')}[mode]
+            assert final['status'] in expected, (mode, final)
             assert not final.get('survivors'), (mode, final)
             assert not proc_kill.alive(child['pid'], int(child['start'])), (mode, child)
             assert not checkout.exists(), (mode, checkout)
@@ -195,7 +205,7 @@ async def exercise(mode):
         endpoint.unlink(missing_ok=True)
 
 async def main():
-    for mode in ('exit', 'timeout', 'cancel'):
+    for mode in ('exit', 'timeout', 'cancel', 'exit-cancel', 'timeout-cancel'):
         await exercise(mode)
 
 asyncio.run(main())
