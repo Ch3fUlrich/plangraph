@@ -9,7 +9,7 @@ import json
 import re
 from apply_batch_transport import uncertain
 
-_OP_PREFIX = re.compile(r"^op (\d+) ")
+_OP_PREFIX = re.compile(r"^op (\d+) ", re.MULTILINE)
 
 
 def payload(ops, start, source, digest, base_seq=None, dry_run=False, name=None):
@@ -26,9 +26,9 @@ def payload(ops, start, source, digest, base_seq=None, dry_run=False, name=None)
 
 
 def renumber(msg, offset):
-    """Shift the leading ``op <n>`` of a keeper refusal by *offset*."""
+    """Shift every numbered op in a keeper refusal back to the batch file's indexes."""
     return _OP_PREFIX.sub(lambda m: f"op {int(m.group(1)) + offset} ",
-                          msg or "", count=1)
+                          msg or "")
 
 
 def parsed(raw):
@@ -86,7 +86,7 @@ def refusal_lines(exc, offset, first, batch_label=None):
         text = renumber(msg, offset)
         if not _OP_PREFIX.match(text):
             text = f"op {offset + 1} {first[0]} {first[1]}: {code} {text}"
-    return [text, "nothing applied (the whole batch was rolled back)"]
+    return [*text.splitlines(), "nothing applied (the whole batch was rolled back)"]
 
 
 def send(session, ops, start, source, digest, errors, op_key,

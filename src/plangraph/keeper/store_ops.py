@@ -128,6 +128,12 @@ def _fail(index, op, exc):
                              f"{exc.code} {exc.msg}")
 
 
+def _raise_refusals(refusals):
+    """Keep the first refusal's API status and report each numbered operation."""
+    if refusals:
+        raise Refused(refusals[0].code, "\n".join(exc.msg for exc in refusals)) from None
+
+
 class OpsMixin:
     """The ``apply_ops`` verb (router; a narrow ``oversight`` grant too)."""
 
@@ -169,15 +175,18 @@ class OpsMixin:
 
     # ----------------------------------------------------------- planning
     def _plan_ops(self, ops, batch_ref, principal=None):
+        """Report every malformed op before executing or preparing any of them."""
         if not isinstance(ops, list) or not ops:
             raise Refused("validation", "ops must be a non-empty list")
         if len(ops) > MAX_OPS:
             raise Refused("validation", f"batch exceeds {MAX_OPS} ops")
+        refusals = []
         for index, op in enumerate(ops):
             try:
                 self._check_op_shape(op, batch_ref, principal)
             except Refused as exc:
-                raise _fail(index, op, exc) from None
+                refusals.append(_fail(index, op, exc))
+        _raise_refusals(refusals)
 
     @staticmethod
     def _check_op_shape(op, batch_ref, principal=None):
@@ -453,7 +462,6 @@ class OpsMixin:
             self._grant_gate(principal, ops)
         batch = OpBatch()
         self._prelock(ops, batch_ref, batch, now)
-        results = []
         self.conn.execute("BEGIN IMMEDIATE")
         self._batch = batch
         self._writing += 1
@@ -469,18 +477,7 @@ class OpsMixin:
                 self._oversight_gate(principal, ops, before)
             if granted is not None:
                 granted = self._grant_gate(principal, ops)   # re-read in the lock
-            for index, op in enumerate(ops):
-                batch.current = index
-                before_seq = self.conn.execute(
-                    "SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
-                results.append(self._guarded_op(principal, index, op,
-                                                batch_ref, now))
-                # A dry run's rows would roll back with the batch; skipping
-                # them makes "no applied audit row, no applied budget" explicit.
-                if oversight and not dry_run:
-                    self._record_oversight_applied(
-                        principal, batch_ref, index, op, metas[index],
-                        before_seq, now)
+            results = self._execute_ops(principal, ops, batch_ref, now, batch, metas, dry_run)
             self._batch = None
             self._final_validation(before, ops, batch)
             if dry_run:
@@ -500,6 +497,35 @@ class OpsMixin:
             self._writing -= 1
             self._item_cache.bump()
         return {"applied": len(results), "results": results}
+
+    def _execute_ops(self, principal, ops, batch_ref, now, batch, metas, dry_run):
+        """Collect independent op refusals while preserving the atomic outer rollback."""
+        oversight = principal.role == "oversight"
+        collect = len(ops) > 1 and not oversight
+        audit = oversight and not dry_run
+        results, refusals = [], []
+        for index, op in enumerate(ops):
+            batch.current = index
+            if audit:
+                before_seq = self.conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+            if collect:
+                self.conn.execute("SAVEPOINT keeper_batch_op")
+            try:
+                results.append(self._guarded_op(principal, index, op, batch_ref, now))
+            except Refused as exc:
+                if not collect:
+                    raise
+                self.conn.execute("ROLLBACK TO SAVEPOINT keeper_batch_op")
+                self._item_cache.bump()
+                refusals.append(exc)
+            if collect:
+                self.conn.execute("RELEASE SAVEPOINT keeper_batch_op")
+            if audit:
+                self._record_oversight_applied(principal, batch_ref, index, op,
+                                               metas[index], before_seq, now)
+        _raise_refusals(refusals)
+        return results
 
     def _oversight_gate(self, principal, ops, items=None):
         """The one policy check, run pre-lock and again in-lock."""

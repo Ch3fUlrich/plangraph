@@ -649,6 +649,12 @@ lock as it always did.
 `add_dep {op, key, dep}` / `remove_dep {op, key, dep}` (PG-LE-DEPS-OPS) change ONE entry of `key`'s
 `depends_on`: they read the item's current edges inside the transaction (later ops see earlier ones) and delegate to the very same `edit_definition` write, so auth, `open`-state, cycle and unknown-dependency validation and the `item_defined` event are the edit's. Explicit dependency lists allow up to 200 distinct open targets. Named edits can repair a legacy overage without adding open targets. A dep `add_dep` already has or `remove_dep` lacks writes nothing, appends no event and answers `{"key", "warnings": [...]}`; a dep naming an item whose state is `cancelled` is dropped from the resulting list with `warnings ["dropped cancelled dependency <key>"]` (a full `edit` of `depends_on` drops it the same way, so `views.validate`'s `depends_on_cancelled` no longer refuses the write), an unknown dep key is still `validation`. The result keeps `{"key": ...}` alone unless something was dropped or skipped.
 
+An edit that changes `done_criteria` must provide `criteria_reason` and
+`criteria_evidence`. Keeper names every missing field in one refusal.
+Atomic batches report the numbered op refusals together and roll back.
+For edits that submit `done_criteria`, `apply_batch --dry-run` checks the
+current item through a rollback-only Keeper preview.
+
 **Credential-shape guard (D-374, `credential_guard.py`).** `create_items`/`edit_definition`/`import_items`/`apply_ops` refuse (`validation`, naming the field,
 never echoing the value) a `title`/`note`/`done_criteria`/`description` (or any other folded field; `description` is its own column, cap 2000) in which a `word/secretish` token (`\w+/\w{6,}`) sits within 120
 characters of `credential|password|passwd|pwd|login`; there are no exemptions, so rephrase paths and URLs near credential words.

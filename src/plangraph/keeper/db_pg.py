@@ -68,7 +68,11 @@ def translate(sql: str, has_params: bool = True) -> str:
 
 
 _CONTROL = {"begin": "begin", "begin immediate": "begin", "commit": "commit",
-            "end": "commit", "rollback": "rollback"}
+            "end": "commit", "rollback": "rollback",
+            # Only the internal batch savepoint is accepted through this adapter.
+            "savepoint keeper_batch_op": "savepoint keeper_batch_op",
+            "rollback to savepoint keeper_batch_op": "rollback to savepoint keeper_batch_op",
+            "release savepoint keeper_batch_op": "release savepoint keeper_batch_op"}
 
 
 def translate_control(sql: str):
