@@ -20,6 +20,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train keeper-schema --repo DIR --base SHA --head SHA [--go-statement TEXT --pr N --slug OWNER/NAME]\n\
   plangraph land-train require-migration --repo DIR --base SHA --head SHA --body-file FILE\n\
   plangraph land-train merge-body --repo DIR --manifest FILE --seat-records DIR [--review-runs FILE] [--check BODYFILE]\n\
+  plangraph land-train cut --repo DIR --base REV --branch NAME --commits A,B\n\
   plangraph land-train cut-check --repo DIR --base REV --head REV\n\
   plangraph land-train join-check --repo DIR --train-head REV --batch-base REV --batch-head REV\n\
   plangraph land-train finish --pr N --previous-main SHA --data-repo DIR [--deploy host=H,unit=U]... [--apply]   (GO row, data PR, deploy evidence, close-merged; see land/finish.rs)\n\
@@ -222,6 +223,19 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
     let python = || crate::base_fresh::python_command(None);
     let started = std::time::Instant::now();
     let result = run_inner(home, args, &python);
+    if args.first().is_some_and(|cmd| cmd == "cut") {
+        crate::site::record(
+            home,
+            serde_json::json!({
+                "command": "land-train-cut",
+                "branch": flag_value(args, &["--branch"]),
+                "base": flag_value(args, &["--base"]),
+                "duration_ms": started.elapsed().as_millis() as u64,
+                "outcome": if result.is_ok() { "ok" } else { "error" },
+                "error": result.as_ref().err().and_then(|err| err.lines().next()),
+            }),
+        );
+    }
     if let Some(cmd) = args.first().map(String::as_str).filter(|c| {
         matches!(
             *c,
@@ -344,8 +358,10 @@ pub(super) fn run_inner(
             python,
         );
     }
-    if cmd == "cut-check" {
-        return super::cut_gate::run_cli(&flags, python);
+    match cmd.as_str() {
+        "cut" => return super::cut::run_cli(&flags, python),
+        "cut-check" => return super::cut_gate::run_cli(&flags, python),
+        _ => {}
     }
     if cmd == "join-check" {
         return super::join_check::run_cli(&flags, python);

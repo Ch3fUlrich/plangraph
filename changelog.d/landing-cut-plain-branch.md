@@ -1,0 +1,1 @@
+- Add land-train cut for plain branches, preserving source provenance and publishing only after the pinned commit gate accepts the picked range. No deploy needed.

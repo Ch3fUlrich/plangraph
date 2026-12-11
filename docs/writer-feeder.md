@@ -317,4 +317,5 @@ block has a 150-word limit, including the trailers and gate paths. Admission
 identifies the item key when its text contains a Keeper truncation marker or a
 Markdown heading without content. Code examples can quote the marker and heading
 syntax.
+
 Batch formation excludes Keeper rows marked `merged_on_default`.

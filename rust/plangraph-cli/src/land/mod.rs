@@ -8,11 +8,15 @@ mod build_tests;
 mod chain;
 pub mod cli;
 pub mod combine;
+mod cut;
 #[cfg(test)]
 mod cut_check_tests;
 mod cut_gate;
 #[cfg(test)]
 mod cut_preflight_tests;
+mod cut_ref;
+#[cfg(test)]
+mod cut_tests;
 pub mod delta;
 pub mod deploy;
 pub mod deploy_apply;
