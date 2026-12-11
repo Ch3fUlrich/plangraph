@@ -88,7 +88,7 @@ pub(crate) fn route_args(args: &Args) -> Result<Vec<String>, ToolError> {
         .get("card")
         .ok_or_else(|| ToolError::Key("card".into()))?
         .clone();
-    let lab = crate::lab::Lab::load().map_err(parameter)?;
+    let lab = crate::lab::Lab::load_or_warn();
     crate::lab::protect_card(&mut card, &lab)?;
     let reference = &card["diff_ref"];
     if reference.get("repo_id").is_some() {

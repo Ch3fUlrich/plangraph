@@ -198,7 +198,7 @@ impl Runs {
         dry: bool,
         group_meta: Option<(&str, usize, usize, &[String])>,
     ) -> Result<Value, ToolError> {
-        let lab = crate::lab::Lab::load().map_err(crate::placement::parameter)?;
+        let lab = crate::lab::Lab::load_or_warn();
         if lab.enabled {
             let repos = crate::prompt::repos();
             let repo = args

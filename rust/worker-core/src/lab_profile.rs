@@ -42,6 +42,15 @@ impl Lab {
         }
     }
 
+    /// Load the lab section for a run that may not use the lab: a broken section is reported on
+    /// stderr and reads as the normal profile, so it never refuses an unrelated spawn.
+    pub fn load_or_warn() -> Self {
+        Self::load().unwrap_or_else(|error| {
+            eprintln!("warning: {error}; continuing without the lab profile");
+            Self::default()
+        })
+    }
+
     /// Require canonicalizable absolute public roots and repository-relative deny prefixes.
     pub fn validate(&self) -> Result<(), String> {
         if self
