@@ -100,6 +100,38 @@ pub fn commits(dir: &Path, range: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Check that no other build owns a ref before preparing a fresh train.
+pub(super) fn require_absent_ref(repo: &Path, reference: &str) -> Result<(), String> {
+    out(repo, &["check-ref-format", reference])?;
+    match run(repo, None, &["show-ref", "--verify", "--quiet", reference])?
+        .status
+        .code()
+    {
+        Some(1) => Ok(()),
+        Some(0) => Err(format!("ref already exists: {reference}")),
+        _ => Err(format!("cannot inspect ref {reference}")),
+    }
+}
+
+/// Atomically reserve a ref whose previous value must be absent.
+pub(super) fn create_ref(repo: &Path, reference: &str, commit: &str) -> Result<(), String> {
+    out(
+        repo,
+        &[
+            "update-ref",
+            reference,
+            commit,
+            "0000000000000000000000000000000000000000",
+        ],
+    )
+    .map(|_| ())
+}
+
+/// Remove a build's hold or branch only while it still points at the owned commit.
+pub(super) fn delete_owned_ref(repo: &Path, reference: &str, commit: &str) -> Result<(), String> {
+    out(repo, &["update-ref", "-d", reference, commit]).map(|_| ())
+}
+
 pub(super) fn replay_diff(
     dir: &Path,
     attributes: Option<&Path>,
@@ -221,5 +253,24 @@ impl Checkout {
             &["fetch", "-q", &source, &format!("+{commit}:{hold}")],
         )
         .map(|_| ())
+    }
+
+    /// Import objects from this checkout and reserve a create-only hold for a complete train.
+    pub(super) fn adopt_new(&self, commit: &str, hold: &str) -> Result<(), String> {
+        let source = self.path().to_string_lossy();
+        out(
+            &self.repo,
+            &[
+                "fetch",
+                "-q",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--no-auto-maintenance",
+                "--",
+                &source,
+                commit,
+            ],
+        )?;
+        create_ref(&self.repo, hold, commit)
     }
 }

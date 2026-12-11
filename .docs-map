@@ -33,3 +33,4 @@ rust/plangraph-cli/src/lessons.rs -> CONTRIBUTING.md
 rust/plangraph-cli/src/lessons/** -> CONTRIBUTING.md
 rust/plangraph-cli/src/site/** -> docs/site-config.md
 rust/plangraph-cli/src/land/accept*.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/combine.rs -> docs/landing-train.md

@@ -53,7 +53,8 @@ at the same head. The build prints one line per part with its review run and ans
 To combine waiting trains, pass `build --combine MANIFESTS.json` with a JSON array of their manifests
 and `--parts` with the current READY selection. The selection must match the union of source parts,
 including their heads, parents, and review receipts. The builder replays the union on current main
-and publishes a fresh branch only if every part fits. Push the combined branch through the regular
+and publishes a fresh branch only if every part fits. The build reserves its own artifacts and hold
+ref. A failed build leaves other builds' refs and artifacts in place. Push the combined branch through the regular
 train push and CI path.
 
 `verify --delta-out FILE` exports a replay artifact with the frozen base, train head, policy and each merge's

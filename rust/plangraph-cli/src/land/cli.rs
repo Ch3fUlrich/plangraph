@@ -110,9 +110,14 @@ fn build_train_inner(
     }
     let combined = sources.is_some();
     let accepted = super::accept::require(&b.accept, &b.parts)?;
-    std::fs::create_dir_all(&b.out).map_err(|e| e.to_string())?;
-    write(&b.out.join(format!("{}.open.json", b.name)), &b.open)?;
-    let outcome = build::build(&BuildInput {
+    let mut artifacts = if combined {
+        Some(super::combine::Artifacts::begin(b)?)
+    } else {
+        std::fs::create_dir_all(&b.out).map_err(|e| e.to_string())?;
+        write(&b.out.join(format!("{}.open.json", b.name)), &b.open)?;
+        None
+    };
+    let input = BuildInput {
         repo: &b.repo,
         build: b.name.clone(),
         base: b.base.clone(),
@@ -121,38 +126,42 @@ fn build_train_inner(
         cap: b.cap,
         resolutions: b.resolutions.clone(),
         protected: b.protected.clone(),
-    })?;
+    };
+    let outcome = if let Some(artifacts) = &mut artifacts {
+        let outcome = build::build_complete(&input)?;
+        artifacts.held(
+            outcome
+                .manifest
+                .as_ref()
+                .ok_or("combine: no complete manifest")?,
+        );
+        outcome
+    } else {
+        build::build(&input)?
+    };
     // The proof comes first; the branch is published only for a train that passed it.
     if let Some(m) = &outcome.manifest {
         build::verify_manifest_with(&b.repo, m, &b.parts, &b.resolutions, &b.protected)?;
     }
     build::verify_result(&b.repo, &b.base, &outcome.result, outcome.manifest.as_ref())?;
-    if combined && !outcome.result.left_out.is_empty() {
-        let parts = outcome
-            .result
-            .left_out
-            .iter()
-            .map(|p| format!("#{} ({:?})", p.pr, p.reason))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!("combine: parts left out: {parts}"));
-    }
     let warnings = if let Some(m) = &outcome.manifest {
         let warnings = build::shared_part_paths(&b.repo, m)?;
-        if combined {
-            build::publish_combined(&b.repo, &b.branch, m)?;
+        if let Some(artifacts) = &mut artifacts {
+            artifacts.publish(m, &outcome.result)?;
         } else {
             build::publish(&b.repo, &b.branch, m)?;
+            write(&b.out.join(format!("{}.manifest.json", b.name)), m)?;
         }
-        write(&b.out.join(format!("{}.manifest.json", b.name)), m)?;
         warnings
     } else {
         Vec::new()
     };
-    write(
-        &b.out.join(format!("{}.result.json", b.name)),
-        &outcome.result,
-    )?;
+    if !combined {
+        write(
+            &b.out.join(format!("{}.result.json", b.name)),
+            &outcome.result,
+        )?;
+    }
     let mut lines = vec![format!(
         "train {}: {} merged, {} left out",
         b.name,
@@ -238,6 +247,9 @@ pub(super) fn run_inner(
     let mut it = rest.iter();
     while let Some(k) = it.next() {
         let key = k.strip_prefix("--").ok_or(USAGE)?;
+        if key == "combine" && (cmd != "build" || flags.contains_key("combine")) {
+            return Err("combine: supply --combine once and only with build".into());
+        }
         flags.insert(key.to_owned(), it.next().ok_or(USAGE)?.clone());
     }
     let need = |k: &str| {

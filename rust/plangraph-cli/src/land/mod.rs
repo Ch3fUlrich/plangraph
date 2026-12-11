@@ -7,6 +7,7 @@ pub mod build;
 mod build_tests;
 mod chain;
 pub mod cli;
+pub mod combine;
 #[cfg(test)]
 mod cut_check_tests;
 mod cut_gate;
