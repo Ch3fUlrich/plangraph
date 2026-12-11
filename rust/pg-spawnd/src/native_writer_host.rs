@@ -830,6 +830,8 @@ mod drops;
 mod review;
 #[path = "native_writer_review_group.rs"]
 pub(crate) mod review_group;
+#[path = "native_writer_review_part_join.rs"]
+mod review_part_join;
 #[path = "native_writer_review_route.rs"]
 mod review_route;
 #[path = "native_writer_session.rs"]

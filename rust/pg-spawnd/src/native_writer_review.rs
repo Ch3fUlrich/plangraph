@@ -520,7 +520,15 @@ impl Host {
             self.review_prompt((base, diff_base), head, prev, &families, &versioned, &skill)?;
         let prompt_path = self.reviews.join(format!("review-{tag}.prompt.txt"));
         atomic_write_private(&prompt_path, prompt.as_bytes()).map_err(|e| e.to_string())?;
-        if pg_worker_core::review_split::needs_review_parts(&self.cwd, diff_base, head)? {
+        if pg_worker_core::review_split::needs_review_parts(&self.cwd, base, head)? {
+            card["diff_ref"]["base"] = json!(base);
+            card["review_criteria_digest"] =
+                json!(pg_worker_core::review_split::digest(self.brief.as_bytes()));
+            if let Some(previous) = previous {
+                card["review_previous_head"] = previous["head"].clone();
+            }
+            let prompt =
+                self.review_prompt((base, base), head, prev, &families, &versioned, &skill)?;
             let group = pg_worker_core::review_split::dispatch_review_parts(
                 &self.cwd,
                 card,
@@ -529,7 +537,7 @@ impl Host {
                 u64::from(max_min) * 60,
                 false,
             )?;
-            let paths = crate::review_citation::diff_paths(&self.cwd, Some(diff_base), head);
+            let paths = crate::review_citation::diff_paths(&self.cwd, Some(base), head);
             return review_group::verdict(
                 &self.state,
                 &group,

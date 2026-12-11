@@ -22,6 +22,8 @@ pub struct ReviewHunk {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewPart {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dependency_digest: String,
     pub paths: Vec<String>,
     pub hunks: Vec<ReviewHunk>,
     pub changed_lines: usize,
@@ -31,6 +33,8 @@ pub struct ReviewPart {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewManifest {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub criteria_digest: String,
     pub base: String,
     pub head: String,
     pub parts: Vec<ReviewPart>,
@@ -250,6 +254,7 @@ pub fn plan_review_parts<'a>(
             let bytes = payload(&group);
             let (changed_lines, file_count) = metrics(&group);
             let part = ReviewPart {
+                dependency_digest: String::new(),
                 paths: paths(&group),
                 hunks: group
                     .iter()
@@ -270,6 +275,7 @@ pub fn plan_review_parts<'a>(
         .collect();
     Ok(ReviewPlan {
         manifest: ReviewManifest {
+            criteria_digest: String::new(),
             base: base.into(),
             head: head.into(),
             parts,

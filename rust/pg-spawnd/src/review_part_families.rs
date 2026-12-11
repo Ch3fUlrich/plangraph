@@ -18,7 +18,8 @@ pub(crate) fn dispatch(
     let candidates = route["legs"]
         .as_array()
         .ok_or_else(|| parameter("review route has no legs"))?;
-    let required = ["muse", "subq"];
+    use pg_worker_core::review_split as core;
+    let required = core::REQUIRED_PART_FAMILIES;
     let families = required
         .iter()
         .map(|family| {
@@ -29,7 +30,7 @@ pub(crate) fn dispatch(
                 .ok_or_else(|| parameter(format!("no admitted {family} reviewer for split scopes")))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let scopes = crate::review_part_scope::joint_plan(args, &families)?;
+    let mut scopes = crate::review_part_scope::joint_plan(args, &families)?;
     let cwd = args["card"]["review_checkout"]
         .as_str()
         .map(Path::new)
@@ -40,6 +41,26 @@ pub(crate) fn dispatch(
             .is_empty()
     {
         return Err(parameter("split review checkout does not match its head"));
+    }
+    if let Some(previous) = args["card"]["review_previous_head"]
+        .as_str()
+        .filter(|head| pg_worker_core::lane_delete::valid_sha(head))
+    {
+        if crate::cli_review::git(
+            cwd,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                previous,
+                &scopes.plan.manifest.head,
+            ],
+        )
+        .is_ok()
+        {
+            if let Some(history) = core::read_review_history(state, previous).map_err(parameter)? {
+                scopes.reused = core::reusable_part_receipts(&scopes.plan.manifest, &history);
+            }
+        }
     }
     let scopes = &scopes;
     let groups = std::thread::scope(|thread| {
@@ -90,11 +111,40 @@ pub(crate) fn dispatch(
         .flat_map(|group| group["seats"].as_array().into_iter().flatten())
         .cloned()
         .collect();
-    Ok(json!({
+    let reused: Vec<_> = groups
+        .iter()
+        .flat_map(|group| group["reused"].as_array().into_iter().flatten())
+        .cloned()
+        .collect();
+    let mut result = json!({
         "seat_group": groups[0]["seat_group"],
         "manifest":manifest, "manifest_digest":groups[0]["manifest_digest"],
-        "family_groups":groups, "seats":seats,
+        "receipt_run_id":seats.first().map(|seat| &seat["run_id"]),
+        "family_groups":groups, "seats":seats, "reused":reused,
         "status":"failed", "passed":false, "verdict":"FAIL",
-        "reason":"review_parts_need_family_join"
-    }))
+        "reason":"review_parts_incomplete"
+    });
+    if args.get("dry_run") == Some(&json!(true)) {
+        result["status"] = json!("dry_run");
+        return Ok(result);
+    }
+    let writers: Vec<_> = args
+        .get("writer_families")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let head = &scopes.plan.manifest.head;
+    let verdict = core::validate_review_join(&result, head, &writers).map_err(parameter)?;
+    result["verdict"] = json!(verdict.as_str());
+    core::save_review_history(state, &result, head).map_err(parameter)?;
+    if verdict == core::SeatVerdict::Pass {
+        core::publish_review_join(state, &result, head).map_err(parameter)?;
+        result["status"] = json!("completed");
+        result["passed"] = json!(true);
+        result["reason"] = Value::Null;
+    }
+    Ok(result)
 }

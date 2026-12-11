@@ -144,6 +144,14 @@ pub fn group_banner(index: usize, total: usize, paths: &[String]) -> String {
     )
 }
 
+#[path = "review_part_acceptance.rs"]
+mod part_acceptance;
+pub use part_acceptance::{
+    compact_receipt, joined_part_verdict, publish_review_join, read_review_history,
+    read_review_join, reusable_part_receipts, save_review_history, validate_review_join, PartVote,
+    REQUIRED_PART_FAMILIES,
+};
+
 #[path = "review_part_client.rs"]
 mod part_client;
 pub use part_client::{configured_review_parts, dispatch_review_parts, needs_review_parts};

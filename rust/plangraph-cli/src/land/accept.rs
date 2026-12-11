@@ -122,6 +122,13 @@ fn accepts(dir: &Path) -> Result<Owners, String> {
         let path = entry
             .map_err(|e| format!("review directory {}: {e}", dir.display()))?
             .path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".joined.json"))
+        {
+            continue;
+        }
         let Some(text) = read_answer(&path)? else {
             continue;
         };
@@ -139,9 +146,56 @@ fn accepts(dir: &Path) -> Result<Owners, String> {
     Ok(owners)
 }
 
+fn joined_answers(dir: &Path) -> Result<(Owners, std::collections::BTreeSet<String>), String> {
+    use pg_worker_core::review_split::{validate_review_join, SeatVerdict};
+    let mut joined = Owners::new();
+    let mut partial = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        if !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".joined.json"))
+        {
+            continue;
+        }
+        let receipt = crate::review_join::read_approval(&path)?;
+        let head = receipt["manifest"]["head"]
+            .as_str()
+            .ok_or("joined review lacks a head")?;
+        let anchor = receipt["receipt_run_id"]
+            .as_str()
+            .ok_or("joined review lacks an anchor")?;
+        let seats = receipt["seats"]
+            .as_array()
+            .ok_or("joined review lacks witnesses")?;
+        partial.extend(
+            seats
+                .iter()
+                .filter_map(|seat| seat["run_id"].as_str().map(str::to_owned)),
+        );
+        if !seats.iter().any(|seat| seat["run_id"] == anchor)
+            || validate_review_join(&receipt, head, &[])? != SeatVerdict::Pass
+        {
+            continue;
+        }
+        joined.entry(anchor.into()).or_default().push((
+            path,
+            Some(Accept {
+                leg: "joined".into(),
+                head: head.into(),
+            }),
+        ));
+    }
+    Ok((joined, partial))
+}
+
 /// List the counted ACCEPT for each part or name the part, head and run that could not be verified.
 pub(super) fn require(gate: &AcceptGate, parts: &[PartIn]) -> Result<Vec<String>, String> {
-    let owners = accepts(&gate.dir)?;
+    let (joined, partial) = joined_answers(&gate.dir)?;
+    let mut owners = accepts(&gate.dir)?;
+    owners.retain(|id, _| !partial.contains(id));
+    owners.extend(joined);
     let accepted: BTreeMap<_, _> = owners
         .iter()
         .filter_map(|(run, owners)| match owners.as_slice() {
@@ -169,7 +223,7 @@ pub(super) fn require(gate: &AcceptGate, parts: &[PartIn]) -> Result<Vec<String>
                         .count()
                         == 1
                 });
-            if gate.single_seat.contains(&answer.leg) || pair {
+            if answer.leg == "joined" || gate.single_seat.contains(&answer.leg) || pair {
                 let file = path
                     .file_name()
                     .unwrap_or_default()

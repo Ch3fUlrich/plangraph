@@ -163,7 +163,7 @@ fn spawner_command(repo_root: &Path) -> Command {
     cmd
 }
 
-fn resolve_state_dir(cli_state: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn resolve_state_dir(cli_state: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = cli_state {
         return Some(p.to_path_buf());
     }
@@ -605,8 +605,7 @@ pub fn execute(args: &ReviewArgs) -> Result<i32, String> {
             args.wait_s,
             args.dry_run,
         )?;
-        println!("{group}");
-        return Ok(if args.dry_run { 0 } else { 1 });
+        return crate::review_join::write_approval(args, &resolved, &families, &group);
     }
 
     let tmp = tempfile::tempdir().map_err(|e| format!("tempdir failed: {e}"))?;

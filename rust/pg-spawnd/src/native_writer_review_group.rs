@@ -158,7 +158,7 @@ pub(crate) fn verdict(
     python_src: Option<&Path>,
 ) -> Result<Value, String> {
     if group["manifest"].is_object() {
-        return Err("review parts require a joined receipt".into());
+        return super::review_part_join::verdict(state, group, head, writers);
     }
     let ids = run_ids(group)?;
     let group_id = group_id(group)?;

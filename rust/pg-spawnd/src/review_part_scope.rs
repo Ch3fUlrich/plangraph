@@ -19,6 +19,7 @@ pub(crate) struct ScopePlan {
     pub plan: ReviewPlan,
     pub limits: ReviewLimits,
     pub inline: bool,
+    pub reused: Vec<Value>,
 }
 
 pub(crate) struct PartDispatch<'a> {
@@ -196,6 +197,7 @@ pub(crate) fn plan(
             plan,
             limits,
             inline,
+            reused: vec![],
         }),
     )
 }
@@ -219,7 +221,7 @@ pub(crate) fn joint_plan(args: &Args, legs: &[Value]) -> Result<ScopePlan, ToolE
             "split review requires repository-capable family slots",
         ));
     }
-    let plan = core::plan_review_parts(
+    let mut plan = core::plan_review_parts(
         &range.base,
         &range.head,
         &files,
@@ -233,10 +235,15 @@ pub(crate) fn joint_plan(args: &Args, legs: &[Value]) -> Result<ScopePlan, ToolE
     if plan.manifest.parts.len() < 2 {
         return Err(parameter("split review requires multiple scopes"));
     }
+    plan.manifest.criteria_digest = args["card"]["review_criteria_digest"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| core::digest(args["prompt"].as_str().unwrap_or("").as_bytes()));
     Ok(ScopePlan {
         plan,
         limits: combined,
         inline: false,
+        reused: vec![],
     })
 }
 

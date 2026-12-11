@@ -172,6 +172,17 @@ pub(crate) fn run(
         .map_err(|_| parameter("review part lock unavailable"))?
         .ok_or_else(|| parameter("this review part group is already dispatching"))?;
     let path = directory.join(format!("{key}.json"));
+    let reused: Vec<_> = scopes
+        .reused
+        .iter()
+        .filter(|proof| proof["record"]["served_family"] == leg["family"])
+        .collect();
+    let reused_at = |index| {
+        reused
+            .iter()
+            .find(|proof| proof["index"] == json!(index + 1usize))
+            .map(|proof| &proof["record"])
+    };
     let total = manifest.parts.len();
     let mut saved = Saved::load(&path, total)?;
     let deadline = Instant::now() + crate::runs::wait_duration(args.get("wait_seconds"));
@@ -183,6 +194,10 @@ pub(crate) fn run(
         records = Vec::with_capacity(total);
         let mut complete = true;
         for index in 0..total {
+            if let Some(record) = reused_at(index) {
+                records.push(record.clone());
+                continue;
+            }
             let attempts = &saved.attempts[index];
             let (accepted, active, _) = inspect(state, attempts);
             if let Some(record) = accepted {
@@ -260,7 +275,12 @@ pub(crate) fn run(
         records = saved
             .attempts
             .iter()
-            .filter_map(|attempts| {
+            .enumerate()
+            .filter_map(|(index, attempts)| {
+                if let Some(record) = reused_at(index) {
+                    usable += 1;
+                    return Some(record.clone());
+                }
                 let (verdict, _, latest) = inspect(state, attempts);
                 usable += usize::from(verdict.is_some());
                 verdict.or(latest)
@@ -271,6 +291,7 @@ pub(crate) fn run(
     envelope["manifest"] = json!(manifest);
     envelope["manifest_digest"] = json!(manifest_digest);
     envelope["part_attempts"] = json!(saved.attempts);
+    envelope["reused"] = json!(reused);
     // Only a consumer that joins every independently served family may accept this head.
     if !dry {
         envelope["passed"] = json!(false);

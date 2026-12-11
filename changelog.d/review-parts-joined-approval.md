@@ -1,0 +1,1 @@
+- Verify complete independent family coverage before counting split review approval, with pinned receipts for writing and landing.
