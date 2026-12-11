@@ -387,9 +387,10 @@ fn disk_hygiene_missing_or_malformed_pin_and_live_state_abort() {
     assert!(Guards::load(&pins, tmp.path()).is_err());
     fs::write(&pins, "[]").unwrap();
     fs::create_dir_all(tmp.path().join("runs/run-active")).unwrap();
+    assert!(Guards::load(&pins, tmp.path()).is_err());
     fs::write(
         tmp.path().join("runs/run-active/record.json"),
-        "{\"status\":\"running\"}",
+        "{\"status\":\"running\",\"cwd\":17}",
     )
     .unwrap();
     assert!(Guards::load(&pins, tmp.path()).is_err());

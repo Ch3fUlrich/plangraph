@@ -56,9 +56,12 @@ mod inventory {
         pub(crate) cwds: BTreeSet<Vec<u8>>,
         pub(crate) open_paths: BTreeSet<Vec<u8>>,
         pub(crate) cargo_targets: BTreeSet<Vec<u8>>,
-        /// Reader fault when foreign process evidence may be incomplete.
+        /// Reader fault when process evidence may be incomplete.
         #[serde(skip)]
         pub degraded: Option<String>,
+        /// Same-user processes with missing evidence in the fallback scan.
+        #[serde(skip)]
+        pub unreadable_own_processes: usize,
     }
 
     fn paths(bytes: &BTreeSet<Vec<u8>>) -> impl Iterator<Item = &Path> {
@@ -75,6 +78,7 @@ mod inventory {
                 open_paths: BTreeSet::new(),
                 cargo_targets: BTreeSet::new(),
                 degraded: None,
+                unreadable_own_processes: 0,
             }
         }
     }
@@ -84,6 +88,7 @@ mod inventory {
             self.cwds.append(&mut row.cwds);
             self.open_paths.append(&mut row.open_paths);
             self.cargo_targets.append(&mut row.cargo_targets);
+            self.unreadable_own_processes += row.unreadable_own_processes;
         }
 
         pub(crate) fn decode(bytes: &[u8]) -> io::Result<Self> {
@@ -130,7 +135,9 @@ mod inventory {
                 .any(|path| path.starts_with(scope) && !nested.iter().any(|n| path.starts_with(n)));
             if referenced {
                 Some("busy")
-            } else if self.degraded.is_some() && !isolated_from_other_uids(scope) {
+            } else if self.unreadable_own_processes != 0
+                || (self.degraded.is_some() && !isolated_from_other_uids(scope))
+            {
                 Some("probe_unavailable")
             } else {
                 None
@@ -240,7 +247,7 @@ mod hygiene_report {
         pub first_removal_deadline_missed: bool,
         pub stage_durations: BTreeMap<&'static str, f64>,
         pub budget_exhausted: bool,
-        /// The process reader fault of a run whose inventory fell back to own processes.
+        /// The process reader fault of a run whose inventory fell back to a degraded scan.
         pub process_reader: Option<String>,
     }
 
@@ -368,16 +375,16 @@ pub fn git(repo: &Path, args: &[&str]) -> io::Result<String> {
 }
 impl Guards {
     /// Pinned worktrees exported by md-sync plus authoritative active run records.
-    /// Missing or malformed protection data aborts the check.
+    /// Unreadable or malformed protection records abort the check.
     pub fn load(pins: &Path, state: &Path) -> io::Result<Self> {
-        Self::load_reporting(pins, state, |_| ())
+        Self::load_reporting(pins, state, |_, _| ())
     }
 
-    /// Load local protections and report each unfinished receipt owned by another host.
+    /// Load local protections and report unfinished records without a local checkout.
     pub fn load_reporting(
         pins: &Path,
         state: &Path,
-        mut remote: impl FnMut(&std::ffi::OsStr),
+        mut skipped: impl FnMut(&std::ffi::OsStr, &'static str),
     ) -> io::Result<Self> {
         let mut guards = Self {
             pinned: serde_json::from_slice(&fs::read(pins)?).map_err(io::Error::other)?,
@@ -401,12 +408,15 @@ impl Guards {
                 serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)?;
             if !crate::sweep_runs::finished(&row)? {
                 if crate::run::review_signal::is_origin_copy(&row) {
-                    remote(&entry.file_name());
+                    skipped(&entry.file_name(), "remote run receipt");
                     continue;
                 }
                 let paths = crate::sweep_runs::paths(&row)?;
                 if paths.is_empty() {
-                    return Err(io::Error::other("active run checkout unavailable"));
+                    // A starting native run may not have published its checkout yet.
+                    guards.live.push(entry.path());
+                    skipped(&entry.file_name(), "active run has no checkout");
+                    continue;
                 }
                 guards.live.extend(paths);
             }

@@ -102,10 +102,37 @@ fn disk_hygiene_pathless_remote_run_does_not_abort_the_sweep() {
     )
     .unwrap();
     let mut skipped = Vec::new();
-    let guards = Guards::load_reporting(&pins, state.path(), |name| {
-        skipped.push(name.to_os_string());
+    let guards = Guards::load_reporting(&pins, state.path(), |name, reason| {
+        skipped.push((name.to_os_string(), reason));
     })
     .unwrap();
     assert!(guards.live_run_owns(&checkout.canonicalize().unwrap()));
-    assert_eq!(skipped, ["run-remote"]);
+    assert_eq!(
+        skipped,
+        [(std::ffi::OsString::from("run-remote"), "remote run receipt")]
+    );
+}
+
+/// A local active record may exist before the checkout is published.
+#[test]
+fn disk_hygiene_pathless_local_run_still_allows_inventory_to_load() {
+    let state = tempfile::tempdir().unwrap();
+    let pins = state.path().join("pins.json");
+    fs::write(&pins, "[]").unwrap();
+    let run = state.path().join("runs/run-local");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("record.json"), r#"{"status":"running"}"#).unwrap();
+    let mut skipped = Vec::new();
+    let guards = Guards::load_reporting(&pins, state.path(), |name, reason| {
+        skipped.push((name.to_os_string(), reason));
+    })
+    .unwrap();
+    assert_eq!(
+        skipped,
+        [(
+            std::ffi::OsString::from("run-local"),
+            "active run has no checkout"
+        )]
+    );
+    assert!(guards.live_run_owns(&run.canonicalize().unwrap()));
 }
