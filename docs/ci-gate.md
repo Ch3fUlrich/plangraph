@@ -110,7 +110,7 @@ Audit of what a full run executes (no job was merged or re-wired; that needs a r
 | `file-size` | File size limit (1,000 lines) | `tools/check_file_size.py` | none |
 | `new-code-lang` | New code is Rust | `tools/check_new_code_lang.py` | none |
 | `changelog-docs` | Changelog fragment and docs | `tools/check_changelog_docs.py`, commit gate | none |
-| `pytest` | Python tests, SQLite keeper (shard N of M) | `tests` (sharded), minus `tests/browser`, on the SQLite keeper | none: shards are disjoint; `tests/contract` also runs on Postgres, a different store |
+| `pytest` | Python tests, general (shard N of M) | `tests` (sharded), minus `tests/browser`, on the SQLite keeper | none: shards are disjoint; `tests/contract` also runs on Postgres, a different store |
 | `pytest-postgres` | Python tests, Postgres keeper: contract and storage (shard N of 3) | `tests/contract`, `test_keeper_pg_*`, `test_projector_ddl`, `test_worker_claim`, `test_claim_parity_dispatch`, keeper tests that do not name sqlite3 | none: same files as `pytest` run on a different store on purpose |
 | `browser` | UI tests in headless Chromium | `tests/browser` (excluded from `pytest`) | none |
 | `rust` | Rust workspace on Linux: fmt, clippy, tests | fmt, clippy, windows-gnu check, workspace `cargo test`, `native_writer` again under Python 3.14 | `pg-spawnd --test native_writer` runs in the workspace test (Python 3.12) and again (Python 3.14): different toolchain, kept |

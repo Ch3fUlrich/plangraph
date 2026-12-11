@@ -1,0 +1,1 @@
+Collect keeper tests on PostgreSQL by suite membership rather than matching SQLite text. Move backend-neutral cases to shared keeper connections, retire SQLite-only cases, and list remaining PostgreSQL skips by test and reason (D-7209).

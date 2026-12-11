@@ -62,7 +62,7 @@ impl Github for Fixture {
         let failed = endpoint.contains("/attempts/1/");
         let mut jobs = vec![];
         for n in 1..=3 {
-            jobs.push(json!({"name": format!("Python tests, SQLite keeper (shard {n} of 3)"), "conclusion": "success"}));
+            jobs.push(json!({"name": format!("Python tests, general (shard {n} of 3)"), "conclusion": "success"}));
         }
         jobs.push(
             json!({"name": "Rust workspace on Linux: fmt, clippy, tests",
@@ -216,7 +216,7 @@ impl Github for FastListing {
         let full = endpoint.contains("/runs/4/") || endpoint.contains("/runs/5/");
         if full {
             return Ok(vec![
-                json!({"name": "Python tests, SQLite keeper (shard 1 of 3)", "conclusion": "success"}),
+                json!({"name": "Python tests, general (shard 1 of 3)", "conclusion": "success"}),
                 json!({"name": "Rust workspace on Linux: fmt, clippy, tests", "conclusion": "failure"}),
             ]);
         }

@@ -1,13 +1,5 @@
-"""Make the ``src/`` layout importable without an install step.
-
-With ``PG_KEEPER_BACKEND=postgres`` (the CI ``pytest-postgres`` job) the keeper runs on
-Postgres, so tests that open the keeper's SQLite file directly cannot run and are
-left out; the contract tests that read the SQLite file are deselected by name (the
-frozen suite stays untouched).  Their coverage on Postgres: ``tests/test_keeper_http_events.py``
-re-checks the chain over HTTP (head after each write == sha256(previous head + event)) plus
-``admin verify``, and ``tests/test_keeper_pg_parity.py`` compares every (seq, hash) pair and the
-head against SQLite through the adapter.
-"""
+"""Share test fixtures and select explicitly named PostgreSQL skips."""
+import json
 import re
 import hashlib
 import atexit
@@ -402,14 +394,8 @@ def fake_base_fresh(monkeypatch, request):
         monkeypatch.setattr(base_fresh, '_check', fresh)
 
 _PG = os.environ.get("PG_KEEPER_BACKEND") == "postgres"
-#: tests that read the SQLite file itself (contract: dump/copy ``keeper.db`` via stdlib sqlite3).
-_READS_SQLITE_FILE = {
-    "tests/test_keeper_brief.py::test_brief_stats_reports_median_and_p90",   # opens the file mode=ro
-    "tests/test_keeper_cli.py::test_cli_admin_init_add_principal_verify",    # inspects the db file
-    "tests/contract/test_events.py::test_chain_verifies_from_outside",
-    "tests/contract/test_events.py::test_event_payload_and_actor_attribution",
-    "tests/contract/test_events.py::test_admin_verify_passes_and_flags_tampering",
-}
+_POSTGRES_SKIPS = Path(__file__).with_name("keeper-postgres-skips.json")
+
 
 def _targets_browser_dir(config) -> bool:
     """True when the invocation explicitly points at tests/browser (path or -m)."""
@@ -424,14 +410,6 @@ def pytest_ignore_collect(collection_path, config):
     if collection_path.name == "browser" and collection_path.parent.name == "tests":
         if not _targets_browser_dir(config):
             return True
-    if _PG and collection_path.suffix == ".py" and collection_path.name.startswith("test_"):
-        if "contract" not in collection_path.parts:
-            try:
-                text = collection_path.read_text(encoding="utf-8")
-            except OSError:
-                return None
-            if "sqlite3" in text and "test_keeper_pg_" not in collection_path.name:
-                return True
     return None
 from _split_ci_environment import shard_items, shard_selector
 _COMMITTED_QUARANTINE = Path(__file__).resolve().parent / 'quarantine.json'
@@ -462,12 +440,10 @@ def pytest_collection_modifyitems(config, items):
             if reason:
                 item.add_marker(pytest.mark.skip(reason=reason))
     if _PG:
-        kept, dropped = [], []
+        skips = json.loads(_POSTGRES_SKIPS.read_text(encoding="utf-8"))
         for item in items:
-            (dropped if item.nodeid.split("@", 1)[0] in _READS_SQLITE_FILE else kept).append(item)
-        if dropped:
-            config.hook.pytest_deselected(items=dropped)
-            items[:] = kept
+            if reason := skips.get(item.nodeid):
+                item.add_marker(pytest.mark.skip(reason=reason))
     # Without PYTEST_QUARANTINE_FILE the committed ledger applies in xfail mode as of now.
     ledger = os.environ.get('PYTEST_QUARANTINE_FILE')
     if ledger or _COMMITTED_QUARANTINE.is_file():

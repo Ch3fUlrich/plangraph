@@ -590,7 +590,7 @@ def _postgres_test(root, head, path):
     if len(rel.parts) > 1:
         return False
     text = git("show", f"{head}:{path}", cwd=root).stdout
-    return "sqlite3" not in text and bool(re.search(r"keeper_util|door_util|plangraph\.keeper|from plangraph import", text))
+    return bool(re.search(r"keeper_util|door_util|plangraph\.keeper|from plangraph import", text))
 
 
 def postgres_tests(root, head):

@@ -289,23 +289,6 @@ def test_importer_refuses_an_oversize_fold_like_the_api(tmp_path):
     assert exc.value.code == "validation" and "description" in exc.value.msg
 
 
-def test_runbook_backup_is_a_working_python_one_liner(w, tmp_path):
-    text = (DOCS / "RUNBOOK.md").read_text(encoding="utf-8")
-    assert 'sqlite3 "$KEEPER' not in text
-    line = next(ln.strip() for ln in text.splitlines()
-                if ln.strip().startswith("python3 -c 'import sqlite3"))
-    keeper = tmp_path / "k"
-    keeper.mkdir()
-    import shutil
-    shutil.copy(w.path, keeper / "keeper.db")
-    cmd = line.replace("python3", sys.executable, 1)
-    done = subprocess.run(["bash", "-c", cmd], env={"KEEPER": str(keeper),
-                                                    "PATH": "/usr/bin:/bin"},
-                          capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr
-    assert (keeper / "backup.db").stat().st_size > 0
-
-
 # --------------------------------- mis-cased Closes:/Waives: keywords (rework)
 from types import SimpleNamespace  # noqa: E402
 

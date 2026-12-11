@@ -124,7 +124,7 @@ fn a_skipped_windows_job_and_a_missing_shard_are_refused_by_name() {
         (r[0].code, r[0].detail.as_str()),
         ("job_not_green", windows)
     );
-    let shard = "Python tests, SQLite keeper (shard 3 of 4)";
+    let shard = "Python tests, general (shard 3 of 4)";
     let mut e = green();
     e.ci.jobs.retain(|j| j.name != shard);
     let r = verify(&e, &pins());

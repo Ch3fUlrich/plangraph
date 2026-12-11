@@ -92,7 +92,7 @@ def test_trusted_fetch_precedes_offline_sandbox(tmp_path, name):
         assert 'cwd=stage' in program
     assert 'pip install' not in outer and 'cargo test' not in outer
 @pytest.mark.parametrize("content,expected", [
-    ("unrelated", ""), ("keeper_util sqlite3", ""),
+    ("unrelated", ""), ("keeper_util sqlite3", "tests/test_sample.py"),
     ("keeper_util", "tests/test_sample.py"),
 ])
 def test_postgres_optional_files(tmp_path, content, expected):

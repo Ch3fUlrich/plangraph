@@ -291,13 +291,9 @@ def test_closes_token_naming_the_old_key_counts_for_the_new_key(w, tmp_path):
 
 
 def test_fold_and_table_agree_and_a_forged_alias_is_caught(w):
-    import sqlite3
     _rehome(w)
     assert verify_integrity(w.conn) == []
-    raw = sqlite3.connect(str(w.path))
-    raw.execute("INSERT INTO aliases(old_key,new_key) VALUES('workstation:B','other:B')")
-    raw.commit()
-    raw.close()
+    w.conn.execute("INSERT INTO aliases(old_key,new_key) VALUES('workstation:B','other:B')")
     assert [(p["code"], p["key"], p["expected"], p["got"])
             for p in verify_integrity(w.conn)] == [
         ("alias_mismatch", "workstation:B", None, "other:B")]

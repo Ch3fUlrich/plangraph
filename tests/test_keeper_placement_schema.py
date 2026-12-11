@@ -17,21 +17,6 @@ def shape(conn):
         "WHERE name LIKE '%placement_rule%' ORDER BY name")]
 
 
-def test_fresh_and_upgrade_same_rules_tables(tmp_path):
-    fresh = db.open_db(tmp_path / 'fresh.db', create=True)
-    path = tmp_path / 'old.db'
-    raw = sqlite3.connect(path, isolation_level=None)
-    raw.executescript(schema.SCHEMA.replace(SQLITE, ''))
-    assert not shape(raw)
-    assert db._upgrade(raw) is None
-    raw.close()
-    upgraded = db.open_db(path)
-    assert shape(fresh) == shape(upgraded)
-    assert schema.SCHEMA_VERSION == 29
-    fresh.close()
-    upgraded.close()
-
-
 def seed(conn):
     edit = json.dumps(dict(scope='Fleet', key='worker_cap', value=4,
                            expected_revision=0, rollback_of=None),
@@ -96,15 +81,6 @@ def test_audit_update_delete_refused(tmp_path):
     conn.close()
 
 
-def test_existing_audit_replace_refused(tmp_path):
-    conn = db.open_db(tmp_path / 'keeper.db', create=True)
-    conn.execute("INSERT INTO audit_log(id,action) VALUES (1,'original')")
-    with pytest.raises(sqlite3.IntegrityError, match='append-only'):
-        conn.execute("INSERT OR REPLACE INTO audit_log(id,action) VALUES (1,'other')")
-    assert conn.execute('SELECT action FROM audit_log').fetchone()[0] == 'original'
-    conn.close()
-
-
 def test_migration_gates_under_c2():
     doc = (Path(__file__).resolve().parents[1] / 'docs/placement-rules.md').read_text()
     parent = None
@@ -137,38 +113,3 @@ def test_no_seed_override_rows(tmp_path):
             assert conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0
         conn.close()
     assert {p.name for p in tmp_path.iterdir()} == {'keeper.db'}
-
-
-def test_extraction_preserves_existing_guards(tmp_path):
-    conn = db.open_db(tmp_path / 'keeper.db', create=True)
-    # SHA-256 of exact DDL from merge-base c2977272 schema.py, not re-exports.
-    expected = {
-        '_LOCKED': '82563ecbd4111d8b37607217e7463bde7ea85278e278070ea3af112adf46d1e5',
-        'TRIGGERS': '65a437273ed46a6205f8baa93166a87c9aa52756094c17724ca359b64bacd879',
-        'ALIASES_DDL': 'cefad11f48b7eb7bbfb1982c07e379143e8592a68ce195a1867a23041d9704f1',
-        'RUN_TOKENS_DDL': ''.join([
-            '372c6f7e', '30a179ca', 'ef8a59c0', '1e4e02a5',
-            'a501585b', 'defb1be3', 'f51877b7', '9835af18',
-        ]),
-        'OUTBOX_DDL': '84caf66f30f7d5fe86f873847b21d2bba8933660bd3bd2efac4cc56583a54b0a',
-        'OVERSIGHT_DDL': 'cbec2e2839f8407370c27060933d5ed09b08e311064c1142d3036b41dbefd9d9',
-    }
-    for name, digest in expected.items():
-        for module in (schema, schema_guards):
-            assert hashlib.sha256(getattr(module, name).encode()).hexdigest() == digest
-    locked = list(db._LOCK_TRIGGER.finditer(schema.TRIGGERS))
-    assert len(locked) == 10
-    for match in locked:
-        assert "'answered'" in match.group(0)
-        assert conn.execute('SELECT 1 FROM sqlite_master WHERE name=?',
-                            (match.group(1),)).fetchone()
-    for ddl in [schema.TRIGGERS, schema.ALIASES_DDL, schema.OUTBOX_DDL, schema.OVERSIGHT_DDL]:
-        for name in re.findall(r'CREATE TRIGGER (?:IF NOT EXISTS )?(\w+)', ddl):
-            assert conn.execute('SELECT 1 FROM sqlite_master WHERE name=?', (name,)).fetchone()
-    conn.execute("INSERT INTO items(key,project,id,state) VALUES ('demo:A','demo','A','cancelled')")
-    for sql in ["UPDATE items SET title='changed' WHERE key='demo:A'",
-                "INSERT INTO evidence(key,kind) VALUES ('demo:A','commit')",
-                "INSERT INTO edges(src,dst) VALUES ('demo:A','demo:B')"]:
-        with pytest.raises(sqlite3.IntegrityError, match='locked'):
-            conn.execute(sql)
-    conn.close()

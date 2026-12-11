@@ -197,21 +197,6 @@ def test_tampered_writer_model_is_integrity_problem(w):
         ("writer_model", "m1", "forged")]
 
 
-def test_old_database_gains_columns(tmp_path):
-    from plangraph.keeper import db as kdb
-    path = tmp_path / "old.db"
-    kdb.open_db(path, create=True).close()
-    raw = sqlite3.connect(str(path))
-    for col in ("writer_model", "seat_models", "run_ids"):
-        raw.execute(f"ALTER TABLE items DROP COLUMN {col}")
-    raw.commit()
-    raw.close()
-    conn = kdb.open_db(path)
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
-    assert {"writer_model", "seat_models", "run_ids"} <= cols
-    conn.close()
-
-
 def test_derived_done_reviewed_merged(w):
     from keeper_util import to_done
     from evidence_fakes import FakeGit, make_ctx

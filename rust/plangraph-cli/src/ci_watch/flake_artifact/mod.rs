@@ -95,6 +95,11 @@ impl Suite<'_> {
                 };
                 job_name
                     .strip_prefix(prefix)
+                    .or_else(|| {
+                        (self.name == "sqlite")
+                            .then(|| job_name.strip_prefix("Python tests, general (shard "))
+                            .flatten()
+                    })
                     .and_then(|rest| rest.split_once(" of "))
                     .is_some_and(|(index, total)| {
                         index == shard.to_string()

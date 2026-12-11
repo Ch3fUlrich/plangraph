@@ -72,7 +72,6 @@ fn keeper_stage_rows_survive_retry_and_upgrade_in_timeline_order() {
 import json, sqlite3, sys
 from importlib.resources import files
 from plangraph.keeper.db import open_db
-from plangraph.keeper.copy_to_pg import _open_source
 from plangraph.keeper.auth import Principal, add_principal
 from plangraph.keeper.errors import Refused
 from plangraph.keeper.schema_pg import MIGRATIONS
@@ -120,11 +119,10 @@ with open_db(path, backend="sqlite") as reopened:
         "SELECT count(*) FROM landing_stages WHERE repo=? AND batch_key=?",
         ("example/repo", "train-1"),
     ).fetchone()[0] == len(rows)
-source, tables = _open_source(path)
-assert "landing_stages" in tables
 query = sql.joinpath("landing_stage_list.sql").read_text(encoding="utf-8")
-result = source.execute(query, ("example/repo", "train-1"))
-print(json.dumps([tuple(row) for row in result]))
+with open_db(path, backend="sqlite") as source:
+    result = source.execute(query, ("example/repo", "train-1"))
+    print(json.dumps([tuple(row) for row in result]))
 "#;
     let output = test_python::command()
         .env("PYTHONPATH", repo.join("src"))

@@ -6,13 +6,14 @@ Finding 3: ``verdict(ok)`` must run the same evidence-kind check as submit; a
            legacy item carries an ``owner_family`` so reviewer independence works.
 Finding 4: project scope applies to workers and reviewers too.
 """
-import sqlite3
 
 import pytest
 
 from keeper_util import World, defn, seed, to_claimed, to_done
 from plangraph.keeper import auth
+from plangraph.keeper.db_errors import INTEGRITY
 from plangraph.keeper.errors import Refused
+from plangraph.keeper.events import append_event
 from plangraph.keeper.evidence_types import Result
 
 # Store-layer findings (verdict evidence requirement, project scope, the
@@ -68,19 +69,19 @@ def _done_and_other(w):
 
 def test_evidence_key_move_onto_done_aborts(w):
     done, other = _done_and_other(w)
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("UPDATE evidence SET key=? WHERE key=?", (done, other))
 
 
 def test_evidence_key_move_from_done_aborts(w):
     done, other = _done_and_other(w)
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("UPDATE evidence SET key=? WHERE key=?", (other, done))
 
 
 def test_edge_src_move_onto_done_aborts(w):
     done, other = _done_and_other(w)
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("UPDATE edges SET src=? WHERE src=?", (done, other))
 
 
@@ -88,11 +89,9 @@ def test_item_key_move_onto_event_locked_key_aborts(w):
     _, other = _done_and_other(w)
     # A review_passed event locks a key even when no items row exists for it,
     # so the move does not hit the primary-key check: only NEW.key can stop it.
-    w.store.conn.execute(
-        "INSERT INTO events(ts,actor,role,model,key,type,payload,prev_hash,hash)"
-        " VALUES('t','router','router',NULL,'demo:PHANTOM','review_passed',"
-        "'{}','','h')")
-    with pytest.raises(sqlite3.DatabaseError):
+    append_event(w.conn, "2026-01-01T00:00:00Z", "router", "router", None,
+                 "demo:PHANTOM", "review_passed", {})
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("UPDATE items SET key='demo:PHANTOM' WHERE key=?", (other,))
 
 

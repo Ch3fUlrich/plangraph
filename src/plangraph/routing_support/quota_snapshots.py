@@ -124,6 +124,17 @@ def _history(db):
     return rows
 
 
+def quota_history_rows(db_path, query, since_iso):
+    """Fetch bounded history from the gateway's read-only SQLite snapshot."""
+    con = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    try:
+        cursor = con.execute(query, (since_iso,))
+        columns = [column[0] for column in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor]
+    finally:
+        con.close()
+
+
 def fetch_snapshot_rows(env=None, *, fetch=None, latest='id'):
     """Read-only snapshot DB or management API; LookupError when unreadable.
 

@@ -779,10 +779,13 @@ def _main(root=None):
                         print(f"TIMED OUT: {nodeid}")
                 return result.returncode, recorded, workers
 
+            keeper_files = keeper_postgres_files(root, plan["tests"]) if args.local else []
+            primary = [path for path in plan["tests"] if path not in keeper_files]
             hashes = [tree_hash(root)]
-            code, first, _ = pytest([*parallel, "--durations=30", *quiet, *([] if args.loud else QUIET_DURATIONS),
-                                  *(["--maxfail", str(args.maxfail)] if args.maxfail else []),
-                                  *plan["tests"]])
+            code, first = 0, {}
+            if primary:
+                code, first, _ = pytest([*parallel, "--durations=30", *quiet, *([] if args.loud else QUIET_DURATIONS),
+                                        *(["--maxfail", str(args.maxfail)] if args.maxfail else []), *primary])
             print(f"affected wall seconds: {time.monotonic() - start:.3f}")
             failed = sorted(nodeid for nodeid, outcome in first.items() if outcome == "failed")
             # A timed-out test is never rerun (each rerun would spend its whole budget again).
@@ -801,11 +804,14 @@ def _main(root=None):
                 if flaky_only(failed, timed_out, labels, args.maxfail):
                     print(f"FLAKY-ONLY: {len(failed)} flaky test(s) do not fail the run")
                     code = 0
-            if args.require_tests and not code and not {"passed", "failed"}.intersection(first.values()):
-                code = 1
-            batches = [("pytest", code)]
-            if not args.skip_postgres and args.within is None and keeper_postgres_files(root, changed):
-                batches.append(("keeper-postgres", run_keeper_postgres(root, changed, env, runner=affected_postgres_runner(pytest))))
+            batches = [("pytest", code)] if primary else []
+            if keeper_files and not args.skip_postgres:
+                batches.append(("keeper-postgres", run_keeper_postgres(root, keeper_files, env,
+                                runner=affected_postgres_runner(pytest))))
+            if (args.require_tests and not {"passed", "failed"}.intersection(first.values())
+                    and all(result in (0, None) for _, result in batches)
+                    and not any(name == "keeper-postgres" and result == 0 for name, result in batches)):
+                batches.append(("executed-tests", 1))
             return report_batches(batches)
     return 0
 
