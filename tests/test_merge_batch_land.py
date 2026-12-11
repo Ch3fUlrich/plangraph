@@ -735,6 +735,19 @@ def test_go_req_key_list_works_for_a_land_state_without_a_base_name(env):
     assert "GO-KEYS [plangraph:BATCH,plangraph:ITEM-A,plangraph:ITEM-B]" in result.stdout
 
 
+def test_batch_key_reader_refuses_an_unmatched_bare_resolver_trailer(env, monkeypatch):
+    """The merge-batch caller relays the Keeper refusal with the offending commit."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import merge_batch_util as mbu
+
+    st = go_ready(env)
+    wt = Path(st["worktree"])
+    env.git("commit", "--allow-empty", "-qm", "resolver\n\nPlan-Item: ORPHAN", cwd=wt)
+    st["head"] = env.git("rev-parse", "HEAD", cwd=wt)
+    with pytest.raises(mbu.MergeBatchError, match=f"{st['head']}.*ORPHAN"):
+        mbu.train_key_lists(st)
+
+
 def test_push_renders_the_pr_body_key_list_at_the_new_head(env):
     """A resolver commit added before a second push is in the PR body of that push, not the next one."""
     st = go_ready(env)

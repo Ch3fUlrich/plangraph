@@ -2,6 +2,9 @@
 use super::*;
 use std::fs;
 
+#[path = "finish_trailer_tests.rs"]
+mod trailer_tests;
+
 const HEAD: &str = "e4349e064cddfff602de2faa35210964061dee03";
 const MERGE: &str = "2b6e677d927e33a0ad7217ea73e216fa9d09f46e";
 const PREVIOUS: &str = "12300331d1b52f27eb96895a15eb1177c289b2bd";
