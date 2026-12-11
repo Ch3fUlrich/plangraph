@@ -94,9 +94,12 @@ Request full verification when changing behavior with those dependencies.
 CI runs the full suite on the **merge candidate into main** or reuses a verified dispatch for a same-repository default-branch pull request, not routinely in writer loops (docs/ci-gate.md):
 
 ```sh
-python3 -m pytest -n auto tests
+python3 tools/affected_tests.py --full --run -n auto --maxfail 10
 ```
 
+The full run and the main push use the same affected-tests runner, including per-test
+timeout records and the job's shard environment. Landing checks successful execution of
+that runner on every SQLite and Postgres shard of the evidence attempt.
 Conservative fallback is the exception for PR changes that cannot safely be mapped.
 Browser tests retain their separate explicit invocation and dependencies.
 Targets: typical affected run under 3 minutes; full parallel run under 8 minutes.

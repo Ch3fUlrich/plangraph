@@ -218,7 +218,7 @@ Keep both OOM diagnostic regression and quota snapshot module/test entries in `t
 ```bash
 python -m pip install -r requirements-ci.txt  # dev deps, including pytest-xdist and jsonschema>=4
 python tools/affected_tests.py --base origin/main --run -n auto  # writers / PR / L2
-python -m pytest -q -n auto tests            # full local Python suite
+python tools/affected_tests.py --full --run -n auto              # full suite with the CI timeout harness
 ```
 
 `cargo test --manifest-path rust/Cargo.toml -p pg-spawnd --test benchmark_rows`

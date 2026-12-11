@@ -417,9 +417,10 @@ def affected_parser(description):
     import argparse
 
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--base", required=True)
+    parser.add_argument("--base", default="")
     parser.add_argument("--head", help="committed comparison endpoint; exclude local changes")
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--full", action="store_true", help="run the whole suite (or the --within paths, unfiltered by selection) through the same runner as an affected run")
     parser.add_argument("--require-tests", action="store_true", help="refuse a successful run with no executed tests")
     parser.add_argument("--fleet-spawnd-prebuilt", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--collect-only", action="store_true", help="validate the unsharded selection without running tests")

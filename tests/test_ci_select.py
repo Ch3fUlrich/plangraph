@@ -615,7 +615,7 @@ def test_a_pull_request_touching_one_module_runs_the_affected_tests_not_the_full
     out = _select_out(capsys, monkeypatch, root, *PR, "--head-ref", "lane/x", "--base", base, "--head", head)
     assert out["full"] == "false" and out["pytest"] == "true" and out["rust"] == "false"
     jobs = _workflow()["jobs"]
-    for job, name in (("pytest", "pytest"), ("pytest-postgres", "pytest (contract suite + keeper storage tests on Postgres)")):
+    for job, name in (("pytest", "pytest (affected_tests.py run)"), ("pytest-postgres", "pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)")):
         step = next(s for s in jobs[job]["steps"] if s.get("name") == name)
         command = step["with"]["command"]
         # Every non-full event, a push included, runs the file-level affected selection from the select base.

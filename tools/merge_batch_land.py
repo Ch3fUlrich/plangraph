@@ -45,6 +45,10 @@ SHARD_DISPLAY = {
     "pytest-postgres": "Python tests, Postgres keeper: contract and storage",
     "rust-test": "Rust workspace tests",
 }
+PUSH_PYTEST_STEP = {
+    "pytest": "pytest (affected_tests.py run)",
+    "pytest-postgres": "pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)",
+}
 
 
 def job_named(seen, key: str) -> bool:
@@ -266,12 +270,21 @@ def full_job_problems(jobs):
     return [*(f"{n}=missing" for n in sorted(missing)), *bad]
 
 
+def push_pytest_problems(jobs):
+    """Require the push runner's step to succeed on every full Python shard of this attempt."""
+    return [f"{job['name']}: missing successful push pytest runner step {expected!r}"
+            for job in jobs for suite, expected in PUSH_PYTEST_STEP.items()
+            if any(shard_named({job["name"]}, suite, index) for index in range(3))
+            and not any(step.get("name") == expected and step.get("status") == "completed"
+                        and step.get("conclusion") == "success" for step in job.get("steps") or ())]
+
+
 def require_full_run(repo, head, branch, batch_key=None):
     """Use Actions evidence at the batch SHA, independent of branch protection/--checks.
 
     A pull request run proves the full suite when every full-workflow job ran. A run that reused a
     verified workflow_dispatch full run on the same head skips the heavy suites, so that dispatch
-    (green with the whole job set) is accepted in its place."""
+    (green with the whole job set) is accepted in its place. Both must use the push runner."""
     endpoint = f"repos/{repo}/actions"
 
     def runs(event):
@@ -303,7 +316,8 @@ def require_full_run(repo, head, branch, batch_key=None):
     run, attempt, problems = None, 1, None
     for candidate in candidates:
         candidate_attempt = candidate.get("run_attempt", 1)
-        candidate_problems = full_job_problems(jobs_for(candidate_attempt, candidate["id"]))
+        jobs = jobs_for(candidate_attempt, candidate["id"])
+        candidate_problems = full_job_problems(jobs) + push_pytest_problems(jobs)
         if not candidate_problems:
             run, attempt, problems = candidate, candidate_attempt, []
             break
