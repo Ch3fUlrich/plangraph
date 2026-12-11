@@ -179,6 +179,8 @@ Plain stdout, including text saying 429, is never provider evidence; `not_served
 
 Every run works in a detached tree named by the verified `origin/main` SHA; creation, reaping and
 pinning are in [run tree](operations/spawner-run-tree.md).
+The writer commits to the assigned worktree's HEAD. The supervisor drives review
+and any configured push from that HEAD.
 
 ### Opt-in per-attempt worktrees (RUN-WORKTREE slice 1)
 
