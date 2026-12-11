@@ -158,9 +158,20 @@ fn wrapper_short_value(wrapper: &str, flag: char) -> bool {
 fn wrapper_long_value(wrapper: &str, name: &str) -> bool {
     matches!(
         (wrapper, name),
-        ("sudo", "--user" | "--group" | "--host" | "--prompt" | "--chdir" | "--role" | "--type")
-            | ("env", "--unset" | "--chdir" | "--split-string")
-            | ("xargs", "--max-args" | "--max-procs" | "--max-lines" | "--delimiter" | "--arg-file" | "--max-chars" | "--eof")
+        (
+            "sudo",
+            "--user" | "--group" | "--host" | "--prompt" | "--chdir" | "--role" | "--type"
+        ) | ("env", "--unset" | "--chdir" | "--split-string")
+            | (
+                "xargs",
+                "--max-args"
+                    | "--max-procs"
+                    | "--max-lines"
+                    | "--delimiter"
+                    | "--arg-file"
+                    | "--max-chars"
+                    | "--eof"
+            )
             | ("timeout", "--signal" | "--kill-after")
             | ("nice", "--adjustment")
             | ("time", "--format" | "--output")
@@ -256,7 +267,11 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
         }
         let command_start = at;
         // Skip wrappers, their options and option values to the command they run.
-        while let Some(wrapper) = words.get(at).map(|w| base(w)).filter(|w| WRAPPERS.contains(w)) {
+        while let Some(wrapper) = words
+            .get(at)
+            .map(|w| base(w))
+            .filter(|w| WRAPPERS.contains(w))
+        {
             at = skip_wrapper_options(&words, at + 1, wrapper);
         }
         let Some(verb) = words.get(at).map(|w| base(w)) else {
