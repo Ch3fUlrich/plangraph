@@ -439,7 +439,10 @@ fn execute(args: &[String]) -> Result<()> {
         }
         .map_err(|error| error.to_string())?;
         let mut success = status.success();
-        if retry_unchanged && status.code() == Some(1) && red_tests.len() > range_start {
+        if retry_unchanged
+            && retry::is_test_failure(&step, status.code())
+            && red_tests.len() > range_start
+        {
             let lease = cargo.as_ref().map(|(_, _, _, target, _)| target);
             let still_red = red_tests
                 .split_off(range_start)

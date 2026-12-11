@@ -653,6 +653,42 @@ fn rust_test_steps_require_a_positive_test_summary() {
 
 #[cfg(unix)]
 #[test]
+fn a_failing_cargo_test_exits_101_with_its_failure_recorded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let worktree = tmp.path().join("wt");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let lease = resolve_cargo_target(
+        &worktree,
+        &tmp.path().join("cache/cargo-target"),
+        "fc-test-101",
+        TEST_WAIT,
+        &None,
+    )
+    .unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = executable_test_support::write_script(
+        &bin,
+        "cargo",
+        "#!/bin/sh\nprintf 'test one ... FAILED\\ntest result: FAILED. 0 passed; 1 failed\\n'\nprintf 'error: test failed, to rerun pass `-p pkg --lib`\\n' >&2\nexit 101\n",
+    );
+    let mut failures = Vec::new();
+    let status = run_step_with_state(
+        Command::new(&fake).args(["test", "-p", "pkg"]),
+        fake.to_str().unwrap(),
+        &lease,
+        None,
+        &mut failures,
+    )
+    .unwrap();
+    assert_eq!(status.code(), Some(101));
+    assert_eq!(failures, ["rust pkg/lib one"]);
+    let step = super::step("pkg/unit/test", &["cargo", "test"]);
+    assert!(super::retry::is_test_failure(&step, status.code()));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_package_without_tests_cannot_hide_behind_a_sibling() {
     let tmp = tempfile::tempdir().unwrap();
     let worktree = tmp.path().join("wt");

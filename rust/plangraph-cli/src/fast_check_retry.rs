@@ -4,6 +4,11 @@ use super::{red, target, Step};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+/// Whether an exit code is a test failure: pytest and the shell exit 1, `cargo test` exits 101.
+pub(super) fn is_test_failure(step: &Step, code: Option<i32>) -> bool {
+    code == Some(1) || (code == Some(101) && step.label.ends_with("/test"))
+}
+
 /// Locate a Rust definition in its package and refuse ambiguous source ownership.
 fn unchanged_rust_test(root: &Path, paths: &[String], dir: &str, test: &str) -> bool {
     let Some(name) = test.rsplit("::").next() else {
@@ -214,6 +219,18 @@ mod tests {
             ]
         );
         assert!(replay(&[file.into()]).is_none());
+    }
+
+    /// `cargo test` exits 101 on a test failure, and that exit is replayable for test steps only.
+    #[test]
+    fn cargo_test_exit_101_is_a_replayable_failure() {
+        let tests = super::super::step("pg-worker/unit/test", &["cargo"]);
+        let lint = super::super::step("pg-worker/unit/clippy", &["cargo"]);
+        assert!(is_test_failure(&tests, Some(1)));
+        assert!(is_test_failure(&tests, Some(101)));
+        assert!(!is_test_failure(&lint, Some(101)));
+        assert!(!is_test_failure(&tests, Some(2)));
+        assert!(!is_test_failure(&tests, None));
     }
 
     /// Only the unchanged test may run, and the replay command receives exactly one node ID.
