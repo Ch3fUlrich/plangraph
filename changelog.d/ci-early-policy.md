@@ -1,0 +1,1 @@
+CI: the commit-trailer check and the keeper-schema (MIGRATION) rule run in the job `new-code-lang` beside the suites instead of after them in `ci-gate`; `ci-gate` reruns a check itself only when that job did not succeed. A go-verify test pins that job by name.

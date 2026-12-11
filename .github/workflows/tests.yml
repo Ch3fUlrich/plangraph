@@ -151,6 +151,53 @@ jobs:
       - env:
           NEWCODE_BASE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event_name == 'pull_request' && 'origin/main' || 'HEAD~1' }}
         run: python3 tools/check_new_code_lang.py
+      # The two checks of ci-gate that used to run after every suite run here, beside them (this job is short, has
+      # the full history and the Rust toolchain). ci-gate needs this job and fails when it fails; its own steps for
+      # the same checks run only when this job did not succeed, so a refusal still names its reason there.
+      # The trailers check stays pinned to the base copy of the checker: a pull request cannot weaken the gate.
+      - name: Commit trailers (base-pinned checker)
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            BASE="$PR_BASE"
+            HEAD="$PR_HEAD"
+          else
+            BASE="$PUSH_BEFORE"
+            HEAD="$PUSH_AFTER"
+          fi
+          if [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "new ref: nothing to check"
+            exit 0
+          fi
+          git show "$BASE:tools/ci_commit_gate.py" > "$RUNNER_TEMP/ci_commit_gate_base.py"
+          python3 "$RUNNER_TEMP/ci_commit_gate_base.py" check --base "$BASE" --head "$HEAD" --exempt tools/ci_commit_exempt.txt
+      # The migration rule builds with the dependency cache of the default branch (restore only).
+      - uses: actions/cache/restore@v4
+        if: ${{ github.event_name == 'pull_request' && needs.select.outputs.full == 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Require MIGRATION on a keeper schema rise
+        if: ${{ github.event_name == 'pull_request' && needs.select.outputs.full == 'true' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          cargo run --locked --quiet --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- land-train require-migration --repo . --base "$(git merge-base "$PR_BASE" "$PR_HEAD")" --head "$PR_HEAD" --body-file "$RUNNER_TEMP/pr-body.md"
 
   # D-653: every change -> CHANGELOG.md + docs (.docs-map)
   changelog-docs:
@@ -1123,8 +1170,14 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
+          EARLY: ${{ needs.new-code-lang.result }}
         run: |
           set -euo pipefail
+          # The job new-code-lang ran this same check beside the suites; a run where it did not succeed checks here.
+          if [ "$EARLY" = success ]; then
+            echo "checked in the job new-code-lang of this run"
+            exit 0
+          fi
           if [ "$EVENT" = "pull_request" ]; then
             BASE="$PR_BASE"
             HEAD="$PR_HEAD"
@@ -1163,8 +1216,14 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          EARLY: ${{ needs.new-code-lang.result }}
         run: |
           set -euo pipefail
+          # The job new-code-lang ran this same rule beside the suites; a run where it did not succeed checks here.
+          if [ "$EARLY" = success ]; then
+            echo "checked in the job new-code-lang of this run"
+            exit 0
+          fi
           printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           cargo run --locked --quiet --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- land-train require-migration --repo . --base "$(git merge-base "$PR_BASE" "$PR_HEAD")" --head "$PR_HEAD" --body-file "$RUNNER_TEMP/pr-body.md"
       # Evidence for the landing mode tested-ff: the full run of a train pull request says which tree it
