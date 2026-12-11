@@ -368,7 +368,7 @@ fn reconcile_cli_skips_running_refresh_and_fails_on_real_error() {
     fs::write(&token, "fixture").unwrap();
     fs::write(&state, "last proposal").unwrap();
     pg_worker_core::executable_test_support::write_executable(
-        &root.path().join("curl"),
+        root.path().join("curl"),
         r#"#!/bin/sh
 case "$*" in
   *'"refresh":"start"'*|*'"refresh":"status"'*) printf '{"scan":"%s"}\n200' "$SCAN" ;;
