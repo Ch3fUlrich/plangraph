@@ -54,11 +54,14 @@ def test_push_skips_heavy_jobs_only_for_a_text_only_merge(tmp_path, monkeypatch,
     monkeypatch.setenv("GITHUB_SHA", git("rev-parse", "HEAD" if merge else "HEAD^2").strip())
     assert cs.main(["select", "--event", "push"]) == 0
     out = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
-    assert {out[s] for s in cs.SUITES} == ({"false"} if skipped else {"true"})
-    assert (out.get("tested"), out["full"]) == (("true", "false") if skipped else (None, "true"))
+    # A push that is not a text-only merge runs the affected selection: the merged train already ran the full suite.
+    assert ({out[s] for s in cs.SUITES} == {"false"}) if skipped else ("true" in {out[s] for s in cs.SUITES})
+    assert (out.get("tested"), out["full"], out.get("affected")) == (
+        ("true", "false", "true") if skipped else (None, "false", "true"))
     needs = {"select": {"result": "success", "outputs": out}} | {j: {"result": "success"} for j in cs.ALWAYS}
     needs |= {s: {"result": "success"} for s in (*cs.SUITES, *cs.FOLLOWERS)} if not skipped else {}
-    assert cs.gate(needs, require_full=True) == []
+    # Only a tested merge satisfies a full-suite requirement; an affected selection satisfies the plain gate.
+    assert cs.gate(needs, require_full=skipped) == []
 
 
 def _repo(tmp_path):

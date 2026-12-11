@@ -488,7 +488,7 @@ def test_rust_tests_run_in_three_slices_of_one_archive():
     upload = next(s for s in build["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact"))
     assert upload["with"]["name"] == "rust-tests" and upload["with"]["if-no-files-found"] == "error"
     assert "cargo nextest archive" in next(s for s in build["steps"] if s.get("id") == "archive")["run"]
-    assert shards["needs"] == ["select", "rust"] and shards["if"] == "needs.select.outputs.rust == 'true'"
+    assert shards["needs"] == ["select", "rust"] and shards["if"] == "needs.select.outputs.rust == 'true' && needs.select.outputs.affected != 'true'"
     assert shards["strategy"] == {"fail-fast": False, "matrix": {"shard": [1, 2, 3]}}
     assert shards["name"] == "Rust workspace tests (shard ${{ matrix.shard }} of 3)"
     download = next(s for s in shards["steps"] if str(s.get("uses", "")).startswith("actions/download-artifact"))
