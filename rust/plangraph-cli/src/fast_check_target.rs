@@ -5,14 +5,16 @@ use pg_worker_core::cargo_pool::{LockWaitSample, LockWaitTracker};
 #[cfg(all(test, unix))]
 use pg_worker_core::executable_test_support;
 use pg_worker_core::stall::spawn_retrying;
-use std::io::{self, BufRead, Write};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const POOL_BUSY: &str = "cargo pool busy";
 const SLOT_WAIT_ERROR: &str = "PG_FAST_CHECK_SLOT_WAIT_S must be whole seconds from 0 to 7200";
-const SLOT_RETRY_INTERVAL: Duration = Duration::from_millis(200);
+#[path = "fast_check_queue.rs"]
+mod queue;
+use queue::acquire_slot_with_wait;
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -465,86 +467,21 @@ pub(super) fn resolve_with_cap(
         mount.revalidate().map_err(|error| error.to_string())?;
     }
     let mut report = pg_worker_core::disk_hygiene::Report::default();
-    let _ = cargo_pool::enforce_pool(primary, cap_bytes, true, &mut report);
+    let _ = cargo_pool::enforce_pool_cap(primary, &slots[1..], cap_bytes, true, &mut report);
+    refuse_without_check_slot(slots.len())?;
     acquire_slot_with_wait(primary, slots.len(), run, wait, guard)
 }
 
-/// Wait for a pool lease: an own slot, else the writers' primary shared; only reclaim of the
-/// primary while every other slot is leased makes a check wait.
-fn acquire_slot_with_wait(
-    primary: &Path,
-    count: usize,
-    run: &str,
-    timeout: Duration,
-    #[allow(unused_variables)] guard: &MountGuard,
-) -> Result<cargo_pool::SlotLease> {
-    let started = Instant::now();
-    let mut announced = false;
-    let result = loop {
-        #[cfg(target_os = "linux")]
-        let attempt = if let Some(mount) = guard {
-            mount.revalidate().map_err(|error| error.to_string())?;
-            cargo_pool::acquire_check_slot_with(primary, count, run, None, |path| {
-                mount.directory(path).map(Some)
-            })
-        } else {
-            cargo_pool::acquire_check_slot(primary, count, run, None)
-        };
-        #[cfg(not(target_os = "linux"))]
-        let attempt = cargo_pool::acquire_check_slot(primary, count, run, None);
-        let busy = match attempt {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => error,
-            result => break result.map_err(|error| format!("cargo pool: {error}")),
-        };
-        if !announced {
-            eprintln!(
-                "fast-checks: {busy}; waiting up to {}s for a slot\n{}",
-                timeout.as_secs_f64(),
-                holder_lines(primary, count)
-            );
-            announced = true;
-        }
-        let remaining = timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            break Err(format!(
-                "{POOL_BUSY}: {busy}; timed out after {}s waiting for a slot\n{}",
-                timeout.as_secs_f64(),
-                holder_lines(primary, count)
-            ));
-        }
-        std::thread::sleep(remaining.min(SLOT_RETRY_INTERVAL));
-    };
-    let waited = started.elapsed().as_secs_f64();
-    println!("fast-checks slot wait seconds: {waited:.3}");
-    if let (true, Ok(lease)) = (announced, &result) {
-        eprintln!(
-            "fast-checks: slot {} after {waited:.3} s wait",
-            lease.slot_index
-        );
+/// Slot zero belongs to the writers, so a pool of one holds no slot a check could ever lease:
+/// waiting would only run out the whole timeout.
+fn refuse_without_check_slot(count: usize) -> Result<()> {
+    if count < 2 {
+        return Err(format!(
+            "{POOL_BUSY}: the cargo pool has {count} slot and none is reserved for checks; \
+             nothing to wait for"
+        ));
     }
-    result
-}
-
-fn holder_lines(primary: &Path, count: usize) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let records = cargo_pool::slot_holders(primary, count).unwrap_or_default();
-    (0..count)
-        .map(
-            |i| match records.get(i).and_then(|(_, record)| record.as_ref()) {
-                Some(record) => format!(
-                    "fast-checks: slot {i} held by {} pid={} for {} s",
-                    record.run_id,
-                    record.pid,
-                    now.saturating_sub(record.acquired_at)
-                ),
-                None => format!("fast-checks: slot {i} lease unreadable"),
-            },
-        )
-        .collect::<Vec<_>>()
-        .join("\n")
+    Ok(())
 }
 
 #[cfg(test)]
@@ -578,18 +515,16 @@ fn resolve_cargo_target_uses_shared_pool_instead_of_worktree_target() {
     let mut paths: Vec<_> = own.iter().map(|lease| lease.path.clone()).collect();
     paths.dedup();
     assert_eq!(paths.len(), own.len(), "every pool slot is leased once");
-    // Once the pool slots are taken, checks share the writers' primary instead of waiting.
-    let third = resolve_cargo_target(&worktree, &primary, "fc-test-3", TEST_WAIT, &None).unwrap();
-    let fourth = resolve_cargo_target(&worktree, &primary, "fc-test-4", TEST_WAIT, &None).unwrap();
-    assert_eq!(
-        (third.path.as_path(), fourth.path.as_path()),
-        (primary.as_path(), primary.as_path())
-    );
-    assert!(!third.exclusive() && !fourth.exclusive());
+    let busy =
+        resolve_cargo_target(&worktree, &primary, "check-full", Duration::ZERO, &None).unwrap_err();
+    assert!(busy.starts_with(POOL_BUSY), "{busy}");
     assert!(!worktree.join("rust/target").exists());
+    assert!(!primary.exists());
     assert_eq!(
-        jail_binary(&third.path),
-        primary.join(format!("debug/pg-jail{}", std::env::consts::EXE_SUFFIX))
+        jail_binary(&own[0].path),
+        own[0]
+            .path
+            .join(format!("debug/pg-jail{}", std::env::consts::EXE_SUFFIX))
     );
 }
 

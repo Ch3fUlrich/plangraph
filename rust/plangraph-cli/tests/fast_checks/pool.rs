@@ -47,7 +47,7 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let run = |wait, args: &[&str]| {
+    let run_in = |state: &std::path::Path, wait, args: &[&str]| {
         fast_checks_with_fixture_target(&primary)
             .current_dir(root)
             .args(["fast-checks", "--base", &base])
@@ -55,11 +55,12 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
             .env("PATH", &path)
             .env("HOME", fixture.path())
             .env("CARGO_HOME", fixture.path())
-            .env("PLANGRAPH_STATE_DIR", fixture.path().join("state"))
+            .env("PLANGRAPH_STATE_DIR", state)
             .env("PG_FAST_CHECK_SLOT_WAIT_S", wait)
             .output()
             .unwrap()
     };
+    let run = |wait, args: &[&str]| run_in(&fixture.path().join("state"), wait, args);
     let count = cargo_pool::configured_slot_count(&primary);
     let held: Vec<_> = (0..count)
         .map(|i| cargo_pool::acquire_slot(&primary, count, &format!("busy-{i}"), None).unwrap())
@@ -80,6 +81,24 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
         );
     }
     assert!(!stderr.contains("fixture-cargo-ran"), "{stderr}");
+    let now = pg_worker_core::run::finalize::now() as u64;
+    let waits = cargo_pool::check_queue_waits(&fixture.path().join("state"), now).unwrap();
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    let wait = &waits[0];
+    assert!(
+        wait.finished.is_some() && wait.waited_ms >= 1000,
+        "{wait:?}"
+    );
+    assert_eq!(wait.queued_on.len(), count - 1);
+    for (index, holder) in wait.queued_on.iter().enumerate() {
+        let expected = format!("busy-{}", index + 1);
+        assert_eq!(holder.run_id.as_deref(), Some(expected.as_str()));
+        assert_eq!(holder.pid, Some(std::process::id()));
+        assert_ne!(
+            holder.lock_path,
+            pg_worker_core::cargo_cache::lease_lock_path(&primary).unwrap()
+        );
+    }
     assert!(stderr
         .lines()
         .last()
@@ -118,4 +137,11 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
         git(root, &["show", &format!("{reference}:{head}")]),
         red.trim()
     );
+
+    // A queue record that cannot be written only warns: the admitted check still runs.
+    let blocked = fixture.path().join("not-a-directory");
+    fs::write(&blocked, "file").unwrap();
+    let unrecorded = run_in(&blocked, "0", &["--owned-worktree"]);
+    let stderr = String::from_utf8_lossy(&unrecorded.stderr);
+    assert!(stderr.contains("fixture-cargo-ran"), "{stderr}");
 }

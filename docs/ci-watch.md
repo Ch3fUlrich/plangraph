@@ -4,14 +4,18 @@ Run `plangraph ci-watch` from a plangraph checkout with authenticated `gh` on PA
 It scans completed `tests.yml` runs, paginates open PRs and jobs, reads one page
 (100 newest) of runs per main branch or open PR head, and takes only the newest completed run per open PR head/event or main branch/event.
 PR runs must match the current open PR head SHA. Successful newest runs suppress
-older failures. Closed PRs, drafts, `CI probe:` PRs are ignored and landing trains (`land/*` branches) file no CI-FIX item; a train's failure still reaches the writer recorded for it in `owners.json`. Each pass sweeps before it scans, so an item of an old head is cancelled before the same failing test is filed on the new head. The sweep cancels (reason recorded in the keeper) and forgets every tracked CI-FIX item
-whose PR closed, became a draft, probe or train, or whose head moved past the failing run's head (`sha` in
-`tasks.jsonl`, read from the stored run for older rows); a refused cancel, or a run without `--keeper`, keeps the item and its local row for the next pass. The repository comes from origin.
+older failures. Closed PRs, drafts and `CI probe:` PRs are excluded. Batch
+failures reach the writer recorded in `owners.json`. Other PR failures stay
+in the local task ledger. Each pass sweeps older tracked PR items before
+scanning. The sweep closes items when their PR merges, closes, becomes a draft,
+probe or train, or moves beyond the failing SHA. For merged PRs an explicit
+GO decision in the merge subject is included in the keeper cancellation reason.
+The repository comes from origin.
 Run queries are capped at one page (newest first), so API use is one call per
 open PR head plus one for main and does not grow with run history.
 
 `--dry-run` prints proposed actions without writing state, rerunning jobs or
-calling keeper. `--keeper` creates priority 10 lanes under
+calling keeper. `--keeper` creates priority 10 lanes for main failures under
 `plangraph:PH-ORCH-SETUP` using the keeper CLI's `PG_URL` and `PG_TOKEN_FILE`.
 The CLI loads `~/.config/plangraph/plangraph.env` (or `PLANGRAPH_ENV_FILE`);
 process environment overrides file values. The token must be allowed to create
@@ -20,7 +24,10 @@ or terminal parent is reported; ci-watch never changes that parent. Keeper
 uses its project default review tier. Keeper outages leave tasks locally
 for the next invocation to retry; delivery errors never stop other local tasks.
 Unavailable logs/jobs produce fallback tasks, and refused reruns escalate to tasks.
-Delivery failures return exit 2 after all local tasks are saved and printed.
+Retryable delivery failures return exit 2 after all local tasks are saved and
+printed. Permanent CI-FIX create refusals emit one line with the keeper reason
+and record it in `create-refusals.json`. The timer can finish successfully
+while a refused task remains local.
 Definitions have Why:/How: descriptions bounded to keeper's 200/2000-character
 title and description limits and credential guard. Keeper receives bounded,
 scrubbed copies; the full versions of test IDs and excerpts stay local.
@@ -38,17 +45,19 @@ lane while the local head/test row stays unique. A closed lane for the same run
 is already handled. Recurrence sightings are deduplicated by run/attempt/action.
 A rerun reservation is written before the request to prevent repeat requests
 if GitHub's response is lost; inspect GitHub before manually removing one.
-For obsolete PR tasks, keeper `not_found` counts as closed. A cancel refused
-because of active dependents is reported once and recorded by keeper key and
-first refusal time in `cancel-active-dependents.json`. Later sweeps check that
-key without sending another cancel and remove the record when the item closes.
-Other keeper errors leave the cancel eligible for retry.
+For obsolete PR tasks and main tasks after a green run, keeper `not_found`
+counts as closed. A permanent cancel refusal is reported once and recorded
+with its reason in `cancel-active-dependents.json`. Later runs look up the key
+and clear the record when the item closes. A confirmed merge GO can authorize
+one new cancellation reason. Transient keeper errors remain eligible for retry.
 
 `deploy/ci-watch/flakes.toml` maps exact pytest/Rust test IDs to keeper items.
 Known flakes get one failed-job rerun per run ID; a GitHub attempt greater than
 one also counts as already rerun. Further sightings produce fix tasks and
 recurrence records. Other failures on a mixed run get tasks immediately.
 Unparsed build/job failures get a `<job-failure>` task rather than disappearing.
+Nextest `TIMEOUT` lines keep both the binary and test names in the fix task.
+The excerpt preserves any stack output near the timeout.
 Job logs are streamed with a 1 MiB read cap (plus one sentinel byte); excerpts
 contain at most 40 lines. Provider tokens, JWTs, private key blocks, secret
 assignments, bearer tokens,

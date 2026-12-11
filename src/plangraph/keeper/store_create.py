@@ -16,6 +16,7 @@ from ..views import cancelled_gate_dependencies
 from .auth import validate_family
 from .brief import creation_error, superseded_contract
 from .errors import Refused
+from .context_sources import decision_ids
 from .credential_guard import guard
 from .item_fixes import check_fix_limit
 from .item_fields import (CLOCK_PREMISE_FIELDS, MODEL_FIELDS, SMALL_FIELDS, check_choices,
@@ -309,8 +310,13 @@ class CreateMixin:
         return gate
 
     def _normalise_create(self, raw, principal, *, stored=False):
+        """Validate a new definition and capture its explicit note before folding metadata."""
         self._checked_priority(raw.get("priority", 0))
         definition = self._normalise(raw)
+        # Only a note that cites a decision is recorded: every other creation keeps its
+        # exact event payload, so existing event kinds hash as before.
+        if not stored and decision_ids(raw.get("note")):
+            definition["premise_note"] = raw["note"]
         if not stored and raw.get("priority") is None \
                 and definition["id"].startswith("LE-"):
             definition["priority"] = LE_DEFAULT_PRIORITY
@@ -327,6 +333,7 @@ class CreateMixin:
         return creation_tier(raw, definition, principal)
 
     def _insert_item(self, principal, definition, now):
+        """Insert one definition and record the premise values available at creation."""
         state = definition["state"]
         epoch = 1 if state in ("claimed", "in_review") else 0
         row = {
@@ -367,6 +374,8 @@ class CreateMixin:
                 (definition["key"], dep))
         created = {"state": "open", "priority": row["priority"],
                    "review_tier": row["review_tier"]}
+        if "premise_note" in definition:
+            created["premise_note"] = definition["premise_note"]
         for name in SMALL_FIELDS:
             if row[name] is not None:
                 created[name] = row[name]

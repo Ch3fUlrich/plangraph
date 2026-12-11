@@ -1,6 +1,6 @@
 //! Leased fixed-size pool of Cargo target directories with a per-slot size cap.
 use crate::{
-    cargo_cache::{try_exclusive_lease, try_shared_lease, ExclusiveLease},
+    cargo_cache::{try_exclusive_lease, ExclusiveLease},
     disk_hygiene::Report,
     run::record_io::atomic_write_private,
     sweep_runs,
@@ -13,8 +13,9 @@ use std::{
 };
 
 pub use crate::cargo_pool_telemetry::{
-    count_cargo_lock_waits, host_name, record_lock_wait, summarize_lock_waits, LockWaitSample,
-    LockWaitSummary, LockWaitTracker,
+    check_queue_waits, count_cargo_lock_waits, host_name, record_check_queue, record_lock_wait,
+    summarize_lock_waits, summarize_recent_lock_waits, CheckQueueHolder, CheckQueueWait,
+    LockWaitSample, LockWaitSummary, LockWaitTracker,
 };
 
 pub use crate::cargo_pool_trim::{enforce_pool_cap, enforce_review_slots};
@@ -481,7 +482,7 @@ fn reap_stale_leases_with(
         if !lease_path.exists() {
             continue;
         }
-        let Some(_flock) = try_slot_lease(slot, anchored.as_deref(), true)? else {
+        let Some(_flock) = try_slot_lease(slot, anchored.as_deref())? else {
             continue;
         };
         let parsed = read_slot_record(&lease_path);
@@ -521,11 +522,7 @@ pub fn acquire_slot_with(
     lease_idle_slot(&slots, 0, run_id, &directory)?.ok_or_else(|| all_busy(slots.len()))
 }
 
-/// Lease a target for a check run without holding writers off the primary (slot 0, the
-/// writers' shared target): an idle slot of `1..count` exclusively, else the primary under the
-/// shared lease writers take. Cargo's build-directory lock keeps two cargo processes from writing
-/// the primary at once; the shared lease keeps reclaim away. WouldBlock only while reclaim holds
-/// the primary and every other slot is leased.
+/// Lease an idle check slot. Slot zero is reserved for writer builds.
 pub fn acquire_check_slot(
     primary: &Path,
     count: usize,
@@ -546,24 +543,9 @@ pub fn acquire_check_slot_with(
     directory: impl Fn(&Path) -> io::Result<Option<fs::File>>,
 ) -> io::Result<SlotLease> {
     let slots = pool_slots(primary, count)?;
-    reap_stale_leases_with(&slots, state, &directory)?;
-    if let Some(lease) = lease_idle_slot(&slots, 1, run_id, &directory)? {
-        return Ok(lease);
-    }
-    let parent = primary.parent().map(&directory).transpose()?.flatten();
-    let anchored = anchored_slot(parent.as_ref(), primary);
-    let Some(flock) = try_slot_lease(primary, anchored.as_deref(), false)? else {
-        return Err(all_busy(slots.len()));
-    };
-    directory(primary)?;
-    Ok(SlotLease {
-        slot_index: 0,
-        path: primary.to_path_buf(),
-        run_id: run_id.to_owned(),
-        lease_file: None,
-        _flock: flock,
-        _parent: parent,
-    })
+    reap_stale_leases_with(&slots[1..], state, &directory)?;
+    lease_idle_slot(&slots, 1, run_id, &directory)?
+        .ok_or_else(|| all_busy((slots.len() - 1).max(1)))
 }
 
 fn all_busy(count: usize) -> io::Error {
@@ -583,17 +565,12 @@ fn anchored_slot(parent: Option<&fs::File>, slot: &Path) -> Option<PathBuf> {
 fn try_slot_lease(
     slot: &Path,
     #[allow(unused_variables)] anchored: Option<&Path>,
-    exclusive: bool,
 ) -> io::Result<Option<ExclusiveLease>> {
     #[cfg(target_os = "linux")]
     if let Some(path) = anchored {
-        return crate::cargo_cache::try_mounted_lease(path, exclusive);
+        return crate::cargo_cache::try_mounted_lease(path, true);
     }
-    if exclusive {
-        try_exclusive_lease(slot)
-    } else {
-        try_shared_lease(slot)
-    }
+    try_exclusive_lease(slot)
 }
 
 fn lease_idle_slot(
@@ -606,7 +583,7 @@ fn lease_idle_slot(
         let parent = slot.parent().map(&directory).transpose()?.flatten();
         let anchored = anchored_slot(parent.as_ref(), slot);
         let locked = anchored.as_deref().unwrap_or(slot);
-        let Some(flock) = try_slot_lease(slot, anchored.as_deref(), true)? else {
+        let Some(flock) = try_slot_lease(slot, anchored.as_deref())? else {
             continue;
         };
         directory(slot)?;

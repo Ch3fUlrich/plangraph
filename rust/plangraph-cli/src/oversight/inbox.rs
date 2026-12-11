@@ -61,6 +61,16 @@ impl Reading<'_> {
 
 impl Inbox {
     pub fn observe(&mut self, reading: &Reading<'_>, signals: Vec<Signal>) -> Changes {
+        self.observe_with_coverage(reading, signals, true)
+    }
+
+    /// Publish proven signals while leaving absent signals untouched on incomplete reads.
+    pub fn observe_with_coverage(
+        &mut self,
+        reading: &Reading<'_>,
+        signals: Vec<Signal>,
+        complete: bool,
+    ) -> Changes {
         let mut changes = Changes::default();
         let mut active = BTreeSet::new();
         for signal in signals {
@@ -68,6 +78,9 @@ impl Inbox {
             if active.insert(key.clone()) {
                 self.fire(reading, key, signal, &mut changes);
             }
+        }
+        if !complete {
+            return changes;
         }
         let now = timestamp(reading.now);
         for finding in self.findings.values_mut() {
@@ -115,7 +128,9 @@ impl Inbox {
                 finding.severity = previous.raise();
             }
             finding.last_seen = now;
-            finding.count = finding.count.saturating_add(1);
+            finding.count = signal
+                .window_count
+                .unwrap_or_else(|| finding.count.saturating_add(1));
             finding.passes = 0;
             finding.summary = signal.summary;
             finding.evidence = signal.evidence;

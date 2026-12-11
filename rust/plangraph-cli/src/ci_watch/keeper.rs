@@ -10,7 +10,7 @@ const LESSONS: &str = "plangraph:LESSONS-ENFORCE";
 pub(super) enum Cancellation {
     Closed,
     Open,
-    ActiveDependents,
+    Refused(String),
 }
 
 /// Store used to look up and register deferred slices.
@@ -20,7 +20,30 @@ pub trait SliceKeeper {
 }
 pub(super) trait Keeper {
     fn show(&mut self, key: &str) -> Result<Option<Value>>;
-    fn create(&mut self, item: Value) -> Result<()>;
+    fn create(&mut self, item: Value) -> CreateResult<()>;
+}
+
+pub(super) type CreateResult<T> = std::result::Result<T, CreateFailure>;
+
+#[derive(Debug)]
+pub(super) struct CreateFailure {
+    message: String,
+    permanent: bool,
+}
+
+impl From<String> for CreateFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            permanent: false,
+        }
+    }
+}
+
+impl From<&str> for CreateFailure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
 }
 pub(crate) struct Http {
     agent: ureq::Agent,
@@ -38,39 +61,103 @@ impl Http {
             .build()
             .send_json(serde_json::json!({"key": key, "reason": reason}))
             .map_err(|_| "keeper cancel request failed".to_owned())?;
-        let status = response.status();
-        if status.is_success() {
+        let status = response.status().as_u16();
+        if response.status().is_success() {
             return Ok(Cancellation::Closed);
         }
-        if matches!(status.as_u16(), 404 | 409) {
-            if let Ok(body) = response.body_mut().with_config().limit(4096).read_json() {
-                if let Some(result) = cancel_refusal(status.as_u16(), key, &body) {
-                    return Ok(result);
-                }
-            }
+        let body = refusal_body(&mut response);
+        cancel_refusal(status, key, &body)
+            .ok_or_else(|| format!("keeper cancel {}", refusal_message(status, &body)))
+    }
+
+    /// Submit a batch and retain the keeper's bounded, scrubbed refusal details.
+    fn create_checked(&mut self, items: Vec<Value>) -> CreateResult<()> {
+        let mut response = self
+            .agent
+            .post(format!("{}/v1/create_items?fmt=json", self.base))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_json(serde_json::json!({"items":items}))
+            .map_err(|_| CreateFailure::from("keeper create_items request failed"))?;
+        if response.status().is_success() {
+            return Ok(());
         }
-        Err(format!("keeper cancel returned HTTP {status}"))
+        let status = response.status().as_u16();
+        let body = refusal_body(&mut response);
+        Err(CreateFailure {
+            message: format!("keeper create_items {}", refusal_message(status, &body)),
+            permanent: permanent_refusal(status, &body),
+        })
     }
 }
 
+/// Read only a small error object. A gateway can return a non-JSON body.
+fn refusal_body(response: &mut ureq::http::Response<ureq::Body>) -> Value {
+    response
+        .body_mut()
+        .with_config()
+        .limit(4096)
+        .read_json()
+        .unwrap_or(Value::Null)
+}
+
+/// Format a keeper refusal for the durable ledger and single-line logs.
+fn refusal_message(status: u16, body: &Value) -> String {
+    let field = |key: &str| {
+        logs::scrub(body[key].as_str().unwrap_or_default())
+            .chars()
+            .take(640)
+            .map(|character| {
+                if character.is_control() {
+                    ' '
+                } else {
+                    character
+                }
+            })
+            .collect::<String>()
+    };
+    format!("HTTP {status} {} {}", field("error"), field("msg"))
+        .trim_end()
+        .to_owned()
+}
+
+/// Permission and request validation refusals need changed input. A refused token (401) is repaired without it.
+fn permanent_refusal(status: u16, body: &Value) -> bool {
+    matches!(status, 403 | 413 | 422)
+        || (status == 404 && body["error"] == "not_found")
+        || (status == 400
+            && body["error"]
+                .as_str()
+                .is_some_and(|code| !matches!(code, "locked" | "unavailable" | "conflict")))
+}
+
+/// A missing item is closed. A conflict is final only when the keeper names an unrepairable edge.
 fn cancel_refusal(status: u16, key: &str, body: &Value) -> Option<Cancellation> {
-    match (status, body["error"].as_str()) {
-        (404, Some("not_found")) => Some(Cancellation::Closed),
-        (409, Some("conflict")) => {
-            let prefix = format!("{key} has active dependents");
-            let suffix = body["msg"].as_str()?.strip_prefix(&prefix)?;
-            (suffix.is_empty() || suffix.starts_with(';')).then_some(Cancellation::ActiveDependents)
-        }
-        _ => None,
+    let code = body["error"].as_str();
+    if (status, code) == (404, Some("not_found")) {
+        return Some(Cancellation::Closed);
     }
+    let edge_refusal = (status, code) == (409, Some("conflict"))
+        && body["msg"]
+            .as_str()
+            .and_then(|message| message.strip_prefix(key))
+            .is_some_and(|suffix| {
+                suffix == " has active dependents"
+                    || suffix.starts_with(" has active dependents;")
+                    || suffix.starts_with(" has dependents whose edge this cancel cannot repair:")
+            });
+    (edge_refusal || permanent_refusal(status, body))
+        .then(|| Cancellation::Refused(refusal_message(status, body)))
 }
 
 impl Keeper for Http {
     fn show(&mut self, key: &str) -> Result<Option<Value>> {
         SliceKeeper::show(self, key)
     }
-    fn create(&mut self, item: Value) -> Result<()> {
-        self.create_items(vec![item])
+    fn create(&mut self, item: Value) -> CreateResult<()> {
+        self.create_checked(vec![item])
     }
 }
 impl SliceKeeper for Http {
@@ -91,25 +178,10 @@ impl SliceKeeper for Http {
         }
     }
     fn create_items(&mut self, items: Vec<Value>) -> Result<()> {
-        self.agent
-            .post(format!("{}/v1/create_items?fmt=json", self.base))
-            .header("Authorization", format!("Bearer {}", self.token))
-            .send_json(serde_json::json!({"items":items}))
-            .map_err(|_| {
-                "keeper create_items refused; check token permissions and parent state".to_owned()
-            })?;
-        Ok(())
+        self.create_checked(items)
+            .map_err(|failure| failure.message)
     }
 }
-/// Cancels the fix task `key` in the keeper (main is green again).
-pub fn cancel(env: &BTreeMap<String, String>, key: &str) -> Result<()> {
-    match cancel_for(env, key, Some("main is green again"))? {
-        Cancellation::Closed => Ok(()),
-        Cancellation::ActiveDependents => Err("keeper cancel refused: active dependents".into()),
-        Cancellation::Open => Err("keeper item is still open".into()),
-    }
-}
-
 /// Checks the fix task and cancels it when a reason is provided.
 pub(super) fn cancel_for(
     env: &BTreeMap<String, String>,
@@ -152,7 +224,22 @@ pub fn define(
     task: &mut Task,
     tasks: &std::path::Path,
 ) -> Result<bool> {
-    deliver_with(&mut http(env)?, task, &mut |task| persist_row(tasks, task))
+    let ledger = tasks.with_file_name("create-refusals.json");
+    let _lock = crate::atomic::lock(&ledger).map_err(|error| error.to_string())?;
+    let mut refusals: BTreeMap<String, String> = super::read(&ledger)?;
+    if refusals.contains_key(&task.key) {
+        return Ok(false);
+    }
+    match deliver_with(&mut http(env)?, task, &mut |task| persist_row(tasks, task)) {
+        Ok(delivered) => Ok(delivered),
+        Err(failure) if failure.permanent => {
+            refusals.insert(task.key.clone(), failure.message.clone());
+            super::save(&ledger, &refusals)?;
+            println!("keeper create refused: {}: {}", task.key, failure.message);
+            Ok(false)
+        }
+        Err(failure) => Err(failure.message),
+    }
 }
 
 pub(super) fn define_flake(env: &BTreeMap<String, String>, evidence: &Evidence) -> Result<()> {
@@ -165,7 +252,7 @@ pub(super) fn ensure_flake(keeper: &mut impl Keeper, evidence: &Evidence) -> Res
     if keeper.show(&key)?.is_some() {
         return Ok(());
     }
-    active_parent(keeper, LESSONS)?;
+    active_parent(keeper, LESSONS).map_err(|failure| failure.message)?;
     let title = format!("Fix flaky {} test {}", evidence.suite, evidence.test);
     let description = format!(
         "Why: A {} test failed and passed on a same-SHA retry. CI stayed red. \
@@ -182,16 +269,20 @@ pub(super) fn ensure_flake(keeper: &mut impl Keeper, evidence: &Evidence) -> Res
         "description": contract_text(&description, 2000),
         "done_criteria": "The test passes five same-head runs, including one full-worker run"
     }))
+    .map_err(|failure| failure.message)
 }
 
-fn active_parent(keeper: &mut impl Keeper, key: &str) -> Result<()> {
-    let parent = keeper
-        .show(key)?
-        .ok_or_else(|| format!("keeper parent {key} is missing"))?;
-    if terminal(&parent)? {
-        return Err(format!("keeper parent {key} must be active"));
-    }
-    Ok(())
+/// Check the attachment gate before sending a create.
+fn active_parent(keeper: &mut impl Keeper, key: &str) -> CreateResult<()> {
+    let message = match keeper.show(key)? {
+        Some(parent) if !terminal(&parent)? => return Ok(()),
+        Some(_) => format!("keeper parent {key} must be active"),
+        None => format!("keeper parent {key} is missing"),
+    };
+    Err(CreateFailure {
+        message,
+        permanent: true,
+    })
 }
 
 fn terminal(item: &Value) -> Result<bool> {
@@ -209,14 +300,14 @@ pub(super) fn persist_row(path: &std::path::Path, task: &Task) -> Result<()> {
 }
 #[cfg(test)]
 fn deliver(keeper: &mut impl Keeper, task: &mut Task) -> Result<bool> {
-    deliver_with(keeper, task, &mut |_| Ok(()))
+    deliver_with(keeper, task, &mut |_| Ok(())).map_err(|failure| failure.message)
 }
 /// `before_create` runs with the row's selected key set, right before the keeper is asked to create it.
 fn deliver_with(
     keeper: &mut impl Keeper,
     task: &mut Task,
     before_create: &mut dyn FnMut(&Task) -> Result<()>,
-) -> Result<bool> {
+) -> CreateResult<bool> {
     let mut key = task.keeper_key.clone().unwrap_or_else(|| task.key.clone());
     let marker = format!("[ci-watch-run:{}]", task.run_id);
     if let Some(item) = keeper.show(&key)? {

@@ -172,7 +172,27 @@ impl Layout<'_> {
         }
         let (builds, skipped) = build_inventory;
         let build_paths = builds.iter().map(|row| row.primary.clone());
-        let all_shared: Vec<_> = self.shared.iter().cloned().chain(build_paths).collect();
+        let default = crate::cargo_cache::default_shared_target(self.home);
+        // A displaced default can still have pool slots after the primary was removed.
+        // Leave paths on configured mounts to the mount inventory and reject a symlink leaf.
+        let historical = !builds
+            .iter()
+            .map(|row| &row.mount)
+            .chain(skipped.iter().map(|row| &row.mount))
+            .filter(|path| path.is_absolute() && path.parent().is_some())
+            .any(|mount| crate::cargo_cache::under_roots(&default, &[mount]))
+            && match default.symlink_metadata() {
+                Ok(meta) => meta.is_dir(),
+                Err(error) => error.kind() == io::ErrorKind::NotFound,
+            };
+        let historical = historical.then_some(default);
+        let all_shared: Vec<_> = self
+            .shared
+            .iter()
+            .cloned()
+            .chain(build_paths)
+            .chain(historical.iter().cloned())
+            .collect();
         let mut excluded = crate::cargo_pool::hygiene_exclusions(&all_shared, self.home);
         let unavailable = skipped.iter().map(|row| &row.mount).chain(
             builds
@@ -306,7 +326,7 @@ impl Layout<'_> {
             &mut report.summary,
             now,
             &mut permit,
-            mounted.clone(),
+            mounted.clone().chain(historical.iter()),
             legacy_primary,
         )?;
         self.nested_targets(

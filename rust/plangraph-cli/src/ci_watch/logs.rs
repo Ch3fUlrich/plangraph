@@ -22,29 +22,42 @@ pub fn scrub(text: &str) -> String {
     text
 }
 
+/// Extracts named failures and their scrubbed excerpts from a failed CI job log.
 pub fn failures(log: &str) -> BTreeMap<String, String> {
     let sanitized = scrub(log);
     let lines: Vec<_> = sanitized.lines().collect();
     let pytest = Regex::new(r"\b(?:FAILED|ERROR)\s+(.+)$").unwrap();
     let rust = Regex::new(r"\btest\s+(\S+)\s+\.\.\.\s+FAILED\b").unwrap();
     let panic = Regex::new(r"thread '([^']+)' panicked").unwrap();
+    let nextest_timeout = Regex::new(concat!(
+        r"^(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z)?[ \t]*TIMEOUT[ \t]+",
+        r"\[[ \t]*\d+(?:\.\d+)?s\][ \t]+(?:\([ \t]*\d+/[ \t]*\d+\)[ \t]+)?",
+        r"(\S+)[ \t]+(\S+)[ \t]*$",
+    ))
+    .unwrap();
     let mut found = BTreeMap::new();
     for (i, line) in lines.iter().enumerate() {
         let pytest = capture_id(&pytest, line)
             .map(pytest_id)
             .filter(|id| id.contains("::") || id.ends_with(".py"));
-        for id in pytest.into_iter().chain(
-            [&rust, &panic]
-                .into_iter()
-                .filter_map(|re| capture_id(re, line)),
-        ) {
-            if id == "main" {
-                continue;
-            }
+        let nextest = nextest_timeout
+            .captures(line)
+            .map(|fields| format!("{} {}", &fields[1], &fields[2]));
+        let ids = pytest
+            .into_iter()
+            .chain(
+                [&rust, &panic]
+                    .into_iter()
+                    .filter_map(|re| capture_id(re, line)),
+            )
+            .filter(|id| *id != "main")
+            .map(str::to_owned)
+            .chain(nextest);
+        for id in ids {
             let start = i.saturating_sub(19);
             let end = (start + 40).min(lines.len());
             found
-                .entry(id.to_owned())
+                .entry(id)
                 .or_insert_with(|| scrub(&lines[start..end].join("\n")));
         }
     }
@@ -79,5 +92,31 @@ pub(super) fn pytest_id(rest: &str) -> &str {
     match id.rfind('@') {
         Some(at) if at >= floor => &id[..at],
         _ => id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::failures;
+
+    #[test]
+    fn nextest_timeouts_keep_the_binary_and_test_in_the_failure_id() {
+        let log = "2026-01-02T03:04:05.1234567Z      TIMEOUT [ 180.002s] ( 1/10) example::alpha tests::waits\n\
+                   stack for alpha\n\
+                   TIMEOUT [ 180.002s] example::alpha tests::waits\n\
+                   TIMEOUT [ 180.003s] ( 2/10) example::beta tests::waits\n\
+                   TIMEOUT [ 180.003s] ( 3/10) example alpha::tests::waits\n\
+                   SLOW [  60.001s] ( 3/10) example::beta tests::eventually_passes\n\
+                   example test wrote TIMEOUT [ 9.00s] example::beta tests::message\n";
+        let failed = failures(log);
+        assert_eq!(
+            failed.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "example alpha::tests::waits",
+                "example::alpha tests::waits",
+                "example::beta tests::waits",
+            ],
+        );
+        assert!(failed["example::alpha tests::waits"].contains("stack for alpha"));
     }
 }

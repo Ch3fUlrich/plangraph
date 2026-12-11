@@ -78,6 +78,17 @@ def test_unknown_item_is_404(kp):
     err(kp.get("/v1/show?key=demo:NOPE-" + uid(), "reader"), 404, "not_found")
 
 
+def test_reconfirm_accepts_a_known_decision_from_a_router(kp):
+    """The public reconfirm endpoint records a verified router acknowledgement."""
+    need(kp, "decisions")
+    plan = make_plan(kp)
+    request = {"key": plan.key, "decision": "D-1"}
+    err(kp.post("reconfirm", "worker1", request), 403, "forbidden")
+    response = kp.post("reconfirm", "router", request)
+    assert response.status == 200 and response.json == {
+        "key": plan.key, "reconfirmed": "D-1"}
+
+
 def test_error_body_shape_for_every_refusal_class(kp):
     plan = make_plan(kp, 2, chain=True)
     first, second = plan.lanes

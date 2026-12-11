@@ -122,7 +122,7 @@ pub fn review_fallback_primary_in(
 ) -> Option<PathBuf> {
     let pool = crate::cargo_pool::pool_root(primary).ok()?;
     let roots: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
-    under_roots(&pool, &roots).then(|| home.join(".cache/plangraph/cargo-target"))
+    under_roots(&pool, &roots).then(|| default_shared_target(home))
 }
 
 /// Check the actual child setting against the host's configured writer target.
@@ -165,10 +165,15 @@ pub fn shared_target_from(
     Ok(cache_roots(configured, home, cwd)?.remove(0))
 }
 
+/// The original user-cache target and the fallback when no target is configured.
+pub(crate) fn default_shared_target(home: &Path) -> PathBuf {
+    home.join(".cache/plangraph/cargo-target")
+}
+
 fn cache_roots(configured: Option<&OsStr>, home: &Path, cwd: &Path) -> io::Result<Vec<PathBuf>> {
-    let configured = Path::new(configured.unwrap_or(OsStr::new("~/.cache/plangraph/cargo-target")));
-    let mut target = configured.to_path_buf();
-    if let Some(first) = configured.components().next() {
+    let mut target = configured.map_or_else(|| default_shared_target(home), PathBuf::from);
+    if let Some(first) = configured.and_then(|path| Path::new(path).components().next()) {
+        let configured = target.as_path();
         let first = first.as_os_str();
         if first == "~" {
             target = home.join(configured.strip_prefix(first).unwrap());
@@ -325,30 +330,38 @@ pub(crate) fn try_mounted_lease(target: &Path, exclusive: bool) -> io::Result<Op
     try_lease(target, mode, true)
 }
 
-#[cfg(unix)]
-fn try_lease(
-    target: &Path,
-    mode: libc::c_int,
-    #[allow(unused_variables)] mounted: bool,
-) -> io::Result<Option<CacheLease>> {
+/// Resolve the lease filename shared with the Cargo cache's other callers.
+pub fn lease_lock_path(target: &Path) -> io::Result<PathBuf> {
     let mut name = target
         .components()
         .next_back()
         .map(|c| c.as_os_str())
-        .filter(|name| *name != OsStr::new("/"))
+        .filter(|name| *name != std::ffi::OsStr::new("/"))
         .ok_or_else(|| io::Error::other("cache root needs a name"))?
         .to_os_string();
     name.push(".plangraph-lock");
     let parent = target
         .parent()
         .ok_or_else(|| io::Error::other("cache root needs a parent"))?;
+    Ok(parent.join(name))
+}
+
+#[cfg(unix)]
+fn try_lease(
+    target: &Path,
+    mode: libc::c_int,
+    #[allow(unused_variables)] mounted: bool,
+) -> io::Result<Option<CacheLease>> {
+    let path = lease_lock_path(target)?;
+    #[cfg(target_os = "linux")]
+    let parent = path.parent().expect("lease path has a parent");
     let mut options = OpenOptions::new();
     options.read(true).append(true).create(true);
     #[cfg(target_os = "linux")]
     if mounted {
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let lease = options.open(parent.join(name))?;
+    let lease = options.open(&path)?;
     #[cfg(target_os = "linux")]
     if mounted {
         let metadata = lease.metadata()?;

@@ -238,25 +238,120 @@ fn related(item: &Task, batch: &[Task]) -> bool {
                 .any(|a| member.files.iter().any(|b| super::scope::overlaps(a, b)))
     })
 }
-/// The highest-priority eligible item and the eligible items related to it (same family or
-/// sharing files), in launch order, up to `policy.batch_max_items`. Items of a batch share
-/// one writer; two batches never share a file because every other item is claimed on its own.
-pub fn pick_batch(ready: &Value, runs: &[Run], policy: &Policy) -> Vec<Task> {
-    let mut items = eligible(ready, runs).unwrap_or_default().into_iter();
-    let Some(seed) = items.next() else {
-        return Vec::new();
-    };
-    let mut batch = vec![seed];
-    let mut rest: Vec<Task> = items.collect();
-    let order: Vec<String> = batch.iter().chain(&rest).map(|t| t.key.clone()).collect();
-    let limit = policy.batch_max_items.max(1);
-    // An item related only through a later member still joins: scan until nothing is added.
+
+/// Pull the first connected set out of the priority-ordered candidates, up to the limit.
+fn take_related(rest: &mut Vec<Task>, limit: usize) -> Vec<Task> {
+    let mut batch = vec![rest.remove(0)];
     while batch.len() < limit {
         let Some(at) = rest.iter().position(|item| related(item, &batch)) else {
             break;
         };
         batch.push(rest.remove(at));
     }
+    batch
+}
+
+/// The highest-priority eligible item and the eligible items related to it (same family or
+/// sharing files), in launch order, up to `policy.batch_max_items`. Items of a batch share
+/// one writer; two batches never share a file because every other item is claimed on its own.
+pub fn pick_batch(ready: &Value, runs: &[Run], policy: &Policy) -> Vec<Task> {
+    let mut rest = eligible(ready, runs).unwrap_or_default();
+    if rest.is_empty() {
+        return Vec::new();
+    }
+    let order: Vec<String> = rest.iter().map(|t| t.key.clone()).collect();
+    let mut batch = take_related(&mut rest, policy.batch_max_items.max(1));
     batch.sort_by_key(|t| order.iter().position(|k| *k == t.key));
     batch
+}
+
+/// Group eligible items by area or shared write paths. Leave a group below the minimum unbatched.
+pub(super) fn form_batches(
+    ready: &Value,
+    runs: &[Run],
+) -> Result<(Vec<Vec<Task>>, Vec<Task>), String> {
+    validate_ready(ready)?;
+    let mut rest = eligible(ready, runs).unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    rest.retain(|item| seen.insert(item.key.clone()));
+    let by_priority = |a: &Task, b: &Task| {
+        effective(b)
+            .cmp(&effective(a))
+            .then(age(a).cmp(&age(b)))
+            .then(a.key.cmp(&b.key))
+    };
+    rest.sort_by(by_priority);
+    let mut batches = Vec::new();
+    let mut unbatched = Vec::new();
+    while !rest.is_empty() {
+        let mut group = take_related(&mut rest, usize::MAX);
+        group.sort_by(by_priority);
+        while !group.is_empty() {
+            // Keep enough candidates for a second batch when the last split would strand them.
+            let limit = if (21..25).contains(&group.len()) {
+                group.len() - 5
+            } else {
+                20
+            };
+            let mut batch = take_related(&mut group, limit);
+            if batch.len() >= 5 {
+                batch.sort_by(by_priority);
+                batches.push(batch);
+            } else {
+                unbatched.extend(batch);
+            }
+        }
+    }
+    batches.sort_by(|a, b| by_priority(&a[0], &b[0]));
+    Ok((batches, unbatched))
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    /// Forty related items form valid priority-ordered batches without held or built work.
+    #[test]
+    fn forms_priority_batches_without_reusing_or_including_unavailable_items() {
+        let mut items = Vec::new();
+        for (area, count) in [("ALPHA", 24), ("BETA", 9), ("GAMMA", 7)] {
+            for n in 0..count {
+                items.push(json!({
+                    "key":format!("demo:{area}-{n}"), "state":"open",
+                    "priority":if area == "GAMMA" && n == 0 { 10 } else { 5 },
+                    "files":[format!("src/{area}/{n}.rs")]
+                }));
+            }
+        }
+        for (key, state) in [
+            ("ALPHA-BUILT", "done"),
+            ("ALPHA-BLOCKED", "blocked"),
+            ("OMEGA-HELD", "open"),
+        ] {
+            items.push(json!({"key":format!("demo:{key}"),"state":state,"priority":10}));
+        }
+        let runs = [Run {
+            item_key: "demo:OMEGA-HELD".into(),
+            status: "running".into(),
+            role: "implement".into(),
+            ..Run::default()
+        }];
+        let (batches, unbatched) = form_batches(&json!({"items":items}), &runs).unwrap();
+        assert!(unbatched.is_empty());
+        assert_eq!(batches[0][0].key, "demo:GAMMA-0");
+        assert!(batches.iter().all(|batch| (5..=20).contains(&batch.len())));
+        assert!(batches.iter().all(|batch| batch
+            .iter()
+            .all(|task| family(&task.key) == family(&batch[0].key))));
+        let keys: Vec<_> = batches
+            .iter()
+            .flatten()
+            .map(|task| task.key.as_str())
+            .collect();
+        assert_eq!(keys.len(), 40);
+        assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), 40);
+        assert!(!keys.iter().any(|key| key.ends_with("-HELD")
+            || key.ends_with("-BUILT")
+            || key.ends_with("-BLOCKED")));
+    }
 }

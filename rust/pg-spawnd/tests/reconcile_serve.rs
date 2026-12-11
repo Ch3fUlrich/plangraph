@@ -18,17 +18,22 @@ fn reconcile_real_child_restart_locked_before_reclaim() {
     };
     use serde_json::json;
     use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let spawnd = binary::spawnd();
+    // The fixture keeps stdin open until it explicitly kills the stand-in.
+    let stand_in = || ChildGuard {
+        child: Command::new("cat")
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    };
     for live in [true, false] {
         let tmp = TempDir::new();
         let state = tmp.path().join("state");
         std::fs::create_dir(&state).unwrap();
-        let mut child = ChildGuard {
-            child: Command::new("sleep")
-                .arg("60")
-                .process_group(0)
-                .spawn()
-                .unwrap(),
-        };
+        let mut child = stand_in();
         let pid = child.child.id();
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
         let start: u64 = stat
@@ -71,9 +76,7 @@ fn reconcile_real_child_restart_locked_before_reclaim() {
         })
         .unwrap();
         // A real daemon stand-in is killed, not gracefully shut down.
-        let mut old = ChildGuard {
-            child: Command::new("sleep").arg("60").spawn().unwrap(),
-        };
+        let mut old = stand_in();
         if !live {
             child.child.kill().unwrap();
             child.child.wait().unwrap();
@@ -82,7 +85,7 @@ fn reconcile_real_child_restart_locked_before_reclaim() {
         assert!(!old.child.wait().unwrap().success());
         let socket = tmp.path().join("socket");
         let start_daemon = || ChildGuard {
-            child: Command::new(binary::spawnd())
+            child: Command::new(spawnd)
                 .args(["serve", "--state"])
                 .arg(&state)
                 .arg("--socket")

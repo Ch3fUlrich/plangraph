@@ -29,7 +29,7 @@ fn effects<'a>(gh: &'a mut Recorded, dir: &'a Path) -> impl Effects + 'a {
         repo: "o/r".into(),
         dir,
         define: |_: &mut Task| Ok(true),
-        close: |_: &str| Ok(()),
+        close: |_: &str| Ok(true),
     }
 }
 

@@ -2396,6 +2396,7 @@ name = "pg-hook"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "globset",
  "pg-worker-core",
  "regex",
  "serde",

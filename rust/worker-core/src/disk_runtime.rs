@@ -233,10 +233,15 @@ fn process_reader_output(
     args: &[&str],
     timeout: std::time::Duration,
 ) -> io::Result<Vec<u8>> {
+    crate::host_command::output(process_reader_command(reader)?.args(args), timeout)
+}
+
+/// Construct the read-only probe command from an absolute path.
+fn process_reader_command(reader: &Path) -> io::Result<std::process::Command> {
     if !reader.is_absolute() {
         return Err(io::Error::other("process reader must be absolute"));
     }
-    crate::host_command::output(std::process::Command::new(reader).args(args), timeout)
+    Ok(std::process::Command::new(reader))
 }
 
 #[cfg(target_os = "linux")]

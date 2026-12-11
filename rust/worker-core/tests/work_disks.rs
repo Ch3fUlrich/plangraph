@@ -100,18 +100,17 @@ mod builds {
                 None,
                 directory,
             )
-            .unwrap()
         };
-        let lease = acquire("pinned");
+        let lease = acquire("pinned").unwrap();
         assert_eq!(
             lease.path,
             probe.mounts[1].join("plangraph/cargo-target-pool/slot-1")
         );
         assert!(lease.exclusive());
         assert!(!probe.mounts[0].join("plangraph").exists());
-        let shared = acquire("shared");
-        assert_eq!(shared.path, pin.primary);
-        assert!(!shared.exclusive());
+        let full = acquire("full").unwrap_err();
+        assert_eq!(full.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(!pin.primary.exists());
     }
 
     #[test]

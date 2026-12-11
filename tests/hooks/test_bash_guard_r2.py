@@ -4,7 +4,9 @@ Each probe fails the guard if its fix is reverted. Rows are (test id, command).
 """
 import json
 
-from bash_guard_support import cases, guard, payload, run_hook  # noqa: F401 (guard is a fixture)
+import pytest
+
+from bash_guard_support import cargo_env, cases, guard, payload, run_hook  # noqa: F401 (guard is a fixture)
 
 # Substitutions nested inside ${...}, $((...)) and process substitution, in double quotes and bare.
 NESTED = [
@@ -86,3 +88,24 @@ def test_oversized_payload_exits_2_through_the_real_hook():
     proc = run_hook(big)
     assert proc.returncode == 2
     assert b"larger than" in proc.stderr
+
+
+@pytest.mark.parametrize(("protected", "shared"), [
+    ("env -u CARGO_TARGET_DIR -C {rust} cargo build",
+     "env -u CARGO_TARGET_DIR -C {rust} cargo build --target-dir {shared}"),
+    ("env -u CARGO_TARGET_DIR --chdir={rust} cargo build",
+     "env -u CARGO_TARGET_DIR --chdir={rust} CARGO_TARGET_DIR={shared} cargo build"),
+    ("cargo -C{rust} build", "cargo -C{rust} build --target-dir {shared}"),
+    ("export CARGO_TARGET_DIR={rust}/target; cargo build",
+     "export CARGO_TARGET_DIR={shared}; cargo build"),
+    ("CARGO_TARGET_DIR={rust}/target; cargo build", "CARGO_TARGET_DIR={shared}; cargo build"),
+    ("export CARGO_BUILD_TARGET_DIR={rust}/target; cargo build",
+     "export CARGO_BUILD_TARGET_DIR={shared}; cargo build"),
+])
+def test_cargo_target_wrapper_forms(guard, cargo_env, monkeypatch, protected, shared):
+    """Each spelling is denied only when its effective target enters the main checkout."""
+    if protected.startswith("CARGO_TARGET_DIR="):
+        monkeypatch.setenv("CARGO_TARGET_DIR", str(cargo_env.shared))
+    reason = guard.check(protected.format(**vars(cargo_env)), cwd=cargo_env.plain)
+    assert reason and "shared target" in reason
+    assert guard.check(shared.format(**vars(cargo_env)), cwd=cargo_env.plain) is None

@@ -205,22 +205,43 @@ fn bounded_status_continues_to_next_repository() {
     pg_worker_core::executable_test_support::write_executable(
         bin.join("git"),
         format!(
-            "#!/bin/sh\ncase \"$*\" in *checkout*status*) sleep 3;; esac\nexec {} \"$@\"\n",
+            "#!/bin/sh\ncase \"$*\" in *checkout*status*) echo \"$$\" > \"$HOME/status.pid\"; exec sleep 60;; esac\nexec {} \"$@\"\n",
             real.trim()
         ),
     );
+    // Healthy system and user discovery calls can consume more wall time
+    // together than the deadline for one stuck Git command.
+    pg_worker_core::executable_test_support::write_executable(
+        bin.join("systemctl"),
+        "#!/bin/sh\nsleep 0.4\ncase \"$*\" in *list-units*) echo fixture.service;; esac\nexit 0\n",
+    );
     git(tmp.path(), &["clone", "-q", "source", "next"]);
-    let start = std::time::Instant::now();
-    let out = sync_command(tmp.path())
+    let before = git(&tmp.path().join("checkout"), &["rev-parse", "HEAD"]);
+    let mut command = sync_command(tmp.path());
+    command
         .args(["--repo", "checkout", "--repo", "next"])
-        .env(
-            "PATH",
-            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-        )
-        .env("PG_REPO_SYNC_TIMEOUT_SECS", "1")
+        .env("PG_REPO_SYNC_TIMEOUT_SECS", "1");
+    let out =
+        pg_worker_core::host_command::capture(&mut command, std::time::Duration::from_secs(15))
+            .unwrap();
+    let pid: u32 = fs::read_to_string(tmp.path().join("status.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid > 1);
+    let probe = Command::new("kill")
+        .args(["-0", &pid.to_string()])
         .output()
         .unwrap();
-    assert!(start.elapsed() < std::time::Duration::from_millis(2500));
+    assert!(
+        !probe.status.success(),
+        "timed-out Git status process is still alive"
+    );
+    assert_eq!(
+        git(&tmp.path().join("checkout"), &["rev-parse", "HEAD"]),
+        before
+    );
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8(out.stdout)
         .unwrap()

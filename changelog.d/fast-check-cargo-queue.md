@@ -1,0 +1,1 @@
+- Keep fast checks off the primary Cargo target and expose slot holder and wait time in telemetry and oversight.

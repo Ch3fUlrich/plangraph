@@ -82,7 +82,7 @@ fn decision(home: &Path, env: &Env, o: &Options, state: &Path) -> Result<Value, 
     }
     let local = sources::registry_policy(home, &mut policy)?;
     let keeper = Keeper { env };
-    let ready = keeper.call("ready?fmt=json&all=1&agent=1&project=plangraph", None)?;
+    let ready = super::form::ready(&keeper)?;
     validate_ready(&ready)?;
     let running = sources::runs(env, &o.repo, &ready, state, home, o.dry || off)?;
     let (admitted, no_spec) = super::with_spec_write_sets(&ready, &o.repo);

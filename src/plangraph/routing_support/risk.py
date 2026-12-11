@@ -9,9 +9,11 @@ Maps risk bands to:
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
+from importlib.resources import files
 from typing import Sequence
 
 from plangraph.card_paths import normalise_path
@@ -95,6 +97,10 @@ _TOKEN_RULES = (
     ({"migration", "migrations"}, "high", ("migration",)),
     ({"live", "systemd", "deploy"}, "high", ("live-step",)),
 )
+# The improvement evaluator and its policy need the same path classification as gates.
+IMPROVE_PROTECTED_PATHS = tuple(json.loads(
+    files("plangraph").joinpath("config/improve_protected_paths.json").read_text(encoding="utf-8")
+))
 # Rule 3.3 classes that are HIGH by place: one table of (class, path regex, proposed tags),
 # read by _path_rules for every code path, before any size shortcut in evaluate_risk, so a
 # one-file S0 change on these paths is still at least high. A later class is one more row.
@@ -103,21 +109,7 @@ RULE_33_CLASSES: tuple[tuple[str, re.Pattern[str], tuple[str, ...]], ...] = tupl
     (name, re.compile(pattern), tags) for name, pattern, tags in (
         ("keeper-service-api", r"^(?:.*/)?src/plangraph/keeper/", ()),
         ("keeper-service-api", r"^(?:.*/)?keeper[^/]*/(?:api|server|service)[^/]*$", ()),
-        ("gate-files",
-         r"^(?:tools/(?:ci_commit_[^/]*|gate_wiring_check[^/]*|check_[^/]*|preflight[^/]*"
-         r"|merge_gate[^/]*|bench_gate|hooks/[^/]*)|\.githooks/.*"
-         r"|rust/plangraph-cli/src/land/(?:accept|chain|cli|go_verify|main_state|registrar|resolve)[^/]*"
-         r"|(?:.*/)?\.gitattributes)$", ()),
-        ("gate-files", r"^(?:.*/)?[^/]*(?:guard|validator|hook)s?[^/]*\.(?:py|rs|sh|toml)$", ()),
-        # The verdict and record tools decide what a review counts for; the classifier decides how
-        # much review a change needs. A change to either is as sensitive as a gate file.
-        ("gate-files", r"^(?:.*/)?tools/seat_[^/]+\.py$", ()),
-        ("gate-files", r"^(?:.*/)?src/plangraph/routing_support/risk\.py$", ()),
-        ("gate-files", r"^(?:.*/)?src/plangraph/spawner/(?:opencode_isolation|runner|service|prompt_input)\.py$", ()),
-        # The writer-family resolver decides which review seats a head excludes and whether a gpt
-        # review counts alone at train admission.
-        ("gate-files", r"^(?:.*/)?src/plangraph/review/family\.py$", ()),
-        ("gate-files", r"^(?:.*/)?rust/worker-core/src/writer_families[^/]*\.rs$", ()),
+        *(("gate-files", pattern, ()) for pattern in IMPROVE_PROTECTED_PATHS),
         ("gateway", r"(?:^|/)[^/]*gateway[^/]*(?:/|\.[a-z]+$)", ()),
         ("deploy-config", r"^(?:.*/)?(?:deployment|deploy|deployments)/[^/]+$", ("live-step",)),
         ("installer", r"^(?:.*/)?setup/[^/]+\.(?:sh|ps1|py|toml|ya?ml)$", ("live-step",)),

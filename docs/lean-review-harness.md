@@ -113,3 +113,19 @@ then the PATH prepared by the shared harness resolver, which can include NVM dir
 A missing executable returns exit 10 and a `client_missing` diagnostic before review starts.
 
 If the wait ends while a seat is live, `plangraph review` prints its run ID, expected end, and late review file path. It exits 3 while the review is pending, or exits 1 if a seat has already failed. Late files use `MISSING` for successful runs without a verdict and `ERROR` for failed runs or unusable verdicts. The foreground command issues approvals after all seats pass.
+
+### Claude review interpreter
+
+The scoped-test seat checks its Python executable, virtual environment and
+`pyvenv.cfg` paths before starting the test tools. It falls back to read-only
+review with `checkout_interpreter_refused` if Python startup resolves into
+the review checkout. The review environment drops `PYTHONHOME`,
+`PYTHONPATH` and `PYTHONSTARTUP`.
+
+### Standalone agy permissions
+
+Standalone agy uses the client's normal permissions. Models with an explicit
+review profile still use plan mode and its configured tool permissions. Every other
+standalone review leg passes the same session-only read allow list (`--settings`)
+without plan mode, because headless agy denies a tool without an allow rule and answers
+nothing. Standalone writer legs carry no allow list.

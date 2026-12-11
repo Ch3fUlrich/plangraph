@@ -191,6 +191,9 @@ fn run() -> i32 {
     if args.first().is_some_and(|s| s == "oversight") {
         return plangraph_cli::oversight::run(&home, &effective, &args[1..]);
     }
+    if matches!(args.as_slice(), [batch, form, ..] if batch == "batch" && form == "form") {
+        return feeder::form_batches(&home, &effective, &args[2..]);
+    }
     if args.first().is_some_and(|s| s == "feed") {
         return feeder::run(&home, &effective, &args[1..]);
     }
