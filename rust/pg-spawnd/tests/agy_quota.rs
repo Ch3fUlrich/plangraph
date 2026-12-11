@@ -130,18 +130,26 @@ print(json.dumps(dict(snapshot=snapshot, legacy=legacy_state, gemini_only=gemini
         result["gemini_only"]["error"],
         "two distinct review families unavailable"
     );
-    let states = &result["hydrogen"]["agy_quota_states"];
-    assert_eq!(states["agy:gemini-4-hydrogen"]["state"], "limited");
-    assert_eq!(states["agy:claude-sonnet-5-5"]["state"], "ok");
-    assert_eq!(states.as_object().unwrap().len(), 3);
-    for state in result["final"]["agy_quota_states"]
-        .as_object()
-        .unwrap()
-        .values()
-    {
+    let gemini_keys = ["agy:gemini-4-argon", "agy:gemini-4-hydrogen"];
+    for (stage, sonnet_state) in [("hydrogen", "ok"), ("argon", "ok"), ("final", "limited")] {
+        let states = result[stage]["agy_quota_states"].as_object().unwrap();
+        assert_eq!(states.len(), 4, "{stage}");
+        assert_eq!(states["agy:claude-opus-5-5"]["state"], "ok", "{stage}");
+        assert!(states["agy:claude-opus-5-5"]["evidence"]["reset_at"].is_null());
+        assert_eq!(
+            states["agy:claude-sonnet-5-5"]["state"], sonnet_state,
+            "{stage}"
+        );
+    }
+    let final_states = &result["final"]["agy_quota_states"];
+    assert_eq!(final_states[gemini_keys[0]], final_states[gemini_keys[1]]);
+    for key in gemini_keys.into_iter().chain(["agy:claude-sonnet-5-5"]) {
+        let state = &final_states[key];
+        assert_eq!(state["state"], "limited", "{key}");
         assert!(
             state["evidence"]["reset_at"].as_f64().unwrap()
-                > state["evidence"]["ts"].as_f64().unwrap()
+                > state["evidence"]["ts"].as_f64().unwrap(),
+            "{key}"
         );
     }
 }
