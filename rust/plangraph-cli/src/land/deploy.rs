@@ -8,8 +8,8 @@
 //! install dry run before the GO-REQ names it; a refused target is left out and gets a blocker item. A
 //! family the manifest keeps out of train installs (not deployed, a system unit, a rendered template) is
 //! listed as skipped with its reason.
-use super::deploy_derive::trailers;
 pub use super::deploy_derive::{derive_range, Family};
+pub use super::deploy_parts::derive;
 pub use super::deploy_probe::{CommandProbe, Finding, Probe};
 use super::deploy_run::RunTarget;
 use super::train::Manifest;
@@ -165,47 +165,6 @@ fn blocker_key(family: &str, host: Option<&str>) -> String {
         })
         .collect();
     format!("plangraph:LE-DEPLOY-BLOCKED-{}", clean.trim_matches('-'))
-}
-
-/// What each part of a built train ships. The families come from the train-wide attribution of
-/// `base..train_sha`: a family belongs to every part whose own commits (or whose merge commit, for a
-/// resolution) touch it; a family no part's commit names goes to the last part. The items and hosts are
-/// those of the part's own commits.
-pub fn derive(repo: &Path, manifest: &Manifest) -> Result<Vec<PartDeploy>, String> {
-    use super::{build::part_base, git};
-    let derived = derive_range(repo, &manifest.base, &manifest.train_sha)?;
-    let mut claimed = BTreeSet::new();
-    let mut out = Vec::new();
-    for (i, part) in manifest.parts.iter().enumerate() {
-        let from = part_base(repo, &manifest.base, part.parent.as_ref());
-        let range = format!("{from}..{}", part.head);
-        let log = git::bytes(repo, &["log", "--no-merges", "--format=%B%x00", &range])?;
-        let mut pd = PartDeploy {
-            pr: part.pr,
-            ..PartDeploy::default()
-        };
-        for message in String::from_utf8_lossy(&log).split('\0') {
-            pd.items.extend(trailers(message, "Plan-Item"));
-            pd.trailer_hosts.extend(trailers(message, "Deploy"));
-        }
-        let mut own: BTreeSet<String> = git::commits(repo, &range)?.into_iter().collect();
-        own.extend(manifest.merges.get(i).cloned());
-        let last = i + 1 == manifest.parts.len();
-        for touch in &derived.touches {
-            if own.contains(&touch.sha) || (last && !claimed.contains(&touch.sha)) {
-                claimed.insert(touch.sha.clone());
-                for family in touch
-                    .families
-                    .iter()
-                    .filter_map(|f| derived.families.get(f))
-                {
-                    pd.add(family);
-                }
-            }
-        }
-        out.push(pd);
-    }
-    Ok(out)
 }
 
 /// What a landed range ships, one entry per commit that touches a family (part number 0): its items and
