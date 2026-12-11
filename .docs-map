@@ -144,3 +144,8 @@ rust/pg-policy/tests/retired_patterns.rs -> docs/ci-gate.md
 configuration/retired.toml -> docs/ci-gate.md
 rust/worker-core/src/retired_orders.rs -> docs/host-tools.md
 rust/worker-core/tests/retirement_orders.rs -> docs/host-tools.md
+rust/plangraph-cli/src/keeper_deploy.rs -> deploy/systemd/README.md
+rust/plangraph-cli/tests/keeper_deploy_smoke.rs -> deploy/systemd/README.md
+rust/plangraph-cli/tests/host_sync_rollout/** -> deploy/systemd/README.md
+rust/plangraph-cli/src/land/deploy_train_handoff.rs -> docs/landing-train.md
+rust/plangraph-cli/tests/land_deploy_handoff.rs -> docs/landing-train.md

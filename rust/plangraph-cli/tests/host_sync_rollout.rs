@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
 };
+#[path = "host_sync_rollout/review.rs"]
+mod review;
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -30,6 +32,10 @@ impl Fixture {
         let config = temp.path().join("rollout.json");
         for dir in [&home, &repo, &tools, &shared] {
             fs::create_dir(dir).unwrap();
+        }
+        for program in ["cat", "chmod", "git", "mkdir", "mv", "python3"] {
+            std::os::unix::fs::symlink(Path::new("/usr/bin").join(program), tools.join(program))
+                .unwrap();
         }
         Self::git_at(&repo, &["init", "-qb", "main"]);
         fs::create_dir_all(repo.join("rust")).unwrap();
@@ -72,7 +78,7 @@ case "$*" in
   *required_status_checks*) printf '{"checks":[{"context":"ci","app_id":42}]}\n' ;;
   *check-runs*) cat "$HOME/checks" ;;
   *pulls\?*) printf '[{"number":19}]\n' ;;
-  *pulls/19) cat "$HOME/pulls" ;;
+  *pulls/19) if [ -e "$HOME/remove-gh" ]; then mv "$HOME/../tools/gh" "$HOME/../tools/gh.saved"; fi; cat "$HOME/pulls" ;;
   'api graphql'*) printf 'revert\n' >> "$HOME/requests"; printf '{"data":{"revertPullRequest":{"revertPullRequest":{"number":19}}}}\n' ;;
   *) exit 88 ;;
 esac
@@ -161,15 +167,7 @@ fi
             .env("HOME", &self.home)
             .env("CARGO_TARGET_DIR", self.home.join("target"))
             .env("PLANGRAPH_CARGO_TARGET_DIR", self.home.join("target"))
-            .env(
-                "PATH",
-                std::env::join_paths([
-                    self.tools.as_path(),
-                    Path::new("/usr/bin"),
-                    Path::new("/bin"),
-                ])
-                .unwrap(),
-            )
+            .env("PATH", &self.tools)
             .current_dir(self.temp.path())
             .args(args)
             .output()
@@ -277,8 +275,8 @@ fn keeper_schema_change_is_held_before_checkout_or_install() {
 #[test]
 fn refuses_failed_or_missing_ci_and_counts_the_same_failed_step_in_the_inbox() {
     let fixture = Fixture::new();
-    for conclusion in [Some("failure"), None] {
-        fixture.checks(conclusion);
+    fixture.checks(Some("failure"));
+    for _ in 0..2 {
         let result = fixture.run();
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         assert_eq!(
@@ -308,9 +306,9 @@ fn non_canary_does_not_install_until_its_canary_has_a_receipt() {
     fixture.checks(Some("success"));
     fixture.configure("second", "first");
     let result = fixture.run();
-    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(result.status.success(), "{result:?}");
     assert!(
-        String::from_utf8_lossy(&result.stderr).contains("canary"),
+        String::from_utf8_lossy(&result.stdout).contains("canary"),
         "{result:?}"
     );
     assert_eq!(

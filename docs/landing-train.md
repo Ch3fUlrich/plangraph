@@ -312,6 +312,13 @@ After settlement, bind the rollout to the verified landed revision. The verify
 step checks the actual merge parents or the fast-forward ancestry and compares
 `origin/main` with that revision. Post-merge authorization names the landed
 revision while the journal continues to use the train head.
+Set `PG_LAND_ROLLOUT_HANDOFF` or pass `--rollout-handoff FILE` to
+`land-train deploy-train` to run B6 merge verification before deployment.
+The JSON handoff names the absolute `journal` path and the three `hosts` in
+controller, builder, and workstation order. Apply also needs a protected
+`token` for the landed revision. Dry run previews the step without writing
+the journal.
+
 
 
 Each `plangraph land-train` rollout command (`deploy-plan`, `deploy-apply`, `deploy-host`,
