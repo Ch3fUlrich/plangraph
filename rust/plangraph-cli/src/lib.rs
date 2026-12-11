@@ -17,6 +17,7 @@ pub mod feeder;
 pub mod fleet_msg;
 pub mod flow_snapshot;
 pub mod gate_alert;
+pub mod handoff_form;
 pub mod host_link_bridge;
 pub mod host_sync;
 pub mod keeper_define;
