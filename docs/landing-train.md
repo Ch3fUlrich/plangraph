@@ -321,7 +321,8 @@ The tick checks main and closes a selection when three uncovered parts are ready
 or the oldest has waited an hour. It also combines multiple open trains even
 when no new parts are ready. The selection takes up to five new parts in
 registrar order. The complete replacement includes every part of every open
-same-repository `land/train-*` PR. Keep each source's manifest in `out`, named
+same-repository `land/train-*` PR. Repository names match case-insensitively.
+Keep each source's manifest in `out`, named
 after the branch suffix. The validator rechecks each source head, the counted
 part reviews and the complete replacement before publication.
 
