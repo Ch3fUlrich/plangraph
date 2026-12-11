@@ -939,7 +939,7 @@ async def native_spawn(self, card, options):
     repo, effort = native_launch_checks(card, options)
     binary = _projection_binary()
     card = await asyncio.to_thread(lane_admit, self, card, options.get('prompt', ''))
-    from .host_ready import CARGO_BUILD, cargo_child_env, harness_path
+    from .host_ready import CARGO_BUILD, cargo_child_env, harness_path, refill_writer_host
     from .probe_cleanup import acquire_cargo_lease
     tool_env = dict(os.environ)
     tool_env['PATH'] = harness_path(tool_env, native_writer=True)
@@ -1027,6 +1027,8 @@ async def native_spawn(self, card, options):
                                  reason=error.decode(errors='replace')[-4096:], ended=time.time())
                 final.setdefault('ended', time.time())
                 self._save(final)
+            if final['status'] == 'completed':
+                await asyncio.to_thread(refill_writer_host)
         except asyncio.CancelledError:
             survivors = await self.runner.kill_recorded(process.pid, identity)
             await process.wait()

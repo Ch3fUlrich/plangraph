@@ -54,6 +54,11 @@ and an allowlisted public repository. Rank by `MemAvailable - mem_floor_mb`,
 breaking ties in overflow hosts configuration order, never by run counts.
 Only when no remote admits may a healthy local host run the task. Research uses
 the existing orchestrate model policy; its RAM reservation keeps the research role.
+Repository-local reviews still check the controller's local health. Their
+placement reason identifies that check without reporting remote candidates
+for a checkout that stays on its owner.
+A native writer completing on a host with an active feeder timer requests an
+immediate feeder tick so queued work can refill the freed capacity.
 
 The overflow config's `local_min_available_mb` defaults to **4096** and
 `local_max_swap_used_pct` to **90**. Local fallback refuses below the minimum
