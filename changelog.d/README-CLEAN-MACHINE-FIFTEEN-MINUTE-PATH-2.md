@@ -1,0 +1,1 @@
+- Run the README Keeper quickstart against PostgreSQL in a clean container and refresh both screenshots from the shipped demo snapshot. No deploy needed.
