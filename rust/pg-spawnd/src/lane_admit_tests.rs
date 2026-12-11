@@ -24,7 +24,7 @@ fn matching_push_destination_does_not_authorize_a_legacy_held_lane() {
     let admit = |prompt| {
         let request = json!({"prompt":prompt, "card":card}).to_string();
         let mut out = Vec::new();
-        execute(&cli, request.as_bytes(), &mut out)?;
+        execute_with(&cli, request.as_bytes(), &mut out, admit_local_fixture)?;
         Ok::<Value, String>(serde_json::from_slice(&out).unwrap())
     };
     let error = admit(prompt).unwrap_err();

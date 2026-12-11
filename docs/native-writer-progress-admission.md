@@ -129,3 +129,5 @@ checked-out branch is ignored in that read. When `PG_URL` is set, an unavailable
 or malformed answer refuses with `keeper_lanes_unknown`. An explicit
 `lane_override_reason` can override a Keeper refusal. With `PG_URL` unset, the
 admission reports local-only mode and checks the local run records.
+Local admission and round-progress fixtures use an explicit local-only policy.
+The lane-admission CLI fixtures cover configured Keeper responses separately.

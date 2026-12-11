@@ -63,7 +63,7 @@ fn files(state: &Path) -> Vec<String> {
 #[test]
 fn native_dispatch_refuses_a_key_held_by_a_live_writer_lane_and_names_it() {
     let state = lane_state("implement");
-    let error = refusal(crate::lane_admit::admit_lane(
+    let error = refusal(crate::lane_admit::admit_local_fixture(
         state.path(),
         &lane_args(json!({})),
     ));
@@ -80,10 +80,15 @@ fn native_dispatch_refuses_a_key_held_by_a_live_writer_lane_and_names_it() {
 #[test]
 fn native_dispatch_ignores_review_runs_and_free_keys_and_hands_the_keys_to_the_card() {
     let reviewing = lane_state("review");
-    assert!(crate::lane_admit::admit_lane(reviewing.path(), &lane_args(json!({}))).is_ok());
+    assert!(
+        crate::lane_admit::admit_local_fixture(reviewing.path(), &lane_args(json!({}))).is_ok()
+    );
     let empty = tempfile::tempdir().unwrap();
     let forged = lane_args(json!({"lane_admitted":false,"item_keys":["demo:ONE","bad key"]}));
-    let admitted = admit(crate::lane_admit::admit_lane(empty.path(), &forged));
+    let admitted = admit(crate::lane_admit::admit_local_fixture(
+        empty.path(),
+        &forged,
+    ));
     assert_eq!(
         admitted["card"]["item_keys"],
         json!(["demo:HELD", "demo:ONE"])
@@ -91,7 +96,10 @@ fn native_dispatch_ignores_review_runs_and_free_keys_and_hands_the_keys_to_the_c
     assert_eq!(admitted["card"]["lane_admitted"], true);
     // A public card cannot hide keys: a mark with an empty list is recomputed from the brief.
     let hiding = lane_args(json!({"lane_admitted":true,"item_keys":[]}));
-    let admitted = admit(crate::lane_admit::admit_lane(empty.path(), &hiding));
+    let admitted = admit(crate::lane_admit::admit_local_fixture(
+        empty.path(),
+        &hiding,
+    ));
     assert_eq!(admitted["card"]["item_keys"], json!(["demo:HELD"]));
     // The caller's own card is untouched, and nothing was written to the state.
     assert_eq!(forged["card"]["lane_admitted"], false);
@@ -123,7 +131,7 @@ fn an_unreadable_run_record_refuses_with_its_own_reason_and_names_the_record() {
         &json!({"role":"implement","status":"running","x":1}),
     );
     write_run(state.path(), "run-nostatus", &json!({"role":"implement"}));
-    let error = refusal(crate::lane_admit::admit_lane(
+    let error = refusal(crate::lane_admit::admit_local_fixture(
         state.path(),
         &lane_args(json!({})),
     ));
@@ -160,7 +168,7 @@ fn the_key_a_spawner_inherits_from_its_environment_is_admitted_like_a_card_key()
 fn more_keys_than_a_run_record_keeps_refuse_instead_of_being_dropped_by_the_adapter() {
     let state = tempfile::tempdir().unwrap();
     let members: Vec<String> = (0..51).map(|n| format!("demo:K{n}")).collect();
-    let error = refusal(crate::lane_admit::admit_lane(
+    let error = refusal(crate::lane_admit::admit_local_fixture(
         state.path(),
         &lane_args(json!({"item_keys":members})),
     ));
@@ -174,7 +182,7 @@ fn more_keys_than_a_run_record_keeps_refuse_instead_of_being_dropped_by_the_adap
     let mut args = lane_args(json!({"item_keys":fifty}));
     args["prompt"] = json!("Brief\n");
     assert_eq!(
-        admit(crate::lane_admit::admit_lane(state.path(), &args))["card"]["item_keys"]
+        admit(crate::lane_admit::admit_local_fixture(state.path(), &args))["card"]["item_keys"]
             .as_array()
             .unwrap()
             .len(),
