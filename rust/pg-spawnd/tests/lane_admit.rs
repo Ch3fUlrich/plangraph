@@ -168,7 +168,7 @@ fn native_mcp_typed_batch_body_does_not_claim_an_unassigned_key() {
     // saved (rendered) brief: the body heading is in the saved brief and still holds nothing.
     let state = tempfile::tempdir().unwrap();
     let prompt = typed(json!([{"key":"demo:MEMBER","title":"t",
-        "brief":"Why: x\n### demo:BODYONLY | a heading inside the item body\n"}]));
+        "brief":"Why: x\n### demo:BODYONLY | a heading inside the item body\nBody of the section.\n"}]));
     launch(
         state.path(),
         "run-a",
