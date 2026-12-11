@@ -99,9 +99,6 @@ runs:
         dir="$RUNNER_TEMP/fleet-helper"
         if [ -f "$dir/pg-spawnd" ]; then
           if [ "$(cat "$dir/tree")" = "$(git rev-parse 'HEAD^{tree}')" ]; then
-            chmod +x "$dir/pg-spawnd"
-            echo "PLANGRAPH_TEST_FLEET_SPAWND=$dir/pg-spawnd" >> "$GITHUB_ENV"
-            echo "$dir" >> "$GITHUB_PATH"
             echo "ready=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -126,3 +123,18 @@ runs:
       with:
         seconds: 465
         command: cargo build -j 2 --release -p pg-spawnd --manifest-path rust/Cargo.toml
+    - name: Expose the fleet helper
+      shell: bash
+      env:
+        SHARED_HELPER_READY: ${{ steps.take.outputs.ready }}
+      run: |
+        set -euo pipefail
+        if [ "$SHARED_HELPER_READY" = true ]; then
+          dir="$RUNNER_TEMP/fleet-helper"
+          chmod +x "$dir/pg-spawnd"
+        else
+          dir="$GITHUB_WORKSPACE/rust/target/release"
+        fi
+        test -x "$dir/pg-spawnd"
+        echo "PLANGRAPH_TEST_FLEET_SPAWND=$dir/pg-spawnd" >> "$GITHUB_ENV"
+        echo "$dir" >> "$GITHUB_PATH"
