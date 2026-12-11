@@ -134,6 +134,22 @@ pub(crate) fn directory_count(
     pins: &Pins,
     now: i64,
 ) -> Option<usize> {
+    let records = directory_records(directory, registry, repo_id)?;
+    let candidates: Vec<_> = records
+        .iter()
+        .map(|(name, ledger)| Candidate { name, ledger })
+        .collect();
+    fleet_view(registry, repo_id, pins, now, &candidates)
+        .ok()?
+        .not_live()
+}
+
+/// Read ledger candidates for the deterministic fleet view.
+pub(crate) fn directory_records(
+    directory: &Path,
+    registry: &HostRegistry,
+    repo_id: &str,
+) -> Option<Vec<(String, Ledger)>> {
     let mut records = Vec::new();
     for entry in fs::read_dir(directory).ok()? {
         let path = entry.ok()?.path();
@@ -154,11 +170,5 @@ pub(crate) fn directory_count(
             }
         }
     }
-    let candidates: Vec<_> = records
-        .iter()
-        .map(|(name, ledger)| Candidate { name, ledger })
-        .collect();
-    fleet_view(registry, repo_id, pins, now, &candidates)
-        .ok()?
-        .not_live()
+    Some(records)
 }

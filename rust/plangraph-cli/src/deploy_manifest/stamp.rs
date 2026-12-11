@@ -80,7 +80,20 @@ impl ReleaseReceipt {
 impl ReleaseStamp {
     /// Pin the committed Rust tree and deployment inputs from a single revision.
     pub fn from_repo(repo: &Path) -> io::Result<Self> {
-        let head = git(repo, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        Self::from_revision(repo, "HEAD")
+    }
+
+    /// Pin the inputs of the requested release revision, including from a train checkout.
+    pub(crate) fn from_revision(repo: &Path, revision: &str) -> io::Result<Self> {
+        let head = git(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{revision}^{{commit}}"),
+            ],
+        )?;
         if !object_id(&head) {
             return Err(io::Error::other("unrecognized checkout revision"));
         }
@@ -161,7 +174,7 @@ fn blob_hash(repo: &Path, head: &str, path: &str) -> io::Result<Option<String>> 
     committed_blob(repo, head, path).map(|bytes| bytes.map(|bytes| sha256_bytes(&bytes)))
 }
 
-pub(super) fn committed_blob(repo: &Path, head: &str, path: &str) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn committed_blob(repo: &Path, head: &str, path: &str) -> io::Result<Option<Vec<u8>>> {
     let Some((mode, kind, id)) = tree_entry(repo, head, path)? else {
         return Ok(None);
     };

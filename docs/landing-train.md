@@ -394,3 +394,32 @@ historical receipt with the current train seat policy. The oversight runner
 takes the corresponding settings from `PG_LAND_ACCEPT_DIR` and
 `PG_LAND_SINGLE_SEAT`. A historically accepted head with an available answer
 that no longer counts under the current policy is named for follow-up.
+
+## Rebuild a red train
+
+Run `plangraph land-train attribute-failure` with the frozen build's
+`--manifest`, `--repo`, Tests `--run` ID and `--attempt` number. Supply the new
+build's `--base`, `--name`, unused `--parts` output path, `--accept-dir`,
+`--grant-digest` and `--snapshot-position`. Supply the original
+`--resolution-log` for a train with adopted conflict resolutions.
+
+The command checks the train replay and reads the failed jobs of that exact
+attempt. When every reported failure has a pytest path owned exclusively by
+the same part, it prints the part number and writes the remaining parts to
+`--parts`. The printed build command uses the new base and selection and goes
+through the normal admission checks. Failures without a unique owner leave the
+selection unwritten. If all parts depend on the implicated part, there is no
+independent train to build.
+
+## Check the fleet before landing
+
+When the current landing base tracks `deploy/manifest.toml`, the landing step
+runs `plangraph land-train deploy-guard --repo DIR --base SHA --refresh yes`
+before either a merge or a tested fast-forward. The base supplies the release
+pins and dated exceptions. An overdue deployment entry or a missing response
+from an expected host refuses the landing. The verdict uses this refresh's
+ledger responses. The command updates the fleet cache after judging them.
+
+For an inspection of the existing cache, omit `--refresh` or pass
+`--refresh no`. Supply `--hosts FILE` and `--deploy-ledgers DIR` to read a
+specific registry and ledger directory.

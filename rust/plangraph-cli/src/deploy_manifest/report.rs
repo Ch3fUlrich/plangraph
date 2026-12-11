@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-const REPO: &str = "plangraph";
+pub(crate) const REPO: &str = "plangraph";
 
 pub(crate) fn is_deploy_repo(repo: &str) -> bool {
     repo.rsplit_once('/')
@@ -96,7 +96,7 @@ impl HostFacts for LocalFacts<'_> {
     }
 }
 
-fn config(home: &Path) -> PathBuf {
+pub(crate) fn config(home: &Path) -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -104,7 +104,7 @@ fn config(home: &Path) -> PathBuf {
         .join("plangraph")
 }
 
-fn ledger_dir(home: &Path) -> PathBuf {
+pub(crate) fn ledger_dir(home: &Path) -> PathBuf {
     crate::paths::state(home).join("deploy-ledgers")
 }
 

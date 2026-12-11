@@ -8,10 +8,11 @@ use super::train::{check_freeze, require_open_main, BuildOpen, Freeze, Manifest,
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train waiting --repo DIR [--accept-dir DIR] [--single-seat LEGS]\n  plangraph land-train tick --repo DIR --config FILE\n  plangraph land-train drive --repo DIR --request FILE\n  plangraph land-train plan --main SHA --trains FILE\n  plangraph land-train remerge --main SHA --repo DIR --branch NAME --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE --out FILE\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE] [--replay-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
+const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train attribute-failure --repo DIR --manifest FILE --run ID --attempt N --base SHA --name NAME --parts OUTPUT --accept-dir DIR --grant-digest D --snapshot-position N\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train waiting --repo DIR [--accept-dir DIR] [--single-seat LEGS]\n  plangraph land-train tick --repo DIR --config FILE\n  plangraph land-train drive --repo DIR --request FILE\n  plangraph land-train plan --main SHA --trains FILE\n  plangraph land-train remerge --main SHA --repo DIR --branch NAME --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE --out FILE\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE] [--replay-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
   plangraph land-train check-chain --repo DIR --head SHA --heads FILE\n\
   plangraph land-train deploy-plan --repo DIR (--manifest FILE | --base SHA --head SHA) [--role-hosts H=R+R,..] [--hosts FILE] [--authorized-hosts A,B] [--probe-cmd CMD | --probe hosts] [--declared FILE] [--blockers-out FILE] [--plan-out FILE]\n\
   plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--go-evidence FILE] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
+  plangraph land-train deploy-guard --repo DIR [--base SHA] [--refresh yes|no] [--hosts FILE] [--deploy-ledgers DIR]\n\
   plangraph land-train deploy-host --op check|install|read|disable --unit UNIT --repo CHECKOUT --rev SHA\n\
   plangraph land-train deploy-train --base SHA --merge SHA --train-head SHA [--repo DIR] [--state-dir DIR] [--plan FILE] [--go-evidence FILE] (PG_LAND_DEPLOY=apply|off)\n\
   plangraph land-train fold-docs --repo-dir DIR [--check 1 | --measure BASE..HEAD | --train PR --base SHA --merge SHA]\n\
@@ -362,6 +363,9 @@ pub(super) fn run_inner(
     if cmd == "deploy-apply" {
         return super::deploy_apply::run_cli(&flags);
     }
+    if cmd == "deploy-guard" {
+        return super::deploy_guard::run_cli(home, &flags);
+    }
     if cmd == "deploy-host" {
         return super::deploy_host::run_cli(&flags);
     }
@@ -403,6 +407,9 @@ pub(super) fn run_inner(
     }
     if cmd == "join-check" {
         return super::join_check::run_cli(&flags, python);
+    }
+    if cmd == "attribute-failure" {
+        return super::failure_attribution::run(&flags);
     }
     if cmd == "check-chain" {
         super::chain::check_push(

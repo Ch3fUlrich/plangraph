@@ -31,6 +31,9 @@ pub mod deploy_derive;
 mod deploy_derive_tests;
 #[cfg(test)]
 mod deploy_evidence_tests;
+mod deploy_guard;
+#[cfg(test)]
+mod deploy_guard_tests;
 pub mod deploy_host;
 mod deploy_host_check;
 #[cfg(all(test, unix))]
@@ -53,6 +56,7 @@ pub mod deploy_train;
 mod docs_fold;
 mod docs_fold_git;
 mod driver;
+mod failure_attribution;
 pub mod finish;
 mod finish_cli;
 pub mod finish_row;

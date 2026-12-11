@@ -55,12 +55,12 @@ pub struct HostOutcome {
     pub ledger: Result<Ledger, String>,
 }
 
-/// Ask every fleet host in parallel and judge each answer against `pins` at `now`.
+/// Ask every fleet host in parallel and read the clock after receiving each answer.
 pub fn run_fleet_results(
     registry: &HostRegistry,
     repo_id: &str,
     pins: &Pins,
-    now: i64,
+    now: impl Fn() -> i64,
     remote: &dyn Remote,
 ) -> Result<Vec<HostOutcome>, String> {
     let hosts = hosts_from_registry(registry, repo_id)?;
@@ -78,7 +78,7 @@ pub fn run_fleet_results(
                     .unwrap_or_else(|_| Err("host run panicked".into()));
                 HostOutcome {
                     host: host.id.clone(),
-                    ledger: judge(registry, host, pins, now, answer),
+                    ledger: judge(registry, host, pins, now(), answer),
                 }
             })
             .collect()

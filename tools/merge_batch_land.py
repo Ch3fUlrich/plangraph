@@ -668,6 +668,7 @@ def land_with_lease(args, lease, st, mode):
         record_reruns(repo, number, reruns)
         if mode == TESTED_FF:
             require_tested_ff_evidence(st)
+        if git("ls-tree", "--name-only", st["base_head"], "--", "deploy/manifest.toml", cwd=st["worktree"]).stdout.strip(): run([plangraph_command(), "land-train", "deploy-guard", "--repo", st["worktree"], "--base", st["base_head"], "--refresh", "yes"], timeout=180)
         if lease:
             main = gh_json("api", f"repos/{repo}/git/ref/heads/main")
             if (main.get("object") or {}).get("sha") != st["base_head"]:
