@@ -116,16 +116,18 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
   of one growing stack: main, then the waiting trains, then everything newer. Nothing in it waits for what is below.
   1. When a writer ends, in success or failure, merge its committed head into alpha in the same pass, reviewed or not.
      A merge conflict you cannot solve at once is skipped and given to one fixer; the next head goes on.
-  2. Every writer starts from alpha's newest commit. Never from main, a train or another batch.
-  3. A red check or a review finding never stops new work: one fixer repairs it on the train it belongs to, and the
-     fix is merged forward at once through every train above it to alpha, so running writers get it.
+  2. Every writer starts from alpha's newest commit that passed the small check (format, compile, affected tests);
+     never from main, a train or another batch. While alpha is red, one fixer repairs it and merging goes on.
+  3. A finding or a red is repaired once, on the batch it belongs to, and the repair is merged into alpha at once, so
+     the writers above it get it.
   4. A red that alpha shows without the batch is alpha's, not the writer's: the batch still goes to review.
-  5. A batch that still fails after two fix rounds is taken out by a revert on alpha; its items reopen and the
-     batches after it stay.
+  5. A batch that still fails after two fix rounds or 30 minutes is taken out by a revert on alpha; its items reopen
+     and the batches after it stay. A later repair restores the change explicitly: git remembers the reverted merge.
   6. Reviews and small tests run on the batch's own change; the full test run only on beta.
-  7. Beta is the longest start of alpha whose batches are all accepted. It becomes a pull request at once. When the
-     train before it still waits, it is built on that train; whichever is green and accepted first lands, with all
-     below it.
+  7. Beta holds accepted batches only and leaves a stuck one behind: four batches, one more after a green train, half
+     after a red one, never over eight. Alpha has no limit. At most two trains are in the full run; the review of a
+     train runs beside its CI; the first that is green and accepted lands, the other is put on the new main. A batch
+     that needs an unaccepted one waits for it, by name, and nothing else does.
   8. At the start of a session and of every pass: merge unmerged heads, fill every writer place, then read reviews
      and CI. "Waiting for train X" is never a reason for an empty place, and never stands in a handoff.
 - All work merges into one side-main integration branch, not the production branch: no CI run per merge.
