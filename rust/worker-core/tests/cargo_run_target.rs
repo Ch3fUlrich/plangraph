@@ -20,6 +20,29 @@ fn warm(slot: &Path) {
     fs::write(slot.join("debug/deps/libdep.rlib"), "compiled").unwrap();
 }
 
+#[test]
+fn nested_legacy_targets_are_neither_seeded_nor_trimmed_with_the_primary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("cargo-target");
+    let legacy = primary.join("run-12345678");
+    warm(&primary);
+    warm(&legacy);
+
+    let run = acquire_run_target(&primary, "run-current", 8).unwrap();
+    assert!(run.path.join("debug/deps/libdep.rlib").is_file());
+    assert!(!run.path.join("run-12345678").exists());
+    cargo_pool::enforce_pool_cap(
+        &primary,
+        std::slice::from_ref(&primary),
+        0,
+        true,
+        &mut Report::default(),
+    )
+    .unwrap();
+    assert!(legacy.join("debug/deps/libdep.rlib").is_file());
+    assert!(!primary.join("debug/deps/libdep.rlib").exists());
+}
+
 /// Acquiring the checkout's Cargo lease leaves its Git status clean.
 #[test]
 fn cargo_lease_does_not_dirty_a_fresh_checkout() {

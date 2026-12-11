@@ -136,6 +136,11 @@ busy immediately.
 Native Codex runs reserve one slot exclusively before the first turn. Their
 owned fast checks borrow the reservation and update that slot's persistent
 checkout. The supervisor trims idle slots to the configured cap at admission.
+Slot sizing uses shared Cargo artifacts. Private run targets created under
+the primary by older launchers affect free disk space only. Pool trimming
+and seed copies leave those directories to their owners. An existing first
+check slot stays eligible within the host's configured slot limit, so checks
+can wait for its current lease and then reuse the slot.
 
 The default slot wait is 900 seconds. Set `PG_FAST_CHECK_SLOT_WAIT_S` to a
 whole number from 0 to 7200 seconds inclusive. A value of 0 tries once.
@@ -144,8 +149,9 @@ age, or report an unreadable lease. The check also reports elapsed slot wait
 time. On timeout it exits 75 before running checks and publishes no receipt.
 See [Fast-checks Cargo pool waits](../contributing/LE-FAST-CHECKS-POOL-SLOT-WAIT-REFUSES-THE-STAMP.md).
 
-If the selected remote pool has no check slot, the native writer records the
-placement change and checks the same head in its already leased private target.
+If the selected remote pool has no check slot or exhausts its slot wait, the
+native writer records the placement change and checks the same head in its
+already leased private target.
 Other busy outcomes retry the same placement with backoff. Three busy attempts
 leave the writer with `result=BLOCKED`. An actual check failure follows the
 existing fix path.

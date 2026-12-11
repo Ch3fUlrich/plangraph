@@ -23,7 +23,7 @@ mod command;
 pub use command::{busy_slots, configure_build_command, host_cores};
 
 pub use crate::cargo_pool_trim::{enforce_pool_cap, enforce_review_slots};
-use crate::cargo_pool_trim::{note_incomplete, slot_size};
+use crate::cargo_pool_trim::{note_incomplete, pool_slot_size};
 
 /// Above the measured size of one full-workspace debug test build (25.9 GB on the
 /// busiest host); a host overrides it with `cargo-target-cap-gb` in its plangraph
@@ -170,24 +170,35 @@ pub fn slot_count(free_bytes: u64, measured_slot_bytes: u64, default_slots: usiz
 }
 
 /// Pool size for `primary`: how many measured slots fit in the free disk beside it,
-/// at most `slot_limit()` (cores and RAM); falls back to that limit when free space is unknown.
+/// at most `slot_limit()` (cores and RAM). Keep an existing first check slot eligible for reuse.
 pub fn configured_slot_count(primary: &Path) -> usize {
-    let measured = existing_pool_slots(primary)
-        .iter()
-        .map(|slot| slot_size(slot).unwrap_or(0))
-        .max()
-        .unwrap_or(0);
+    let limit = slot_limit();
     let mut probe = primary;
     while !probe.exists() {
         match probe.parent() {
             Some(parent) => probe = parent,
-            None => return slot_limit(),
+            None => return limit,
         }
     }
-    match crate::disk_runtime::disk_usage(probe) {
-        Ok(free) => slot_count(free, measured, slot_limit()),
-        Err(_) => slot_limit(),
+    configured_slot_count_for(primary, crate::disk_runtime::disk_usage(probe).ok(), limit)
+}
+
+/// Count the slots using a snapshot of free bytes and the host's resource limit.
+fn configured_slot_count_for(primary: &Path, free: Option<u64>, limit: usize) -> usize {
+    let Some(free) = free else { return limit };
+    let slots = existing_pool_slots(primary);
+    let measured = slots
+        .iter()
+        .filter(|slot| !is_review_slot(slot))
+        .map(|slot| pool_slot_size(slot).unwrap_or(0))
+        .max()
+        .unwrap_or(0);
+    let count = slot_count(free, measured, limit);
+    // The slot already uses disk space, so admitting a check can reuse its build products.
+    if limit >= 2 && slots.iter().skip(1).any(|slot| slot.ends_with("slot-1")) {
+        return count.max(2);
     }
+    count
 }
 
 /// `primary` plus every `slot-*` directory currently present in its pool root. A pool that cannot
@@ -286,10 +297,14 @@ pub(crate) fn hygiene_cap_failure(
         let projected = projected.under(slot);
         let mut size = 0u64;
         let measured = try_exclusive_lease(slot).ok().flatten().and_then(|_lease| {
-            crate::disk_hygiene::scan_until(slot, &mut |bytes| {
-                size = size.saturating_add(bytes);
-                room() && size.saturating_sub(projected) <= threshold
-            })
+            crate::disk_hygiene::scan_children_until(
+                slot,
+                &mut |bytes| {
+                    size = size.saturating_add(bytes);
+                    room() && size.saturating_sub(projected) <= threshold
+                },
+                crate::cargo_pool_trim::slot_entry,
+            )
             .ok()
         });
         complete &= measured.is_some();
@@ -647,4 +662,40 @@ fn lease_idle_slot(
         }));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_run_targets_do_not_consume_slot_capacity() {
+        let temp = tempfile::tempdir().unwrap();
+        let primary = temp.path().join("cargo-target");
+        let legacy = primary.join("run-12345678");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(primary.join("artifact"), [0; 10]).unwrap();
+        fs::write(legacy.join("private-artifact"), [0; 500]).unwrap();
+        let run = crate::cargo_run_target::acquire_run_target(&primary, "run-modern", 0).unwrap();
+        fs::write(run.path.join("private-artifact"), [0; 500]).unwrap();
+
+        let count = configured_slot_count_for(&primary, Some(20), 8);
+        assert_eq!(count, 2);
+        let held = acquire_check_slot(&primary, count, "held-check", None).unwrap();
+        assert_eq!(
+            acquire_check_slot(&primary, count, "next-check", None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let slot = held.path.clone();
+        drop(held);
+
+        let count = configured_slot_count_for(&primary, Some(5), 8);
+        assert_eq!(count, 2, "admit checks to the slot that already exists");
+        let next = acquire_check_slot(&primary, count, "next-check", None).unwrap();
+        assert_eq!(next.path, slot);
+        crate::cargo_run_target::reclaim_run_target(run).unwrap();
+        assert!(legacy.exists(), "the wrapper owns its legacy target");
+    }
 }

@@ -460,6 +460,15 @@ pub(crate) fn scan_until(
     path: &Path,
     visit: &mut impl FnMut(u64) -> bool,
 ) -> io::Result<(u64, SystemTime)> {
+    scan_children_until(path, visit, |_| Ok(true))
+}
+
+/// Measure this tree with an optional filter on its immediate children.
+pub(crate) fn scan_children_until(
+    path: &Path,
+    visit: &mut impl FnMut(u64) -> bool,
+    include: impl Fn(&fs::DirEntry) -> io::Result<bool>,
+) -> io::Result<(u64, SystemTime)> {
     if !visit(0) {
         return Err(io::ErrorKind::TimedOut.into());
     }
@@ -471,7 +480,11 @@ pub(crate) fn scan_until(
     }
     if meta.is_dir() && !meta.file_type().is_symlink() {
         for entry in fs::read_dir(path)? {
-            let (size, modified) = scan_until(&entry?.path(), visit)?;
+            let entry = entry?;
+            if !include(&entry)? {
+                continue;
+            }
+            let (size, modified) = scan_until(&entry.path(), visit)?;
             bytes = bytes.saturating_add(size);
             newest = newest.max(modified);
         }
