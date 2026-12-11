@@ -3,6 +3,7 @@ use super::main_state::*;
 use crate::ci_watch::github::Github;
 use serde_json::{json, Value};
 
+const README_JOB: &str = "Clean container: README 15-minute path";
 const TREE: &str = "2222222222222222222222222222222222222222";
 const TIP: &str = "1111111111111111111111111111111111111111";
 
@@ -15,6 +16,8 @@ fn the_matrix_file_names_every_job_of_the_workflow() {
     let names: Vec<String> = re
         .captures_iter(&workflow)
         .map(|c| c[1].to_owned())
+        // The README container job is not required: no tier lists it.
+        .filter(|name| name != README_JOB)
         .collect();
     assert!(names.len() >= 10, "{names:?}");
     for tier in ["self", "hosted"] {
@@ -25,13 +28,12 @@ fn the_matrix_file_names_every_job_of_the_workflow() {
             );
         }
     }
-    assert_eq!(
-        matrix.tiers["fast"]
-            .get("Clean container: README 15-minute path")
-            .map(String::as_str),
-        Some("readme-clean"),
-        "the README job runs on tested fast-forward pushes as well"
-    );
+    for tier in ["self", "hosted", "fast"] {
+        assert!(
+            !matrix.tiers[tier].contains_key(README_JOB),
+            "the README job is not required in tier {tier}"
+        );
+    }
     assert_eq!(
         matrix.tiers["self"]
             .values()

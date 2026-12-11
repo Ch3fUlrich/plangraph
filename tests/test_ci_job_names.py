@@ -37,7 +37,7 @@ def test_ci_gate_keeps_its_branch_protection_context():
 
 def test_merge_batch_land_names_match_the_workflow():
     expected = {job: _render(body["name"], action="synchronize")
-                for job, body in JOBS.items() if job not in land.SHARD_DISPLAY}
+                for job, body in JOBS.items() if job not in land.SHARD_DISPLAY and job not in land.OPTIONAL_JOBS}
     assert land.JOB_DISPLAY == expected
     for suite, prefix in land.SHARD_DISPLAY.items():
         assert JOBS[suite]["name"].startswith(prefix + " (shard ")
@@ -280,3 +280,15 @@ def test_ready_lane_rollup_does_not_reuse_an_earlier_draft_gate_as_test_proof():
     selector = dict(gate, name="Select suites for this change", conclusion="SKIPPED")
     assert util.ci_state([gate, selector], lane=True) == "none"
     assert util.ci_state([gate, dict(selector, conclusion="SUCCESS")], lane=True) == "green"
+
+
+def test_the_readme_container_job_is_optional_for_landing():
+    assert _render(JOBS["readme-clean"]["name"], action="synchronize") == land.OPTIONAL_JOBS["readme-clean"]
+    assert "readme-clean" not in JOBS["ci-gate"]["needs"]
+    jobs = [{"name": name, "status": "completed", "conclusion": "success"}
+            for name in [*land.JOB_DISPLAY.values(), *(f"{land.SHARD_DISPLAY[s]} (shard {i} of 3)"
+                                                       for s in land.SHARD_DISPLAY for i in (1, 2, 3))]]
+    assert land.full_job_problems(jobs) == []  # a run of this head has no README job
+    failed = {"name": land.OPTIONAL_JOBS["readme-clean"], "status": "completed", "conclusion": "failure"}
+    assert land.full_job_problems([*jobs, failed]) == []  # and a failed one does not block
+    assert land.full_job_problems([*jobs, dict(failed, conclusion="success")]) == []  # runs of older heads

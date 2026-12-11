@@ -35,13 +35,15 @@ JOB_DISPLAY = {
     "file-size": "File size limit (400 lines)",
     "new-code-lang": "New code is Rust",
     "changelog-docs": "Changelog fragment and docs",
-    "readme-clean": "Clean container: README 15-minute path",
     "browser": "UI tests in headless Chromium",
     "rust": "Rust workspace on Linux: fmt, clippy, tests",
     "rust-windows": "Rust spawner and worker core tests on Windows",
     "rust-worker": "Rust worker crate: fmt, clippy, tests",
     "rust-spike": "Rust replay spike tests", "ci-gate": "ci-gate",
 }
+# Workflow jobs that run but are no landing requirement: the README container job needs Docker Hub and
+# PyPI. Neither its absence (runs of older heads) nor its verdict holds a landing back.
+OPTIONAL_JOBS = {"readme-clean": "Clean container: README 15-minute path"}
 # Sharded job id -> display name prefix; the shard suffix is " (shard N of M)", N from 1.
 SHARD_DISPLAY = {
     "pytest": "Python tests, SQLite keeper",
@@ -283,6 +285,7 @@ def require_green(repo, number, names):
 
 def full_job_problems(jobs):
     """Require every full-workflow job and shard to finish successfully."""
+    jobs = [j for j in jobs if j["name"] not in OPTIONAL_JOBS and j["name"] not in OPTIONAL_JOBS.values()]
     seen = {j["name"] for j in jobs}
     missing = {key for key in JOB_DISPLAY if not job_named(seen, key)}
     missing.update(f"{suite} (shard {i + 1})" for suite in SHARD_DISPLAY for i in range(3)

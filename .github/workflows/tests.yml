@@ -155,8 +155,10 @@ jobs:
           CHANGELOG_BASE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event_name == 'pull_request' && 'origin/main' || 'HEAD~1' }}
         run: python3 tools/check_changelog_docs.py
 
+  # Not a required job: it needs Docker Hub and PyPI, so the gate and the landing do not wait for it.
   readme-clean:
     name: 'Clean container: README 15-minute path'
+    continue-on-error: true
     if: *run-suites
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -1014,7 +1016,7 @@ jobs:
   ci-gate:
     name: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && 'ci-pr-description' || 'ci-gate' }}
     runs-on: ubuntu-24.04
-    needs: [select, scrub, file-size, new-code-lang, changelog-docs, readme-clean, pytest, pytest-postgres, rust, rust-test, rust-worker, rust-spike, rust-windows, browser]
+    needs: [select, scrub, file-size, new-code-lang, changelog-docs, pytest, pytest-postgres, rust, rust-test, rust-worker, rust-spike, rust-windows, browser]
     if: ${{ always() }}
     permissions:
       contents: read
