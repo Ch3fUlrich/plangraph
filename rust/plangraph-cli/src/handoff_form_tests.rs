@@ -38,7 +38,10 @@ fn a_wrong_first_line_is_refused() {
     ] {
         let text = good().replacen(good().lines().next().unwrap(), title, 1);
         let reasons = check_text(&text);
-        assert!(reasons.iter().any(|r| r.starts_with("line 1 must be")), "{title}: {reasons:?}");
+        assert!(
+            reasons.iter().any(|r| r.starts_with("line 1 must be")),
+            "{title}: {reasons:?}"
+        );
     }
     assert!(!check_text("").is_empty());
 }
@@ -46,18 +49,29 @@ fn a_wrong_first_line_is_refused() {
 #[test]
 fn another_heading_or_order_is_refused() {
     let renamed = good().replace("## Traps", "## Notes");
-    assert!(check_text(&renamed).iter().any(|r| r.contains("headings must be exactly")));
+    assert!(check_text(&renamed)
+        .iter()
+        .any(|r| r.contains("headings must be exactly")));
     let missing = good().replace("## Reviews\n- none\n", "");
-    assert!(check_text(&missing).iter().any(|r| r.contains("headings must be exactly")));
-    let swapped = good()
-        .replace("## Writers\n- none\n## Reviews\n- none\n", "## Reviews\n- none\n## Writers\n- none\n");
-    assert!(check_text(&swapped).iter().any(|r| r.contains("headings must be exactly")));
+    assert!(check_text(&missing)
+        .iter()
+        .any(|r| r.contains("headings must be exactly")));
+    let swapped = good().replace(
+        "## Writers\n- none\n## Reviews\n- none\n",
+        "## Reviews\n- none\n## Writers\n- none\n",
+    );
+    assert!(check_text(&swapped)
+        .iter()
+        .any(|r| r.contains("headings must be exactly")));
 }
 
 #[test]
 fn an_empty_section_needs_none() {
     let text = good().replace("## Writers\n- none\n", "## Writers\n\n");
-    assert_eq!(check_text(&text), vec!["section `Writers` is empty; write `- none`"]);
+    assert_eq!(
+        check_text(&text),
+        vec!["section `Writers` is empty; write `- none`"]
+    );
 }
 
 #[test]
@@ -68,13 +82,21 @@ fn more_than_a_hundred_lines_are_refused() {
 
 #[test]
 fn the_recurring_wake_up_is_not_checked() {
-    let text = with_section("Do now", "1. Wake up every 15 minutes: `plangraph wait --tick`");
+    let text = with_section(
+        "Do now",
+        "1. Wake up every 15 minutes: `plangraph wait --tick`",
+    );
     assert_eq!(check_text(&text), Vec::<String>::new());
 }
 
 #[test]
 fn a_branch_line_with_another_name_is_refused() {
-    for line in ["- train-main abc CI 1", "- gamma abc CI 1", "- beta2 abc", "main abc"] {
+    for line in [
+        "- train-main abc CI 1",
+        "- gamma abc CI 1",
+        "- beta2 abc",
+        "main abc",
+    ] {
         let text = with_section("Branches", line);
         let reasons = check_text(&text);
         let hit = reasons.iter().any(|r| r.contains("`## Branches` line"));
@@ -85,11 +107,17 @@ fn a_branch_line_with_another_name_is_refused() {
 
 #[test]
 fn retired_names_are_refused_outside_backticks() {
-    let text = with_section("Traps", "- the side-main holds it\n- train-1211a is landing");
+    let text = with_section(
+        "Traps",
+        "- the side-main holds it\n- train-1211a is landing",
+    );
     let reasons = check_text(&text);
     assert_eq!(reasons.len(), 2, "{reasons:?}");
     assert!(reasons[0].contains("side-main") && reasons[1].contains("train-1211a"));
-    let quoted = with_section("Traps", "- PR title `train-1211a landing` and `side-main`\n- ```\ntrain-1211b\n```");
+    let quoted = with_section(
+        "Traps",
+        "- PR title `train-1211a landing` and `side-main`\n- ```\ntrain-1211b\n```",
+    );
     assert_eq!(check_text(&quoted), Vec::<String>::new());
 }
 
