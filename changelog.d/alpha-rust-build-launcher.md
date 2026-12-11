@@ -1,0 +1,1 @@
+Keep inherited Cargo settings when the configured Rust build command is unavailable, set the CI incremental behavior during toolchain setup, and detect hard-coded Cargo settings in Python dictionaries.

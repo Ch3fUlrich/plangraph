@@ -46,16 +46,7 @@ pub(super) fn attribute(
 
 /// Project the frozen READY bindings of the included parts.
 fn selection(manifest: &Manifest) -> Vec<PartIn> {
-    manifest
-        .parts
-        .iter()
-        .map(|part| PartIn {
-            pr: part.pr,
-            head: part.head.clone(),
-            parent: part.parent.clone(),
-            receipt: part.receipt.clone(),
-        })
-        .collect()
+    manifest.parts.iter().map(PartIn::from).collect()
 }
 
 /// Read the exact attempt's failed jobs with the same test parser as CI Watch.
@@ -281,10 +272,12 @@ mod tests {
             part(2, &child, Some((1, &root))),
             part(3, &independent, None),
         ];
-        let manifest = build::build(&fx.input(parts, "", None))
+        let mut manifest = build::build(&fx.input(parts, "", None))
             .unwrap()
             .manifest
             .unwrap();
+        let retained = manifest.parts.iter_mut().find(|part| part.pr == 3).unwrap();
+        retained.own_base = Some(base.clone());
         let attribute = |ids: &[&str]| {
             let tests = ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
             attribute(fx.path(), &manifest, &tests).unwrap()
@@ -292,6 +285,7 @@ mod tests {
         let (pr, rest) = attribute(&["test_root.py::test_a"]).unwrap();
         assert_eq!(pr, 1);
         assert_eq!(rest.iter().map(|part| part.pr).collect::<Vec<_>>(), [3]);
+        assert_eq!(rest[0].own_base.as_deref(), Some(base.as_str()));
         assert!(attribute(&["test_unknown.py::test_a"]).is_none());
         assert!(attribute(&["test_shared.py::test_a"]).is_none());
         assert!(attribute(&["test_root.py::test_a", "test_other.py::test_b"]).is_none());

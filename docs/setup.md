@@ -12,6 +12,10 @@ Activate a Python virtual environment and run
 wheel lock that CI uses. `setup check --component ci-dependencies` checks the
 environment offline. Adding `--dry-run` to apply previews the install.
 
+Python seats and local preflight checks get Cargo settings from a current
+`plangraph rust-build env`. During GitHub Actions toolchain setup, the setup
+action supplies the CI incremental setting before that binary is available.
+
 The selected user home is HOME, with USERPROFILE as a fallback. The env-file path
 is PLANGRAPH_ENV_FILE or `<home>/.config/plangraph/plangraph.env`.
 Environment loading uses process values, then env-file values, then built-in

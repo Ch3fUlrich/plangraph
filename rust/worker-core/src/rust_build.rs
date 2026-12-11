@@ -91,8 +91,8 @@ impl RustBuild {
     }
 
     /// Jobs of one build among `running` builds on `cores` threads. `min_jobs` is the floor
-    /// while the builds fit; beyond that each gets an equal share (at least one), so the jobs
-    /// of all running builds never sum to more than the threads.
+    /// while the builds fit. Each build needs at least one job, so the total can exceed the
+    /// threads only when there are more builds than threads.
     pub fn jobs(&self, cores: usize, running: usize) -> usize {
         let running = running.max(1);
         let share = (cores / running).max(1);
