@@ -79,6 +79,12 @@ served writer model's family, read by `pg_worker_core::writer_families`, the rea
 without a worker registry entry if the host has enough disk and RAM and its
 placement policy allows worker runs. The diff card binds the exact commits.
 The review worker owns the checkout and its Cargo target under one disposable run directory.
+For a local Codex review, the process monitor reaps the child group before
+the review owner removes that directory. Once the monitor confirms
+cancellation, the caller waits for the owner to finish cleanup before
+publishing its cancellation receipt. If cancellation races with normal exit
+or timeout, the cancellation marker blocks another leg while the owner
+finishes cleanup.
 The writer keeps its inherited target for preflight. The worker releases the
 directory at review teardown. `PLANGRAPH_NATIVE_REVIEW_CLI`, a JSON argv array, replaces
 `python3 -m plangraph.spawner.cli`. The review prompt uses the versioned review
