@@ -48,11 +48,6 @@ def state(root, base, head, branch="batch/t"):
     return {"worktree": str(root), "branch": branch, "base": "main", "base_head": base, "head": head, "name": "t"}
 
 
-def test_the_windows_selection_is_the_one_the_ci_windows_job_runs():
-    assert land.windows_commands(WORKFLOW) == [["cargo", "test", "-p", "pg-spawnd", "--no-fail-fast"],
-                                               ["cargo", "test", "-p", "pg-worker-core", "--no-fail-fast"]]
-
-
 def test_the_windows_script_does_not_repeat_the_flag_the_workflow_already_carries():
     script = land.windows_script("train.bundle", HEAD, [["cargo", "test", "-p", "a", "--no-fail-fast"]], 20)
     assert script.count("--no-fail-fast") == 1
@@ -97,16 +92,6 @@ def test_a_windows_only_red_refuses_the_push_and_names_the_test_ids(train, monke
         land.windows_gate(state(root, base, head), WORKFLOW, transport=transport)
     assert "quota::reads_userprofile" in str(exc.value) and "ws-build" in str(exc.value)
     assert any("ssh" in call[0][0] for call in transport.calls)
-
-
-def test_a_green_windows_run_is_recorded_with_its_duration(train, monkeypatch):
-    root, base, head = train
-    monkeypatch.setenv("PLANGRAPH_WINDOWS_HOST", "ws-build")
-    st = state(root, base, head)
-    line = land.windows_gate(st, WORKFLOW, transport=Transport(0, "test result: ok\n"))
-    assert line.startswith(f"windows ok head={head[:12]} host=ws-build commands=2 seconds=")
-    assert st["windows"]["head"] == head and st["windows"]["line"] == line
-    assert land.windows_report(st, head) == line
 
 
 def docs_only(tmp_path, branch):

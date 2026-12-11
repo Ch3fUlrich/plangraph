@@ -162,7 +162,7 @@ fn rust_jobs_test_the_selected_crates_and_the_whole_workspace_without_a_list() {
         assert_eq!(packages_of(run, "a b"), "-p|a|-p|b|");
     }
     // Both Windows legs: each crate runs when the selection names it or names no crates.
-    for (job, crate_name) in [("rust-windows", "pg-spawnd"), ("rust-windows", "pg-worker-core")] {
+    for (job, crate_name) in [("rust-windows", "pg-spawnd"), ("rust-windows-core", "pg-worker-core")] {
         let step = step_named(&wf["jobs"][job], &format!("cargo test -p {crate_name}"))
             .unwrap_or_else(|| panic!("{job} lacks the step for {crate_name}"));
         let cond = step["if"].as_str().unwrap();
@@ -171,6 +171,29 @@ fn rust_jobs_test_the_selected_crates_and_the_whole_workspace_without_a_list() {
         assert!(cond.starts_with("needs.") || cond.starts_with("${{ !cancelled() && ("), "{cond}");
         assert!(step["run"].as_str().unwrap().contains("--no-fail-fast"));
     }
+}
+
+fn cargo_commands(job: &Value) -> Vec<String> {
+    let mut out = vec![];
+    for step in steps(job) {
+        for line in step["run"].as_str().unwrap_or("").lines() {
+            if line.trim_start().starts_with("cargo test ") {
+                out.push(line.trim().to_owned());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_windows_legs_together_run_the_two_crates_of_the_windows_selection() {
+    let wf = workflow();
+    let mut all = cargo_commands(&wf["jobs"]["rust-windows"]);
+    all.extend(cargo_commands(&wf["jobs"]["rust-windows-core"]));
+    assert_eq!(
+        all,
+        ["cargo test -p pg-spawnd --no-fail-fast", "cargo test -p pg-worker-core --no-fail-fast"]
+    );
 }
 
 fn ci_files() -> Vec<PathBuf> {
@@ -272,6 +295,7 @@ fn only_the_expected_jobs_may_run_on_a_workstation_runner() {
     let win = format!("vars.CI_SELF_HOSTED_WIN == '1' && vars.CI_WIN_RUNNER_LABELS != '' && {FORK_GUARD}");
     let expected = [
         "pytest", "rust", "rust-lint", "rust-cross", "rust-test", "rust-worker", "rust-spike", "rust-windows",
+        "rust-windows-core",
     ];
     let wf = workflow();
     let mut seen = vec![];
@@ -279,7 +303,7 @@ fn only_the_expected_jobs_may_run_on_a_workstation_runner() {
         let runner = job["runs-on"].as_str().unwrap();
         if expected.contains(&id.as_str()) {
             seen.push(id.as_str());
-            let windows = id.as_str() == "rust-windows";
+            let windows = id.starts_with("rust-windows");
             let (cond, labels, fallback) =
                 if windows { (&win, "CI_WIN_RUNNER_LABELS", "windows-latest") } else { (&linux, "CI_LINUX_RUNNER_LABELS", "ubuntu-24.04") };
             assert_eq!(runner, format!("${{{{ {cond} && fromJSON(vars.{labels}) || '{fallback}' }}}}"), "{id}");

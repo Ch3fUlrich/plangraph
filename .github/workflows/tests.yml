@@ -1103,15 +1103,11 @@ jobs:
           # The dev profile lives in rust/Cargo.toml: a profile change must not reuse a target directory built with the old one.
           key: rust-dev-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
           restore-keys: rust-dev-${{ runner.os }}-
-      # Each crate runs when the selection names it or names no crates (the whole workspace).
+      # The crate runs when the selection names it or names no crates (the whole workspace). pg-worker-core runs in the job
+      # rust-windows-core beside this one.
       - name: cargo test -p pg-spawnd
         if: needs.select.outputs.affected != 'true' && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd '))
         run: cargo test -p pg-spawnd --no-fail-fast
-      # Both steps run to the end (no-fail-fast, and the second ignores the first's failure) so one run lists every failure.
-      - name: cargo test -p pg-worker-core
-        if: ${{ !cancelled() && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')) && needs.select.outputs.affected != 'true' }}
-        run: cargo test -p pg-worker-core --no-fail-fast
-
       - uses: actions/setup-python@v5
         if: needs.select.outputs.affected == 'true'
         with: {python-version: "3.12"}
@@ -1135,6 +1131,44 @@ jobs:
             ~/.cargo/git
             rust/target
           key: rust-dev-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+
+
+  # The second Windows leg: pg-worker-core, beside the pg-spawnd leg of the job rust-windows.
+  rust-windows-core:
+    name: 'Rust pg-worker-core tests on Windows'
+    needs: select
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.affected != 'true'
+    runs-on: ${{ vars.CI_SELF_HOSTED_WIN == '1' && vars.CI_WIN_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_WIN_RUNNER_LABELS) || 'windows-latest' }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: rust
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+      # Restore only; the end of the job saves it on a push to the default branch alone.
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          # The dev profile lives in rust/Cargo.toml: a profile change must not reuse a target directory built with the old one.
+          key: rust-dev-${{ runner.os }}-core-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-dev-${{ runner.os }}-core-
+      - name: cargo test -p pg-worker-core
+        if: ${{ !cancelled() && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')) && needs.select.outputs.affected != 'true' }}
+        run: cargo test -p pg-worker-core --no-fail-fast
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-dev-${{ runner.os }}-core-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
 
   rust-worker:
     name: 'Rust worker crate: fmt, clippy, tests'
@@ -1209,7 +1243,8 @@ jobs:
         run: |
           # Inside the cached target dir: the guard's nested cargo checks stay warm between runs.
           export PG_ADMISSION_GUARD_TARGET_DIR="$CARGO_TARGET_DIR/admission-guard"
-          cargo run --manifest-path ../Cargo.toml -p pg-spawnd --bin ci-temporal -- cargo test
+          # The admission-policy guard tests run in the job rust-worker-guard beside this one; every other test runs here.
+          cargo run --manifest-path ../Cargo.toml -p pg-spawnd --bin ci-temporal -- cargo test -- --skip unrestricted_policy_is_test_only --skip admission_guard_rejects_bypass_probes
 
       - name: Affected worker tests
         if: needs.select.outputs.affected == 'true'
@@ -1233,6 +1268,50 @@ jobs:
             ~/.cargo/git
             rust/worker/target
           key: rust-worker-dev-${{ runner.os }}-${{ hashFiles('rust/worker/Cargo.lock', 'rust/worker/Cargo.toml', 'rust/worker-core/Cargo.toml', 'rust/pg-spawnd/Cargo.toml', 'rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/worker/target/debug/incremental
+
+  # The admission-policy guard tests of the worker crate (nested cargo checks), beside the job rust-worker.
+  rust-worker-guard:
+    name: 'Rust worker admission-policy guard tests'
+    needs: select
+    if: needs.select.outputs.rust-worker == 'true' && needs.select.outputs.affected != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: rust/worker
+    env:
+      CARGO_BUILD_JOBS: "4"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust/worker/target
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protobuf compiler
+        run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
+      - uses: ./.github/actions/setup-rust
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/worker/target
+          key: rust-worker-guard-${{ runner.os }}-${{ hashFiles('rust/worker/Cargo.lock', 'rust/worker/Cargo.toml', 'rust/worker-core/Cargo.toml', 'rust/pg-spawnd/Cargo.toml', 'rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-worker-guard-${{ runner.os }}-
+      - name: cargo test (admission policy guard)
+        env:
+          PG_JAIL: "off"
+          PG_TEST_ALLOW_UNJAILED: "1"
+        run: |
+          export PG_ADMISSION_GUARD_TARGET_DIR="$CARGO_TARGET_DIR/admission-guard"
+          cargo test --test admission_policy_guard --test admission_policy_guard_probes
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/worker/target
+          key: rust-worker-guard-${{ runner.os }}-${{ hashFiles('rust/worker/Cargo.lock', 'rust/worker/Cargo.toml', 'rust/worker-core/Cargo.toml', 'rust/pg-spawnd/Cargo.toml', 'rust/Cargo.lock', 'rust/Cargo.toml') }}
           prune: ${{ github.workspace }}/rust/worker/target/debug/incremental
 
   rust-spike:
@@ -1303,7 +1382,7 @@ jobs:
   ci-gate:
     name: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && 'ci-pr-description' || 'ci-gate' }}
     runs-on: ubuntu-24.04
-    needs: [select, scrub, file-size, new-code-lang, changelog-docs, pytest, pytest-postgres, rust, rust-lint, rust-cross, rust-test, rust-worker, rust-spike, rust-windows, browser]
+    needs: [select, scrub, file-size, new-code-lang, changelog-docs, pytest, pytest-postgres, rust, rust-lint, rust-cross, rust-test, rust-worker, rust-worker-guard, rust-spike, rust-windows, rust-windows-core, browser]
     if: ${{ always() }}
     permissions:
       contents: read
@@ -1354,7 +1433,9 @@ jobs:
           if [ "$RUST" = true ]; then
             require rust-lint
             require rust-cross
+            if [ "$AFFECTED" != true ]; then require rust-windows-core; fi
           fi
+          if [ "$RUST_WORKER" = true ] && [ "$AFFECTED" != true ]; then require rust-worker-guard; fi
           exit "$status"
       # Use BASE: a PR cannot weaken the gate that judges it; L1 needs green ci-gate at merge.
       - name: Commit trailers
