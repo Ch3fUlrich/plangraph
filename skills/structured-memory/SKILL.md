@@ -18,6 +18,8 @@ rule and plan to the keeper, state to your card, knowledge to `og-memory remembe
 
 ## Fetch what you need
 
+Native writers without `OG_MEMORY_BASE_URL` and `OG_MEMORY_TOKEN_FILE` skip recall and report the missing configuration in one line.
+
 At session start, and again before a decision in an area you have not recalled yet:
 
 ```

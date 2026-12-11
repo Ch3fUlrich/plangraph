@@ -1,5 +1,5 @@
-//! The navigation index a writer turn gets: built by `pg-ctx nav-build --commit` for the
-//! admitted base and named in the run record before the turn starts.
+//! The worktree's default navigation index is built for the admitted base and named in
+//! the run record before the writer turn starts.
 use serde_json::{json, Value};
 use std::io::ErrorKind;
 use std::process::{Command, Stdio};

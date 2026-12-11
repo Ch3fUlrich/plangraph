@@ -73,6 +73,29 @@ fn commit(root: &Path, message: &str) -> String {
 }
 
 #[test]
+fn linked_writer_can_query_the_published_base_while_its_head_advances() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    git(root, &["init", "-q"]);
+    std::fs::write(root.join("code.rs"), "fn at_base() {}\n").unwrap();
+    let base = commit(root, "base");
+    let run = tempfile::tempdir().unwrap();
+    let writer = run.path().join("writer");
+    git(
+        root,
+        &["worktree", "add", "--detach", writer.to_str().unwrap()],
+    );
+    std::fs::write(writer.join("code.rs"), "fn at_head() {}\n").unwrap();
+    commit(&writer, "writer");
+
+    let report = ok(&writer, &["nav-build", "--commit", &base, "--default"], &[]);
+    let found = ok(&writer, &["nav", "code.rs::at_base"], &[]);
+    assert_eq!(found["index_commit"], report["index_commit"]);
+    assert_eq!(found["symbols"][0]["qualified_name"], "at_base");
+    assert!(!root.join(".git/pg-ctx-nav.json").exists());
+}
+
+#[test]
 fn commit_keyed_navigation() {
     let temp = tempfile::tempdir().unwrap();
     let root = &temp.path().join("main");

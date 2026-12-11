@@ -10,6 +10,35 @@ use std::{
 /// The child writes one `check` line per executed step into the file this variable names.
 pub(super) const RESULTS_ENV: &str = "PG_FAST_CHECK_RESULTS";
 
+/// The nested check inherits the results file from its owning check process.
+#[cfg(target_os = "linux")]
+pub(super) fn supervisor_of_owning_check(parent: u32) -> Option<u32> {
+    std::env::var_os(RESULTS_ENV)?;
+    let stat = std::fs::read_to_string(format!("/proc/{parent}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// On Unix systems without procfs, read the owning check's parent using ps.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(super) fn supervisor_of_owning_check(parent: u32) -> Option<u32> {
+    std::env::var_os(RESULTS_ENV)?;
+    let output = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &parent.to_string()])
+        .output()
+        .ok()?;
+    output.status.success().then_some(())?;
+    std::str::from_utf8(&output.stdout)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// Read and remove the child's results; a missing file is no check.
 fn read_checks(path: &Path) -> Result<(Vec<receipt::Check>, Option<receipt::BudgetOverrun>)> {
     let text = fs::read_to_string(path).unwrap_or_default();
@@ -93,15 +122,23 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     // Lease first: the slot decides which persistent checkout this run uses. A shared lease of
     // the writers' primary is no exclusive hold, so that run keeps a disposable checkout.
     let lease = if super::gate::selector_at(root, &head)? {
-        let leased =
-            lease_slot(root, &pin, &head).map_err(|error| match error.split_once('\n') {
-                // The holders stay; the summary is the one a child without a slot always gave.
-                Some((summary, holders)) if summary.starts_with(POOL_BUSY) => {
-                    format!("{POOL_BUSY}: nothing checked; no receipt for {head}\n{holders}")
-                }
-                _ => error,
-            })?;
-        Some(leased).filter(|lease| lease.exclusive())
+        if let Some(slot) = super::target::Held::from_supervisor(&pin.primary)? {
+            Some(slot)
+        } else {
+            lease_slot(root, &pin, &head)
+                .map_err(|error| match error.split_once('\n') {
+                    // Keep the holders with the busy outcome of the owned check.
+                    Some((summary, holders)) if summary.starts_with(POOL_BUSY) => {
+                        format!("{POOL_BUSY}: nothing checked; no receipt for {head}\n{holders}")
+                    }
+                    _ => error,
+                })
+                .map(|lease| {
+                    lease
+                        .exclusive()
+                        .then(|| super::target::Held::leased(lease))
+                })?
+        }
     } else {
         None
     };

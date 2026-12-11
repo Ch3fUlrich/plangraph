@@ -18,7 +18,7 @@ fn same_path(path: &Path) -> String {
     }
 }
 
-fn fixture_host(dir: &tempfile::TempDir) -> (Host, PathBuf, PathBuf) {
+pub(super) fn fixture_host(dir: &tempfile::TempDir) -> (Host, PathBuf, PathBuf) {
     let repo = dir.path().join("repo");
     fs::create_dir(&repo).unwrap();
     let worktree = dir.path().join("worktree");
@@ -36,6 +36,8 @@ fn fixture_host(dir: &tempfile::TempDir) -> (Host, PathBuf, PathBuf) {
         .unwrap()
         .success());
     let host = Host {
+        cargo_slot: Default::default(),
+        fixture_build: Default::default(),
         repo: repo.clone(),
         run_id: "run-sandbox".into(),
         cwd: worktree.clone(),
@@ -374,7 +376,10 @@ fn prepare_context_runs_pg_ctx_from_the_recorded_path_in_the_run_worktree() {
     let seen = fs::read_to_string(&seen).unwrap().replace("\r\n", "\n");
     let (cwd, argv) = seen.split_once('\n').unwrap();
     assert_eq!(same_path(Path::new(cwd)), same_path(&worktree));
-    assert_eq!(argv.trim(), format!("nav-build --commit {commit}"));
+    assert_eq!(
+        argv.trim(),
+        format!("nav-build --commit {commit} --default")
+    );
     // Without pg-ctx on the recorded PATH the host reports no index builder.
     host.tool_path = dir.path().join("empty").display().to_string();
     assert_eq!(host.prepare_context(&commit).unwrap(), None);

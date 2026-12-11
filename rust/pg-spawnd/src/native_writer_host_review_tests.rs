@@ -127,6 +127,8 @@ fn tool_dependent_review_instructions_sit_inside_the_tools_only_block() {
     use super::review::{TOOLS_ONLY_CLOSE, TOOLS_ONLY_OPEN};
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host {
+        cargo_slot: Default::default(),
+        fixture_build: Default::default(),
         repo: dir.path().into(),
         cwd: dir.path().into(),
         run_id: "run-tools".into(),

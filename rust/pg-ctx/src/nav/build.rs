@@ -89,7 +89,7 @@ pub(super) fn build(cwd: &Path, options: &BuildOptions) -> NavResult<BuildReport
             (index, counts, false)
         }
     };
-    if !pinned {
+    if !pinned || options.publish_default {
         let pointer = Pointer {
             index_identity: identity.clone(),
             index_commit: commit.clone(),

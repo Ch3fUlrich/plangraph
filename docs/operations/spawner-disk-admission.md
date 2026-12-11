@@ -137,6 +137,10 @@ serializes builds against the primary. A check waits for a slot when the
 secondary slots are all busy and an exclusive lease prevents shared access to
 the primary.
 
+Native Codex runs reserve one slot exclusively before the first turn. Their
+owned fast checks borrow the reservation and update that slot's persistent
+checkout. The supervisor trims idle slots to the configured cap at admission.
+
 The default slot wait is 900 seconds. Set `PG_FAST_CHECK_SLOT_WAIT_S` to a
 whole number from 0 to 7200 seconds inclusive. A value of 0 tries once.
 Contention and timeout logs show each recorded holder's run ID, PID and lease

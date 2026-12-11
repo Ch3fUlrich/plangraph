@@ -66,6 +66,8 @@ pub struct RecentCommit {
 pub struct BuildOptions {
     /// Build for this commit instead of the checked-out HEAD.
     pub commit: Option<String>,
+    /// Publish the worktree's default pointer even when a commit is specified.
+    pub publish_default: bool,
     pub scip: Vec<ScipInput>,
     pub links: Option<PathBuf>,
     pub rules: Option<PathBuf>,
@@ -96,7 +98,7 @@ struct Index {
     scip_covered_files: BTreeSet<String>,
 }
 
-/// The per-worktree record of the last unpinned build.
+/// The per-worktree record of the build selected for default queries.
 #[derive(Deserialize, Serialize)]
 struct Pointer {
     index_identity: String,

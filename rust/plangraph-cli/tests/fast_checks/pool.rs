@@ -40,15 +40,19 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
     write_script(
         fixture.path(),
         "cargo",
-        "#!/bin/sh\necho fixture-cargo-ran >&2\nexit 75\n",
+        "#!/bin/sh\necho \"fixture-cargo-ran $CARGO_TARGET_DIR\" >&2\nexit 75\n",
     );
     let path = std::env::join_paths(
         std::iter::once(fixture.path().to_path_buf())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let run = |wait, args: &[&str]| {
-        fast_checks_with_fixture_target(&primary)
+    let run = |wait, args: &[&str], leased: Option<&std::path::Path>| {
+        let mut command = fast_checks_with_fixture_target(&primary);
+        if let Some(slot) = leased {
+            command.env("CARGO_TARGET_DIR", slot);
+        }
+        command
             .current_dir(root)
             .args(["fast-checks", "--base", &base])
             .args(args)
@@ -65,7 +69,7 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
         .map(|i| cargo_pool::acquire_slot(&primary, count, &format!("busy-{i}"), None).unwrap())
         .collect();
     let start = std::time::Instant::now();
-    let busy = run("1", &["--owned-worktree"]);
+    let busy = run("1", &["--owned-worktree"], None);
     assert_eq!(busy.status.code(), Some(75), "{busy:?}");
     assert!(start.elapsed() >= std::time::Duration::from_secs(1));
     let stderr = String::from_utf8(busy.stderr).unwrap();
@@ -89,7 +93,7 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
     let reference = pg_worker_core::fast_check_stamp::local_receipt_ref(&head);
     assert!(!stamp.exists());
     assert!(git(root, &["for-each-ref", &reference]).is_empty());
-    let direct = run("0", &[]);
+    let direct = run("0", &[], None);
     assert_eq!(direct.status.code(), Some(75), "{direct:?}");
     assert!(String::from_utf8_lossy(&direct.stdout).contains("fast-checks slot wait seconds:"));
     assert!(String::from_utf8_lossy(&direct.stderr)
@@ -97,16 +101,16 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
         .last()
         .unwrap()
         .starts_with("fast-checks: cargo pool busy"));
-    let invalid = run("99999", &[]);
+    let invalid = run("99999", &[], None);
     assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
     assert!(String::from_utf8_lossy(&invalid.stderr)
         .contains("PG_FAST_CHECK_SLOT_WAIT_S must be whole seconds from 0 to 7200"));
-    assert!(run("99999", &["--plan", "--files", "README.md"])
+    assert!(run("99999", &["--plan", "--files", "README.md"], None)
         .status
         .success());
 
     drop(held);
-    let failed = run("0", &["--owned-worktree"]);
+    let failed = run("0", &["--owned-worktree"], None);
     assert_eq!(failed.status.code(), Some(1), "{failed:?}");
     assert!(String::from_utf8_lossy(&failed.stderr).contains("fixture-cargo-ran"));
     let red = fs::read_to_string(&stamp).unwrap();
@@ -118,4 +122,30 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
         git(root, &["show", &format!("{reference}:{head}")]),
         red.trim()
     );
+    #[cfg(target_os = "linux")]
+    {
+        let slots: Vec<_> = (0..count)
+            .map(|i| {
+                cargo_pool::acquire_slot(&primary, count, &format!("writer-{i}"), None).unwrap()
+            })
+            .collect();
+        let slot = &slots[count - 1].path;
+        let inherited = run("0", &["--owned-worktree"], Some(slot));
+        assert_eq!(inherited.status.code(), Some(1), "{inherited:?}");
+        let stderr = String::from_utf8_lossy(&inherited.stderr);
+        assert!(
+            stderr.contains(&format!("fixture-cargo-ran {}", slot.display())),
+            "{stderr}"
+        );
+        assert!(slot
+            .with_file_name(format!(
+                "{}.src",
+                slot.file_name().unwrap().to_str().unwrap()
+            ))
+            .join("README.md")
+            .is_file());
+        assert!(pg_worker_core::cargo_cache::try_exclusive_lease(slot)
+            .unwrap()
+            .is_none());
+    }
 }
