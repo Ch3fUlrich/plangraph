@@ -241,3 +241,78 @@ fn fourth_pass_ranks_ordinary_variants_by_size_and_legacy_variants_by_age() {
     }
     assert!(unrelated.join("debug/deps/a/b/c/d/e/f/g/h/live").is_file());
 }
+
+#[test]
+fn pressure_reclaims_displaced_default_cache_and_its_idle_pool_slot() {
+    let (fixture, repo, trees) = super::pressure_tests::support::fixture();
+    let home = fixture.path();
+    let legacy = home.join(".cache/plangraph/cargo-target");
+    let pool = pg_worker_core::cargo_pool::pool_root(&legacy).unwrap();
+    let idle = pool.join("slot-1");
+    let busy = pool.join("slot-2");
+    let mount = home.join("fixture-build-mount");
+    let mounted = mount.join("target");
+    for target in [&legacy, &idle, &busy, &mounted] {
+        slot(target);
+    }
+    use std::os::unix::fs::MetadataExt;
+    let meta = mount.metadata().unwrap();
+    let inventory = vec![BuildRoot {
+        mount,
+        primary: mounted.clone(),
+        device: meta.dev(),
+        inode: meta.ino(),
+        writable: true,
+    }];
+    let _lease = pg_worker_core::cargo_cache::try_shared_lease(&busy)
+        .unwrap()
+        .unwrap();
+    let pins = home.join("pins.json");
+    fs::write(&pins, "[]").unwrap();
+    let args = [
+        "--repo",
+        repo.to_str().unwrap(),
+        "--root",
+        trees.to_str().unwrap(),
+        "--pins",
+        pins.to_str().unwrap(),
+        "--alarm-free-bytes",
+        "1",
+        "--cleanup-free-bytes",
+        "2",
+        "--apply",
+    ]
+    .map(str::to_owned);
+    let report = execute_with(
+        &args,
+        home,
+        home,
+        &home.join("units"),
+        vec![],
+        &Budget::new(Instant::now(), &Instant::now),
+        Duration::ZERO,
+        |_| Ok(HygieneInventory::default()),
+        |_| {
+            Ok(disk_runtime::DiskSpace {
+                free: 0,
+                total: 100,
+            })
+        },
+        || Ok((vec![], vec![mounted], None)),
+        (inventory, vec![]),
+    )
+    .unwrap();
+    assert!(
+        legacy.is_dir() && !legacy.join("debug").exists(),
+        "{report:?}"
+    );
+    assert!(idle.is_dir() && !idle.join("debug").exists(), "{report:?}");
+    assert!(busy.join("debug").exists());
+    assert!(
+        report
+            .kept
+            .iter()
+            .any(|row| row.path.starts_with(&busy) && row.reason == "leased"),
+        "{report:?}"
+    );
+}

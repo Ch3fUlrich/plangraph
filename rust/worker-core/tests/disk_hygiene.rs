@@ -170,7 +170,20 @@ if [ -e "$0.seen" ]; then echo '{busy}'; else touch "$0.seen"; echo '{empty}'; f
         assert_eq!(entries.len(), 1);
         let event = read(entries[0].path());
         assert_eq!(event["rule"], "disk-hygiene-zero-progress");
-        assert_eq!(report["error"], "disk hygiene zero progress");
+        if old {
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("process reader incompatible"),
+                "{:?}",
+                output
+            );
+            assert_eq!(event["process_reader"], report["process_reader"]);
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("disk hygiene zero progress"));
+        }
+        if old {
+            assert_eq!(report["error"], report["process_reader"]);
+        } else {
+            assert_eq!(report["error"], "disk hygiene zero progress");
+        }
         let kept = event["kept"].as_array().unwrap();
         assert_eq!(kept.len(), 5);
         if !old {

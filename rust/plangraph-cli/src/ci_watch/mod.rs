@@ -194,7 +194,7 @@ pub fn run(home: &Path, env: &BTreeMap<String, String>, args: &[String]) -> Resu
             if dry {
                 return keeper_define(task);
             }
-            main_freeze_gh::route_or_define(&dir, task, now, keeper_define)
+            route_or_define(&dir, task, now, keeper_define)
         },
         |task| main_freeze_gh::route_owned(&dir, task, now),
         |key, reason| cancel_item(use_keeper, env, key, reason),
@@ -214,9 +214,11 @@ pub fn run(home: &Path, env: &BTreeMap<String, String>, args: &[String]) -> Resu
             keeper_define,
             |key: &str| {
                 if use_keeper {
-                    keeper::cancel(env, key)
+                    sweep::close_main(&dir, key, |keeper_key, reason| {
+                        keeper::cancel_for(env, keeper_key, reason)
+                    })
                 } else {
-                    Ok(())
+                    Ok(true)
                 }
             },
         )?);
@@ -253,6 +255,23 @@ fn watch_scan(
     Ok(rows)
 }
 
+/// Route owned batch failures, keep other PR failures local, and file main failures in keeper.
+fn route_or_define(
+    dir: &Path,
+    task: &mut Task,
+    now: i64,
+    keeper: impl FnOnce(&mut Task) -> Result<bool>,
+) -> Result<bool> {
+    // The record is open and addressed to the batch: no unassigned fix lane is created.
+    if main_freeze_gh::route_owned(dir, task, now)? {
+        return Ok(true);
+    }
+    if task.pr.is_some() {
+        return Ok(false);
+    }
+    keeper(task)
+}
+
 /// Cancels a keeper item. Without `--keeper` nothing is closed there, so the call fails and the sweep
 /// keeps its local row until a run with the keeper can cancel the item.
 fn cancel_item(
@@ -274,7 +293,7 @@ fn run_main_freeze(
     flakes: &BTreeMap<String, String>,
     now: i64,
     define: impl FnMut(&mut Task) -> Result<bool>,
-    close: impl FnMut(&str) -> Result<()>,
+    close: impl FnMut(&str) -> Result<bool>,
 ) -> Result<Vec<String>> {
     use crate::land::main_gh::{matrix_from_toml, FileLedger, GhSource, MATRIX};
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;

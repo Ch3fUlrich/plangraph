@@ -122,7 +122,7 @@ pub fn review_fallback_primary_in(
 ) -> Option<PathBuf> {
     let pool = crate::cargo_pool::pool_root(primary).ok()?;
     let roots: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
-    under_roots(&pool, &roots).then(|| home.join(".cache/plangraph/cargo-target"))
+    under_roots(&pool, &roots).then(|| default_shared_target(home))
 }
 
 /// Check the actual child setting against the host's configured writer target.
@@ -165,10 +165,15 @@ pub fn shared_target_from(
     Ok(cache_roots(configured, home, cwd)?.remove(0))
 }
 
+/// The original user-cache target and the fallback when no target is configured.
+pub(crate) fn default_shared_target(home: &Path) -> PathBuf {
+    home.join(".cache/plangraph/cargo-target")
+}
+
 fn cache_roots(configured: Option<&OsStr>, home: &Path, cwd: &Path) -> io::Result<Vec<PathBuf>> {
-    let configured = Path::new(configured.unwrap_or(OsStr::new("~/.cache/plangraph/cargo-target")));
-    let mut target = configured.to_path_buf();
-    if let Some(first) = configured.components().next() {
+    let mut target = configured.map_or_else(|| default_shared_target(home), PathBuf::from);
+    if let Some(first) = configured.and_then(|path| Path::new(path).components().next()) {
+        let configured = target.as_path();
         let first = first.as_os_str();
         if first == "~" {
             target = home.join(configured.strip_prefix(first).unwrap());

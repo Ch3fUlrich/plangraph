@@ -63,6 +63,8 @@ Candidates must be idle over one hour; recent, unknown and sole variants survive
 `pg-disk-hygiene --repo` also checks the main checkout's own `rust/target` once
 idle for an hour, identified by Cargo's `CACHEDIR.TAG` or `.rustc_info.json`.
 The cap triggers reclamation. Protected artifacts may keep usage above it.
+When the configured target moves, hygiene also checks the original
+`~/.cache/plangraph/cargo-target` and its pool with the same per-slot leases.
 The timer checks each candidate's owning path against process references and
 rechecks protection under its lease immediately before removal. A live build
 protects its own target while unrelated idle candidates can be reclaimed.
@@ -81,11 +83,17 @@ helper selects only the two Cargo target settings from process environments and
 emits only the resolved paths. It never starts children.
 `PG_PROCESS_CWD_READER` can select an absolute path to an equivalent authoritative
 reader. The legacy modes return `[absolute_cwd_paths, build_running_boolean]`.
-Install the updated helper first and verify both legacy modes and the new mode
+Host release installs stage the same build of `pg-process-cwds` and
+`pg-disk-hygiene` in the user binary directory. Promote the staged helper to
+the root-owned path and verify both legacy modes and the new mode
 before deploying the delivery bridge and per-path hygiene binary. The helper
 serves as the fallback after denied direct access and is authoritative in
-reader mode. An unavailable inventory blocks every candidate. Inspect the dry
-run after the bridge and binary are installed and before enabling apply.
+reader mode. If direct access and the reader fail, hygiene can still use readable
+process evidence for owner-private paths when all unreadable processes lack
+the ability to bypass that privacy. An incomplete inventory that cannot prove
+a path idle keeps the path. Apply reports a reader fault as a failed invocation
+and includes the named cause in the report and any associated pressure alert.
+Inspect the dry run after installing the bridge and binary, then enable apply.
 
 Every invocation with a usable state destination replaces
 `~/.local/state/plangraph/disk-hygiene.json` and appends `disk-hygiene.ndjson`.

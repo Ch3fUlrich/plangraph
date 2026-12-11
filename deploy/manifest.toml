@@ -402,6 +402,7 @@ first_run = "pg-placement-rules prints the rules"
 [[binary]]
 package = "pg-worker-core"
 bin = "pg-process-cwds"
+install_paths = [{ path = "~/.local/bin/pg-process-cwds", hosts = ["all"] }, { path = "/usr/local/libexec/pg-process-cwds", hosts = ["all"] }]
 hosts = ["all"]
 first_run = "pg-process-cwds lists process working directories"
 
