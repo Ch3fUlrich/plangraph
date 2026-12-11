@@ -468,7 +468,20 @@ pub(super) fn resolve_with_cap(
     }
     let mut report = pg_worker_core::disk_hygiene::Report::default();
     let _ = cargo_pool::enforce_pool_cap(primary, &slots[1..], cap_bytes, true, &mut report);
+    refuse_without_check_slot(slots.len())?;
     acquire_slot_with_wait(primary, slots.len(), run, wait, guard)
+}
+
+/// Slot zero belongs to the writers, so a pool of one holds no slot a check could ever lease:
+/// waiting would only run out the whole timeout.
+fn refuse_without_check_slot(count: usize) -> Result<()> {
+    if count < 2 {
+        return Err(format!(
+            "{POOL_BUSY}: the cargo pool has {count} slot and none is reserved for checks; \
+             nothing to wait for"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

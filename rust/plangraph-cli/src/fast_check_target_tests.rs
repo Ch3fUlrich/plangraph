@@ -79,3 +79,12 @@ fn resolve_cargo_target_waits_when_all_pool_slots_are_busy() {
         assert_eq!(lease.path, released);
     });
 }
+
+#[test]
+fn a_pool_of_one_slot_is_refused_busy_at_once() {
+    let start = Instant::now();
+    let error = refuse_without_check_slot(1).unwrap_err();
+    assert!(error.starts_with(POOL_BUSY), "{error}");
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(refuse_without_check_slot(2).is_ok());
+}

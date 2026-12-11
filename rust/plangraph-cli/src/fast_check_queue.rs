@@ -53,10 +53,15 @@ pub(super) fn acquire_slot_with_wait(
                 holder_lines(primary, count)
             );
         }
-        let holders = queued_holders(primary, count)?;
-        if !announced || queued.queued_on != holders {
-            queued.queued_on = holders;
-            write_queue(state.as_deref(), &queued)?;
+        // Queue telemetry is best effort: an unreadable holder list or a failed write never
+        // aborts an admitted check.
+        if let Ok(holders) = queued_holders(primary, count) {
+            if !announced || queued.queued_on != holders {
+                queued.queued_on = holders;
+                write_queue(state.as_deref(), &queued);
+            }
+        } else if !announced {
+            write_queue(state.as_deref(), &queued);
         }
         announced = true;
         let remaining = timeout.saturating_sub(started.elapsed());
@@ -74,7 +79,7 @@ pub(super) fn acquire_slot_with_wait(
     println!("fast-checks slot wait seconds: {waited:.3}");
     queued.waited_ms = elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
     queued.finished = Some(epoch_seconds());
-    write_queue(state.as_deref(), &queued)?;
+    write_queue(state.as_deref(), &queued);
     if let (true, Ok(lease)) = (announced, &result) {
         eprintln!(
             "fast-checks: slot {} after {waited:.3} s wait",
@@ -104,13 +109,13 @@ fn queued_holders(primary: &Path, count: usize) -> Result<Vec<cargo_pool::CheckQ
         .collect()
 }
 
-/// Write the admission record when the CLI has a state directory.
-fn write_queue(state: Option<&Path>, row: &cargo_pool::CheckQueueWait) -> Result<()> {
+/// Write the admission record when the CLI has a state directory; a failure only warns.
+fn write_queue(state: Option<&Path>, row: &cargo_pool::CheckQueueWait) {
     if let Some(state) = state {
-        cargo_pool::record_check_queue(state, row)
-            .map_err(|error| format!("fast-checks: cannot record cargo queue: {error}"))?;
+        if let Err(error) = cargo_pool::record_check_queue(state, row) {
+            eprintln!("fast-checks: cannot record cargo queue: {error}");
+        }
     }
-    Ok(())
 }
 
 /// Epoch seconds in the format used by Cargo lease and wait records.
