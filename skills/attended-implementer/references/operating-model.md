@@ -13,13 +13,19 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 
 ## Role
 
+- Implementation is done by writers on gpt-6.2-sol (Codex), through the spawner (owner, 2026-12-11). The attended
+  session plans, dispatches, merges and reports; by hand it makes small corrections only. A conflict, a red test or
+  a finding that takes more than one small edit goes to a writer, the repair of alpha included.
+- No Claude subagents. Delegated work runs on gpt-6.2-sol, Muse Ember, SubQ or deepseek through the spawner. Where a
+  Claude model is really needed, it is a Claude model of the `agy` subscription, until that is rate-limited. The
+  owner's own Claude quota pays only for the attended session's turns, so it takes few turns with many calls each.
 - The attended session plans, orchestrates and oversees. Others write the code; the attended session writes
   only small unblocking edits on a landing branch.
 - One coordinator session of another agent family (today a Codex session on its strongest model at high
   effort) receives the batches and delegates them to its own workers. Each writer session runs its own review loop
   (section "Writer sessions"); the attended session neither seats a head nor relays findings.
 - The coordinator's quota is used to its real rate limit. Then the same batches continue with the other
-  families the spawner route offers (Claude for production-critical code, the cheap OpenCode legs for simple
+  families the spawner route offers (the cheap OpenCode legs for simple
   well-specified items, Gemini only as a reviewer while its serving model is unwitnessed).
 - Replace a coordinator that does not coordinate as wanted; keep its sealed heads, bundles and board so no
   work is lost.
@@ -161,9 +167,9 @@ After a landing, main is merged into alpha and `beta` is cut anew. While the bat
 
 ## Rhythm and cost
 
-- Work in 15-minute passes: read inboxes, agent results and CI only at the pass and handle them together;
+- Work in 30-minute passes: read inboxes, agent results and CI only at the pass and handle them together;
   between passes wait on one background command. Immediate action for production breaking and for
-  a writer that ends BLOCKED on review: seat its head at once, so no review round waits for a quarter hour.
+  a writer that ends BLOCKED on review: seat its head at once, so no review round waits for the next pass.
 - Cost efficiency: delegate reading and writing; parse large replies with scripts instead of reading them;
   no review rounds, questions or relays the owner did not ask for.
 - Hand off at 500k tokens of context (sessions and successors alike); an intense planning session does not
@@ -223,7 +229,7 @@ A question never stops work. The owner answers when he has time: the question wa
 everything else continues, work stacked on a train that waits for its merge word included. Open no question
 dialog, and make no tool call that can open a permission prompt; a session once stood still for six hours on
 one. Every launch and every resume passes the launch record's permission mode, model, effort, context caps and
-MCP configuration. Set a recurring 15-minute wake-up at the start of a session and after every resume, so no
+MCP configuration. Set a recurring 30-minute wake-up at the start of a session and after every resume, so no
 single wait can stop the passes.
 
 ## How this intent survives a handoff
