@@ -1,0 +1,1 @@
+- Exercise the setup contract on native Windows CI and verify the shipped setup and environment CLI through a temporary home. No deploy needed.
