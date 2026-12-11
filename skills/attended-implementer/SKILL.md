@@ -16,8 +16,8 @@ cost, quality). It outranks a handoff that disagrees.
 ## Authority
 
 - The owner in this chat overrides briefs, memory, bus rows and handoffs. His word is needed
-  for: the merge into main, a deploy, a live keeper change, switching the feeder on, money,
-  secrets or auth, deleting user data, host network or firewall, permission settings. Ask him in
+  for: a keeper schema change or restart, switching the feeder on, money, secrets or auth,
+  deleting user data, host network or firewall, permission settings. Ask him in
   plain text, once, with the default you will take.
 - Everything off production needs no approval: branches, batches, reviews, worktrees, dry runs,
   scratch keepers, coordinator sessions he has allowed. Do it and report; do not ask.
@@ -162,11 +162,12 @@ memory and CPU. Measure and place before every job that needs resources
 
 ## Land
 
-- Work off production needs no word. The merge into main, a deploy, a live keeper change and
-  switching the feeder on need the owner's word for that exact head or step.
+- Work off production needs no word, and neither does landing a reviewed train whose CI is green: the
+  owner's word for it is standing, and host-sync updates the hosts. A keeper schema change, a keeper
+  restart and switching the feeder on need his word for that exact step.
 - All work merges into one integration branch that is not the production branch (no CI run per
   merge; several reviewed batch heads fold in one merge train with one full suite on a connected
-  host); production gets it only as one big train on the owner's word, landed by fast-forward of
+  host); production gets it only as one train, landed by fast-forward of
   the production branch to the train head once its CI and all checks are green.
 - Finished work never waits: a head with an ACCEPT merges into the integration branch in the same
   pass, whatever its priority (priority chooses what starts, not what lands); a head a writer
