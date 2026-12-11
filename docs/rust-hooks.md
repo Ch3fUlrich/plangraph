@@ -251,3 +251,13 @@ directory. The scanner includes overlap for a prefix split across scans.
 Each matched file emits one JSON alert with the file basename and session
 identifier. The caller owns the transcript cursor and routing delivery.
 Use zero for the initial scan or after transcript rotation.
+
+## Session credential read guard
+
+Register `pg-hook secret-read` as a blocking `PreToolUse` hook with matcher
+`Bash|Read|Grep`. Run the executable check shown in
+`tools/hooks/install_hooks.sh --help` so a missing binary stops the tool call.
+The guard checks direct reads and shell file operands against the versioned
+`secret_paths.json` policy. Its refusal names the affected path. Use `ls` to
+list names and `test -s`, `stat`, or `wc -c` to inspect file metadata.
+Report a credential print as `SECRET-PRINTED <file>` using only the file name.
