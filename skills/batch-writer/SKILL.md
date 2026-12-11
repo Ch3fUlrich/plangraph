@@ -24,9 +24,9 @@ Use LSP for symbol navigation or `pg-ctx nav <symbol|path|key>` in Codex and agy
    The brief carries the whole item text; if it is missing, report `BLOCKED` with the
    missing brief or item key.
 2. Test first: write the test, see it fail for the right reason, then make the smallest
-   change that passes. New code is Rust with Rust tests; no new Python, shell or Node
-   source file and no new line in `tools/new_code_allowlist.txt` without an operator
-   D-id; fixes inside existing Python files stay allowed.
+   change that passes. All code is Rust with Rust tests and Python is frozen: a fix to
+   Python becomes a Rust implementation and the Python is deleted (AGENTS.md, Language);
+   no new line in `tools/new_code_allowlist.txt` without an operator D-id.
 3. Stay inside the item's files. One implementation per capability: extend what exists,
    add no second copy.
    For a failing test or review finding, commit a regression test for the whole class and record the search in the commit body as `Class-Search: <pattern> -> <n> hits, <m> changed`.
