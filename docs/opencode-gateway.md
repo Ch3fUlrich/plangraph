@@ -17,8 +17,13 @@ overlay again and passes the bound to the daemon for final prompt admission,
 including any diff the daemon adds.
 
 The per-run overlay and renderer route both `mimo` and `omniroute` through
-the configured gateway. Witness-required review routing applies the same
-overlay and renderer to each gateway candidate before checking eligibility.
+the configured gateway. Review preflight builds the candidate's environment
+with `routing_support.opencode_overlay.review_child_env`. The helper uses the
+launcher's default review envelope, including the headers that trigger provider
+rendering, and applies the same overlay to each MiMo or OmniRoute candidate
+before checking witness eligibility. The launcher adds its per-run nonce and
+session tag later. If rendering fails during preflight, the refusal begins
+with `witness required:` and includes the renderer's reason.
 The renderer first honours a valid child OmniRoute
 provider URL already present in `OPENCODE_CONFIG_CONTENT`, including a
 `gateway_url` supplied to `build_child_env` in the spawner/keeper config.
