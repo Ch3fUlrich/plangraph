@@ -238,3 +238,23 @@ fn round2_stacked_container_mounts_follow_the_visible_device() {
         .is_err());
     }
 }
+
+#[test]
+fn reader_that_rejects_the_hygiene_flag_is_named_incompatible() {
+    use super::hygiene::read_hygiene_processes;
+    let tmp = tempfile::tempdir().unwrap();
+    let reader = tmp.path().join("reader");
+    crate::executable_test_support::write_private_executable(
+        &reader,
+        "#!/bin/sh\nprintf '%s\\n' 'usage: pg-process-cwds [--references]' >&2\nexit 1\n",
+    );
+    let error =
+        read_hygiene_processes(&reader, Instant::now() + Duration::from_secs(2)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .starts_with("process reader incompatible:"),
+        "{error}"
+    );
+}

@@ -239,7 +239,7 @@ def test_agy_tools_command_uses_plan_only_for_review(role, model):
         assert 'command(*)' in allow and 'read_file(*)' in allow
     else:
         assert '--mode' not in cmd
-        assert '--dangerously-skip-permissions' in cmd
+        assert '--dangerously-skip-permissions' not in cmd
 
 
 def test_hydrogen_tools_review_launches_in_head_checkout(tmp_path, monkeypatch):
@@ -296,6 +296,7 @@ def test_hydrogen_tools_review_launches_in_head_checkout(tmp_path, monkeypatch):
 def test_other_agy_review_commands_keep_existing_permissions(model):
     from plangraph.routing_support.clients import build_command
     cmd = build_command('review', model, role='review', client='agy')
-    assert cmd[:2] == ['agy', '--dangerously-skip-permissions']
+    assert cmd[0] == 'agy'
+    assert '--dangerously-skip-permissions' not in cmd
     assert '--mode' not in cmd
     assert cmd[cmd.index('--model') + 1] == model

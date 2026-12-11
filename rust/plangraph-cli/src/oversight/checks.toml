@@ -27,3 +27,33 @@ period = 60
 hosts = ["all"]
 dedup = "oversight.stale:<host>"
 to = ["overseer"]
+
+[[check]]
+id = "friction.untracked"
+signal = "untracked failures in the last day and currently failed user units"
+algorithm = "threshold"
+period = 1800
+hosts = ["keeper"]
+dedup = "friction.untracked:<host>:<normalized reason>"
+to = ["orchestrator", "overseer"]
+clear_after = 1
+
+[[check]]
+id = "pr.ready"
+signal = "an unfolded, accepted main-bound head has required checks green for an hour"
+algorithm = "threshold"
+period = 300
+hosts = ["keeper"]
+dedup = "pr.ready:<host>:<normalized reason>"
+to = ["orchestrator", "overseer"]
+clear_after = 1
+
+[[check]]
+id = "cargo.queue"
+signal = "fast-check slot waits over ten minutes or over the last hour's build time"
+algorithm = "threshold"
+period = 120
+hosts = ["worker", "keeper"]
+dedup = "cargo.queue:<host>:<normalized reason>"
+to = ["orchestrator", "overseer"]
+clear_after = 1

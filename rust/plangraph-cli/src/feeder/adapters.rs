@@ -93,6 +93,7 @@ pub struct SlowKeeper<'a> {
     pub env: &'a Env,
     pub max_time_secs: u32,
 }
+pub(crate) const KEEPER_TIMEOUT: &str = "keeper request timed out";
 mod http;
 use http::http_response;
 pub use http::MERGE_INDEX_EXPIRED;
@@ -169,6 +170,9 @@ fn post(
     }
     let out = capture_output(&mut cmd, end)?;
     if !out.status.success() {
+        if out.status.code() == Some(28) {
+            return Err(KEEPER_TIMEOUT.into());
+        }
         return Err("keeper request refused or unreachable".into());
     }
     http_response(&out.stdout, verb)

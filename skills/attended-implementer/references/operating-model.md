@@ -44,7 +44,8 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 - Maximum parallelism: every batch without a dependency on running work and without a shared write set runs at
   the same time, up to the free capacity of the connected hosts. Count busy writers and ready unbatched
   high-priority items on every pass; below target, form new batches the same pass.
-- Batches carry 5 to 20 related items each, one area per batch. Hand the coordinator every ready batch at once,
+- Batches carry 5 to 20 related items each, one area per batch, chosen from the keeper's unbuilt ready items by
+  priority and not from the incident at hand; a writer with fewer than 5 items is only a fix round. Hand the coordinator every ready batch at once,
   not one per pass. Never pause: when batches finish, add the next most important batches for speed, stability
   and cost, until plangraph is stable.
 - Priority chooses what starts, never what lands: a sealed or accepted head goes to review and into side-main
@@ -118,10 +119,13 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 - Exactly one full CI run per production candidate: the pull request into the production branch, opened
   first; never a manual dispatch on the same commit, and the workstation suite instead of hosted CI for
   side-main trains.
-- Production gets one big train later. It lands by fast-forward of the production branch to the train head once
-  its CI and all checks are green. The merge, a deploy, a live keeper change and switching the feeder on need
-  the owner's word for that train.
-- Rollout and rollback are code (precondition, change, readback, rollback per step), run dry first, reviewed by
+- A train lands by fast-forward of the production branch to its head as soon as its parts are reviewed and its
+  CI is green: this is the owner's standing word, no word per train. Build the next train as soon as one
+  head is accepted. Main standing still is a defect. His word is still needed for a keeper schema change, a
+  keeper restart and the feeder switch.
+- The hosts update themselves: host-sync on every host installs the new main. Only read it back; never update
+  a host by hand. A host that stays behind is a product defect, fixed in host-sync.
+- Other rollout and rollback steps are code (precondition, change, readback, rollback per step), run dry first, reviewed by
   another family before first use.
 
 ## Rhythm and cost
@@ -143,7 +147,12 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 ## Quality
 
 - Every issue becomes a lesson row and a keeper item whose done criterion is a gate, check or test that stops
-  the issue from recurring; a note to be careful is no fix.
+  the issue from recurring; a note to be careful is no fix. This is the last step of every pass: each error,
+  refusal, wait or repeated hand step since the previous pass gets such an item (or `plangraph lessons seen`
+  on the existing one) and a place in a batch. A workaround alone is not handled.
+- Most frictions are known ones. Search the whole keeper first and reopen or extend; a new item only when
+  nothing matches, and it states everything its writer needs: `skills/plangraph-oversight/references/item-standard.md`.
+  The same standard holds for old items: fill in what is missing before they go into a batch.
 - New code is Rust; the whole code base moves to Rust; Python only for fixes inside existing files until each
   file's port. One implementation per capability; no duplicate names.
 - Reviews look at the connected area, not only the diff; a vacuous test is test gaming.
@@ -152,11 +161,17 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 - An orchestration step done by hand twice (dispatch, parallelism, placement, rotation, merge, close) becomes an
   item that turns it into an algorithm of the product, so plangraph delegates without a model.
 
+## Other sessions
+
+Send another session a message only when an item cannot go on without it. Starting, resuming and replacing
+sessions is code on the session's own host (the ready step and the boot resume); no session asks or tells
+another to do it, and a start that fails is a defect of that code, fixed there.
+
 ## Asking the owner
 
 Ask only what is his: money, secrets and auth, deleting user data, host network and firewall, permission
-settings, the merge into production, a deploy, a live keeper change, the feeder switch. Everything off
-production needs no word. When he is away, continue on the defaults he accepted and keep a two-minute summary
+settings, a keeper schema change or restart, the feeder switch. A green reviewed train, the host update by
+host-sync and everything off production need no word. When he is away, continue on the defaults he accepted and keep a two-minute summary
 ready: what landed, what is green, what is red, what he must decide.
 
 A question never stops work. The owner answers when he has time: the question waits in the next summary, and

@@ -1,0 +1,1 @@
+- Keeper define accepts a parent per item or as a file default and creates the gate edge in the same transaction. Offline apply-batch checks definition text, warns about oversized atomic slices, and reports the HTTP status for ambiguous mutation failures.

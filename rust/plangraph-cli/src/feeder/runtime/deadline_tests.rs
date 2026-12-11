@@ -1,4 +1,101 @@
+use super::super::deadline::DeadlineGuard;
 use super::*;
+
+struct DeadlineFixture<'a> {
+    adapter: Adapters<'a, Keeper<'a>>,
+    scenario: &'a str,
+    phase: Option<DeadlineGuard>,
+}
+
+impl DeadlineFixture<'_> {
+    /// Start the short window at the operation meant to hit it.
+    fn arm(&mut self, launch_seconds: u64, hard_seconds: u64) -> Instant {
+        assert!(self.phase.is_none(), "{} armed twice", self.scenario);
+        let now = Instant::now();
+        let work = now + Duration::from_secs(2);
+        self.phase = Some(
+            Deadlines {
+                work,
+                launch: now + Duration::from_secs(launch_seconds),
+                hard: now + Duration::from_secs(hard_seconds),
+            }
+            .install(),
+        );
+        work
+    }
+}
+
+impl Launch for DeadlineFixture<'_> {
+    fn time_left(&self) -> bool {
+        self.adapter.time_left()
+    }
+
+    fn claim(&mut self, key: &str) -> Result<u64, ClaimError> {
+        if matches!(
+            (self.scenario, key),
+            ("claim", "plangraph:AAA-2") | ("next_claim", "plangraph:BBB-2")
+        ) {
+            self.arm(4, 8);
+        }
+        self.adapter.claim(key)
+    }
+
+    fn allocate_status(&mut self, wanted: &str) -> Result<String, String> {
+        self.adapter.allocate_status(wanted)
+    }
+
+    fn rival(
+        &mut self,
+        key: &str,
+        files: &[String],
+        batch: &[String],
+    ) -> Result<Option<String>, String> {
+        if self.scenario == "fair" && key == "plangraph:AAA-1" {
+            self.arm(4, 8);
+        }
+        self.adapter.rival(key, files, batch)
+    }
+
+    fn start(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, String> {
+        self.start_with_ownership(card, brief, claims)
+            .map_err(|(error, _)| error)
+    }
+
+    fn start_with_ownership(
+        &mut self,
+        card: &Value,
+        brief: &str,
+        claims: &BTreeMap<String, u64>,
+    ) -> Result<Value, (String, bool)> {
+        let work = match self.scenario {
+            "launch" => Some(self.arm(4, 8)),
+            "between" => Some(self.arm(12, 16)),
+            _ => None,
+        };
+        let result = self.adapter.start_with_ownership(card, brief, claims);
+        if let Some(work) = work {
+            assert!(
+                Instant::now() >= work,
+                "{} did not cross the work deadline",
+                self.scenario
+            );
+        }
+        result
+    }
+
+    fn release(&mut self, key: &str, epoch: u64) -> Result<(), String> {
+        self.adapter.release(key, epoch)
+    }
+
+    fn release_pending(&mut self, key: &str, epoch: u64, pending: u32) -> Result<(), String> {
+        self.adapter.release_pending(key, epoch, pending)
+    }
+}
 
 fn recorded_seed_release(log: &str) -> bool {
     serde_json::from_str::<Value>(log)
@@ -46,9 +143,13 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
     case "$verb" in
       'snapshot?fmt=json')
         [ -z "$data" ] || exit 1
+        if [ "$SCENARIO" = between ] && [ ! -f "$FIXTURE/reservation-started" ]; then
+          : > "$FIXTURE/reservation-started"
+          /bin/sleep 1.2
+        fi
         if [ "$SCENARIO" = fair ] && [ -f "$FIXTURE/held-6" ]; then
           printf '202\n' > "$FIXTURE/held-2"
-          /bin/sleep 8
+          /bin/sleep 20
         fi
         printf '{"items":[]}\n200' ;;
       'claim?fmt=json'|'release?fmt=json')
@@ -88,7 +189,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
     case "$SCENARIO" in
       launch) /bin/sleep 8; exit 1 ;;
       malformed) printf 'truncated receipt'; exit 0 ;;
-      between) /bin/sleep 1.2 ;;
+      between) /bin/sleep 2.2 ;;
       fair|next_claim) ;;
       *) exit 1 ;;
     esac
@@ -103,7 +204,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
             ("PG_URL".into(), "http://fixture.invalid".into()),
             ("PG_TOKEN_FILE".into(), at("token").display().to_string()),
         ]);
-        let mut launch = Adapters {
+        let adapter = Adapters {
             keeper: Keeper { env: &env },
             env: &env,
             repo: d.path().into(),
@@ -147,14 +248,18 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
         if scenario == "next_claim" {
             policy.batch_max_items = 1;
         }
-        let now = Instant::now();
-        let hard = now + Duration::from_secs(4);
-        let _guard = Deadlines {
-            work: now + Duration::from_secs(1),
-            launch: now + Duration::from_secs(2),
-            hard,
+        let setup_limit = Instant::now() + Duration::from_secs(60);
+        let _setup = Deadlines {
+            work: setup_limit,
+            launch: setup_limit,
+            hard: setup_limit,
         }
         .install();
+        let mut launch = DeadlineFixture {
+            adapter,
+            scenario,
+            phase: None,
+        };
         let repo = d.path().to_string_lossy();
         let row = tick(
             &json!({"items":items}),
@@ -169,7 +274,11 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
         );
         let calls = fs::read_to_string(at("calls")).unwrap();
         let launch_count = calls.lines().filter(|line| *line == "launch").count();
-        assert_eq!(launch_count, usize::from(scenario != "claim"), "{row}");
+        assert_eq!(
+            launch_count,
+            usize::from(scenario != "claim"),
+            "{scenario}: {row}"
+        );
         if matches!(scenario, "between" | "next_claim" | "fair") {
             assert_eq!(row["decision"], "spawned", "{row}");
             assert_eq!(row["started"][0]["run"]["run_id"], "fixture-run", "{row}");
@@ -237,13 +346,14 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
                     epoch.to_string()
                 );
             }
-            assert!(Instant::now() >= hard);
+            assert!(Instant::now() >= super::super::deadline::deadlines().unwrap().hard);
             assert_eq!(
-                launch.release("plangraph:AAA-6", 6).unwrap_err(),
+                launch.adapter.release("plangraph:AAA-6", 6).unwrap_err(),
                 "tick_deadline"
             );
             assert_eq!(
                 launch
+                    .adapter
                     .start_with_ownership(&json!({}), "rules", &BTreeMap::new())
                     .unwrap_err(),
                 ("tick_deadline".into(), false)

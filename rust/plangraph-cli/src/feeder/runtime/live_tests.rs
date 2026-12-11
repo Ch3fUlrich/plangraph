@@ -195,7 +195,7 @@ mod proc_fixture {
                     format!("#!/bin/sh\ncd \"{}\" || exit 1\n{body}", home.display()),
                 );
             };
-            let slow = "printf started > probe-started; /bin/sleep 8";
+            let slow = "printf started > probe-started; exec /bin/sleep 60";
             let parsed = options(
                 home,
                 &["--once".into(), "--live-facts".into(), "--readback".into()],
@@ -272,23 +272,32 @@ esac"
                 .unwrap();
             }
             let before = fs::read(&cache).ok();
-            let now = Instant::now();
-            let _guard = Deadlines {
-                work: now + Duration::from_millis(600),
-                launch: now,
-                hard: now,
+            {
+                let now = Instant::now();
+                let _guard = Deadlines {
+                    work: now + Duration::from_secs(5),
+                    launch: now,
+                    hard: now,
+                }
+                .install();
+                assert_eq!(
+                    decision(home, &live.env, &live.options, &state).unwrap_err(),
+                    "tick_deadline",
+                    "{stage}"
+                );
             }
-            .install();
-            assert_eq!(
-                decision(home, &live.env, &live.options, &state).unwrap_err(),
-                "tick_deadline",
-                "{stage}"
-            );
             assert!(home.join("probe-started").exists(), "{stage}");
             assert!(!home.join("forbidden").exists(), "{stage}");
             assert_eq!(fs::read(&cache).ok(), before, "{stage}");
             fs::remove_file(home.join("probe-started")).unwrap();
             fs::remove_file(home.join("ready-started")).unwrap();
+            let expired = Instant::now();
+            let _guard = Deadlines {
+                work: expired,
+                launch: expired,
+                hard: expired,
+            }
+            .install();
             assert_eq!(
                 decision(home, &live.env, &live.options, &state).unwrap_err(),
                 "tick_deadline",

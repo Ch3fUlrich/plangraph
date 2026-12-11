@@ -88,7 +88,7 @@ JEV_STATUSES = ("ok", "timeout", "unavailable", "error")
 ROLES = ("router", "l1", "worker", "reviewer", "system", "reader", "spawner", "oversight", "phase-worker", "sweep")
 
 EVENT_TYPES = (
-    "item_created", "item_defined", "claimed", "delegated", "released",
+    "item_created", "item_defined", "premise_reconfirmed", "claimed", "delegated", "released",
     "lease_expired", "evidence_added", "submitted", "changes_requested",
     "review_verdict", "review_passed", "closed_on_decision", "cancelled",
     "priority_set", "heartbeat",

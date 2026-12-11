@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
-const USAGE: &str = "usage: plangraph oversight run --due | run --check ID | inbox --role ROLE [--json] | ack ID --item KEY [--lesson LE] [--fix SHA]";
+const USAGE: &str = "usage: plangraph oversight run --due | run --check ID | inbox --role ROLE [--json] [--open] | ack ID --item KEY [--lesson LE] [--fix SHA] | handoff-check";
 
 /// Runs the oversight command with the CLI's effective environment.
 pub fn run(home: &Path, env: &BTreeMap<String, String>, args: &[String]) -> i32 {
@@ -67,6 +67,7 @@ fn command(
             };
             let runtime = Runtime {
                 config: load_config(env)?,
+                env: env.clone(),
                 host: host.into(),
                 roles: host_roles(home, env)?,
                 home: home.into(),
@@ -77,13 +78,27 @@ fn command(
                 "OVERSIGHT checked={} blind={} dropped={}",
                 report.checked, report.blind, report.dropped
             );
+            for row in store.read()?.list("overseer", clock.now()) {
+                if !row.is_open() || forced.is_some_and(|id| id != row.check) {
+                    continue;
+                }
+                if row.check == checks::ready::ID {
+                    println!("{}", row.summary);
+                } else if row.check == checks::friction::ID && row.ack.is_none() {
+                    println!("{} {}", row.id, row.summary);
+                }
+            }
         }
         "inbox" => {
-            let role = options(args, &["--role"], &["--json"])?;
+            let role = options(args, &["--role"], &["--json", "--open"])?;
             let target = role.get("--role").copied().unwrap_or("overseer");
             println!("{}", runner_line(&store, clock, host));
             let inbox = store.read()?;
-            let rows = inbox.list(target, clock.now());
+            let rows = inbox
+                .list(target, clock.now())
+                .into_iter()
+                .filter(|row| !role.contains_key("--open") || row.is_open())
+                .collect::<Vec<_>>();
             if role.contains_key("--json") {
                 println!(
                     "{}",
@@ -91,6 +106,10 @@ fn command(
                 );
             } else {
                 for row in rows {
+                    if row.check == checks::ready::ID {
+                        println!("{}", row.summary);
+                        continue;
+                    }
                     let age = clock
                         .now()
                         .saturating_sub(row.first_seen.timestamp())
@@ -106,6 +125,25 @@ fn command(
                         row.summary
                     );
                 }
+            }
+        }
+        "handoff-check" if args.is_empty() => {
+            let inbox = store.read()?;
+            let mut blocked = false;
+            for row in inbox.list("overseer", clock.now()) {
+                let unacknowledged = row.check == checks::friction::ID && row.ack.is_none();
+                let blind = row.is_open()
+                    && (row.probe.as_deref() == Some(checks::friction::ID)
+                        || row.check == "oversight.flood");
+                if unacknowledged || blind {
+                    println!("{} {}", row.id, row.summary);
+                    blocked = true;
+                }
+            }
+            if blocked {
+                return Err(
+                    "handoff blocked by unacknowledged friction or incomplete oversight".into(),
+                );
             }
         }
         "ack" => {

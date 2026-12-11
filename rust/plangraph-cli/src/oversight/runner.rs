@@ -37,6 +37,7 @@ struct Evaluation {
 }
 
 pub(super) struct Runtime {
+    pub env: BTreeMap<String, String>,
     pub home: PathBuf,
     pub host: String,
     pub roles: BTreeSet<String>,
@@ -100,6 +101,7 @@ pub(super) fn run_checks(
                 check: &owns_check,
                 probe: runtime.probe.as_ref(),
                 home: &runtime.home,
+                env: &runtime.env,
                 prior,
                 now,
                 heartbeat_age,
@@ -138,15 +140,16 @@ pub(super) fn run_checks(
         let mut checkpoints = Vec::new();
         for (id, (check, path, mut prior, started)) in pending {
             let result = results.get(id.as_str());
-            let mut reason = None;
+            let reason;
             let mut new_state = None;
             match result {
                 Some(Ok(observation)) => {
                     let mut dropped = 0;
-                    if observation.complete {
-                        let change = inbox.observe(
+                    if observation.complete || !observation.signals.is_empty() {
+                        let change = inbox.observe_with_coverage(
                             &reading(&runtime.host, check, None, now, check.period),
                             observation.signals.clone(),
+                            observation.complete,
                         );
                         report.urgent.extend(change.urgent);
                         report.dropped += change.dropped;
@@ -155,7 +158,10 @@ pub(super) fn run_checks(
                     if dropped == 0 {
                         new_state = Some(observation.data.clone());
                     }
-                    prior.blind = 0;
+                    reason = observation.blind.as_deref();
+                    if reason.is_none() {
+                        prior.blind = 0;
+                    }
                 }
                 Some(Err(error)) => reason = Some(error.as_str()),
                 None if started => reason = Some("evaluator timed out"),

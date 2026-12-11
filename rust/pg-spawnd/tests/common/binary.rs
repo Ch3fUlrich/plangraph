@@ -32,6 +32,7 @@ pub(crate) fn spawnd() -> &'static str {
     })
 }
 
+/// Reuse the CLI for checkout-local and verified archive targets, isolating shared builds.
 pub(crate) fn resolve(
     checkout: &Path,
     target: Option<&Path>,
@@ -45,12 +46,51 @@ pub(crate) fn resolve(
     if target.starts_with(&checkout) {
         return env!("CARGO_BIN_EXE_pg-spawnd").to_owned();
     }
+    #[cfg(target_os = "linux")]
+    if let Some(binary) = archive_cli(&checkout, &target) {
+        return binary;
+    }
     // Cargo's uplifted target/debug executable can be replaced by another
     // checkout after Cargo releases its lock. Isolate fingerprints as well as
     // the executable, while keeping all extra build output in the shared cap.
     let hash = Sha256::digest(checkout.as_os_str().as_encoded_bytes());
     let key = format!("{hash:x}");
     build_cli(&target.join("cli-tests").join(&key[..16]))
+}
+
+/// Select the CLI already extracted into this CI shard's namespace.
+#[cfg(target_os = "linux")]
+fn archive_cli(checkout: &Path, target: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = PathBuf::from(std::env::var_os("RUST_ARCHIVE_ROOT")?);
+    let shard = PathBuf::from(std::env::var_os("RUST_SHARD_DIR")?);
+    if checkout != absolute(&root.join("workspace"))
+        || target != absolute(&root.join("build/target"))
+    {
+        return None;
+    }
+    // The workflow mounts the per-shard directory under the fixed archive alias.
+    // A matching path alone cannot establish that the active target is private.
+    let mounted = target.metadata().ok()?;
+    let original = shard.join("target").metadata().ok()?;
+    if (mounted.dev(), mounted.ino()) != (original.dev(), original.ino()) {
+        return None;
+    }
+    let binary = std::env::var_os("NEXTEST_BIN_EXE_pg-spawnd")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pg-spawnd")));
+    assert!(
+        binary.is_file() && absolute(&binary).starts_with(target),
+        "archive shard is missing its pg-spawnd executable: {}",
+        binary.display()
+    );
+    Some(
+        binary
+            .into_os_string()
+            .into_string()
+            .expect("UTF-8 CLI path"),
+    )
 }
 
 fn absolute(path: &Path) -> PathBuf {

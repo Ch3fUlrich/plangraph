@@ -18,6 +18,7 @@ import apply_batch_transport as transport
 # No built-in keeper URL (D-A): --url or PG_URL required; main() reads the env at call time.
 TIMEOUT = transport.TIMEOUT
 SNAPSHOT_TIMEOUT = 60  # MD-SYNC-SNAPSHOT-TIMEOUT: the keeper "snapshot" GET is large; its own budget.
+ATOMIC_SPLIT_SIZE = 100
 OP_SPECS = {
     "create": (["item"], {}),
     "edit": (["key", "fields"], {"fields": dict}),
@@ -119,6 +120,8 @@ def _check_item(item):
     for field in ("project", "id"):
         if not item.get(field):
             raise BatchError(f"create item is missing {field!r}")
+        if not isinstance(item[field], str):
+            raise BatchError(f"create item {field!r} must be a string")
 def validate_op(op):
     if not isinstance(op, dict) or "op" not in op:
         raise BatchError("op must be a mapping with an 'op' field")
@@ -175,6 +178,41 @@ def validate_op(op):
                 raise BatchError("edit: depends_on takes only add/remove lists of keys")
         else:
             raise BatchError("edit: depends_on takes only add/remove lists of keys")
+def _validate_definition_text(op):
+    """Run Keeper text checks that need only the submitted definition."""
+    # The tool also runs straight from a checkout, outside an installed Keeper.
+    source_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                             os.pardir, "src"))
+    if sys.path[:1] != [source_dir]:
+        sys.path.insert(0, source_dir)
+    from plangraph.keeper.errors import Refused
+    from plangraph.keeper.store_create import CreateMixin
+    from plangraph.keeper.store_input import InputMixin
+    from plangraph.keeper.store_tiers import (
+        check_named_review_model, check_seat_clause_tier, default_review_tier, validated_review_tier,
+    )
+
+    create = op["op"] == "create"
+    fields = op["item"] if create else op["fields"]
+    try:
+        for definition in fields if isinstance(fields, list) else [fields]:
+            key = f"{definition['project']}:{definition['id']}" if create else op["key"]
+            InputMixin._check_text(definition, key)
+            check_named_review_model(definition, key)
+            tier = definition.get("review_tier")
+            if create:
+                CreateMixin._folded_note(definition, key)
+                if tier is None:
+                    tier = default_review_tier(definition["project"], definition["id"],
+                                               definition.get("title"), definition.get("track"))
+            else:
+                InputMixin._criteria_amendment_fields(definition, key)
+            if tier is not None:
+                check_seat_clause_tier(definition.get("done_criteria"), validated_review_tier(tier))
+    except Refused as exc:
+        raise BatchError(str(exc)) from None
+
+
 def build_request(op, source, digest):
     name = op["op"]
     if name == "create":
@@ -385,6 +423,8 @@ def main(argv=None, out=None, err=None):
             verb = op.get("op") if isinstance(op, dict) else "?"
             try:
                 validate_op(op)
+                if opts.dry_run and not opts.preview and name in ("create", "edit"):
+                    _validate_definition_text(op)
                 # Also ensure the request body is JSON-encodable
                 verb, body = build_request(op, source, digest)
                 json.dumps(body, allow_nan=False)
@@ -399,6 +439,10 @@ def main(argv=None, out=None, err=None):
             line(f"resume with --from {refused[0][0]}")
             line(f"refused {len(refused)} of {total - start + 1} entries; nothing applied")
             return _done(1)
+        submitted_count = total - start + 1
+        if not opts.per_op and submitted_count > ATOMIC_SPLIT_SIZE:
+            line(f"warning: {submitted_count} operations may exceed the proxy deadline; "
+                 f"use ordered, dependency-closed batches of at most {ATOMIC_SPLIT_SIZE} operations")
         if opts.dry_run and not opts.preview:
             for n, op in enumerate(ops, 1):
                 if n < start:

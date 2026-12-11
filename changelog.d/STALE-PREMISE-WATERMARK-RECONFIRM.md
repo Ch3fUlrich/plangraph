@@ -1,0 +1,1 @@
+- Routers can reconfirm a Keeper premise through a decision without editing the item. Ready and both claim paths use the audited per-item floor, and explicit definition notes supply premise citations without folded metadata. Restart Keeper and install the updated pg client. No schema migration is needed.

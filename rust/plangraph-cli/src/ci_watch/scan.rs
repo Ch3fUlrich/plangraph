@@ -89,7 +89,7 @@ pub(super) fn scan(
 }
 
 /// `owner` hears the failures of landing trains (true when a recorded batch took it); `define` files
-/// the fix items of every other live pull request and of main.
+/// the fix items of main and records other live pull request failures locally.
 fn scan_with_owner(
     gh: &mut impl Github,
     repo: &str,
@@ -346,7 +346,7 @@ fn scan_with_owner(
                     job,
                     test,
                     excerpt,
-                    priority: 10,
+                    priority: if pr.is_some() { 0 } else { 10 },
                     keeper_defined: old.is_some_and(|t| t.keeper_defined && t.run_id == run_id),
                     keeper_key: old.and_then(|t| t.keeper_key.clone()),
                     sha: Some(sha.to_owned()),

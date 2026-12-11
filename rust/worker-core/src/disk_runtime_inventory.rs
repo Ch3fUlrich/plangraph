@@ -80,14 +80,49 @@ pub(super) fn read_hygiene_processes(
     reader: &Path,
     deadline: Instant,
 ) -> io::Result<HygieneInventory> {
-    let bytes = process_reader_output(
-        reader,
-        &["--hygiene-references"],
+    let output = crate::host_command::capture(
+        process_reader_command(reader)?.arg("--hygiene-references"),
         remaining(deadline)?.min(Duration::from_secs(30)),
     )?;
-    let rows = HygieneInventory::decode(&bytes)?;
+    if !output.status.success() {
+        return Err(hygiene_reader_exit(&output));
+    }
+    let rows = HygieneInventory::decode(&output.stdout).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "process reader incompatible: expected --hygiene-references version 1 ({error})"
+            ),
+        )
+    })?;
     remaining(deadline)?;
     Ok(rows)
+}
+
+/// Name known helper failures without copying arbitrary stderr into the report.
+fn hygiene_reader_exit(output: &std::process::Output) -> io::Error {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.lines().any(|line| {
+        line.starts_with("usage: pg-process-cwds ") && !line.contains("--hygiene-references")
+    }) {
+        return io::Error::new(
+            io::ErrorKind::InvalidData,
+            "process reader incompatible: --hygiene-references is unsupported",
+        );
+    }
+    let errno = stderr.lines().find_map(|line| {
+        let (_, suffix) = line
+            .strip_prefix("process inventory: ")?
+            .rsplit_once(" (os error ")?;
+        suffix.strip_suffix(')')?.parse::<i32>().ok()
+    });
+    let reason = errno.map_or_else(
+        || output.status.to_string(),
+        |code| io::Error::from_raw_os_error(code).to_string(),
+    );
+    io::Error::other(format!(
+        "process reader --hygiene-references failed: {reason}"
+    ))
 }
 
 fn start_time(pid: &Path) -> io::Result<Option<u64>> {

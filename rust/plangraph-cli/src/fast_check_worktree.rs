@@ -90,8 +90,7 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let local_vars =
         git(root, &["rev-parse", "--local-env-vars"]).map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    // Lease first: the slot decides which persistent checkout this run uses. A shared lease of
-    // the writers' primary is no exclusive hold, so that run keeps a disposable checkout.
+    // Lease first: the check slot determines which persistent checkout this run uses.
     let lease = if super::gate::selector_at(root, &head)? {
         let leased =
             lease_slot(root, &pin, &head).map_err(|error| match error.split_once('\n') {
@@ -101,7 +100,7 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
                 }
                 _ => error,
             })?;
-        Some(leased).filter(|lease| lease.exclusive())
+        Some(leased)
     } else {
         None
     };
