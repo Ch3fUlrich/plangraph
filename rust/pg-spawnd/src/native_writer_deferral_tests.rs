@@ -53,3 +53,23 @@ fn native_defers_on_a_retry_after_a_review_error() {
     assert_eq!(driver.reviews.len(), 2);
     assert!(driver.pushed.is_empty());
 }
+
+/// A malformed optional handoff is recorded and the committed head proceeds to review.
+#[test]
+fn refused_deferred_slices_do_not_end_the_writer_run() {
+    let mut driver = Fake {
+        gates: true,
+        stamps: true,
+        disk: 80,
+        slice_refusal: Some("schema refused: missing done_criteria"),
+        ..Fake::default()
+    };
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(record["exit_code"], 0, "{record}");
+    assert_eq!(record["writer_slices"]["head"], record["final_head"]);
+    assert_eq!(
+        record["writer_slices"]["error"],
+        "schema refused: missing done_criteria"
+    );
+    assert_eq!(driver.pushed.len(), 1, "{record}");
+}

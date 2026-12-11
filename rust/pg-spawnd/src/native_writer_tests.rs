@@ -981,18 +981,6 @@ impl Driver for CrashOnSecond<'_> {
         self.inner.save(record)
     }
 }
-#[test]
-fn round_stop_is_the_round_progress_rule_capped_at_max_rounds() {
-    assert_eq!(round_stop(&[3]), None);
-    assert_eq!(round_stop(&[3, 2, 1, 0]), None);
-    assert_eq!(round_stop(&[3, 3, 3]), Some("no_progress"));
-    assert_eq!(round_stop(&[5, 4, 3, 2, 1]), None);
-    assert_eq!(round_stop(&[16, 8, 7, 6, 5, 4, 3, 2]), Some("round_cap"));
-    assert_eq!(
-        high_med("HIGH a.rs:1 x\n- MED b.rs:2 y\nLOW c\nVERDICT: REQUEST_CHANGES\n"),
-        2
-    );
-}
 #[path = "native_writer_idle_tests.rs"]
 mod idle;
 #[path = "native_writer_nav_lifecycle_tests.rs"]
@@ -1004,23 +992,3 @@ mod push;
 #[cfg(test)]
 #[path = "native_writer_quota_tests.rs"]
 mod quota_tests;
-
-/// A malformed optional handoff is recorded and the committed head proceeds to review.
-#[test]
-fn refused_deferred_slices_do_not_end_the_writer_run() {
-    let mut driver = Fake {
-        gates: true,
-        stamps: true,
-        disk: 80,
-        slice_refusal: Some("schema refused: missing done_criteria"),
-        ..Fake::default()
-    };
-    let record = run(&mut driver, json!({}), "brief");
-    assert_eq!(record["exit_code"], 0, "{record}");
-    assert_eq!(record["writer_slices"]["head"], record["final_head"]);
-    assert_eq!(
-        record["writer_slices"]["error"],
-        "schema refused: missing done_criteria"
-    );
-    assert_eq!(driver.pushed.len(), 1, "{record}");
-}

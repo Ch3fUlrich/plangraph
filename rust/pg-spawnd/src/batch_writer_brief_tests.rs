@@ -287,17 +287,17 @@ fn markdown_subsections_and_code_examples_are_preserved() {
 fn writer_brief_refuses_an_incomplete_required_test_list() {
     let required = [
         "rust/worker-core/tests/push_shared_target.rs".to_owned(),
-        "tests/test_preflight.py".to_owned(),
+        "rust/worker-core/tests/preflight_cases.rs".to_owned(),
     ];
     let mut brief = "Plan item: p:TEST\n".to_owned();
     include_required_tests(&mut brief, &required).unwrap();
-    assert!(brief.contains("Required test files:\n- rust/worker-core/tests/push_shared_target.rs\n- tests/test_preflight.py\n"));
+    assert!(brief.contains("Required test files:\n- rust/worker-core/tests/push_shared_target.rs\n- rust/worker-core/tests/preflight_cases.rs\n"));
     assert_eq!(
         include_required_tests(
-            &mut brief.replace("- tests/test_preflight.py\n", ""),
+            &mut brief.replace("- rust/worker-core/tests/preflight_cases.rs\n", ""),
             &required
         )
         .unwrap_err(),
-        "missing required test files: tests/test_preflight.py"
+        "missing required test files: rust/worker-core/tests/preflight_cases.rs"
     );
 }

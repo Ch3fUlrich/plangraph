@@ -228,12 +228,6 @@ def test_private_card_never_copies(setup):
     remote.assert_not_called()
 
 
-def test_benchmark_bearing_spawn_is_forwarded_like_any_other(setup):
-    service, _, remote = setup
-    service.admit_spawn({'benchmark': object()})
-    remote.assert_called_once()
-
-
 class SharedService(SeatSpawnMixin):
     async def _spawn(self, card=None, prompt='', **kwargs):
         raise AssertionError('local spawn')

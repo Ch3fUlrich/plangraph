@@ -184,6 +184,13 @@ env_files = ["disk-hygiene.env", "lane-cleanup.env"]
 not_deployed = "docs/lane-lifetime.md: activation requires the land App installation and lane deletion ruleset"
 
 [[unit]]
+name = "pg-land-train-tick"
+files = ["pg-land-train-tick.service", "pg-land-train-tick.timer"]
+hosts = ["keeper"]
+env_files = ["land-train-tick.env"]
+first_run = "not enabled by install (a tick opens pull requests): after PG_LAND_TICK_REPO and PG_LAND_TICK_CONFIG are set in land-train-tick.env, the operator runs systemctl --user enable --now pg-land-train-tick.timer"
+
+[[unit]]
 name = "pg-reconcile-merged"
 files = ["pg-reconcile-merged.service", "pg-reconcile-merged.timer"]
 hosts = ["keeper"]
