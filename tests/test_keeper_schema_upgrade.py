@@ -1,7 +1,6 @@
 """PostgreSQL keeper schema migrations."""
 import os
 import re
-import sqlite3
 
 import pytest
 
@@ -20,24 +19,6 @@ EXEC_COLUMNS = ("exec_workflow_id", "exec_run_id", "exec_attempt",
 PG_DSN = os.environ.get("PG_DSN")
 needs_pg = pytest.mark.skipif(not PG_DSN,
                               reason="PG_DSN not set (Postgres service container)")
-
-
-def make_main_jev_schema(path):
-    """Build a database exactly as **main's** schema installed it (#96 RT-P1-JEV-SHADOW,
-    merged as 0f588e1d): the merged DDL minus the exec-ownership columns this lane
-    appends to ``items`` -- jev shadow present, exec columns absent."""
-    exec_ddl = ("    exec_workflow_id TEXT,\n    exec_run_id      TEXT,\n"
-                "    exec_attempt     INTEGER,\n    exec_principal   TEXT,\n"
-                "    exec_retired_runs TEXT,\n")
-    assert exec_ddl in schema.SCHEMA
-    assert schema.JEV_DDL in schema.SCHEMA
-    raw = sqlite3.connect(str(path), isolation_level=None)
-    raw.executescript(schema.SCHEMA.replace(exec_ddl, ""))
-    raw.close()
-
-
-def items_columns(conn):
-    return {row[1] for row in conn.execute("PRAGMA table_info(items)")}
 
 
 @needs_pg

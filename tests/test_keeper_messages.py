@@ -428,7 +428,7 @@ def test_wait_releases_lock_and_rereads_without_notify(srv, http_srv, monkeypatc
                if "request_timing" in line and "verb=messages" in line)
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("backend", ["postgres"])
 @pytest.mark.parametrize("revoke", [False, True])
 def test_long_poll_has_no_global_hold_and_observes_new_commit(tmp_path, monkeypatch, capsys, backend, revoke):
     import threading

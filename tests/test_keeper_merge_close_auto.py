@@ -55,7 +55,7 @@ def seat_record(root, run, key, head, model="gemini-test"):
 def env(tmp_path, monkeypatch, request):
     monkeypatch.setattr(auth, "_mint_token", iter(f"fixture-token-{i}" for i in range(99)).__next__)
     (tmp_path / "w").mkdir()
-    world = World(tmp_path / "w", backend=getattr(request, "param", "sqlite"))
+    world = World(tmp_path / "w", backend=getattr(request, "param", "postgres"))
     world.store.require_seats = True  # the seat tests below run with the gate on
     router = world.p("router")
     world.store.create_items(router, [defn(i) for i in "ABCPSNH"] + [
@@ -451,7 +451,7 @@ def test_a_warmed_scan_is_not_fetched_again_under_the_lock(env, monkeypatch):
     assert calls == [True, False] and [c["key"] for c in result["closed"]] == ["demo:C"]
 
 
-@pytest.mark.parametrize("env", ["sqlite", pytest.param("postgres", marks=pytest.mark.skipif(
+@pytest.mark.parametrize("env", [pytest.param("postgres", marks=pytest.mark.skipif(
     not os.environ.get("PG_DSN"), reason="PG_DSN not set"))], indirect=True)
 def test_over_http_the_scan_is_warmed_before_the_request_lock_and_the_verb_closes(env, tmp_path, monkeypatch):
     import threading
@@ -790,7 +790,7 @@ def test_a_failed_scan_reports_its_reason_over_http(env, tmp_path, monkeypatch):
         doors.close()
 
 
-@pytest.mark.parametrize("env", ["sqlite", pytest.param("postgres", marks=pytest.mark.skipif(
+@pytest.mark.parametrize("env", [pytest.param("postgres", marks=pytest.mark.skipif(
     not os.environ.get("PG_DSN"), reason="PG_DSN not set"))], indirect=True)
 def test_auto_close_continues_by_key_after_a_page_changes_state(env):
     env.repo.land("a-page", "Plan-Item: demo:A", 91)
