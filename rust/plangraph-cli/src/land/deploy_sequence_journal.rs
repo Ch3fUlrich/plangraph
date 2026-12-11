@@ -17,6 +17,8 @@ pub(super) struct Journal {
 #[serde(deny_unknown_fields)]
 pub(super) struct Entry {
     pub revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_revision: Option<String>,
     pub step: Step,
     pub direction: Direction,
     pub state: State,
@@ -39,10 +41,13 @@ impl Journal {
         };
         let journal: Self = serde_json::from_slice(&contents).map_err(Fault::journal)?;
         if journal.version != 1
-            || journal
-                .entries
-                .iter()
-                .any(|entry| !super::valid_revision(&entry.revision))
+            || journal.entries.iter().any(|entry| {
+                !super::valid_revision(&entry.revision)
+                    || entry
+                        .landed_revision
+                        .as_deref()
+                        .is_some_and(|landed| !super::valid_revision(landed))
+            })
         {
             return Err(Fault::Journal(
                 "unknown schema or invalid revision in the rollout journal".into(),
@@ -67,6 +72,27 @@ impl Journal {
     pub(super) fn state(&self, revision: &str, step: Step) -> State {
         self.last(revision, step)
             .map_or(State::Pending, |entry| entry.state)
+    }
+
+    /// Keep a rollout bound to its first recorded landing through resume and rollback.
+    pub(super) fn check_landing(
+        &self,
+        revision: &str,
+        step: Step,
+        landed: Option<&str>,
+    ) -> Result<(), Fault> {
+        if step >= Step::VerifyMerge
+            && self.entries.iter().any(|entry| {
+                entry.revision == revision
+                    && entry.step >= Step::VerifyMerge
+                    && entry.landed_revision.as_deref() != landed
+            })
+        {
+            return Err(Fault::Refused(
+                "rollout journal is bound to another landed revision".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn since(&self, revision: &str, step: Step, direction: Direction) -> Option<i64> {

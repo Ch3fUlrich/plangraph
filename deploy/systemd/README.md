@@ -211,6 +211,9 @@ and a new crate ships by marking itself. It writes them to
 `~/.local/bin` and records the installed Rust tree in
 `${XDG_STATE_HOME:-$HOME/.local/state}/plangraph/release-built-tree`.
 Keep `~/.local/bin` on the landing and pre-push workers' PATH.
+The binary install precheck looks for Cargo on PATH and in the host rustup bin
+directory. Readback invokes `host-sync --check-release` and requires both a
+successful exit and a matching release receipt.
 
 A release that changes the push gate goes binary first: stage the approved
 head in a disposable checkout, run `host-sync --install-release` and then

@@ -135,3 +135,4 @@ rust/plangraph-cli/src/land/delivery.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/reseat*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/host_sync_release/rollout*.rs -> deploy/systemd/README.md
 rust/plangraph-cli/tests/host_sync_rollout.rs -> deploy/systemd/README.md
+rust/plangraph-cli/src/land/deploy_sequence_landed*.rs -> docs/landing-train.md

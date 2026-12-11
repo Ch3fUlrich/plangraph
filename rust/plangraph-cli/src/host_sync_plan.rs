@@ -1,7 +1,8 @@
 //! The release install plan: the host binaries every workspace crate marks in its Cargo metadata.
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// One installed binary: the package that builds it and the binary name.
@@ -13,6 +14,14 @@ pub(super) type Binary = (String, String);
 const TABLE: &str = "plangraph";
 const ALWAYS: &str = "host-binaries";
 const OPTIONAL: &str = "optional-host-binaries";
+
+/// Follow the supplied PATH before falling back to the host's rustup installation.
+pub(crate) fn cargo_path(home: &Path, path: Option<&OsStr>) -> PathBuf {
+    super::resolve_on_path("cargo", path).unwrap_or_else(|| {
+        home.join(".cargo/bin")
+            .join(super::release::executable("cargo"))
+    })
+}
 
 pub(super) fn workspace_metadata(repo: &Path, cargo: &Path) -> io::Result<Value> {
     let output = Command::new(cargo)

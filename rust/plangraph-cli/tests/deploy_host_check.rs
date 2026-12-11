@@ -29,12 +29,17 @@ fn manifest(repo: &Path, text: &str) {
 }
 
 fn check(repo: &Path, home: &Path, unit: &str) -> Output {
+    deploy_host(repo, home, "check", unit)
+}
+
+/// Run a host deploy operation with only fixture tools on PATH.
+fn deploy_host(repo: &Path, home: &Path, operation: &str, unit: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_plangraph"))
         .env_clear()
         .env("HOME", home)
         .env("PATH", home.join("tools"))
         .env("CARGO_TARGET_DIR", home.join("artifacts"))
-        .args(["land-train", "deploy-host", "--op", "check", "--unit"])
+        .args(["land-train", "deploy-host", "--op", operation, "--unit"])
         .arg(unit)
         .arg("--repo")
         .arg(repo)
@@ -107,6 +112,8 @@ fn the_binary_dry_run_checks_the_release_artifact_and_install_path() {
     manifest(repo.path(), BINARY);
     fs::create_dir_all(home.path().join("tools")).unwrap();
     write_executable(home.path().join("tools/host-sync"), "#!/bin/sh\nexit 99\n");
+    let cargo = home.path().join("tools/cargo");
+    write_executable(&cargo, "#!/bin/sh\nexit 99\n");
 
     let artifact = home.path().join("artifacts/release/fixture");
     let target = home.path().join(".local/bin");
@@ -141,5 +148,46 @@ fn the_binary_dry_run_checks_the_release_artifact_and_install_path() {
     assert!(
         ready.stdout.is_empty() && ready.stderr.is_empty(),
         "{ready:?}"
+    );
+    fs::remove_file(cargo).unwrap();
+    let missing_cargo = check(repo.path(), home.path(), "bin:fixture");
+    assert_eq!(missing_cargo.status.code(), Some(1));
+    assert_eq!(missing_cargo.stdout, b"MISSING binary cargo\n");
+}
+
+#[test]
+fn readback_invokes_check_release_and_treats_an_absent_subcommand_as_stale() {
+    let (repo, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    manifest(repo.path(), BINARY);
+    let tools = home.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    write_executable(
+        tools.join("git"),
+        r#"#!/bin/sh
+if [ "$3" = rev-parse ]; then
+    printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n'
+fi
+"#,
+    );
+    write_executable(
+        tools.join("host-sync"),
+        r#"#!/bin/sh
+printf '%s\n' "$@" > "$HOME/readback-argv"
+printf 'unknown argument --check-release\n' >&2
+exit 2
+"#,
+    );
+
+    let output = deploy_host(repo.path(), home.path(), "read", "bin:fixture");
+    let readback: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(readback["is_active"], "stale");
+    let invocation = fs::read_to_string(home.path().join("readback-argv")).unwrap();
+    assert_eq!(
+        invocation.lines().collect::<Vec<_>>(),
+        [
+            "--check-release",
+            repo.path().to_str().unwrap(),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ]
     );
 }
