@@ -70,3 +70,4 @@ rust/plangraph-cli/src/fast_check_affected.rs -> docs/native-codex-writer.md
 rust/plangraph-cli/src/fast_check_red.rs -> docs/native-codex-writer.md
 rust/plangraph-cli/src/fast_check_retry.rs -> docs/native-codex-writer.md
 rust/plangraph-cli/src/router_ruling.rs -> docs/routing.md
+rust/worker-core/src/review_part_*.rs -> docs/SPAWNER.md

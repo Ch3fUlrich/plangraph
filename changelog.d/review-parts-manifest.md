@@ -1,0 +1,1 @@
+- Plan reviews from pinned patches with changed-line and file limits, exact hunk coverage, and stable manifest digests.

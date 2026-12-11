@@ -1,6 +1,6 @@
 //! Pure review diff path validation, top-level directory grouping, and verdict/log parsing.
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 pub const BEGIN_INLINE_DIFF: &str = "<!-- PLANGRAPH INLINE DIFF BEGIN -->";
 pub const END_INLINE_DIFF: &str = "<!-- PLANGRAPH INLINE DIFF END -->";
@@ -144,92 +144,56 @@ pub fn group_banner(index: usize, total: usize, paths: &[String]) -> String {
     )
 }
 
-/// Group changed files by top-level directory so each group fits the leg limit.
+#[path = "review_part_git.rs"]
+mod git_plan;
+#[path = "review_part_plan.rs"]
+mod part_plan;
+pub use git_plan::measure_review_patches;
+pub use part_plan::{
+    digest, plan_review_parts, MeasuredPatch, ReviewHunk, ReviewLimits, ReviewManifest, ReviewPart,
+    ReviewPlan,
+};
+
+#[cfg(test)]
+#[path = "review_part_plan_tests.rs"]
+mod plan_tests;
+
+/// Project a plan onto whole-file scopes for callers that can only pass Git paths.
 pub fn plan_groups_from_measured(
     files: Vec<(String, Vec<u8>)>,
     leg: &Value,
     original: &str,
     mandatory: bool,
 ) -> Result<Vec<Vec<String>>, String> {
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let cap = diff_cap(leg);
-    let max_tokens = leg_max_request_tokens(leg);
-    let total_est = files.len();
-    let index_est = files.len();
-
-    let mut by_dir: BTreeMap<String, Vec<(String, String, usize)>> = BTreeMap::new();
-    for (path, bytes) in files {
-        let raw_len = bytes.len();
-        if raw_len > cap {
-            return Err(oversized_reason(cap, max_tokens, Some(&path)));
-        }
-        let escaped = escape_payload(&bytes);
-        let solo_banner = group_banner(index_est, total_est, std::slice::from_ref(&path));
-        let solo_prompt = format_review_prompt(original, mandatory, Some(&solo_banner), &escaped);
-        if check_prompt_limit(&solo_prompt, leg).is_err() {
-            return Err(oversized_reason(cap, max_tokens, Some(&path)));
-        }
-        by_dir
-            .entry(top_level_dir(&path).to_owned())
-            .or_default()
-            .push((path, escaped, raw_len));
-    }
-    for dir_files in by_dir.values_mut() {
-        dir_files.sort_by(|a, b| a.0.cmp(&b.0));
-    }
-
-    let group_fits = |items: &[(String, String, usize)]| -> bool {
-        let raw_sum: usize = items.iter().map(|(_, _, len)| *len).sum();
-        if raw_sum > cap {
-            return false;
-        }
-        let paths: Vec<String> = items.iter().map(|(p, _, _)| p.clone()).collect();
-        let combined: String = items.iter().map(|(_, e, _)| e.as_str()).collect();
-        let banner = group_banner(index_est, total_est, &paths);
-        let prompt = format_review_prompt(original, mandatory, Some(&banner), &combined);
-        check_prompt_limit(&prompt, leg).is_ok()
-    };
-
-    let mut groups: Vec<Vec<(String, String, usize)>> = Vec::new();
-    let mut current: Vec<(String, String, usize)> = Vec::new();
-
-    for dir_files in by_dir.into_values() {
-        if !current.is_empty() {
-            let mut combined = current.clone();
-            combined.extend(dir_files.iter().cloned());
-            if group_fits(&combined) {
-                current = combined;
-                continue;
-            }
-            groups.push(std::mem::take(&mut current));
-        }
-        if group_fits(&dir_files) {
-            current = dir_files;
-        } else {
-            for item in dir_files {
-                if !current.is_empty() {
-                    let mut combined = current.clone();
-                    combined.push(item.clone());
-                    if group_fits(&combined) {
-                        current = combined;
-                        continue;
-                    }
-                    groups.push(std::mem::take(&mut current));
-                }
-                current.push(item);
-            }
-        }
-    }
-    if !current.is_empty() {
-        groups.push(current);
-    }
-
-    Ok(groups
+    let inline = mandatory || leg["tool_mode"].is_null();
+    let files: Vec<_> = files
         .into_iter()
-        .map(|g| g.into_iter().map(|(p, _, _)| p).collect())
-        .collect())
+        .map(|(path, bytes)| MeasuredPatch {
+            paths: vec![path],
+            bytes,
+            item: None,
+            generated: false,
+        })
+        .collect();
+    let plan = plan_review_parts(
+        "",
+        "",
+        &files,
+        ReviewLimits::from_policy(&leg["review_parts"], leg),
+        leg,
+        original,
+        inline,
+        mandatory,
+    )?;
+    let mut seen = BTreeSet::new();
+    let mut groups = Vec::new();
+    for part in plan.manifest.parts {
+        if let Some(path) = part.paths.iter().find(|path| !seen.insert((*path).clone())) {
+            return Err(format!("review diff at {path} needs hunk-level dispatch"));
+        }
+        groups.push(part.paths);
+    }
+    Ok(groups)
 }
 
 fn fence_marker(line: &str) -> Option<(char, usize)> {
@@ -466,6 +430,23 @@ mod tests {
                 vec!["beta/b1.rs".to_string(), "gamma/g1.rs".to_string()],
             ]
         );
+    }
+
+    #[test]
+    fn tool_reviews_apply_line_and_file_limits() {
+        let files: Vec<_> = (0..170)
+            .map(|i| {
+                let lines = 34 + usize::from(i < 20);
+                (
+                    format!("src/{i:03}.rs"),
+                    format!("@@ -0,0 +1,{lines} @@\n{}", "+line\n".repeat(lines)).into_bytes(),
+                )
+            })
+            .collect();
+        let groups =
+            plan_groups_from_measured(files, &json!({"tool_mode":"tools"}), "", false).unwrap();
+        assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), 170);
+        assert!(groups.iter().all(|group| group.len() <= 11));
     }
 
     #[test]
