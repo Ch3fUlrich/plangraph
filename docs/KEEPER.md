@@ -516,6 +516,8 @@ audited stale-claim override procedure.
 
 `pg go-row check` (offline) reads one GO row's decision cell with the grammar `close_merged` uses (`store_runs.go_row_check`): the prefix is `(HH:MMZ)` or `(HH:MMZ, date -u)` only, a `GO-KEYS` token ending in punctuation is refused with the token named, and with `--repo PATH --head TRAIN-HEAD --exclude origin/main` the row must name exactly the delivered `Plan-Item` keys of the train (keys trailered only on `docs/checkpoints/**` are deferred and must not be named). It prints `accept` or `refuse: <code>: <reason>`, exit 0 or 2. The shared fixture table is `tests/fixtures/go_row_prefixes.json`. A deploy target of a train part is read from the key's own commits and the part's untagged commits (`evidence_pr.part_changes`).
 
+Train history may contain a legacy bare `Plan-Item` ID. The train reader ignores it when the surviving trailers include its project-qualified twin. An unmatched surviving bare ID causes a refusal that names the commit and the ID.
+
 An edit that changes `done_criteria` appends a row to `criteria_amendments`
 in the same transaction as the definition event. The row links to that event
 and records the before and after text, editing principal and time. A change

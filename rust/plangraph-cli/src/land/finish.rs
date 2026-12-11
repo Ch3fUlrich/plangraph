@@ -101,7 +101,10 @@ const TRAIN_KEYS: &str = r#"
 import json, sys
 from plangraph.keeper.evidence_git import GitAdapter
 from plangraph.keeper.evidence_pr import train_trailer_keys
-delivered, _deferred = train_trailer_keys(GitAdapter(), sys.argv[1], sys.argv[2], [sys.argv[3]])
+try:
+    delivered, _deferred = train_trailer_keys(GitAdapter(), sys.argv[1], sys.argv[2], [sys.argv[3]])
+except (RuntimeError, ValueError) as exc:
+    raise SystemExit(str(exc)) from None
 json.dump(delivered, sys.stdout)
 "#;
 

@@ -343,12 +343,21 @@ def _cancelled(git, repo, head, target):
     return {target}
 
 
+def drop_bare_twins(keys):
+    """Drop legacy bare IDs that also have a project-qualified key in the input."""
+    qualified = {key.split(":", 1)[1] for key in keys if ":" in key}
+    return {key for key in keys if ":" in key or key not in qualified}
+
+
 def train_trailer_keys(git, repo, head, exclude=()):
     """``(delivered, deferred)`` ``Plan-Item`` keys of the commits in *head* not in any *exclude* ref.
 
     Commits are read oldest first: a revert or drop takes back the part it cancels (a key it names
     with no target, all of that key), and a later commit delivers the key again. A key is deferred
     when every commit still delivering it is a non-merge commit touching only ``docs/checkpoints/**``.
+    Bare twins on a single commit give up their claims before drops are applied.
+    Bare twins across commits are dropped from the remaining active keys. An
+    unmatched bare ID is refused with the commit that carries it.
     """
     from .evidence_git import delivery_revert, plan_items, valid_ref
     if not all(isinstance(r, str) and valid_ref(r) for r in (head, *exclude)):
@@ -373,14 +382,19 @@ def train_trailer_keys(git, repo, head, exclude=()):
                 elif key in cancel[1]:
                     live[key] = {}
             live = {key: shas for key, shas in live.items() if shas}
-        elif keys := plan_items(body):
+        elif keys := drop_bare_twins(plan_items(body)):
             merged = len(parents.split()) > 1
             paths = [] if merged else [path for _, path in git._name_status(repo, ["--root", "--end-of-options", sha])]
             only = bool(paths) and all(path.startswith(CHECKPOINT_PREFIX) for path in paths)
             for key in keys:
                 live.setdefault(key, {})[sha] = only
-    deferred = sorted(key for key, shas in live.items() if all(shas.values()))
-    return sorted(set(live) - set(deferred)), deferred
+    kept = drop_bare_twins(live)
+    for key in sorted(kept):
+        if ":" not in key:
+            sha = next(iter(live[key]))
+            raise ValueError(f"commit {sha} has an unqualified Plan-Item: {key}")
+    deferred = sorted(key for key in kept if all(live[key].values()))
+    return sorted(kept - set(deferred)), deferred
 
 
 def train_migration_rise(git, repo, head, exclude=()):

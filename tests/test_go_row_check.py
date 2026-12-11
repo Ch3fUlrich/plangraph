@@ -118,6 +118,23 @@ def test_a_row_must_name_exactly_the_delivered_trailered_keys(train_repo, capsys
     assert "go_row_train_unreadable" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("bare", ["PART-KEY", "LATER-KEY", "ORPHAN"])
+def test_go_row_normalizes_only_bare_trailers_with_a_live_qualified_twin(train_repo, capsys, bare):
+    """A later legacy trailer inherits neither delivery nor qualification on its own."""
+    (train_repo / "legacy.txt").write_text("legacy\n")
+    _git(train_repo, "add", "-A")
+    _git(train_repo, "commit", "-qm", f"legacy\n\nPlan-Item: {bare}")
+    sha = _git(train_repo, "rev-parse", "HEAD")
+    row = _row(["plangraph:PART-KEY", "plangraph:RESOLVER-KEY", "plangraph:BATCH"])
+    rc = cli.main(["go-row", "check", "--repo", str(train_repo), "--head", "train",
+                   "--exclude", "main", "--row", row])
+    out = capsys.readouterr().out
+    if bare == "ORPHAN":
+        assert rc == 2 and bare in out and sha in out
+    else:
+        assert rc == 0 and out == "accept\n"
+
+
 def _part(root, key, name, text="x\n"):
     _git(root, "checkout", "-q", "-b", name, "train")
     (root / f"{name}.txt").write_text(text)
@@ -143,6 +160,15 @@ def _train_keys(root):
     from plangraph.keeper.evidence_git import GitAdapter
     from plangraph.keeper.evidence_pr import train_trailer_keys
     return train_trailer_keys(GitAdapter(), str(root), "train", ["main"])
+
+
+def test_a_key_only_drop_cancels_a_commit_with_both_trailer_spellings(train_repo):
+    """A redundant bare trailer on the dropped commit supplies no independent delivery."""
+    _git(train_repo, "commit", "--allow-empty", "-qm",
+         "deliver\n\nPlan-Item: DROP-ME\nPlan-Item: plangraph:DROP-ME")
+    _git(train_repo, "commit", "--allow-empty", "-qm", "drop\n\nDropped-Part: plangraph:DROP-ME")
+    assert _train_keys(train_repo) == (
+        ["plangraph:PART-KEY", "plangraph:RESOLVER-KEY"], ["plangraph:LATER-KEY"])
 
 
 def test_a_reverted_part_gives_up_its_keys(dropped_repo, capsys):

@@ -32,3 +32,4 @@ tests/fixtures/operator_turns/** -> docs/operator-turns-v1.md
 rust/plangraph-cli/src/lessons.rs -> CONTRIBUTING.md
 rust/plangraph-cli/src/lessons/** -> CONTRIBUTING.md
 rust/plangraph-cli/src/site/** -> docs/site-config.md
+rust/plangraph-cli/src/land/finish_trailer_tests.rs -> docs/landing-train.md
