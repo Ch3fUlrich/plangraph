@@ -306,7 +306,7 @@ jobs:
           retention-days: 1
 
   pytest:
-    name: "Python tests, SQLite keeper (shard ${{ fromJSON('[1,2,3,4]')[matrix.shard] }} of ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 4 || 3 }})"
+    name: "Python tests, general (shard ${{ fromJSON('[1,2,3,4]')[matrix.shard] }} of ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 4 || 3 }})"
     strategy:
       fail-fast: false
       matrix:
@@ -441,17 +441,24 @@ jobs:
           command: |
             # With a committed durations file the shards are cut by measured time: the same file in every shard, so
             # each test id still runs in exactly one. The artifact below is the next input; without the file the cut is by hash.
-            durations=deploy/ci-watch/pytest-durations-sqlite.json
+            durations=deploy/ci-watch/pytest-durations-general.json
             if [ -f "$durations" ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/$durations"; fi
+            explicit_pg=(tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py)
+            mapfile -t keeper_files < <({
+              printf '%s\n' "${explicit_pg[@]}"
+              grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
+            } | sort -u)
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
-              python tools/affected_tests.py --base "$BASE_SHA" --local --files-only --keep-local-bound --skip-postgres --run -n auto --maxfail 10
+              mapfile -t general_files < <(comm -23 \
+                <(git ls-files 'tests/**/test_*.py' 'tests/test_*.py' | grep -vE '^tests/(browser|contract)/' | sort -u) \
+                <(printf '%s\n' "${keeper_files[@]}"))
+              python tools/affected_tests.py --base "$BASE_SHA" --local --files-only --keep-local-bound --skip-postgres --within "${general_files[@]}" --run -n auto --maxfail 10
             else
-              # The Postgres job runs these files; the live keeper is Postgres, so they do not run on SQLite again.
-              PYTEST_ADDOPTS="--ignore=tests/contract $(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py | xargs grep -L sqlite3 | sed 's/^/--ignore=/' | tr '\n' ' ')"
-              export PYTEST_ADDOPTS
+              printf -v ignores ' --ignore=%s' "${keeper_files[@]}"
+              export PYTEST_ADDOPTS="--ignore=tests/contract$ignores"
               python tools/affected_tests.py --base "$BASE_SHA" --full --run -n auto --maxfail 10
             fi
-      - name: Upload SQLite shard telemetry
+      - name: Upload general Python shard telemetry
         if: always()
         timeout-minutes: 3
         uses: actions/upload-artifact@v4
@@ -460,12 +467,12 @@ jobs:
           path: ${{ runner.temp }}/pytest-shard-telemetry.json
           if-no-files-found: ignore
           retention-days: 7
-      - name: Upload SQLite per-test durations
+      - name: Upload general Python per-test durations
         if: always()
         timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
-          name: pytest-durations-sqlite-${{ matrix.shard }}
+          name: pytest-durations-general-${{ matrix.shard }}
           path: ${{ runner.temp }}/pytest-durations.json
           if-no-files-found: ignore
           retention-days: 7
@@ -713,12 +720,14 @@ jobs:
         with:
           seconds: 585
           command: |
-            FILES=$(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py \
-                    | xargs grep -L sqlite3 | tr '\n' ' ')
+            mapfile -t FILES < <({
+              printf '%s\n' tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
+              grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
+            } | sort -u)
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
-              PYTEST_SHARD= python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES --run --collect-only
+              PYTEST_SHARD= python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract "${FILES[@]}" --run --collect-only
             else
-              PYTEST_SHARD= python -m pytest -q --collect-only tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES
+              PYTEST_SHARD= python -m pytest -q --collect-only tests/contract "${FILES[@]}"
             fi
       - name: pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)
         timeout-minutes: 30
@@ -731,15 +740,15 @@ jobs:
           command: |
             durations=deploy/ci-watch/pytest-durations-postgres.json
             if [ -f "$durations" ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/$durations"; fi
-            # keeper modules that never open the SQLite file directly
-            FILES=$(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py \
-                    | xargs grep -L sqlite3 | tr '\n' ' ')
+            mapfile -t FILES < <({
+              printf '%s\n' tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
+              grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
+            } | sort -u)
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
-              python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES --run -n auto --maxfail 10
+              python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract "${FILES[@]}" --run -n auto --maxfail 10
               exit $?
             fi
-            # test_projector_ddl.py names sqlite3 (its SQLite cases) but also carries the Postgres cases
-            python tools/affected_tests.py --base "$BASE_SHA" --full --within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES --run -n auto --maxfail 10
+            python tools/affected_tests.py --base "$BASE_SHA" --full --within tests/contract "${FILES[@]}" --run -n auto --maxfail 10
       - name: Upload Postgres per-test durations
         if: always()
         timeout-minutes: 3

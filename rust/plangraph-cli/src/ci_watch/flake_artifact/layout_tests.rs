@@ -3,6 +3,7 @@ use super::*;
 fn check_shard_bindings(wrong_job: bool) {
     for (suite, counts, prefix) in [
         ("sqlite", &[3, 4][..], "Python tests, SQLite keeper"),
+        ("sqlite", &[3, 4][..], "Python tests, general"),
         (
             "postgres",
             &[3][..],

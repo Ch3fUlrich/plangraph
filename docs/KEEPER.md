@@ -45,6 +45,10 @@ priority, source, note, description, host, corrects, state, epoch, claimed_by, d
 `evidence(id PK, key, epoch, kind, ref json, verified, detail, at)` (a train deploy records `pg evidence KEY --kind deploy --ref <JSON>`) ·
 `audit_log(id PK, ts, actor, role, action, key, ok, code, msg)` — **every** attempt incl. refused ones; never locked ·
 `audit_findings(id PK, ts, key, code, msg)`.
+
+The one-time SQLite copy command was removed after the cutover. Use the
+[keeper backup procedure](keeper-backup.md) for the live schema. Quota alarms
+read the separate gateway snapshot through routing support.
 Event types: `item_created, item_defined, claimed, delegated, released, lease_expired, evidence_added, submitted,
 changes_requested, review_passed, cancelled, priority_set, kind_set, incident_appended`. `items.state`, `epoch`, `claimed_by`, … are a CACHE written in the same
 transaction as the event; `verify_integrity` proves cache == fold. Retired exec run fences are uncapped per card and survive close; delayed parks without an observed state cannot overwrite newer attempt state writes, and park state moves follow the forward table while legal parks release claims. See `adr-exec-ownership.md`.

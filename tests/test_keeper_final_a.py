@@ -13,12 +13,12 @@ unit:
 from __future__ import annotations
 
 import logging
-import sqlite3
 
 import pytest
 
 from keeper_util import Clock, World, seed, to_claimed
 from plangraph.keeper import auth, db as kdb
+from plangraph.keeper.db_errors import INTEGRITY
 from plangraph.keeper.auth import Principal
 from plangraph.keeper.evidence_ci import CIAdapter
 from plangraph.keeper.evidence_decisions import DECISION_LINE_RE, DecisionsAdapter
@@ -90,7 +90,7 @@ def test_admin_ctx_table_is_gone(w):
 
 
 def test_principals_delete_aborts(w):
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("DELETE FROM principals WHERE name='workerA'")
     still = w.conn.execute(
         "SELECT 1 FROM principals WHERE name='workerA'").fetchone()
@@ -113,7 +113,7 @@ def test_principals_bare_revoke_allowed(w):
     "UPDATE principals SET active=1 WHERE name='workerA'",
 ])
 def test_principals_non_bare_update_aborts(w, sql):
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute(sql)
 
 

@@ -1203,23 +1203,6 @@ def test_all_pg_migrations_apply_in_order_exec_7_oversight_8_bus_9():
     assert "exec_workflow_id" not in schema.OVERSIGHT_DDL
 
 
-def test_copy_to_pg_includes_both_oversight_tables():
-    from plangraph.keeper import copy_to_pg
-
-    assert {"oversight_tokens", "oversight_ops"} <= set(copy_to_pg.TABLES)
-    order = list(copy_to_pg.TABLES)
-    assert order.index("oversight_tokens") < order.index("oversight_ops")
-
-
-def test_copy_tables_are_unique():
-    from plangraph.keeper import copy_to_pg
-
-    dupes = [t for t in copy_to_pg.TABLES
-             if list(copy_to_pg.TABLES).count(t) > 1]
-    assert len(copy_to_pg.TABLES) == len(set(copy_to_pg.TABLES)), \
-        f"duplicated copy tables would be copied twice: {sorted(set(dupes))}"
-
-
 # ------------------------- every refusal is audited (fix round 1, MEDIUM)
 def _denied_rows(w):
     return list(w.conn.execute(

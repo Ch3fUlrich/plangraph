@@ -18,11 +18,12 @@ import hashlib
 import json
 import math
 import os
-import sqlite3
 import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+
+from ..routing_support.quota_snapshots import quota_history_rows
 
 THRESHOLDS = (50, 75, 90)
 BURN_HOURS = 6
@@ -50,13 +51,7 @@ def fetch_rows(since_iso, container=CONTAINER):
 
 def fetch_rows_db(since_iso, db_path):
     """Read the snapshots from a sqlite file opened read-only: no docker, no write."""
-    con = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-    try:
-        cursor = con.execute(SQL, (since_iso,))
-        columns = [column[0] for column in cursor.description]
-        return [dict(zip(columns, row)) for row in cursor]
-    finally:
-        con.close()
+    return quota_history_rows(db_path, SQL, since_iso)
 
 
 def _ts(text):

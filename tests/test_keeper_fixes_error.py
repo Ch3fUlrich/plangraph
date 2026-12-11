@@ -5,7 +5,6 @@ Mutation killed by these tests: raising ``FIXES_MAX`` to 3 fails
 ``test_third_fix_refused``; making ``ErrorRecordVerifier`` return ``ok=True``
 fails ``test_error_evidence_never_counts``.
 """
-import sqlite3
 
 import pytest
 import yaml
@@ -126,10 +125,7 @@ def test_show_snapshot_text(w):
 def test_tampered_fixes_is_an_integrity_problem(w):
     w.store.create_items(w.p("router"), [
         defn("F1", fixes="A"), defn("G2", ["F1"], kind="goal")])
-    raw = sqlite3.connect(str(w.path))
-    raw.execute("UPDATE items SET fixes=NULL WHERE key='demo:F1'")
-    raw.commit()
-    raw.close()
+    w.conn.execute("UPDATE items SET fixes=NULL WHERE key='demo:F1'")
     assert [(p["field"], p["expected"], p["got"])
             for p in verify_integrity(w.conn)] == [("fixes", "demo:A", None)]
 
@@ -149,19 +145,6 @@ def test_importer_validates_fixes(tmp_path):
     with pytest.raises(Refused) as exc:
         importer.load_dir(tmp_path)
     assert "fixes" in exc.value.msg
-
-
-def test_existing_database_gains_fixes(tmp_path):
-    path = tmp_path / "old.db"
-    kdb.open_db(path, create=True).close()
-    raw = sqlite3.connect(str(path))
-    raw.execute("ALTER TABLE items DROP COLUMN fixes")
-    raw.commit()
-    raw.close()
-    for _ in range(2):
-        conn = kdb.open_db(path)
-        assert "fixes" in {r[1] for r in conn.execute("PRAGMA table_info(items)")}
-        conn.close()
 
 
 # ----------------------------------------------------------------- error evidence

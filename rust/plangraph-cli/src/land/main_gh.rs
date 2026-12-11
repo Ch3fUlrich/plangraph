@@ -26,8 +26,16 @@ fn epoch(value: &Value, field: &str) -> i64 {
         .map_or(0, |t| t.timestamp())
 }
 
+/// Keep historical Actions attempts comparable with the current matrix.
+fn job_name(raw: &str) -> String {
+    match raw.strip_prefix("Python tests, SQLite keeper (shard ") {
+        Some(shard) => format!("Python tests, general (shard {shard}"),
+        None => raw.to_owned(),
+    }
+}
+
 /// The tier an attempt ran on: `fast` when it listed jobs but none of the full suite (a landed tip's own
-/// run), otherwise the SQLite job count tells the self-hosted tier (four shards) from the fallback.
+/// run), otherwise the general Python group distinguishes self-hosted from fallback runners.
 fn tier_of(jobs: &[Job]) -> String {
     let full_only = |j: &Job| {
         j.name.starts_with("Python tests")
@@ -37,9 +45,11 @@ fn tier_of(jobs: &[Job]) -> String {
     if !jobs.is_empty() && !jobs.iter().any(full_only) {
         return "fast".into();
     }
-    let own = jobs
-        .iter()
-        .any(|j| j.name.starts_with("Python tests, SQLite keeper") && j.name.ends_with("of 4)"));
+    let own = jobs.iter().any(|j| {
+        (j.name.starts_with("Python tests, general")
+            || j.name.starts_with("Python tests, SQLite keeper"))
+            && j.name.ends_with("of 4)")
+    });
     if own { "self" } else { "hosted" }.into()
 }
 
@@ -157,7 +167,7 @@ impl<G: Github> GhSource<G> {
         let jobs: Vec<Job> = rows
             .iter()
             .map(|j| Job {
-                name: j["name"].as_str().unwrap_or_default().to_owned(),
+                name: job_name(j["name"].as_str().unwrap_or_default()),
                 conclusion: j["conclusion"].as_str().map(str::to_owned),
                 partial_log: false,
                 tests: vec![],

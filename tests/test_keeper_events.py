@@ -54,10 +54,7 @@ def test_broken_prev_hash_detected(tmp_path):
 def test_cache_tamper_detected_by_integrity(tmp_path):
     world = World(tmp_path)
     (key,) = seed(world, [("A", [])])
-    raw = sqlite3.connect(world.path)
-    raw.execute("UPDATE items SET state='claimed' WHERE key=?", (key,))
-    raw.commit()
-    raw.close()
+    world.conn.execute("UPDATE items SET state='claimed' WHERE key=?", (key,))
     problems = world.store.verify_integrity()
     assert any(p["code"] == "cache_mismatch" and p["key"] == key
                for p in problems)
@@ -69,10 +66,7 @@ def test_missing_cache_row_detected(tmp_path):
     (key,) = seed(world, [("A", [])])
     # B is created by the graph; delete it through a raw connection (open, so
     # the lock trigger does not stand in the way).
-    raw = sqlite3.connect(world.path)
-    raw.execute("DELETE FROM items WHERE key='demo:GOAL'")
-    raw.commit()
-    raw.close()
+    world.conn.execute("DELETE FROM items WHERE key='demo:GOAL'")
     problems = world.store.verify_integrity()
     assert any(p["code"] == "cache_missing" and p["key"] == "demo:GOAL"
                for p in problems)
