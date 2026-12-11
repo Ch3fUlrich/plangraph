@@ -288,3 +288,7 @@ and unknown otherwise. These are wrapper measurements, not inferred counts of th
 writer's internal self-review rounds. Native launch failures before the Rust wrapper
 starts have no ledger row. Batch landing statistics and legacy wrappers remain open: this slice does not
 close plangraph:LEDGER-AUTO-FILL, whose land-row part needs its own keeper item.
+
+Reviewer findings and queued steering messages enter writer prompts in
+delimited blocks. They use the same delimiter escaping as inline review
+diffs, including when a writer restarts with open findings.

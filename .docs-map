@@ -37,3 +37,5 @@ rust/plangraph-cli/src/oversight/** -> docs/host-tools.md
 rust/plangraph-cli/src/ci_watch/open_heads.rs -> docs/host-tools.md
 rust/plangraph-cli/tests/oversight_ready.rs -> docs/host-tools.md
 rust/plangraph-cli/src/fast_check_queue.rs -> docs/host-tools.md
+src/plangraph/config/improve_protected_paths.json -> docs/routing.md
+rust/pg-spawnd/src/native_writer_prompt.rs -> docs/native-codex-writer.md
