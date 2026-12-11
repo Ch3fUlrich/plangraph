@@ -85,3 +85,64 @@ fn added_allowlist_requires_base_operator_authority() {
     assert!(check(None, true, false).status.success());
     assert!(!check(Some("OPERATOR D-5999"), false, true).status.success());
 }
+
+#[test]
+fn native_range_uses_the_admitted_base_for_language_and_authority() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    let tools = root.join("tools");
+    fs::create_dir(&tools).unwrap();
+    let allowlist = tools.join("new_code_allowlist.txt");
+    let index = tools.join("new_code_decisions_index.txt");
+    fs::write(&allowlist, "").unwrap();
+    fs::write(&index, "").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "main before the decision"]);
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    fs::write(&allowlist, "inherited.py | D-7201\n").unwrap();
+    fs::write(&index, "D-7201 | OPERATOR\n").unwrap();
+    git(root, &["commit", "-qam", "admitted train"]);
+    let pin = "refs/plangraph/native/run-policy-fixture/base";
+    git(root, &["update-ref", pin, "HEAD"]);
+    git(root, &["commit", "--allow-empty", "-qm", "writer head"]);
+
+    let native = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pg-policy"));
+        command
+            .current_dir(root)
+            .env("CLASS_SEARCH_BASE", pin)
+            .env_remove("NEWCODE_BASE");
+        command
+    };
+    let result = native().output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    for result in [
+        native().env_remove("CLASS_SEARCH_BASE").output().unwrap(),
+        native()
+            .env("NEWCODE_BASE", "origin/main")
+            .output()
+            .unwrap(),
+        native().args(["--base", "origin/main"]).output().unwrap(),
+    ] {
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout)
+            .contains("tools/new_code_allowlist.txt:1: added entry needs an OPERATOR D-id"));
+    }
+
+    fs::write(&index, "D-7201 | OPERATOR\nD-7202 | OPERATOR\n").unwrap();
+    fs::write(&allowlist, "inherited.py | D-7201\nnew.py | D-7202\n").unwrap();
+    git(
+        root,
+        &["commit", "-qam", "writer adds a decision and exception"],
+    );
+    let result = native().output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout)
+        .contains("tools/new_code_allowlist.txt:2: added entry needs an OPERATOR D-id"));
+}
