@@ -70,14 +70,17 @@ pub(super) fn pytest(command: &mut Command, failures: &mut Vec<String>) -> io::R
     while stdout.read_until(b'\n', &mut line)? != 0 {
         let _ = io::stdout().write_all(&line);
         let text = String::from_utf8_lossy(&line);
-        if let Some(node) = text
-            .trim()
-            .strip_prefix("FAILED ")
-            .or_else(|| text.trim().strip_prefix("TIMED OUT: "))
-        {
+        let trimmed = text.trim();
+        // A timeout has no replay: a second run would meet the same hang without the watchdog.
+        let (prefix, node) = if let Some(node) = trimmed.strip_prefix("TIMED OUT: ") {
+            ("pytest-timeout", Some(node))
+        } else {
+            ("pytest", trimmed.strip_prefix("FAILED "))
+        };
+        if let Some(node) = node {
             let node = node.split_once(" - ").map_or(node, |(node, _)| node);
             if node.contains("::") {
-                let row = format!("pytest {node}");
+                let row = format!("{prefix} {node}");
                 if !found.contains(&row) {
                     found.push(row);
                 }
@@ -90,4 +93,22 @@ pub(super) fn pytest(command: &mut Command, failures: &mut Vec<String>) -> io::R
         failures.extend(found);
     }
     Ok(status)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A timed-out node is recorded under its own prefix, which the replay never accepts.
+    #[test]
+    fn pytest_timeouts_are_recorded_apart_from_failures() {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "printf 'FAILED t.py::a - x\\nTIMED OUT: t.py::b\\n'; exit 1",
+        ]);
+        let mut failures = Vec::new();
+        pytest(&mut command, &mut failures).unwrap();
+        assert_eq!(failures, ["pytest t.py::a", "pytest-timeout t.py::b"]);
+    }
 }
