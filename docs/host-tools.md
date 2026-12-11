@@ -371,6 +371,10 @@ for more than an hour. Run `plangraph land-train waiting --repo DIR` to see the
 current state and age of the repository’s accepted heads, including those with
 draft, red, conflicting, or missing pull requests.
 
+`alpha.intake` reports writer heads that have waited 15 minutes outside alpha,
+merge conflicts, and red joined checks. The feeder check reports writer places
+that have sat idle alongside ready work for 15 minutes.
+
 Fast checks acquire a dedicated Cargo pool slot. When every check slot is
 leased, the admission record names the lock, holder PID, and run while the
 check waits. The final record includes waited milliseconds. The

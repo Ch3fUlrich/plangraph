@@ -394,3 +394,5 @@ historical receipt with the current train seat policy. The oversight runner
 takes the corresponding settings from `PG_LAND_ACCEPT_DIR` and
 `PG_LAND_SINGLE_SEAT`. A historically accepted head with an available answer
 that no longer counts under the current policy is named for follow-up.
+
+See [alpha intake](landing-train/ALPHA-GATHERS-EVERY-WRITER-HEAD-BY-CODE.md) for automatic writer integration.

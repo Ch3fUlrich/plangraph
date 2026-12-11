@@ -44,6 +44,31 @@ pub(super) fn mark_process(record: &mut Value) {
     }
 }
 
+/// Choose the last green alpha run base unless the card justifies a pinned alternative.
+fn writer_base(record: &Value, card: &Value) -> Result<String, String> {
+    const GOOD: &str = "refs/heads/alpha-good";
+    let Some(base) = record["base_ref"].as_str() else {
+        return Ok(GOOD.into());
+    };
+    // The transport rewrites a pinned source checkout to a content-addressed placement ref.
+    let placement = base
+        .strip_prefix("refs/heads/plangraph-placement/")
+        .is_some_and(|name| name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        && card["lane_admitted"] == true;
+    if matches!(base, GOOD | "refs/heads/alpha")
+        || placement
+        || card["base_reason"]
+            .as_str()
+            .is_some_and(|why| !why.trim().is_empty())
+    {
+        Ok(base.into())
+    } else {
+        Err(format!(
+            "native writer: non-alpha base_ref {base} requires base_reason"
+        ))
+    }
+}
+
 impl Host {
     pub(super) fn from_request(
         request: &Value,
@@ -75,7 +100,10 @@ impl Host {
             lab: Default::default(),
             reviews,
             record_path,
-            base_ref: record["base_ref"].as_str().unwrap_or("").into(),
+            base_ref: record["base_ref"]
+                .as_str()
+                .unwrap_or("refs/heads/alpha-good")
+                .into(),
             tool_path: record["tool_path"]
                 .as_str()
                 .ok_or("tool PATH missing")?
@@ -258,10 +286,36 @@ fn execute_request(request: &Value, mut record: Value) -> Result<(), String> {
             record[field] = json!(path);
         }
     }
+    match writer_base(&record, &request["card"]) {
+        Ok(base) => host.base_ref = base,
+        Err(reason) => {
+            record["status"] = json!("refused");
+            record["exit_code"] = json!(5);
+            record["reason"] = json!(reason);
+            return host.save(&record);
+        }
+    }
     host.save(&record)?;
     let brief = host.brief.clone();
     native_writer::run(&mut host, record, &brief);
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn writer_base_defaults_to_green_alpha_and_requires_a_reason_for_main() {
+    assert_eq!(
+        writer_base(&json!({}), &json!({})).unwrap(),
+        "refs/heads/alpha-good"
+    );
+    let main = json!({"base_ref": "refs/heads/main"});
+    assert!(writer_base(&main, &json!({}))
+        .unwrap_err()
+        .contains("requires base_reason"));
+    assert_eq!(
+        writer_base(&main, &json!({"base_reason": "repair green alpha"})).unwrap(),
+        "refs/heads/main"
+    );
 }
 
 fn read_prompt(path: &Path) -> Result<String, String> {

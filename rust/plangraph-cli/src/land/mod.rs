@@ -3,6 +3,9 @@ pub mod accept;
 #[cfg(test)]
 mod accept_tests;
 mod admission;
+mod alpha;
+#[cfg(test)]
+mod alpha_tests;
 pub mod build;
 #[cfg(test)]
 mod build_tests;

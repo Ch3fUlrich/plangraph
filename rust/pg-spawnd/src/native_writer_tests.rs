@@ -39,6 +39,7 @@ struct Fake {
     defer_review_on: Option<usize>,
     fail_first_review: bool,
     pushed: Vec<String>,
+    alpha_heads: Vec<String>,
     push_failures: usize,
     push_error: Option<&'static str>,
     /// Turns from this call number on return the Codex usage-limit error.
@@ -134,6 +135,10 @@ impl Driver for Fake {
     }
     fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String> {
         Ok(base != head)
+    }
+    fn collect_alpha(&mut self, head: &str) -> Result<Option<Value>, String> {
+        self.alpha_heads.push(head.into());
+        Ok(Some(json!({"writer": head, "state": "integrated"})))
     }
     fn fast_checks(&mut self, head: &str) -> Result<(), String> {
         if self.fast_failures > 0 {
@@ -248,6 +253,9 @@ impl Driver for Fake {
         self.skill.clone().ok_or_else(|| "skill unavailable".into())
     }
 }
+
+#[path = "native_writer_alpha_tests.rs"]
+mod alpha;
 fn fake() -> Fake {
     Fake {
         disk: 5,
@@ -932,52 +940,9 @@ fn batch_driver_relaunch_keeps_open_findings_and_round_counts() {
     assert_eq!(record["round_counts"], json!([2]));
     assert_eq!(record["manifest"]["try_count"], 2);
 }
-struct CrashOnSecond<'a> {
-    inner: &'a mut Fake,
-}
-impl Driver for CrashOnSecond<'_> {
-    fn prepare(&mut self) -> Result<String, String> {
-        self.inner.prepare()
-    }
-    fn refresh_base(&mut self) -> Result<String, String> {
-        self.inner.refresh_base()
-    }
-    fn disk_gb(&mut self) -> Result<u64, String> {
-        self.inner.disk_gb()
-    }
-    fn execute(&mut self, session: Option<&str>, prompt: &str) -> Result<String, String> {
-        let result = self.inner.execute(session, prompt);
-        if self.inner.calls.len() == 2 {
-            return Err("codex killed: SIGKILL".into());
-        }
-        result
-    }
-    fn head(&mut self) -> Result<String, String> {
-        self.inner.head()
-    }
-    fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String> {
-        self.inner.has_commits_beyond(base, head)
-    }
-    fn fast_checks(&mut self, head: &str) -> Result<(), String> {
-        self.inner.fast_checks(head)
-    }
-    fn stamped(&mut self, head: &str) -> bool {
-        self.inner.stamped(head)
-    }
-    fn review(
-        &mut self,
-        head: &str,
-        previous: Option<&serde_json::Value>,
-    ) -> Result<serde_json::Value, String> {
-        self.inner.review(head, previous)
-    }
-    fn gates(&mut self) -> Result<(), String> {
-        self.inner.gates()
-    }
-    fn save(&mut self, record: &serde_json::Value) -> Result<(), String> {
-        self.inner.save(record)
-    }
-}
+#[path = "native_writer_crash_fixture.rs"]
+mod crash_fixture;
+use crash_fixture::CrashOnSecond;
 #[test]
 fn round_stop_is_the_round_progress_rule_capped_at_max_rounds() {
     assert_eq!(round_stop(&[3]), None);

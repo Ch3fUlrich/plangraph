@@ -85,7 +85,10 @@ fn command(
                 if !row.is_open() || forced.is_some_and(|id| id != row.check) {
                     continue;
                 }
-                if row.check == checks::ready::ID {
+                if row.check == checks::ready::ID
+                    || row.check == checks::ALPHA_ID
+                    || (row.check == "feeder.error" && row.key.contains(":writer-places:"))
+                {
                     println!("{}", row.summary);
                 } else if row.check == checks::friction::ID && row.ack.is_none() {
                     println!("{} {}", row.id, row.summary);
