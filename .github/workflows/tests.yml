@@ -787,6 +787,9 @@ jobs:
       CI_CARGO_TARGET_CAP_GB: ${{ vars.CI_CARGO_TARGET_CAP_GB || '40' }}
     steps:
       - uses: actions/checkout@v4
+        # The affected planner computes a merge base with the exact selection base.
+        with: &rust-affected-checkout
+          fetch-depth: ${{ fromJSON(needs.select.outputs.affected == 'true' && '0' || '1') }}
       - uses: ./.github/actions/setup-rust
       - &rust-hosted-settings
         name: Hosted cargo build settings
@@ -1162,6 +1165,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with: *rust-affected-checkout
       - uses: ./.github/actions/setup-rust
       # Restore only; the end of the job saves it on a push to the default branch alone.
       - uses: actions/cache/restore@v4
@@ -1252,6 +1256,7 @@ jobs:
         working-directory: rust/worker
     steps:
       - uses: actions/checkout@v4
+        with: *rust-affected-checkout
       - name: Install protobuf compiler
         run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
       - uses: ./.github/actions/setup-rust
@@ -1393,6 +1398,7 @@ jobs:
       CI_CARGO_TARGET_CAP_GB: ${{ vars.CI_CARGO_TARGET_CAP_GB || '40' }}
     steps:
       - uses: actions/checkout@v4
+        with: *rust-affected-checkout
       - name: Install protobuf compiler
         run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
       - uses: ./.github/actions/setup-rust
