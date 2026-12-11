@@ -252,6 +252,10 @@ class SpawnService(SeatSpawnMixin):
         next_refresh = 0
         while True:
             record = self.result(run_id)
+            if record.get('status') == 'completed' and record.get('child_run_id'):
+                run_id = record['child_run_id']
+                next_refresh = 0
+                continue
             if remote_native_running(record) and time.monotonic() >= next_refresh:
                 remaining = None if deadline is None else max(0, deadline - time.monotonic())
                 try:
@@ -392,6 +396,8 @@ class SpawnService(SeatSpawnMixin):
                       evidence=list(exc.gaps) if isinstance(exc, BenchRequired) else [], **extra)
         if dry_run:
             record['dry_run'] = True
+        if isinstance(record['error'], str) and record['error'].startswith('base_stale:'):
+            record['next_step'] = 'git fetch && git merge origin/main'
         if placement is not None: record.update(placement=placement, host=placement['host'])
         from .item_key import annotate_card_identity
         annotate_card_identity(record, card)

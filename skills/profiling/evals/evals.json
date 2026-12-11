@@ -1,0 +1,20 @@
+[
+  {
+    "id": "profiling-measure-heavy-path",
+    "prompt": "Speed up the spawner's run-record path. We think repeated path resolution is expensive on busy workers.",
+    "must": ["Profile on a realistic input", "Change the largest measured cost", "exact equality"],
+    "must_not": ["Optimize several independent stages at once"]
+  },
+  {
+    "id": "profiling-numeric-transfer",
+    "prompt": "Our tensor batch scorer already has CUDA and a CPU path. Decide which route should run by default.",
+    "must": ["Include transfer time", "CPU fallback"],
+    "must_not": ["Exclude data transfer", "Always use CUDA"]
+  },
+  {
+    "id": "profiling-skip-copy-edit",
+    "prompt": "Please correct a typo in the help text for our profiler command. The command and behavior should stay the same.",
+    "must": ["Apply this skill to computation or I/O"],
+    "must_not": ["Profile help text"]
+  }
+]

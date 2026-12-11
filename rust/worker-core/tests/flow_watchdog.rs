@@ -54,6 +54,8 @@ fn watchdog_reports_only_old_live_shells_in_deleted_directories() {
         (103, "bash", "Z", 1, deleted_cwd.as_str()),
         (104, "python3", "S", 1, deleted_cwd.as_str()),
         (105, "zsh", "S", 1, linked.to_str().unwrap()),
+        (106, "codex-linux-san", "S", 1, deleted_cwd.as_str()),
+        (107, "cargo", "S", 1, deleted_cwd.as_str()),
     ] {
         let entry = proc.join(pid.to_string());
         fs::create_dir(&entry).unwrap();
@@ -76,11 +78,18 @@ fn watchdog_reports_only_old_live_shells_in_deleted_directories() {
     child.wait().unwrap();
     let queue = queue.unwrap();
     let events: Vec<serde_json::Value> = serde_json::from_str(&queue).unwrap();
-    assert_eq!(events.len(), 1, "{events:?}");
-    assert!(events[0]["message"]
-        .as_str()
-        .unwrap()
-        .contains("deleted-cwd-shell pid=101 shell=bash"));
+    assert_eq!(events.len(), 2, "{events:?}");
+    let messages: Vec<_> = events
+        .iter()
+        .map(|event| event["message"].as_str().unwrap())
+        .collect();
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("deleted-cwd-shell pid=101 shell=bash")));
+    assert!(messages.iter().any(
+        |message| message.contains("deleted-cwd-review-processes host=")
+            && message.contains("count=2")
+    ));
 }
 
 #[test]

@@ -45,6 +45,15 @@ fn names(picks: &[Option<&Drive>]) -> Vec<String> {
 }
 
 #[test]
+fn zero_writer_places_preserves_the_cargo_pool_minimum() {
+    let profile =
+        HostProfile::parse("host = \"fixture\"\nwriter_places = 0\npool_slots = 1\n").unwrap();
+    assert_eq!(profile.max_writers, Some(0));
+    assert_eq!(profile.pool_slots, Some(1));
+    assert!(HostProfile::parse("host = \"fixture\"\nwriter_places = 0\npool_slots = 0\n").is_err());
+}
+
+#[test]
 fn round_robin_selects_two_build_drives_alternately() {
     let p = profile("round-robin");
     let table = [("/mnt/a", 500), ("/mnt/b/", 500)];

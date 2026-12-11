@@ -206,16 +206,21 @@ def _exception_record(service, exc, role, card=None):
 def _supervise():
     payload = json.loads(sys.stdin.readline())
     service = SpawnService(state=payload.pop('state'))
+    def acknowledge(record):
+        """Publish the supervisor's first receipt while it keeps ownership of the queue."""
+        if not sys.stdout.closed:
+            print(json.dumps(record), flush=True)
+            sys.stdout.close()
+    service._report_writer_queue = acknowledge
     async def run():
         try:
             record = await admitted_spawn(service, payload)
         except Exception as exc:
             record = _exception_record(service, exc, payload.get('role', 'implement'), payload.get('card'))
-            print(json.dumps(record), flush=True)
+            acknowledge(record)
             print(_status_line(record), file=sys.stderr, flush=True)
             return run_exit_code(record)
-        print(json.dumps(record), flush=True)
-        sys.stdout.close()
+        acknowledge(record)
         for run in spawn_runs(record):
             if run['run_id'] in service.tasks:
                 await service.tasks[run['run_id']]

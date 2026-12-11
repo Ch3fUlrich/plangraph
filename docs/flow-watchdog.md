@@ -39,6 +39,10 @@ The Linux service sets `PLANGRAPH_WATCHDOG_PROC_ROOT=/proc`. Each tick reports
 live shells older than two hours whose current directory has been unlinked.
 `deleted-cwd-shell` includes the PID, shell name, and process age. The process
 start time keeps the alert stable across ticks and distinguishes PID reuse.
+The watchdog also counts old Codex sandbox wrappers, Cargo, and pytest
+processes in unlinked directories. It reports the count per host as
+`deleted-cwd-review-processes`. Bound commands inside review checkouts with
+`timeout -k 10s` so a process that ignores termination gets a kill signal.
 
 Collectors may also supply `hosts` (an omitted list defaults to empty for compatibility).
 Each entry requires `host`, `checkout_head`, `origin_main_head`, `behind_commits`, and
@@ -295,6 +299,12 @@ deduplicated `IDLE <host> slots=<n> ready=<m>` line per eligible host. The watch
 queues these messages immediately through its existing routing/push delivery.
 Alarm identity is per host, so count changes print current observations without
 repeated pings until an observed recovery.
+The collector also supplies the resource observation time in
+`host_idle_observed_at`. With that timestamp, the watchdog tracks a
+`writer-host-idle` episode when a host can admit work, has ready items, and
+has zero bound writer slots. It alerts once after more than 15 minutes of
+observed idleness. Missing readings, gaps over ten minutes, a writer start,
+or loss of ready work or capacity break the interval.
 Omission preserves legacy snapshots; malformed present input fails snapshot
 validation rather than reporting healthy capacity.
 

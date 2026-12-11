@@ -350,6 +350,7 @@ fn an_active_batch_run_excludes_open_items_of_every_family_it_holds() {
         host: "dell".into(),
         status: "running".into(),
         role: "implement".into(),
+        leg_id: String::new(),
         files: vec!["src/a.rs".into()],
     };
     let picked = pick(&ready(items), &[run], &Policy::default()).unwrap();

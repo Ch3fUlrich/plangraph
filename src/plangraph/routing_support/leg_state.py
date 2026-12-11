@@ -251,7 +251,7 @@ class LegStateStore:
                            "AND status=429 AND source IN ('harness-stderr','provider-response')",
                            ((event_id,) for event_id in recovered))
 
-    def reserve_agy_reprobe(self, leg, interval, *, now):
+    def reserve_quota_reprobe(self, leg, interval, *, now):
         """Claim one probe per pool interval and capture only unscoped bookings it can verify."""
         pool = quota_key(leg)
         keys = _event_keys(pool, pool.startswith("agy:"))
@@ -261,7 +261,7 @@ class LegStateStore:
             recent = db.execute(
                 "SELECT 1 FROM leg_events WHERE " + matching + " AND ts>? AND "
                 "(source IN ('liveness-probe','review-liveness-probe','provider-probe',"
-                "'probe_failed_leg_serving','agy-quota-reprobe') OR "
+                "'probe_failed_leg_serving','agy-quota-reprobe','quota-reprobe') OR "
                 "(status=429 AND caller='review-probe' AND source IN ('harness-stderr','provider-response'))) LIMIT 1",
                 (*keys, now, now - interval),
             ).fetchone()
@@ -274,8 +274,12 @@ class LegStateStore:
             )
             recovery = tuple(row['id'] for row in booked)
             db.execute("INSERT INTO leg_events (leg_key,status,ts,caller,source) "
-                       "VALUES (?,0,?,'review-probe','agy-quota-reprobe')", (pool, now))
+                       "VALUES (?,0,?,'review-probe','quota-reprobe')", (pool, now))
             return recovery
+
+    def reserve_agy_reprobe(self, leg, interval, *, now):
+        """Keep the existing Antigravity reservation entry point."""
+        return self.reserve_quota_reprobe(leg, interval, now=now)
 
     def record_probe_fail(self, leg, reason, caller, now=None, down_s=None, account=None, combo=None, *, serving=False, stderr_excerpt=''):
         if not leg or not caller or not reason:
@@ -364,7 +368,8 @@ class LegStateStore:
                 db.row_factory = sqlite3.Row
                 rows = db.execute(
                     "SELECT * FROM leg_events WHERE leg_key IN (" + ",".join("?" for _ in keys) + ") AND " + _SCOPE
-                    + " AND ts<=? AND source NOT LIKE 'recovered-%' AND source!='agy-quota-reprobe' ORDER BY ts DESC,id DESC",
+                    + " AND ts<=? AND source NOT LIKE 'recovered-%' "
+                    "AND source NOT IN ('agy-quota-reprobe','quota-reprobe') ORDER BY ts DESC,id DESC",
                     (*keys, account, combo, now))
                 rows = list(rows)
                 auth = next((r for r in rows if r['leg_key'] == model_key and
@@ -521,7 +526,12 @@ def record_probe_pass(leg, caller, now=None, account=None, combo=None, *, recove
 
 def reserve_agy_reprobe(leg, interval, *, now):
     """Reserve a scheduled Antigravity probe in the default store."""
-    return _default_store().reserve_agy_reprobe(leg, interval, now=now)
+    return reserve_quota_reprobe(leg, interval, now=now)
+
+
+def reserve_quota_reprobe(leg, interval, *, now):
+    """Reserve a limited provider probe in the default store."""
+    return _default_store().reserve_quota_reprobe(leg, interval, now=now)
 
 
 def record_harness_limit(leg, line, caller, now=None, account=None, combo=None, down_s=None, *, harness=None):

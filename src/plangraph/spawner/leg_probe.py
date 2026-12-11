@@ -24,6 +24,7 @@ from .probe_cleanup import LocalLaunchFault, OWNED, ProbeLaunch
 PROMPT = 'Create a file ok.txt containing the single word ok, then git add it and git commit -m probe. Do nothing else.'
 REVIEW_PROMPT = 'Reply with the single word OK. Do not create a plan or any other file.'
 REPROBE_LIMITED = 60 * 60
+REPROBE_CODEX_LIMITED = 10 * 60
 
 #: The probe repo and its child commit ignore the operator's global/system git
 #: config (M11): a host commit.gpgsign=true or global core.hooksPath must never
@@ -657,9 +658,12 @@ async def probe_many(runner, legs=(), all_writers=False, timeout=None, *, all_re
         reported = (scheduled and status['state'] in ('down', 'reprobe')
                     and evidence.get('caller') == 'review-probe')
         recovery = None
-        if (limited and scheduled and leg.harness == 'agy' and pool not in reprobed and evidence.get('status') == 429
-                and leg_state.routing_status(status).get('state') == 'limited'):
-            recovery = state.reserve_agy_reprobe(model, REPROBE_LIMITED, now=time.time())
+        recovery_interval = (
+            REPROBE_LIMITED if scheduled and leg.harness == 'agy'
+            else REPROBE_CODEX_LIMITED if leg.harness == 'codex' else None)
+        if (limited and recovery_interval is not None and pool not in reprobed
+                and evidence.get('status') == 429 and leg_state.routing_status(status).get('state') == 'limited'):
+            recovery = state.reserve_quota_reprobe(model, recovery_interval, now=time.time())
         if recovery is None and (limited or pool in reprobed or (reported and status['state'] == 'down')):
             # Same row shape as a probed result (reason/seconds/infra included):
             # every probe-row reader keeps working on skipped rows.

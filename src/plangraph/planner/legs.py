@@ -16,6 +16,7 @@ import dataclasses
 import json
 import math
 import os
+import re
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -111,6 +112,7 @@ class Leg:
     web_access: bool = False
     #: Reads images; None takes the family default (:data:`VISION_FAMILIES`).
     vision: bool | None = None
+    minimum_client_version: str | None = None
 
     @property
     def has_web_tools(self) -> bool:
@@ -480,6 +482,9 @@ def _build_leg(index: int, raw, problems: list[str]) -> Leg | None:
             problems.append(f"{where}.{key}: must be a bool")
     if raw.get("vision") is not None and not isinstance(raw["vision"], bool):
         problems.append(f"{where}.vision: must be a bool or null")
+    minimum = raw.get("minimum_client_version")
+    if minimum is not None and (not isinstance(minimum, str) or not re.fullmatch(r'\d+\.\d+\.\d+', minimum)):
+        problems.append(f"{where}.minimum_client_version: must be a major.minor.patch version or null")
     if len(problems) > start:
         return None
     data = dict(raw)

@@ -92,7 +92,13 @@ credential ID. This selection also applies to mixed legacy/v2 stores. A failed q
 
 See [doctor checks](operations/spawner-doctor.md). To check Omnigraph health and read the plangraph project hub, run `python3 -m plangraph.spawner.doctor --memory-probe` with `og-memory` on PATH, `OG_MEMORY_BASE_URL` set to the graph route, and `OG_MEMORY_TOKEN_FILE` set to a private token file. See [queue](operations/spawner-admission-queue.md) for session names and the admission window, and [land-go](operations/spawner-land-go.md) for landing a batch on a GO row.
 
-On Linux, doctor and MCP skip Windows-mounted PATH entries (see [doctor checks](operations/spawner-doctor.md#linux-tool-search)).
+On Linux, doctor and MCP skip Windows-mounted PATH entries. The spawner MCP
+server stops on EOF or Linux reparenting. Readiness allows one transient
+doctor timeout after a clean sample. From an orchestration-only host, native
+Codex placement prefers an eligible worker. The host can take writers as a
+fallback when its profile declares writer places.
+See [doctor checks](operations/spawner-doctor.md) and
+[admission timing](operations/spawner-admission-queue.md).
 
 ## Spawn by card
 Fleet sessions disable Superpowers with launch-local `--settings` on Linux and Windows; attended argv and user config stay unchanged. See [session stop and Linux tool cleanup](spawner-sessions.md).
@@ -131,7 +137,7 @@ Dry runs launch nothing; a workspace review's dry run still records the `placeme
 Repository-required reviews that use the existing checkout apply orchestration fallback
 health thresholds. In-worker native reviews with a disposable checkout can run locally
 without host registration if worker placement is allowed and the host meets disk and RAM limits.
-See [placement rules](placement-rules.md).
+Native writer capacity and its queue are described in [placement rules](placement-rules.md).
 
 Named hosts, the host launch policy, explicit overflow and the remote launch
 (receipts, commit transfer) are in
@@ -581,6 +587,8 @@ Candidates with noticeably inferior core utility ($> \epsilon$ points lower) can
 The catalog query exposes sourced observations, effort, harness and staleness in `benchmark_rows`. See [verified benchmarks](spawner-benchmarks.md). [Snapshot recovery](spawner-leg-state.md#snapshot-read-errors-slice-1) covers bare model reads at launch.
 
 Continue with [review protocol, interfaces, and operations](spawner-operations.md); see [OOM policy](../deploy/oom-policy.md) for repository checks versus live-pressure evidence.
+Codex writers run the [host preflight](native-codex-writer.md#host-preflight) before opening a model turn.
+The [watchdog](spawner-operations.md#watchdog) uses live log activity and edits when computing the stuck deadline.
 
 Review login and sandbox initialization failures use the recorded reason from [refused dispatch](spawner-operations.md#refused-dispatch-d-3605-a). A clean checkout lets the dispatcher try the next eligible leg.
 The [host executable resolver](lean-review-harness.md#harness-lookup) is shared by planning, discovery, probes and native launch preparation. Host bootstrap can supply installed tools even when the service starts with an empty PATH.

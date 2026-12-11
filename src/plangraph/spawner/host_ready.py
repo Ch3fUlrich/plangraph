@@ -40,6 +40,24 @@ DEFAULT_CARGO_TARGET_CAP_GB = 32
 def cargo_build():
     return CARGO_BUILD.get() or build_target()
 
+def refill_writer_host():
+    """Give an already active feeder timer an immediate tick after a writer completes."""
+    if not sys.platform.startswith('linux'):
+        return
+    systemctl = ['systemctl', '--user']
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL, timeout=5)
+    try:
+        active = subprocess.run([*systemctl, 'is-active', '--quiet', 'pg-feeder.timer'], **quiet)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if active.returncode == 0:
+        try:
+            subprocess.run([*systemctl, 'start', '--no-block', 'pg-feeder.service'], check=True, **quiet)
+        except (OSError, subprocess.SubprocessError):
+            logging.warning('native writer finished but the feeder could not be started')
+
+
 def shared_cargo_target():
     return Path(cargo_build()['primary'])
 

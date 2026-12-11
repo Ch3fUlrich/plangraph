@@ -20,7 +20,9 @@ pub fn finished(row: &Value) -> io::Result<bool> {
     let status = row["status"]
         .as_str()
         .ok_or_else(|| io::Error::other("run status unavailable"))?;
-    if !known(status) {
+    // A native writer waiting for work still owns its lane and checkout.
+    let waiting_native_writer = status == "waiting" && row["run_kind"] == "native-codex";
+    if !(known(status) || waiting_native_writer) {
         return Err(io::Error::other("unknown run status"));
     }
     let survivors = match row.get("survivors") {
@@ -126,6 +128,22 @@ fn check_canonical(state: &Path, path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn waiting_native_writer_retains_run_ownership() {
+        let mut row = json!({"run_kind": "native-codex", "status": "waiting"});
+        assert!(!finished(&row).unwrap());
+        row["survivors"] = json!("invalid");
+        assert_eq!(
+            finished(&row).unwrap_err().to_string(),
+            "invalid survivor records"
+        );
+        row["run_kind"] = json!("review");
+        assert_eq!(
+            finished(&row).unwrap_err().to_string(),
+            "unknown run status"
+        );
+    }
 
     #[test]
     fn stalled_no_leg_lets_native_and_legacy_worktrees_be_swept() {

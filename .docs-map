@@ -1,6 +1,7 @@
 # enforce-after: 2026-11-08
 # Docs mapping for plangraph (rule D-653)
 # New docs/<area>/<ITEM>.md fragments can satisfy the corresponding shared reference.
+skills/profiling/** -> docs/TESTING.md
 rust/pg-ctx/** -> docs/repo-mirror.md
 rust/pg-hook/** -> docs/rust-hooks.md
 rust/pg-mcp/** -> docs/keeper/mcp-rust.md

@@ -24,7 +24,10 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
     let rows = read_events(ctx, &path, &mut cursor)?;
     let mut signals = BTreeMap::new();
     for row in &rows {
-        if let Some(signal) = observe_error(ctx, &mut cursor, row) {
+        for signal in [observe_error(ctx, &mut cursor, row), observe_pool_pace(row)]
+            .into_iter()
+            .flatten()
+        {
             let current = signals
                 .entry(signal.subject.clone())
                 .or_insert_with(|| signal.clone());
@@ -145,6 +148,19 @@ fn observe_error(ctx: &Context<'_>, cursor: &mut Cursor, row: &Value) -> Option<
 
 fn safe_reason(reason: &str) -> String {
     one_line(&pg_worker_core::redact::redact(reason), 130)
+}
+
+/// Route the feeder's capacity-backed pool alert through normal oversight delivery.
+fn observe_pool_pace(row: &Value) -> Option<Signal> {
+    let pace = &row["codex_pool"]["alert"];
+    let startable = pace["startable_runs"].as_u64().filter(|count| *count > 0)?;
+    let mut signal = Signal::new(
+        "codex-pool-underuse",
+        Severity::Warn,
+        &format!("Codex pool below 70% of window pace with {startable} startable runs"),
+    );
+    signal.evidence = json!({"path":"feeder/events.jsonl", "startable_runs":startable, "windows":pace["windows"]});
+    Some(signal)
 }
 
 fn event_signal(subject: &str, reason: &str, severity: Severity, streak: i64) -> Signal {

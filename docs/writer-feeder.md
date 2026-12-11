@@ -319,3 +319,12 @@ Markdown heading without content. Code examples can quote the marker and heading
 syntax.
 
 Batch formation excludes Keeper rows marked `merged_on_default`.
+
+## Codex pool pace
+
+The live feeder records a Codex pool sample at most once every ten minutes.
+It includes per-window usage and reset times, ready item count, and live and
+waiting runs by leg. When measured usage is below 70% of the elapsed-window
+pace and the tick admits work, oversight reports the number of startable runs.
+The feeder fills those places through its usual admission policy. A successful
+Codex quota probe can clear unscoped 429 bookings captured before that call.

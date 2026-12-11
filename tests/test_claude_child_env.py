@@ -210,6 +210,8 @@ def test_an_idle_native_run_supervisor_holds_no_cargo_lease_and_a_trim_then_runs
 
     monkeypatch.setattr('plangraph.fleet_snapshot._projection_binary', lambda: 'pg-spawnd')
     monkeypatch.setattr(overflow, 'lane_admit', lambda service, card, prompt: card)
+    refill = Mock()
+    monkeypatch.setattr(host_ready, 'refill_writer_host', refill)
     tools = AsyncMock(returncode=0)
     tools.communicate.return_value = (b'{"tool_path":"fixture","resolved_tools":{},"sandbox_ok":true}', b'')
 
@@ -229,8 +231,10 @@ def test_an_idle_native_run_supervisor_holds_no_cargo_lease_and_a_trim_then_runs
         assert service.tasks[reply['run_id']].done() is False
         with host_ready.cargo_lease(exclusive=True, wait=0):   # what a post-run trim takes
             pass
+        service._save(dict(reply, status='completed', ended=overflow.time.time()))
         writer_done.set()
         await service.tasks[reply['run_id']]
+        refill.assert_called_once_with()
 
     asyncio.run(exercise())
 

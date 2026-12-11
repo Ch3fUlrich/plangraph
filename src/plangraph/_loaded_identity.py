@@ -69,7 +69,7 @@ def harness_path(env, *, native_writer=False):
     custom_path = any(entry and entry not in system_dirs for entry in path)
     if custom_path and not native_writer and not env.get('INVOCATION_ID'):
         return inherited
-    if custom_path and native_writer and find_host_tool('codex', path=inherited)[0]:
+    if custom_path and native_writer and all(find_host_tool(tool, path=inherited)[0] for tool in ('codex', 'cargo')):
         return inherited
     home = Path(env.get('HOME') or Path.home())
     versions = Path(env.get('NVM_DIR') or home / '.nvm') / 'versions/node'

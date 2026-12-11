@@ -113,6 +113,12 @@ pub struct HostEntry {
     pub wsl_distro: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub placement_fallback: bool,
+    /// An orchestration host is the last resort for native writer placement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub orchestration_only: bool,
+    /// Explicit native writer limit, including zero to disable admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer_places: Option<u64>,
     /// Whether the spawner may place work on this host from another host; off unless set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_placement: bool,

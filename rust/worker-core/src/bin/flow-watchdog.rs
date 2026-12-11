@@ -28,8 +28,10 @@ struct Snapshot {
     review_leg_activity: Option<review::Activity>,
     #[serde(default)]
     host_idle_capacity: pg_worker_core::host_idle::Snapshot,
+    #[serde(default)]
+    host_idle_observed_at: Option<u64>,
     #[serde(skip)]
-    idle_messages: Vec<String>,
+    idle_capacity: Vec<pg_worker_core::host_idle::Capacity>,
     #[serde(skip)]
     disks: Vec<hosts::Row>,
     #[serde(default)]
@@ -177,7 +179,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let validated = (|| -> Result<Snapshot, Box<dyn std::error::Error>> {
         let mut s: Snapshot = serde_json::from_slice(&fs::read(&args[1])?)?;
-        s.idle_messages = s.host_idle_capacity.messages()?;
+        s.idle_capacity = s.host_idle_capacity.capacity()?;
         for host in &s.hosts {
             host.validate()?;
         }
@@ -196,9 +198,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut messages = match &validated {
         Ok(s) => {
             let mut messages = s.stuck.messages();
-            for message in &s.idle_messages {
-                println!("{message}");
-            }
             let host_alerts = hosts::messages(&s.hosts, &s.disks, &previous);
             let legacy = findings(s).join(",");
             if !legacy.is_empty() {
@@ -210,10 +209,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 message,
                 recipient: None,
             }));
-            alerts.extend(s.idle_messages.iter().map(|message| Alert {
-                active: format!("host-idle {}", message.split_whitespace().nth(1).unwrap()),
-                message: message.clone(),
-                recipient: None,
+            alerts.extend(s.idle_capacity.iter().map(|row| {
+                let message = row.message();
+                println!("{message}");
+                Alert {
+                    active: format!("host-idle {}", row.host),
+                    message,
+                    recipient: None,
+                }
             }));
             alerts.extend(s.session_activity.alerts());
             alerts.extend(s.writer_activity.iter().flat_map(writer::Activity::alerts));
@@ -226,6 +229,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(_) => vec![Alert::from("invalid snapshot".to_owned())],
     };
+    let writer_capacity = validated.as_ref().ok().and_then(|s| {
+        s.host_idle_observed_at
+            .map(|at| (at, s.idle_capacity.as_slice()))
+    });
+    match stuck::writer_host_idle_alerts(dir, writer_capacity) {
+        Ok(alerts) => messages.extend(alerts),
+        Err(error) => eprintln!("FLOW-WATCHDOG: writer host idle tracking failed: {error}"),
+    }
     #[cfg(target_os = "linux")]
     if let Some(root) = std::env::var_os("PLANGRAPH_WATCHDOG_PROC_ROOT") {
         messages.extend(stale_shells::alerts(Path::new(&root)));
@@ -313,6 +324,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     || (budget_identity(message).is_some()
                         && budget_identity(line) == budget_identity(message))
             }) {
+                continue;
+            }
+            if message.starts_with("writer-host-idle ")
+                && queue
+                    .iter()
+                    .any(|event| event["active"] == message.as_str())
+            {
+                // The alert survived a stop after queueing and before writing the active keys.
                 continue;
             }
             let line = if message.starts_with("TURN-BUDGET ") {

@@ -260,6 +260,8 @@ Use `gpt-6.2-sol` for direct Codex launches. The default writer in `WRITER_ORDER
 is `cx-gpt-6.2-sol-medium`.
 For native Codex, routing and launch admission check quota and availability independently
 of the OpenCode model listing.
+A Codex writer leg can set `minimum_client_version` as a `major.minor.patch`
+version. Startup checks the resolved client before sending the first prompt.
 Missing models and inactive or unreachable providers keep their own skip reasons
 and cannot satisfy the quota fallback.
 D-6952 pools the Antigravity Argon and Hydrogen quota across effort variants in

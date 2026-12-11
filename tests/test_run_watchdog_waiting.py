@@ -22,10 +22,11 @@ def test_card_controls_idle_limit_without_extending_hard_wall():
     limits = thresholds({'stuck_min': 8, 'max_min': 10}, role='review')
     assert limits['stuck_s'] == 480
     gate = Watchdog(limits, 0, None, writer=False)
-    assert gate.decide(0, None, None, 0) is None
-    assert gate.decide(479, None, None, 0) is None
-    assert gate.decide(480, None, None, 0)['rule'] == 'stuck'
-    assert gate.decide(600, None, None, 0)['rule'] == 'max'
+    children = frozenset()
+    assert gate.decide(0, None, None, 0, children=children) is None
+    assert gate.decide(479, None, None, 0, children=children) is None
+    assert gate.decide(480, None, None, 0, children=children)['rule'] == 'stuck'
+    assert gate.decide(600, None, None, 0, children=children)['rule'] == 'max'
 
 
 @pytest.mark.parametrize('value', [0, -1, True, '2', float('inf'), float('nan')])
