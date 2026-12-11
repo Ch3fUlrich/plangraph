@@ -30,10 +30,9 @@ both seven-day windows with observed seconds and commits per observed day.
 
 Train counts, part counts and elapsed build-to-land time come from the
 existing landing table. Set `PLANGRAPH_THROUGHPUT_RUNS` to a path list of runs directories
-containing native writer and associated reviewer records. The collector joins
-ACCEPT to the exact landed head or the corresponding merge's second parent,
-uses the review timestamp or the reviewer end record, and pairs attributable
-commits with recorded writer tokens. Writer active share divides time in Codex
+containing native writer and associated reviewer records. The collector uses
+the review timestamp or the reviewer end record and pairs attributable commits
+with recorded writer tokens. Writer active share divides time in Codex
 turns by measured writer-run time. Older runs without observed turns contribute
 running time without contributing to that share. Set
 `PLANGRAPH_THROUGHPUT_QUOTA` to a JSON array exported by the quota snapshot
@@ -50,3 +49,32 @@ forge repository, keeper project and keeper snapshot in
 values from `PLANGRAPH_THROUGHPUT_REPO`, `PLANGRAPH_THROUGHPUT_PROJECT` and
 `PLANGRAPH_THROUGHPUT_SNAPSHOT`. The main ref and published keeper snapshot
 need to be refreshed by their owners.
+
+## Parts, landing rows and quota windows
+
+A train joins one acceptance per verified included head. The database stores
+its landing, acceptance wait and the commits first brought in by that part.
+The report's `trains` rows give `accepted_parts`, the mean wait, `attempts`
+(1 + `ci_reruns`), `drops` (`left_out`), `fix_tasks` and `minutes_per_merged_batch`; `hours` gives commits, closed
+items, items landed and batches merged per UTC hour. A landing database without one of those lander columns
+reports it null, and `attempts` is null when `ci_reruns` is. Red-run counts, batch histories and fix-round causes require separate evidence.
+Quota rows (`throughput_quota_window`) hold provider, account, window, the percent and the reset the snapshot
+names; a missing reset or a stale snapshot is null. Rows an earlier collector wrote to `throughput_quota_hourly`
+and `throughput_accept` are carried into the new tables by the next collection (`INSERT OR IGNORE`, once; the old
+tables stay), and a report made before that collection reads them from the old tables.
+
+Each landing in a collected window is joined from the landed history, at the landing's own time. Its train is every
+commit reachable from its landed SHA and not from its base: in the merging modes (`train-pr-merge`, `single-pr`)
+the first parent of the merge commit, in `tested-ff` the latest recorded landing in the landed SHA's ancestry (the
+one no other ancestor landing descends from; the landed SHA must lie on the selected main ref; none means no
+verified base). The parts it held are the second parents of the merges on the first-parent chain from that base to
+its tip (the lander builds a train by merging each part's head, so a head that reached main on its own is no such
+parent), and their number must equal the number the lander recorded, else nothing is attributed. Only a part head
+with an accepted review gets a row; `parts_complete` is 1 when every part head has one (never with zero reviews).
+A report row keeps every verified sample, and `accepted_parts` is unknown only when there is neither a sample nor a
+complete join. A tested fast-forward, whose parts' merges reach main under SHAs and commit times of their own, and a
+train that began before the window both join all their parts. A part head has one row (`repo`, `head`); a
+first-parent arrival never replaces the row of the train that carried it. Rows migrated from the first collector are
+marked legacy and dropped once verified part rows exist for their landing, so re-collecting does not count a landing
+twice and collecting another window never brings a retired sample back. Hourly counts of items landed and batches
+merged stop at the hour's observed end (`through`), so a landing after a partial-hour cutoff is not counted.

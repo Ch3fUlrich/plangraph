@@ -103,3 +103,8 @@ rust/pg-spawnd/src/session/restart/stalled.rs -> docs/spawner-sessions.md
 rust/pg-spawnd/src/session/resume_contract.rs -> docs/spawner-sessions.md
 rust/plangraph-cli/src/land/failure_attribution.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/deploy_guard*.rs -> docs/landing-train.md
+rust/plangraph-cli/src/throughput.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/src/throughput/database.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/src/throughput/report.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/src/throughput/runs.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/tests/throughput_train* -> docs/throughput-telemetry.md
