@@ -212,6 +212,13 @@ cannot hide malformed attribution or skip reasons.
 
 Rust hook tests construct Git commands through `pg_worker_core::git_test_support` so pre-push repository redirects cannot affect fixture init, config or commits. Fixture commands refuse the source repository and its linked worktrees.
 
+For a native writer, the hook installer supplies a pre-commit whitespace
+check and a commit-message gate. The writer passes its assigned item keys in
+`PG_WRITER_PLAN_ITEMS`. The message hook validates the proposed index and
+message with the shared trailer, test-removal, documentation, and private-word
+checks, and checks formatting on the staged Rust tree. An existing pre-commit
+hook is kept. The commit-message gate also checks staged whitespace.
+
 ## Pre-push tree isolation
 
 The pre-push hook checks whitespace from the merge base of `origin/main` to

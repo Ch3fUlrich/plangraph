@@ -6,7 +6,7 @@ After=plangraph-keeper.service
 Type=oneshot
 WorkingDirectory=%h/code/plangraph/.claude/worktrees/proposal
 Environment=PYTHONPATH=%h/code/plangraph/.claude/worktrees/proposal/src
-ExecStart=%h/.local/bin/plangraph oversight run --due
+ExecStart=-%h/.local/bin/plangraph oversight run --due
 ExecStart=/usr/bin/python3 -m plangraph.keeper.cli --config %h/.local/share/plangraph/keeper.json oversight-check --out-dir %h/.local/share/plangraph/oversight
 TimeoutStartSec=5min
 # exit 0 even with findings (they are digest rows and projector_alarms); non-zero only on a config/runtime failure.

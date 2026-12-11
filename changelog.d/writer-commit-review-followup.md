@@ -1,0 +1,1 @@
+- Check staged writer commits for whitespace, item assignment, trailers, test removal, docs, private words and formatting before commit.

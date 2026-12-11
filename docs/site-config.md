@@ -74,7 +74,7 @@ allow = ["uv", "uvx", "gitleaks", "shellcheck", "protoc"]   # third-party tools 
 | `plangraph host-run [--host ID] CHECKOUT CMD...` | `paths.hosts`, `host_run.*` | per-session `ws-test.sh` kits |
 | `plangraph host-profile (check\|env\|drift) PROFILE` | `paths.checkout` | hand env lines in unit files and per-host drive notes |
 | `plangraph keeper --as ROLE ARGS...` | `paths.checkout`, `keeper.*` | one `pgk-<role>.sh` wrapper per principal |
-| `plangraph resume-digest --role ROLE [--card F] [--tree D]... [--since T] [--job D]` | `paths.keeper_snapshot`, `resume.*` | Keeper and Git sections of the router `resume-digest` |
+| `plangraph resume-digest --role ROLE [--card F] [--tree D]... [--since T] [--job D]` | `paths.keeper_snapshot`, `resume.*` | Keeper, Git and open oversight findings |
 | `plangraph doctor site [--limit N]` | `paths.checkout`, `site_check.*` | nothing: the gate that keeps site directories script-free |
 
 Use `--run-key KEY` to give a concurrent caller a distinct remote checkout and
@@ -126,6 +126,9 @@ values or arguments) to `<state>/site-commands.jsonl`. `landing verify-hosts` an
 
 The inventory of the site scripts these commands retire is
 [site-scripts-inventory.md](site-scripts-inventory.md).
+
+The role-based resume digest includes the open oversight inbox addressed to
+the overseer. An unreadable inbox appears as a blind section.
 
 ## Lab profile
 

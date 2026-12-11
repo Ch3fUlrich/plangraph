@@ -13,9 +13,9 @@ use std::{
 };
 
 pub use crate::cargo_pool_telemetry::{
-    check_queue_waits, count_cargo_lock_waits, host_name, record_check_queue, record_lock_wait,
-    summarize_lock_waits, summarize_recent_lock_waits, CheckQueueHolder, CheckQueueWait,
-    LockWaitSample, LockWaitSummary, LockWaitTracker,
+    check_queue_waits, count_cargo_lock_waits, host_name, observe_check_queue, record_check_queue,
+    record_lock_wait, summarize_lock_waits, summarize_recent_lock_waits, CheckQueueHolder,
+    CheckQueueWait, LockWaitSample, LockWaitSummary, LockWaitTracker,
 };
 
 #[path = "cargo_pool_command.rs"]
@@ -527,7 +527,7 @@ pub fn acquire_slot_with(
     lease_idle_slot(&slots, 0, run_id, &directory)?.ok_or_else(|| all_busy(slots.len()))
 }
 
-/// Lease an idle check slot. Slot zero is reserved for writer builds.
+/// Lease a dedicated check slot, or share the primary when it is the entire pool.
 pub fn acquire_check_slot(
     primary: &Path,
     count: usize,
@@ -548,6 +548,26 @@ pub fn acquire_check_slot_with(
     directory: impl Fn(&Path) -> io::Result<Option<fs::File>>,
 ) -> io::Result<SlotLease> {
     let slots = pool_slots(primary, count)?;
+    if slots.len() == 1 {
+        let parent = primary.parent().map(&directory).transpose()?.flatten();
+        #[cfg(target_os = "linux")]
+        let lease = match anchored_slot(parent.as_ref(), primary).as_deref() {
+            Some(path) => crate::cargo_cache::try_mounted_lease(path, false)?,
+            None => crate::cargo_cache::try_shared_lease(primary)?,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let lease = crate::cargo_cache::try_shared_lease(primary)?;
+        let flock = lease.ok_or_else(|| all_busy(1))?;
+        directory(primary)?;
+        return Ok(SlotLease {
+            slot_index: 0,
+            path: primary.into(),
+            run_id: run_id.into(),
+            lease_file: None,
+            _flock: flock,
+            _parent: parent,
+        });
+    }
     reap_stale_leases_with(&slots[1..], state, &directory)?;
     lease_idle_slot(&slots, 1, run_id, &directory)?
         .ok_or_else(|| all_busy((slots.len() - 1).max(1)))

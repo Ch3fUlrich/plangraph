@@ -20,6 +20,7 @@ mod schedule_tests;
 
 use clock::{Clock, SystemClock};
 use config::{Config, BUILTIN};
+use finding::Finding;
 use inbox::Store;
 use probe::SystemProbe;
 use runner::{run_checks, runner_line, Runtime};
@@ -106,24 +107,7 @@ fn command(
                 );
             } else {
                 for row in rows {
-                    if row.check == checks::ready::ID {
-                        println!("{}", row.summary);
-                        continue;
-                    }
-                    let age = clock
-                        .now()
-                        .saturating_sub(row.first_seen.timestamp())
-                        .max(0);
-                    println!(
-                        "{} {} {} {} count={} {} {}",
-                        row.severity.label(),
-                        age,
-                        row.id,
-                        row.check,
-                        row.count,
-                        row.status(),
-                        row.summary
-                    );
+                    println!("{}", inbox_line(row, clock.now()));
                 }
             }
         }
@@ -131,7 +115,8 @@ fn command(
             let inbox = store.read()?;
             let mut blocked = false;
             for row in inbox.list("overseer", clock.now()) {
-                let unacknowledged = row.check == checks::friction::ID && row.ack.is_none();
+                let unacknowledged =
+                    row.is_open() && row.check == checks::friction::ID && row.ack.is_none();
                 let blind = row.is_open()
                     && (row.probe.as_deref() == Some(checks::friction::ID)
                         || row.check == "oversight.flood");
@@ -165,6 +150,39 @@ fn command(
         _ => return Err(USAGE.into()),
     }
     Ok(())
+}
+
+/// Open overseer findings for the role-based resume digest.
+pub(crate) fn open_inbox(home: &Path, now: i64) -> Result<Vec<String>, String> {
+    let store = Store::new(&home.join(".local/state/plangraph/oversight"));
+    let mut lines = vec![runner_line(&store, &SystemClock, "local")];
+    lines.extend(
+        store
+            .read()?
+            .list("overseer", now)
+            .into_iter()
+            .filter(|row| row.is_open())
+            .map(|row| inbox_line(row, now)),
+    );
+    Ok(lines)
+}
+
+/// Render one stored finding exactly as in the textual inbox.
+fn inbox_line(row: &Finding, now: i64) -> String {
+    if row.check == checks::ready::ID {
+        return row.summary.clone();
+    }
+    let age = now.saturating_sub(row.first_seen.timestamp()).max(0);
+    format!(
+        "{} {} {} {} count={} {} {}",
+        row.severity.label(),
+        age,
+        row.id,
+        row.check,
+        row.count,
+        row.status(),
+        row.summary
+    )
 }
 
 fn options<'a>(

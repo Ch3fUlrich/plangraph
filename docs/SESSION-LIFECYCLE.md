@@ -100,3 +100,7 @@ One line per event, appended to `<state>/session-lifecycle.log`:
 reason=done|idle ram_freed_mb=<MemAvailable delta or unknown> handle=<id>` (`stop-skipped` and
 `stop-failed` carry `why=` or `error=` instead of the last fields). A line that cannot be
 appended makes the run exit 2.
+
+Ready and boot relaunches run `plangraph oversight handoff-check` before
+claiming the handoff or launching a successor. A refusal leaves the session
+and its retry eligibility intact.

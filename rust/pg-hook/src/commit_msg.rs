@@ -1,4 +1,6 @@
 //! Git entry point. Trailer block parsing and value policy live in ci_commit_gate.py.
+mod writer_commit;
+
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -18,7 +20,17 @@ fn install(root: &Path) -> Result<i32, Box<dyn std::error::Error>> {
     if destination.canonicalize().ok().as_ref() != Some(&executable) {
         std::fs::copy(&executable, &destination)?;
     }
-    std::fs::set_permissions(&destination, std::fs::metadata(&executable)?.permissions())?;
+    let permissions = std::fs::metadata(&executable)?.permissions();
+    std::fs::set_permissions(&destination, permissions.clone())?;
+    let pre_commit = hooks.join("pre-commit");
+    match std::fs::symlink_metadata(&pre_commit) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::copy(&executable, &pre_commit)?;
+            std::fs::set_permissions(&pre_commit, permissions)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
     for args in [
         vec!["config", "extensions.worktreeConfig", "true"],
         vec!["config", "--worktree", "core.hooksPath", "tools/hooks"],
@@ -51,6 +63,17 @@ fn config_value(key: &str) -> Result<Option<String>, Box<dyn std::error::Error>>
 }
 
 fn run() -> Result<i32, Box<dyn std::error::Error>> {
+    if std::env::args_os()
+        .next()
+        .as_deref()
+        .and_then(|path| Path::new(path).file_name())
+        == Some(std::ffi::OsStr::new("pre-commit"))
+    {
+        if std::env::var_os(writer_commit::ITEMS).is_some() {
+            writer_commit::staged_whitespace()?;
+        }
+        return Ok(0);
+    }
     let message = std::env::args_os().nth(1).ok_or("missing message file")?;
     if message == "--install" {
         let root = std::env::args_os().nth(2).ok_or("missing checkout path")?;
@@ -76,7 +99,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     // replace the installed binary's protocol with a pre-feature gate.
     let executable = std::env::current_exe()?;
     let snapshot = executable.with_file_name(".commit-msg-gate");
-    let gate = if snapshot.is_file() {
+    let gate_script = if snapshot.is_file() {
         snapshot
     } else {
         executable
@@ -168,7 +191,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             "print(json.dumps([gate['_trailer_block_lines'](message), ",
             "gate['message_violations'](message)]))"
         ))
-        .arg(gate)
+        .arg(&gate_script)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -209,6 +232,19 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     }
     for violation in &violations {
         eprintln!("commit-msg: {violation}");
+    }
+    if violations.is_empty() {
+        if let Some(allowed) = std::env::var_os(writer_commit::ITEMS) {
+            let allowed = allowed.to_str().ok_or("invalid writer item list")?;
+            let root = std::str::from_utf8(&root.stdout)?.trim_end();
+            writer_commit::check(
+                Path::new(root),
+                &gate_script,
+                &cleaned.stdout,
+                &block,
+                allowed,
+            )?;
+        }
     }
     Ok(i32::from(!violations.is_empty()))
 }

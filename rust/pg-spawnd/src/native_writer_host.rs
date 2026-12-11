@@ -215,6 +215,14 @@ impl Host {
         );
         let mut command = self.command(codex);
         crate::native_writer_sandbox::apply_env(&mut command, std::env::vars_os(), &self.tool_path);
+        command.env(
+            "PG_WRITER_PLAN_ITEMS",
+            serde_json::to_string(&context::item_keys(&self.brief)).map_err(|e| e.to_string())?,
+        );
+        if let Some(words) = review::scrub_words() {
+            command.env("PLANGRAPH_SCRUB_WORDS", words);
+        }
+
         // Exec-level flags apply to fresh and resumed turns, including saved sessions
         // whose sandbox permissions were built from an earlier invocation.
         command

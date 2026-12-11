@@ -371,13 +371,12 @@ fn a_check_run_on_a_one_slot_pool_never_holds_the_primary_exclusively() {
     use pg_worker_core::cargo_cache::try_shared_lease;
     let tmp = tempfile::tempdir().unwrap();
     let primary = tmp.path().join("cache/cargo-target");
-    let busy = acquire_check_slot(&primary, 1, "check", None).unwrap_err();
-    assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
-    assert!(!primary.exists());
-    std::fs::create_dir_all(primary.parent().unwrap()).unwrap();
+    let check = acquire_check_slot(&primary, 1, "check", None).unwrap();
+    assert_eq!(check.path, primary);
+    assert!(!check.exclusive());
     let writer = try_shared_lease(&primary).unwrap().unwrap();
     assert!(!primary.with_file_name("cargo-target.lease.json").exists());
-    drop(writer);
+    drop((check, writer));
     let reclaim = acquire_slot(&primary, 1, "reclaim", None).unwrap();
     let busy = acquire_check_slot(&primary, 1, "check", None).unwrap_err();
     assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
@@ -441,4 +440,45 @@ fn leased_cargo_budget_follows_busy_slots_and_preserves_caller_jobs() {
             );
         }
     }
+}
+
+/// Old queue files and identity-free legacy rows do not suppress a current sample.
+#[test]
+fn check_queue_keeps_recent_waits_and_prunes_expired_records() {
+    use pg_worker_core::cargo_pool::{check_queue_waits, record_check_queue, CheckQueueWait};
+    let root = tempfile::tempdir().unwrap();
+    let now = 1_000_000;
+    for (pid, started, finished) in [
+        (21, now - 8 * 86_400, Some(now - 8 * 86_400 + 1)),
+        (22, now - 20, None),
+        (23, now - 11, Some(now - 10)),
+    ] {
+        record_check_queue(
+            root.path(),
+            &CheckQueueWait {
+                host: "fixture".into(),
+                run_id: format!("run-{pid}"),
+                pid,
+                process_start: None,
+                started,
+                finished,
+                waited_ms: 1000,
+                queued_on: vec![],
+            },
+        )
+        .unwrap();
+    }
+    let legacy = root
+        .path()
+        .join(format!("cargo-check-waits/22-{}.json", now - 20));
+    let mut row: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&legacy).unwrap()).unwrap();
+    row.as_object_mut().unwrap().remove("process_start");
+    std::fs::write(&legacy, serde_json::to_vec(&row).unwrap()).unwrap();
+    let rows = check_queue_waits(root.path(), now).unwrap();
+    assert_eq!(rows.iter().map(|r| r.pid).collect::<Vec<_>>(), [23]);
+    let stale = root
+        .path()
+        .join(format!("cargo-check-waits/21-{}.json", now - 8 * 86_400));
+    assert!(!stale.exists());
 }

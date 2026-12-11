@@ -53,8 +53,9 @@ pub(super) fn prepare(
     check_caps(&supplied, caps, &window)?;
     const RESTART_PREFIX: &str = "Restart from handoff ";
     let mut prompt = format!(
-        "{RESTART_PREFIX}{}. Run `resume-digest` first.\n\nModel: {}\nEffort: {}\nCaps: handoff {}, hard {}.\n",
-        card.handoff.display(), args.model, args.effort, caps.handoff, caps.hard
+        "{RESTART_PREFIX}{}. Run `plangraph resume-digest --role {}` first.\n\nModel: {}\nEffort: {}\nCaps: handoff {}, hard {}.\n",
+        card.handoff.display(), super::paths::shell_quote(&args.role), args.model, args.effort,
+        caps.handoff, caps.hard
     );
     // The watchdog supplies a restart line and a blank separator. A forwarded
     // Rust restart can already carry the entire generated preamble.

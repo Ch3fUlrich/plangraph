@@ -119,7 +119,7 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let local_vars =
         git(root, &["rev-parse", "--local-env-vars"]).map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    // Lease first: the check slot determines which persistent checkout this run uses.
+    // A dedicated slot has its own checkout. A shared one-slot pool uses a disposable checkout.
     let lease = if super::gate::selector_at(root, &head)? {
         if let Some(slot) = super::target::Held::from_supervisor(&pin.primary)? {
             Some(slot)

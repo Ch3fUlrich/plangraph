@@ -388,7 +388,7 @@ pub(crate) const RESUME_REOPEN_FIELDS: &[&str] = &[
     "round_counts",
     "status_line",
     "review_test_status",
-    "push_failures",
+    "push_retry_count",
     "pushed",
     "ledger_error",
 ];
@@ -466,7 +466,12 @@ fn push_failure(record: &mut Value, head: &str, failure: &str) -> usize {
     history.push(json!({
         "head":head, "output":failure, "at":chrono::Utc::now().to_rfc3339()
     }));
-    history.len()
+    let retries = record["push_retry_count"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_add(1);
+    record["push_retry_count"] = json!(retries);
+    usize::try_from(retries).unwrap_or(usize::MAX)
 }
 
 fn resume(

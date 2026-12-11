@@ -42,6 +42,20 @@ fn the_role_page_has_keeper_git_and_waits_sections() {
         "argv = ['false']\ncwd = '/'\n",
     )
     .unwrap();
+    let inbox = p.join(".local/state/plangraph/oversight/inbox/overseer/open");
+    fs::create_dir_all(&inbox).unwrap();
+    let id = "F-fixture-ready";
+    fs::write(
+        inbox.join(format!("{id}.json")),
+        json!({
+            "schema":1, "id":id, "check":"pr.ready", "key":"pr.ready:fixture",
+            "host":"fixture", "to":["overseer"], "severity":"WARN", "state":"open",
+            "first_seen":iso(60), "last_seen":iso(1), "count":1, "reopened":0,
+            "summary":"READY fixture: merge?", "evidence":{}, "suggest":""
+        })
+        .to_string(),
+    )
+    .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_plangraph"))
         .args(["resume-digest", "--role", "w", "--snapshot"])
         .arg(p.join("snapshot.json"))
@@ -92,6 +106,8 @@ fn the_role_page_has_keeper_git_and_waits_sections() {
     );
     let waits = lines.iter().position(|l| *l == "== Waits").expect(&stdout);
     assert!(lines[waits + 1].starts_with("push: pending"), "{stdout}");
+    assert!(lines.contains(&"== Oversight"));
+    assert!(lines.contains(&"READY fixture: merge?"));
     let log = fs::read_to_string(p.join("state/plangraph/site-commands.jsonl")).unwrap();
     assert!(
         log.contains("\"command\":\"resume-digest\"") && log.contains("\"EXPIRED\""),

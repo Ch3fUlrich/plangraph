@@ -111,6 +111,9 @@ pub fn run(host: &dyn Host, ctx: &Ctx, marker_path: &Path) -> Outcome {
         }
         Err(e) => return fail(host, &role, format!("agents roster unreadable: {e}")),
     }
+    if let Err(reason) = host.handoff_check() {
+        return fail(host, &role, reason);
+    }
     if let Err(reason) = claim_stamp(&ctx.state, &role, &handoff, host.now()) {
         return Outcome::Skipped(reason);
     }

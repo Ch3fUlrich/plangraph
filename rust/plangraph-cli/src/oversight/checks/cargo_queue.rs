@@ -1,6 +1,6 @@
 use super::{Context, Observation};
 use crate::oversight::finding::{Severity, Signal};
-use pg_worker_core::cargo_pool::{check_queue_waits, summarize_recent_lock_waits};
+use pg_worker_core::cargo_pool::{observe_check_queue, summarize_recent_lock_waits};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -11,11 +11,12 @@ const TEN_MIN_MS: u64 = 600_000;
 pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
     let state = ctx.home.join(".local/state/plangraph");
     let now = ctx.now.max(0) as u64;
-    let waits = check_queue_waits(&state, now).map_err(|e| format!("cargo admission: {e}"))?;
+    let observation =
+        observe_check_queue(&state, now).map_err(|e| format!("cargo admission: {e}"))?;
     let build =
         summarize_recent_lock_waits(&state, now).map_err(|e| format!("cargo build: {e}"))?;
     let mut grouped = BTreeMap::<_, (u64, u64)>::new();
-    for row in waits {
+    for row in observation.waits {
         let elapsed = match row.finished {
             Some(_) => row.waited_ms,
             None => now.saturating_sub(row.started).saturating_mul(1000),
@@ -55,8 +56,13 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
         .collect();
     Ok(Observation {
         signals,
-        complete: true,
-        blind: None,
+        complete: observation.unreadable == 0,
+        blind: (observation.unreadable > 0).then(|| {
+            format!(
+                "cargo admission: {} queue record(s) missing usable evidence",
+                observation.unreadable
+            )
+        }),
         data: Value::Null,
     })
 }

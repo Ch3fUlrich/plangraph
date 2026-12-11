@@ -1,0 +1,1 @@
+- Share the sole Cargo target on one-slot hosts and prune inactive queue records while retaining usable wait evidence.
