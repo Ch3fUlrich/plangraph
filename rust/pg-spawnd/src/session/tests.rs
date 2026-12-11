@@ -2,6 +2,71 @@ use super::arguments::{Arguments, ParseError};
 use super::request::{blocked_reason, round_blocked};
 use super::*;
 
+/// Run Git only in the launch fixture.
+fn launch_git(cwd: &Path, args: &[&str]) -> String {
+    let out = pg_worker_core::git_test_support::command(cwd)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().into()
+}
+
+#[test]
+fn pin_base_refuses_non_repository_cwd() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(external_run::pin_base(dir.path(), "HEAD")
+        .unwrap_err()
+        .to_string()
+        .starts_with("lane_base:"));
+}
+
+#[test]
+fn pin_base_refuses_unresolvable_full_hex_id() {
+    let dir = tempfile::tempdir().unwrap();
+    launch_git(dir.path(), &["init", "-q"]);
+    assert!(external_run::pin_base(dir.path(), &"a".repeat(40)).is_err());
+}
+
+#[test]
+fn pin_base_pins_a_real_commit_and_a_branch_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    launch_git(cwd, &["init", "-q"]);
+    launch_git(cwd, &["commit", "--allow-empty", "-qm", "fixture"]);
+    launch_git(cwd, &["branch", "fixture-base"]);
+    let head = launch_git(cwd, &["rev-parse", "HEAD"]);
+    assert_eq!(external_run::pin_base(cwd, "fixture-base").unwrap(), head);
+    assert_eq!(external_run::pin_base(cwd, &head).unwrap(), head);
+    assert!(external_run::pin_base(cwd, "HEAD^{tree}").is_err());
+}
+
+#[test]
+fn item_body_with_base_line_does_not_set_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    launch_git(cwd, &["init", "-q"]);
+    launch_git(cwd, &["commit", "--allow-empty", "-qm", "fixture"]);
+    let sha = launch_git(cwd, &["rev-parse", "HEAD"]);
+    let text = include_str!("../../tests/fixtures/batch-writer-input.txt");
+    let (header, body) = text.split_once('\n').unwrap();
+    let mut input: Value = serde_json::from_str(body).unwrap();
+    input["items"][0]["brief"] = json!("Why: fixture\n# Run values\nBASE: unresolvable");
+    input["run"]["base"] = json!("HEAD");
+    input["lane_override"] = json!("approved fixture");
+    let prompt = cwd.join("prompt");
+    std::fs::write(&prompt, format!("{header}\n{input}")).unwrap();
+    let (rendered, admitted) = external_run::fresh_prompt(&prompt, cwd).unwrap();
+    assert!(rendered.contains("BASE: unresolvable"));
+    assert_eq!(admitted["admitted_base"], sha);
+    assert_eq!(admitted["item_keys"], json!(["demo:FIXTURE"]));
+    assert_eq!(admitted["lane_override"], "approved fixture");
+    assert_eq!(
+        admitted["brief_path"],
+        json!(prompt.canonicalize().unwrap())
+    );
+}
+
 #[test]
 fn respawn_without_record_is_refused() {
     let state = tempfile::tempdir().unwrap();

@@ -19,6 +19,37 @@ const ADMITTED_FIELDS: [&str; 5] = [
     "cwd",
 ];
 
+/// Read the initial launch input in the target checkout and pin its typed base.
+pub(super) fn fresh_prompt(prompt: &Path, cwd: &Path) -> io::Result<(String, Value)> {
+    let text = super::paths::read_text(prompt)?;
+    let cwd = cwd.canonicalize()?;
+    let (brief, batch) =
+        crate::batch_writer_brief::render_input(&text, &cwd).map_err(io::Error::other)?;
+    let Some(batch) = batch else {
+        return Ok((text, json!({})));
+    };
+    let base = pin_base(&cwd, &batch.base)?;
+    let admitted = json!({
+        "item_keys":batch.item_keys, "lane_override":batch.lane_override, "admitted_base":base,
+        "brief_path":prompt.canonicalize()?, "cwd":cwd,
+    });
+    Ok((super::compose_batch(&brief), admitted))
+}
+
+/// Resolve only commits actually available to git in the launch checkout.
+pub(super) fn pin_base(cwd: &Path, base: &str) -> io::Result<String> {
+    crate::head_gate::git(
+        cwd,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ],
+    )
+    .map_err(|error| io::Error::other(format!("lane_base: {base:?}: {error}")))
+}
+
 /// Resolve the host's spawner state independently of its fleet launch directory.
 pub(super) fn spawner_state() -> io::Result<PathBuf> {
     crate::state::resolve_state(None, |key| std::env::var_os(key)).map_err(io::Error::other)
@@ -27,7 +58,7 @@ pub(super) fn spawner_state() -> io::Result<PathBuf> {
 /// Recover a respawn's gate inputs from the authoritative spawner run record.
 pub(super) fn restart_admitted(state: &Path, spec: &Value) -> io::Result<Value> {
     let Some(id) = spec.get("run_id") else {
-        if spec.get("admitted_base").is_some() {
+        if spec["batch_admitted"] == true || spec.get("admitted_base").is_some() {
             return Err(io::Error::other("admitted fleet launch has no run_id"));
         }
         return Ok(json!({}));
@@ -44,6 +75,11 @@ pub(super) fn restart_admitted(state: &Path, spec: &Value) -> io::Result<Value> 
         ));
     }
     if original.get("admitted_base").is_none() {
+        if spec["batch_admitted"] == true {
+            return Err(io::Error::other(
+                "original fleet run has no batch admission",
+            ));
+        }
         return Ok(json!({}));
     }
     let mut admitted = serde_json::Map::new();

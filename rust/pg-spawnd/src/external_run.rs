@@ -63,6 +63,11 @@ impl Registered {
         self.record["run_id"].as_str().unwrap()
     }
 
+    /// Whether the launch carries a verified batch base and needs gated recovery.
+    pub fn is_admitted_batch(&self) -> bool {
+        self.record["admitted_base"].is_string()
+    }
+
     pub fn child(&mut self, pid: u32) -> io::Result<()> {
         self.save("external_child", process_identity(pid))
     }

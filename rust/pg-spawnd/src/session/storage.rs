@@ -287,6 +287,9 @@ pub(super) fn publish(
     spec["seq"] = json!(seq);
     spec["session_id"] = json!(sid);
     spec["run_id"] = json!(lifecycle.id());
+    if lifecycle.is_admitted_batch() {
+        spec["batch_admitted"] = json!(true);
+    }
     spec["job_id"] = json!(sid.map(|id| &id[..8]));
     let path = record_path(request);
     atomic_json(&path, &spec, ".launch-")?;

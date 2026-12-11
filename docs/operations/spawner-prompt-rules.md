@@ -92,3 +92,8 @@ enforces its own fast-check and review policy.
 When an admitted Claude batch exits, fleet recovery checks its head in the
 recorded checkout. The run record and the outcome witness carry the same gate
 diagnostic. A rejected head produces the `head_gate_rejected` failure.
+
+Claude renders forwarded batch input on the launch host. It resolves the typed
+`run.base` in the launch checkout and saves the resulting commit with the typed
+keys and optional top-level `lane_override`. Respawn restores these fields from
+the original spawner record.
