@@ -244,7 +244,7 @@ impl Host {
             .arg("-")
             .current_dir(&self.cwd);
         if self.lab.enabled {
-            return self.lab_writer_command(command, roots, directory, &cargo_target);
+            return self.lab_writer_command(command, roots, directory, cargo_target);
         }
         Ok(command)
     }

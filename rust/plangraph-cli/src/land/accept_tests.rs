@@ -124,7 +124,7 @@ fn an_unreadable_answer_refuses_the_gate() {
     );
     let unreadable = dir.path().join("bad");
     std::fs::write(&unreadable, "cannot inspect").unwrap();
-    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
     assert!(require(&gate, &[part(1, HEAD, None)])
         .unwrap_err()
         .contains("bad"));

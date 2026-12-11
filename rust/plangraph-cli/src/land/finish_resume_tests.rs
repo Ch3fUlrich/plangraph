@@ -187,8 +187,7 @@ fn a_schema_raising_train_includes_migration_in_the_go_row() {
         "expected MIGRATION 29 in dry-run row: {text}"
     );
 }
-#[path = "../../../test_support/python.rs"]
-mod test_python;
+use super::trailer_tests::test_python;
 
 /// Run the finish command's local evidence readers against a synthetic train.
 struct TrailerHost {

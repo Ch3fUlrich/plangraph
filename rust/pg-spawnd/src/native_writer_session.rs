@@ -1,8 +1,6 @@
 //! Codex turn transport and private follow-up briefs on the writer host.
 use super::Host;
-use pg_worker_core::host_readiness::{
-    bwrap_start_failure, sandbox_unavailable,
-};
+use pg_worker_core::host_readiness::{bwrap_start_failure, sandbox_unavailable};
 use serde_json::Value;
 use std::{
     fs,

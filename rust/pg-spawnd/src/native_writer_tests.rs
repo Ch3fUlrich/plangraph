@@ -323,7 +323,7 @@ with patch.object(o, 'registry_caps', return_value={'self':'primary','hosts':[]}
     # A local host that is not orchestration-only still reports the disk measurement failure.
     with patch.object(o, 'placement_policy', return_value=('primary',False)), patch('shutil.disk_usage', side_effect=FileNotFoundError):
         refused = s.admit(SimpleNamespace(runner=SimpleNamespace(), ps=lambda: {'runs': []}), opts, card=card, preview=True)
-        assert refused['host'] != 'other' and refused['reason'] == 'disk_low: measurement or configuration unavailable', refused
+        assert refused['host'] == 'primary' and refused['reason'].startswith('disk_low: measurement or configuration unavailable'), refused
 "#]).output().unwrap();
     assert!(
         output.status.success(),
