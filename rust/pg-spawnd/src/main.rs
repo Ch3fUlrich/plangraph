@@ -45,6 +45,7 @@ mod named_host_spawn_tests;
 mod native_steer;
 mod native_writer;
 mod native_writer_host;
+mod native_writer_policy;
 #[cfg(unix)]
 mod native_writer_remote_resume;
 mod native_writer_sandbox;

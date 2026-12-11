@@ -169,6 +169,29 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
 
 /// Test the resolved Codex executable and its sandbox in the actual writer checkout.
 fn preflight(host: &Host, codex: &Path, writer: &Command) -> Result<(), String> {
+    let setting = |name: &str| {
+        writer
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .map_or_else(
+                || std::env::var_os(name),
+                |(_, value)| value.map(ToOwned::to_owned),
+            )
+            .filter(|value| !value.is_empty())
+    };
+    let codex_home = setting("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            setting("HOME")
+                .or_else(|| setting("USERPROFILE"))
+                .map(|home| std::path::PathBuf::from(home).join(".codex"))
+        })
+        .ok_or("preflight_approval: Codex settings home is unavailable")?;
+    if !pg_worker_core::host_readiness::unattended_codex_approval(&codex_home) {
+        return Err(
+            "preflight_approval: the unattended writer requires approval_policy=never".into(),
+        );
+    }
     let mut command = pg_worker_core::writer_families::python_command(host.python_src.as_deref());
     command
         .current_dir(&host.cwd)
@@ -200,6 +223,21 @@ mod tests {
     use super::*;
     use crate::native_writer_host::sandbox_tests::fixture_host;
     use serde_json::json;
+
+    #[test]
+    fn native_preflight_rejects_interactive_approval_before_launching() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, _, _) = fixture_host(&dir);
+        fs::write(
+            dir.path().join("config.toml"),
+            "approval_policy = \"on-request\"\n",
+        )
+        .unwrap();
+        let mut writer = Command::new("fixture-no-model");
+        writer.env("CODEX_HOME", dir.path());
+        let refusal = preflight(&host, Path::new("fixture-no-model"), &writer).unwrap_err();
+        assert!(refusal.starts_with("preflight_approval:"), "{refusal}");
+    }
 
     /// The sandbox process sees an existing leased target, or the turn stops before launching.
     #[test]
