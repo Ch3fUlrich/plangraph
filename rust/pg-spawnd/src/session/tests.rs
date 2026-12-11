@@ -67,6 +67,34 @@ fn item_body_with_base_line_does_not_set_base() {
     );
 }
 
+/// Exercise the Claude launch boundary and the render entry used by native Codex.
+#[test]
+fn claude_and_codex_writer_briefs_require_the_same_fast_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    launch_git(cwd, &["init", "-q"]);
+    launch_git(cwd, &["commit", "--allow-empty", "-qm", "fixture"]);
+    let fixture = include_str!("../../tests/fixtures/batch-writer-input.txt");
+    let (header, body) = fixture.split_once('\n').unwrap();
+    let mut input: Value = serde_json::from_str(body).unwrap();
+    input["run"]["base"] = json!("HEAD");
+    let input = format!("{header}\n{input}");
+    let prompt = cwd.join("prompt");
+    std::fs::write(&prompt, &input).unwrap();
+
+    let (claude, _) = external_run::fresh_prompt(&prompt, cwd).unwrap();
+    let codex = crate::batch_writer_brief::render_in(&input, cwd).unwrap();
+    for brief in [claude.as_str(), codex.as_ref()] {
+        assert_eq!(
+            brief
+                .lines()
+                .filter(|line| line.starts_with("FAST_CHECKS: "))
+                .collect::<Vec<_>>(),
+            ["FAST_CHECKS: plangraph fast-checks --owned-worktree"]
+        );
+    }
+}
+
 #[test]
 fn respawn_without_record_is_refused() {
     let state = tempfile::tempdir().unwrap();
