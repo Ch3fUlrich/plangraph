@@ -1,0 +1,29 @@
+name: Save a build cache
+description: Drop the named incremental state, then save the cache under the given key (the caller decides when, normally only on the default branch)
+inputs:
+  key:
+    description: Cache key to save
+    required: true
+  path:
+    description: Paths to save, one per line
+    required: true
+  prune:
+    description: Paths removed before the save (incremental state is large and never reused), one per line
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Drop state that is not reused
+      if: inputs.prune != ''
+      shell: bash
+      env:
+        PRUNE: ${{ inputs.prune }}
+      run: |
+        while IFS= read -r dir; do
+          if [ -n "$dir" ]; then rm -rf -- "$dir"; fi
+        done <<< "$PRUNE"
+    - uses: actions/cache/save@v4
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}

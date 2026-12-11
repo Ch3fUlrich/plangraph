@@ -398,3 +398,58 @@ fn verified_remerge_exports_go_evidence_for_its_exact_train() {
     e.replay = replay;
     assert!(codes(&e).is_empty());
 }
+
+/// The job `new-code-lang` also runs the commit-trailer and migration checks beside the suites (tests.yml), so
+/// the pinned matrix must refuse a run in which it failed or is missing, in every full tier.
+#[test]
+fn a_failed_or_missing_job_that_hosts_the_early_policy_checks_is_refused_by_name() {
+    let name = "New code is Rust";
+    for tier in ["self", "hosted"] {
+        let mut e = green();
+        e.ci.tier = tier.into();
+        e.ci.jobs = jobs(&pins(), tier, 2);
+        e.ci.jobs
+            .iter_mut()
+            .find(|j| j.name == name)
+            .unwrap_or_else(|| panic!("{name} is not in tier {tier}"))
+            .conclusion = Some("failure".into());
+        let r = verify(&e, &pins());
+        assert_eq!((r[0].code, r[0].detail.as_str()), ("job_not_green", name));
+        e.ci.jobs.retain(|j| j.name != name);
+        let r = verify(&e, &pins());
+        assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", name));
+    }
+}
+
+/// The jobs that run beside the suites and that ci-gate reads on top of the Python job list: the pinned matrix
+/// names them, so a run without one, or with one that did not succeed, is refused by name in every full tier.
+const ADDED_JOBS: [&str; 7] = [
+    "Rust lint: fmt and clippy",
+    "Rust cross check and doc tests",
+    "Rust pg-worker-core tests on Windows",
+    "Rust worker admission-policy guard tests",
+    "Fleet projection helper (one release build)",
+    "Rust spawner and worker core tests on Windows",
+    "Rust worker crate: fmt, clippy, tests",
+];
+
+#[test]
+fn a_failed_or_missing_added_job_is_refused_by_name() {
+    for tier in ["self", "hosted"] {
+        for name in ADDED_JOBS {
+            let mut e = green();
+            e.ci.tier = tier.into();
+            e.ci.jobs = jobs(&pins(), tier, 2);
+            e.ci.jobs
+                .iter_mut()
+                .find(|j| j.name == name)
+                .unwrap_or_else(|| panic!("{name} is not in tier {tier}"))
+                .conclusion = Some("failure".into());
+            let r = verify(&e, &pins());
+            assert_eq!((r[0].code, r[0].detail.as_str()), ("job_not_green", name));
+            e.ci.jobs.retain(|j| j.name != name);
+            let r = verify(&e, &pins());
+            assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", name));
+        }
+    }
+}

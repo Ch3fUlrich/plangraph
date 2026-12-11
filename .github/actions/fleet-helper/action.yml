@@ -1,0 +1,128 @@
+name: Fleet projection helper
+description: Take the release pg-spawnd that the job helper built for this exact tree if it is there after the time the caller's other setup takes, else build it in this job
+inputs:
+  shared:
+    description: "true when the run is a full run on a hosted runner, so the job helper builds the binary once"
+    required: true
+outputs:
+  cache-hit:
+    description: Whether the fallback build restored the exact Rust cache key
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Fetch the shared helper (try 1)
+      id: get1
+      if: inputs.shared == 'true'
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: pg-spawnd-release
+        path: ${{ runner.temp }}/fleet-helper
+
+    - name: Wait for the shared helper
+      if: inputs.shared == 'true' && steps.get1.outcome == 'failure'
+      shell: bash
+      run: sleep 25
+
+    - name: Fetch the shared helper (try 2)
+      id: get2
+      if: inputs.shared == 'true' && steps.get1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: pg-spawnd-release
+        path: ${{ runner.temp }}/fleet-helper
+
+    - name: Wait for the shared helper
+      if: inputs.shared == 'true' && steps.get2.outcome == 'failure'
+      shell: bash
+      run: sleep 25
+
+    - name: Fetch the shared helper (try 3)
+      id: get3
+      if: inputs.shared == 'true' && steps.get2.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: pg-spawnd-release
+        path: ${{ runner.temp }}/fleet-helper
+
+    - name: Wait for the shared helper
+      if: inputs.shared == 'true' && steps.get3.outcome == 'failure'
+      shell: bash
+      run: sleep 25
+
+    - name: Fetch the shared helper (try 4)
+      id: get4
+      if: inputs.shared == 'true' && steps.get3.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: pg-spawnd-release
+        path: ${{ runner.temp }}/fleet-helper
+
+    - name: Wait for the shared helper
+      if: inputs.shared == 'true' && steps.get4.outcome == 'failure'
+      shell: bash
+      run: sleep 25
+
+    - name: Fetch the shared helper (try 5)
+      id: get5
+      if: inputs.shared == 'true' && steps.get4.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: pg-spawnd-release
+        path: ${{ runner.temp }}/fleet-helper
+
+    - name: Wait for the shared helper
+      if: inputs.shared == 'true' && steps.get5.outcome == 'failure'
+      shell: bash
+      run: sleep 25
+
+    - name: Fetch the shared helper (try 6)
+      id: get6
+      if: inputs.shared == 'true' && steps.get5.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: pg-spawnd-release
+        path: ${{ runner.temp }}/fleet-helper
+
+    # The helper counts only when it was built from this checkout's tree: an artifact of another tree is never used.
+    - name: Take the shared helper
+      id: take
+      if: inputs.shared == 'true'
+      shell: bash
+      run: |
+        dir="$RUNNER_TEMP/fleet-helper"
+        if [ -f "$dir/pg-spawnd" ]; then
+          if [ "$(cat "$dir/tree")" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+            chmod +x "$dir/pg-spawnd"
+            echo "PLANGRAPH_TEST_FLEET_SPAWND=$dir/pg-spawnd" >> "$GITHUB_ENV"
+            echo "$dir" >> "$GITHUB_PATH"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::warning::the shared helper was built from another tree; building here"
+        else
+          echo "::warning::the shared helper did not arrive; building here"
+        fi
+    - name: Restore Rust cache for the helper build
+      id: restore
+      if: steps.take.outputs.ready != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          rust/target
+        key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+        restore-keys: rust-${{ runner.os }}-
+    - name: Build fleet projection helper
+      if: steps.take.outputs.ready != 'true'
+      uses: ./.github/actions/bounded-step
+      with:
+        seconds: 465
+        command: cargo build -j 2 --release -p pg-spawnd --manifest-path rust/Cargo.toml

@@ -1,0 +1,1 @@
+CI: the Rust workspace cache of the job `rust` is restored on every run and saved only by a push to the default branch. Before, every entry was saved under the pull request merge ref, which only that pull request can restore, so each train started cold; the 2.8 GB entries of pull requests also evicted the cache of the default branch.
