@@ -282,7 +282,7 @@ working-tree contents. Missing non-lock entries remain mutation evidence.
 Mutation probes cover HEAD, refs, index, config, reachable objects, tracked and
 untracked worktree files (including worktree files named with a `.lock` suffix).
 
-### Rust keeper fixtures on PostgreSQL
+## Rust keeper fixtures on PostgreSQL
 
 The landing and keeper CLI integration tests use the same disposable PostgreSQL fixture
 as Python affected checks. The PostgreSQL CI job supplies its disposable
