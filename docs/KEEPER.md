@@ -165,6 +165,14 @@ worker that is not the recorded owner, a card whose observed state fails the liv
 | `delegate(p, key, worker_principal)` | claimant (l1) | sets `delegate` (the worker principal; it must have role `worker`) |
 | `heartbeat(p, key, epoch)` | claimant or delegate | extends lease; stale epoch → `epoch_stale` |
 | `release(p, key, epoch)` | claimant, router | `claimed`→`open` |
+
+The Rust worker has an opt-in lane-ownership client on these claim and lease
+routes. A lane claim sends a lane, a host and a private owner token. The
+successful response carries the lease epoch and public holder details. A
+competing client may receive the holder lane, host and expiry without the
+owner token. Heartbeat and release carry the same lease epoch and owner
+proof. Enable the lane client only after Keeper deploys the corresponding
+authorization checks and response fields.
 | `add_evidence(p, key, epoch, kind, ref)` | claimant or delegate, state `claimed` (`deploy`: or merged `open`) | runs the verifier for `kind`; stores `verified` + detail; unverified evidence is stored but does not count. Kind `deploy` is also taken on an `open` item whose Plan-Item commit is on the default branch, from an l1/worker scoped to the project (the claim there is refused as stale); the `evidence_added` event carries `merged_open` |
 | `incident(p, key, text, evidence=None)` | router or L1 in its project | `pg incident KEY --text TEXT [--evidence URL]` appends an attributed, timestamped report to a live item. Read the log in show, snapshot or the item card. PostgreSQL migration 22 and the SQLite v23 upgrade add the event index. |
 | `submit(p, key, epoch)` | claimant or delegate | `claimed`→`in_review` iff every kind in `evidence_kinds` has verified evidence; lease frozen (cleared) |
