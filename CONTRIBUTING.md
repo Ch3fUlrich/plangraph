@@ -169,6 +169,12 @@ dependency lock. Use the [local setup command](docs/setup.md) to reproduce it
 in a virtual environment. Grouped weekly updates run their own
 [CI checks](docs/ci-gate.md#python-dependencies).
 
+The general Python shards exclude the keeper suite from both affected and full
+runs. The PostgreSQL keeper job and the Dell replay select keeper and contract
+tests without filtering on SQLite source text. Temporary PostgreSQL exceptions
+are recorded by exact pytest node ID and reason in
+`tests/keeper-postgres-skips.json`.
+
 Use `apply_batch --dry-run` with a Keeper connection to validate edits that
 submit `done_criteria`. The [atomic preview](docs/KEEPER.md) reports the op
 indexes and missing amendment fields without applying the batch.
