@@ -15,7 +15,7 @@ FIELDS = tuple((
     "done_criteria design_ref evidence_kinds operator priority review_tier source note epoch "
     "claimed_by worker_run reviewer_run lease_until model review_waiver reviews "
     "evidence updated_at corrected_by fixes fixed_by writer_model seat_models "
-    "run_ids created_at done_at reviewed merged answer incidents "
+    "run_ids created_at done_at reviewed merged merged_on_default answer incidents "
     "effective_priority priority_via"
 ).split()) + tuple(MODEL_FIELDS)
 BLOCKS = ("items", "aliases", "activity", "decision_text", "progress")
@@ -132,6 +132,9 @@ def _full(store, now, values=None):
                            created_at=item.get("created_at") or created_ts.get(item["key"]),
                            done_at=done_ts.get(item["key"])) for item in items]
     selected = [item for item in items if _selected(item, done_ts.get(item["key"]), values)]
+    delivery_field = bool(values and values["fields"] and "merged_on_default" in values["fields"])
+    deliveries = (store._indexed_deliveries(selected)
+                  if delivery_field or not values or not values["fields"] else {})
     out = []
     for item in selected:
         reviews = [{"reviewer": v.get("reviewer"), "family": v.get("family")}
@@ -178,6 +181,8 @@ def _full(store, now, values=None):
             "done_at": done_ts.get(item["key"]),
             "reviewed": item["key"] in reviewed_keys,
             "merged": item["key"] in merged_keys,
+            **({"merged_on_default": bool(deliveries.get(item["key"]))}
+               if delivery_field or deliveries.get(item["key"]) else {}),
             "answer": ({"text": answers[item["key"]]["text"],
                         "decision_id": answers[item["key"]]["decision_id"]}
                        if item["key"] in answers else None),

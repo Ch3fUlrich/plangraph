@@ -1,3 +1,6 @@
+mod incident;
+pub(crate) use incident::incident_count;
+
 use super::{flake_artifact::Evidence, logs, Result, Task};
 use regex::Regex;
 use serde_json::Value;
@@ -190,7 +193,9 @@ impl SliceKeeper for Http {
     fn show(&mut self, key: &str) -> Result<Option<Value>> {
         match self
             .agent
-            .get(format!("{}/v1/show?fmt=json&key={key}", self.base))
+            .get(format!("{}/v1/show", self.base))
+            .query("fmt", "json")
+            .query("key", key)
             .header("Authorization", format!("Bearer {}", self.token))
             .call()
         {
@@ -208,6 +213,7 @@ impl SliceKeeper for Http {
             .map_err(|failure| failure.message)
     }
 }
+
 /// Checks the fix task and cancels it when a reason is provided.
 pub(super) fn cancel_for(
     env: &BTreeMap<String, String>,

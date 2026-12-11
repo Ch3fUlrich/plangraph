@@ -19,7 +19,7 @@ __all__ = [
 
 def ready_text(items, project=None, n=10, unblocks=None, owner=None, agent=False,
                server_items=False, needs_reconcile=None, in_progress=None,
-               unknown=None, warnings=None) -> str:
+               unknown=None, warnings=None, merged_count=None) -> str:
     """The brief; *unblocks* is the server's full-graph map (the ``items`` of a
     JSON ``ready`` reply are only the ready subset, so recounting there is 0).
 
@@ -29,6 +29,9 @@ def ready_text(items, project=None, n=10, unblocks=None, owner=None, agent=False
     is not in it (PG-CLI-READY-FIX).  The offline snapshot path keeps the filter."""
     if server_items:
         parts = [ready_context_rows(items, unblocks or {})]
+        if merged_count:
+            parts.append(f"Merged awaiting close: {merged_count} (pg close-pending)")
+            needs_reconcile = [row for row in needs_reconcile or () if not row.get("merged_on_default")]
         for title, rows in (("Needs reconcile", needs_reconcile),
                             ("In progress", in_progress), ("Unknown", unknown)):
             if rows:
@@ -42,7 +45,11 @@ def ready_text(items, project=None, n=10, unblocks=None, owner=None, agent=False
                                f"; {warning['reason']}")
             parts.append("WARNING: work index stale; " + " | ".join(details))
         return "\n\n".join(part for part in parts if part)
-    return views.brief(items, project=project, n=n, ub=unblocks, owner=owner, agent=agent)
+    merged = sum(item.get("state") == "open" and bool(item.get("merged_on_default"))
+                 and (project is None or item.get("project") == project)
+                 and (owner is None or item.get("owner") == owner) for item in items)
+    text = views.brief(items, project=project, n=n, ub=unblocks, owner=owner, agent=agent)
+    return f"{text}\n\nMerged awaiting close: {merged} (pg close-pending)" if merged else text
 
 
 def _base_text(row: dict) -> str:

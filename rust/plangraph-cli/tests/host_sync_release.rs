@@ -202,6 +202,37 @@ done
     assert_eq!(receipt["rust_tree"], git(&["rev-parse", "HEAD:rust"]));
     assert_eq!(receipt["binaries"].as_object().unwrap().len(), 5);
     assert_eq!(receipt["binaries"]["pg-spawnd"].as_str().unwrap().len(), 64);
+    let current = check_release("--current", &[]);
+    assert!(current.status.success(), "{current:?}");
+    let current: serde_json::Value = serde_json::from_slice(&current.stdout).unwrap();
+    assert_eq!(current["build_head"], head);
+    assert_eq!(current["binaries"], receipt["binaries"]);
+    let host = |id, transport| {
+        serde_json::json!({
+            "id": id, "aliases": [], "transport": transport, "os": "linux",
+            "state_dir": home.join("state"),
+            "caps": {"max_runs": 1, "max_writers": 1, "max_seats": 1,
+                     "max_sessions": 1, "mem_floor_mb": 1},
+            "warmup": {"warmup_s": 1, "ramp_mb": {}}, "session_mb": 1, "roles": ["orchestrate"],
+            "repos": {"plangraph": {"root": repo, "worktrees_root": home.join("lanes"),
+                                  "remote": "origin", "import_roots": [], "cache_env": {}}}
+        })
+    };
+    let roster = config.join("release-hosts.json");
+    fs::write(
+        &roster,
+        serde_json::json!({
+            "version": 1, "self": "fixture-current",
+            "hosts": [host("fixture-current", "local"), host("fixture-missing", "keeper")]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let fleet = refresh_main::read_fleet(home, &roster);
+    assert_eq!(fleet["fixture-current"]["revision"], head);
+    assert_eq!(fleet["fixture-current"]["binaries"], receipt["binaries"]);
+    assert!(fleet.as_object().unwrap().contains_key("fixture-missing"));
+    assert!(fleet["fixture-missing"].is_null());
     restart_plan::verify(home, &repo, &stamp, &head, &base);
     let read_records = |stamp: &Path| {
         serde_json::from_slice::<serde_json::Value>(
@@ -231,6 +262,7 @@ done
     let mismatch = check_release(&head, &[]);
     assert_eq!(mismatch.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&mismatch.stderr).contains("pg-telemetry"));
+    assert_eq!(check_release("--current", &[]).status.code(), Some(1));
     let repaired = run(&[]);
     assert!(repaired.status.success(), "{repaired:?}");
     assert!(String::from_utf8_lossy(&repaired.stdout).contains("RELEASE INSTALLED"));
@@ -325,6 +357,12 @@ done
     let receipt: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(receipt["head"], current);
     assert_eq!(receipt["build_head"], head);
+    refresh_main::verify_activation(home, &roster, &stamp, &run, &head, &current);
+    let checked = check_release(&current, &[]);
+    assert!(checked.status.success(), "{checked:?}");
+    let updated: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(updated["build_head"], head);
+    assert_eq!(updated["installed_at_ms"], receipt["installed_at_ms"]);
     assert_eq!(check_release(&head, &[]).status.code(), Some(1));
     refresh_main::verify(home, &tools, &git, &run_mode, &head, &current, &receipt);
 }

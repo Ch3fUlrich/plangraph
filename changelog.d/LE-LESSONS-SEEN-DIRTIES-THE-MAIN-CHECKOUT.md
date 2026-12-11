@@ -1,0 +1,1 @@
+- Record lesson recurrences with Keeper's incident endpoint and read incident counts during search. `lessons seen` keeps the catalogue read-only. Deploy the updated `plangraph` CLI.

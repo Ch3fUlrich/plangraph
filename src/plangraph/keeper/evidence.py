@@ -630,14 +630,57 @@ def deploy_targets(changes) -> list[str]:
     return sorted(out)
 
 
-def deploy_host_names(values) -> list[str]:
+def deploy_host_names(values, registered=None) -> list[str]:
+    """Parse host names, intersecting with the roster when one is available."""
     return sorted({host for value in values for host in re.split(r"[\s,]+", value)
-                   if re.fullmatch(r"[A-Za-z0-9_.-]+", host)})
+                   if re.fullmatch(r"[A-Za-z0-9_.-]+", host)
+                   and (registered is None or host in registered)})
 
 
-def deploy_hosts(item: dict) -> list[str]:
+def deploy_hosts(item: dict, registered=None) -> list[str]:
     """Hosts named by ``Deploy-Hosts: a, b`` lines of the item description or note."""
-    return deploy_host_names(_HOSTS_RE.findall(f"{item.get('description') or ''}\n{item.get('note') or ''}"))
+    return deploy_host_names(_HOSTS_RE.findall(f"{item.get('description') or ''}\n{item.get('note') or ''}"),
+                             registered)
+
+
+def release_coverage(history, reports):
+    """Index each verified release against the warmed default-branch commit graph."""
+    from .context_sources import commit_ancestors
+
+    seen = {}
+    coverage = {}
+    for host, report in reports.items():
+        revision = report.get("revision") if isinstance(report, dict) else None
+        if not valid_commit_ref(revision) or revision not in history:
+            coverage[host] = None
+            continue
+        if revision not in seen:
+            seen[revision] = commit_ancestors(history, revision)
+        binaries = report.get("binaries")
+        if not isinstance(binaries, dict):
+            coverage[host] = None
+            continue
+        coverage[host] = (revision, seen[revision],
+                          {name.removesuffix(".exe") for name in binaries})
+    return coverage
+
+
+def host_sync_deploy_ref(item, coverage, landings, targets):
+    """Return the release proof only when each required host includes every landing."""
+    required = deploy_hosts(item, coverage) or sorted(coverage)
+    if not required or not landings:
+        return None
+    hosts = {}
+    binaries = {}
+    for name in required:
+        release = coverage[name]
+        if release is None or not landings <= release[1]:
+            return None
+        revision, _, installed = release
+        hosts[name] = revision
+        binaries[name] = sorted(unit for unit in targets if unit.startswith("bin:") and unit[4:] in installed)
+    return {"source": "host-sync", "id": "host-sync:" + hosts[required[0]],
+            "landings": sorted(landings), "hosts": hosts, "binaries": binaries}
 
 
 def deploy_missing(targets, hosts, rows) -> list[str]:
@@ -690,6 +733,8 @@ class DeployVerifier:
     @_guarded
     def verify(self, item: dict, ref: dict, ctx: Any) -> Result:
         ref = _ref(ref)
+        if ref.get("source") == "host-sync":
+            return _fail("host-sync evidence is recorded by merge-close", ref)
         host, unit, state = ref.get("host"), ref.get("unit"), ref.get("is_active")
         if not (isinstance(host, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", host)
                 and isinstance(unit, str) and unit):

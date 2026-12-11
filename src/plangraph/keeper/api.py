@@ -410,7 +410,11 @@ class KeeperHandler(BaseHTTPRequestHandler):
             owner = principal.name if mine else self._one(query, "owner")
             if as_text:
                 return store.ready(principal, project=project, n=n, owner=owner, agent=agent), True
-            return store.ready_data(principal, project=project, n=n, owner=owner, agent=agent), False
+            include_merged = self._one(query, "include_merged") == "1"
+            return store.ready_data(principal, project=project, n=n, owner=owner, agent=agent,
+                                    include_merged=include_merged), False
+        if name == "close_pending":
+            return store.close_pending(principal, project=project), False
         if name == "show":
             key = store.resolve_key(self._one(query, "key") or extra)
             return brief.show(store, principal, key,

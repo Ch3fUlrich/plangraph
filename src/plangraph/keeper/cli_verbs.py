@@ -38,7 +38,7 @@ CLAIM_VERBS = frozenset({"claim", "claim_batch"})
 #: reads that build the whole plan view on the daemon (ready: 24 s measured on a
 #: 4285-item plan, behind the keeper lock); the 15 s default gave up on a read
 #: the daemon then finished.
-SLOW_READS = frozenset({"ready", "blocked", "waves", "review_missing"})
+SLOW_READS = frozenset({"ready", "close_pending", "blocked", "waves", "review_missing"})
 NOTICE = "READ-ONLY fallback (keeper unreachable)"
 
 
@@ -302,7 +302,7 @@ def cmd_ready(args, session):
         try:
             result = session.call("GET", "ready", {"project": args.project, "n": n,
                 "owner": owner, "mine": 1 if mine else None,
-                "agent": 1 if agent else None}, timeout=SLOW_TIMEOUT)
+                "agent": 1 if agent else None, "include_merged": 1}, timeout=SLOW_TIMEOUT)
             return _emit(session, {"needs_reconcile": result["needs_reconcile"]},
                          lambda r: fmt.ready_text([], server_items=True,
                              needs_reconcile=r["needs_reconcile"]))
@@ -320,7 +320,14 @@ def cmd_ready(args, session):
                                          needs_reconcile=r.get("needs_reconcile"),
                                          in_progress=r.get("in_progress"),
                                          unknown=r.get("unknown"),
-                                         warnings=r.get("warnings")), local)
+                                         warnings=r.get("warnings"), merged_count=r.get("merged_count")), local)
+
+
+def cmd_close_pending(args, session):
+    """Print one line per merged item with its last refusal and follow-up command."""
+    return read(session, "close_pending", {"project": args.project},
+                lambda result: "\n".join(f"{row['key']}\t{row['reason']}\t{row['command']}"
+                                         for row in result["items"]))
 
 
 def cmd_show(args, session):

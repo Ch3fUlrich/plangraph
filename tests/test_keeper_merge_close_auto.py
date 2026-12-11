@@ -95,6 +95,65 @@ def state(env, key):
     return env.store._item(key)
 
 
+@pytest.mark.parametrize("host_line, closes", [
+    ("for this rollout tomorrow", False),
+    ("fixture-a for this rollout", True),
+])
+def test_host_sync_closes_a_merged_open_item_when_the_required_hosts_have_it(env, monkeypatch, host_line, closes):
+    from types import SimpleNamespace
+    from plangraph.keeper.api_routes import MergeRefresh
+    from plangraph.keeper.events import read_events
+
+    key = "demo:A"
+    env.store.edit_definition(env.p("router"), key, {
+        "note": f"Deploy-Hosts: {host_line}",
+        "done_criteria": "Live: Verify the running behavior.",
+        "criteria_reason": "Exercise release evidence with a live check",
+        "criteria_evidence": "Host release fixture",
+    })
+    base = git(env.repo.root, "rev-parse", "HEAD")
+    env.repo.land("release", f"Plan-Item: {key}", 12)
+    landed = git(env.repo.root, "rev-parse", "HEAD")
+    git(env.repo.root, "commit", "--allow-empty", "-qm", "next release")
+    current = git(env.repo.root, "rev-parse", "HEAD")
+    env.clock.t = int(git(env.repo.root, "show", "-s", "--format=%ct", "HEAD")) + 1
+    env.store.warm_merge_scan(env.store.merge_candidates())
+    scan = SimpleNamespace(_warmed={"plangraph": env.store._warmed["demo"]})
+
+    def report(second, first=current):
+        receipts = {
+            "fixture-a": {"revision": first, "binaries": {}},
+            "fixture-b": {"revision": second, "binaries": {}} if second else None,
+        }
+
+        def collect(args, **kwargs):
+            assert args[1:] == ["host-sync", "--release-receipts", "fixture-roster"]
+            return subprocess.CompletedProcess(args, 0, json.dumps(receipts).encode())
+
+        with monkeypatch.context() as patch:
+            patch.setenv("PG_LANDING_HOSTS", "fixture-roster")
+            patch.setattr(subprocess, "run", collect)
+            _, env.store._release_coverage = MergeRefresh._read_release_coverage(scan)
+        env.store._release_project = "demo"
+        return auto(env, require_seats=False, frozen=True)
+
+    assert bool(report(base)["closed"]) is closes
+    if not closes:
+        assert state(env, key)["state"] == "open"
+        assert not [row for row in env.store._evidence(key) if row["kind"] == "deploy"]
+        assert not report(None)["closed"]
+        assert [row["key"] for row in report(landed)["closed"]] == [key]
+    assert state(env, key)["state"] == "done"
+    assert "live-probe: pending" in state(env, key)["note"].splitlines()
+    assert report(current)["closed"] == []
+    row, = [row for row in env.store._evidence(key) if row["kind"] == "deploy"]
+    assert row["verified"] and row["ref"]["id"].startswith("host-sync:")
+    assert row["ref"]["landings"] == [landed]
+    assert set(row["ref"]["hosts"]) == ({"fixture-a"} if closes else {"fixture-a", "fixture-b"})
+    assert not any(event["key"] == key and event["type"] == "claimed" for event in read_events(env.conn))
+    assert env.store.verify_integrity() == []
+
+
 def test_merge_closes_open_claimed_and_in_review_items_without_a_router(env):
     set_states(env)
     for key, pr in (("A", 11), ("B", 12), ("C", 13)):
@@ -104,9 +163,14 @@ def test_merge_closes_open_claimed_and_in_review_items_without_a_router(env):
     first = auto(env)
     assert [c["key"] for c in first["closed"]] == ["demo:B", "demo:C"]
     assert [r["key"] for r in first["listed"]] == ["demo:A"]
+    pending, = env.store.close_pending(env.p("reader"), "demo")["items"]
+    assert pending["key"] == "demo:A"
+    assert pending["reason"] == first["listed"][0]["reason"]
+    assert pending["command"] == "pg review-missing --project demo"
     result = auto(env, require_seats=False)
     result["closed"] = first["closed"] + result["closed"]
     assert [c["key"] for c in result["closed"]] == ["demo:B", "demo:C", "demo:A"]
+    assert env.store.close_pending(env.p("reader"), "demo")["items"] == []
     for key in ("demo:A", "demo:B", "demo:C"):
         item = state(env, key)
         assert (item["state"], item["claimed_by"], item["delegate"], item["lease_until"]) == (

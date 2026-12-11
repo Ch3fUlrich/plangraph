@@ -495,17 +495,28 @@ class CloseMixin:
         except Exception:  # noqa: BLE001 - an unreadable diff cannot clear the deploy gate
             raise Refused("evidence_unverified", "deploy_scan_unreadable") from None
 
-    def _deploy_pending(self, item, changes, token):
+    def _deploy_pending(self, item, changes, token, release=None):
         """``host:unit`` pairs a merged item ships but has no verified ``deploy`` proof for."""
         targets = deploy_targets(changes)
         if not targets:
             return []
-        hosts, evidence = deploy_hosts(item), self._evidence(item["key"])
+        coverage = self._frozen_release_coverage(item)
+        hosts = (deploy_hosts(item, coverage) or sorted(coverage)) if coverage else deploy_hosts(item)
+        evidence = self._evidence(item["key"])
+        if release:
+            evidence.append({"kind": "deploy", "verified": True, "ref": release})
         per_unit = token[2] if token is not None else {}
         if hosts or not per_unit:
             return deploy_missing(targets, hosts, evidence)
         return sorted({pair for unit in targets
                        for pair in deploy_missing([unit], sorted(per_unit.get(unit, ())), evidence)})
+
+    def _frozen_release_coverage(self, item):
+        """Use release evidence only from the published scan for this repository."""
+        if (self.__dict__.get("_frozen_lanes")
+                and self.__dict__.get("_release_project") == self._merge_project(item)):
+            return self.__dict__.get("_release_coverage", {})
+        return {}
 
     @staticmethod
     def _merge_text(item):
@@ -648,6 +659,14 @@ class CloseMixin:
     # are annotated on their cards; every refused close is returned in ``listed``.
     AUTO_STATES = ("open", "claimed", "in_review")
 
+    def _close_pending_reasons(self):
+        """Read the most recent automatic close refusal for each item in one query."""
+        states = ",".join("?" for _ in self.AUTO_STATES)
+        return {row["key"]: row["msg"] for row in self.conn.execute(
+            "SELECT i.key,(SELECT a.msg FROM audit_log a WHERE a.key=i.key AND a.action='close_pending'"
+            " ORDER BY a.id DESC LIMIT 1) AS msg FROM items i"
+            f" WHERE i.state IN ({states})", self.AUTO_STATES) if row["msg"] is not None}
+
     def close_merged_auto(self, principal, project=None, require_seats=None, apply=True, repos_only=False,
                           frozen=False, limit=None, after=None):
         return self._run(principal, "close_merged_auto", None,
@@ -702,6 +721,7 @@ class CloseMixin:
             return indexes[repo_project]
 
         candidates = self._auto_merge_candidates(project, after, limit)
+        previous = self._close_pending_reasons() if apply else {}
         next_after = None
         for processed, item in enumerate(candidates):
             if processed and (processed == limit or timing.io_timeout(1) < 1):
@@ -709,6 +729,7 @@ class CloseMixin:
                 break
             last_key = item["key"]
             key = item["key"]
+            found = []
             try:
                 hinted, revision = self._merge_repository(item)
                 hinted = None if (hinted, revision) == (item["project"], None) else hinted
@@ -730,15 +751,20 @@ class CloseMixin:
                 tagged = item if found[0] == item["project"] else dict(item, _merge_project=found[0])
                 result = self._auto_close_one(principal, tagged, require_seats, apply, now)
             except Refused as exc:
-                listed.append({"key": key, "state": item["state"], "reason": f"{exc.code}: {exc.msg}"})
+                reason = f"{exc.code}: {exc.msg}"
+                listed.append({"key": key, "state": item["state"], "reason": reason})
+                if apply and found and previous.get(key) != reason:
+                    self._audit(principal, "close_pending", key, True, msg=reason, now=now)
                 continue
             if deployment := result.pop("deployment_pending", None):
                 deployments.append({"key": key, **deployment})
             if result:
                 (closed if apply else pending).append(result)
             else:
-                listed.append({"key": key, "state": item["state"],
-                               "reason": "evidence_unverified: deploy_pending: " + ", ".join(deployment["missing"])})
+                reason = "evidence_unverified: deploy_pending: " + ", ".join(deployment["missing"])
+                listed.append({"key": key, "state": item["state"], "reason": reason})
+                if apply and previous.get(key) != reason:
+                    self._audit(principal, "close_pending", key, True, msg=reason, now=now)
         return {"closed": closed, "would_close": pending, "listed": listed, "repos": repos,
                 "merged_not_done": len(pending) + len(listed), "require_seats": require_seats,
                 "next_after": next_after, "scan_errors": scan_errors, "parts": parts, "deployment_pending": deployments}
