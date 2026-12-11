@@ -5,10 +5,85 @@ use super::quota::{
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 const NANOS: f64 = 1e9;
 /// A reading older than this is not a current observation (hourly store default: 3 hours).
 const MAX_AGE_S: i64 = 10_800;
+const PACE_SAMPLE_S: i64 = 600;
+
+/// Summarize the current pool pace and the places the same feeder tick admitted.
+fn pace_sample(
+    windows: &[Value],
+    runs: &[super::Run],
+    ready: usize,
+    started: u64,
+    now: i64,
+) -> Value {
+    let below_pace = windows
+        .iter()
+        .filter(|window| {
+            window["used_pct"]
+                .as_f64()
+                .zip(window["pace_pct"].as_f64())
+                .is_some_and(|(used, pace)| used < pace * 0.7)
+        })
+        .filter_map(|window| window["window"].as_str())
+        .collect::<Vec<_>>();
+    let mut live = BTreeMap::<_, u64>::new();
+    let mut waiting = BTreeMap::<_, u64>::new();
+    for run in runs.iter().filter(|run| !run.leg_id.is_empty()) {
+        match run.status.as_str() {
+            "running" => *live.entry(&run.leg_id).or_default() += 1,
+            "waiting" | "queued" => *waiting.entry(&run.leg_id).or_default() += 1,
+            _ => {}
+        }
+    }
+    let alert = (ready > 0 && started > 0 && !below_pace.is_empty())
+        .then(|| serde_json::json!({"windows":below_pace, "startable_runs":started}));
+    let summaries = windows
+        .iter()
+        .map(|window| {
+            serde_json::json!({
+                "window":window["window"], "used_pct":window["used_pct"],
+                "pace_pct":window["pace_pct"], "observed_at":window["observed_at"],
+                "reset_at":window["reset_at"], "coverage":window["coverage"],
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({"at":now, "windows": summaries, "ready_items":ready,
+        "running_by_leg":live, "waiting_by_leg":waiting, "alert":alert})
+}
+
+/// Publish one durable pace observation per host per ten minutes.
+pub(super) fn record_pace(
+    state: &Path,
+    windows: &[Value],
+    runs: &[super::Run],
+    ready: usize,
+    started: u64,
+    now: i64,
+) -> std::io::Result<Option<Value>> {
+    if windows.is_empty() {
+        return Ok(None);
+    }
+    let path = state.join("codex-pool.json");
+    let previous = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    if previous
+        .as_ref()
+        .and_then(|row| row["at"].as_i64())
+        .is_some_and(|at| (0..PACE_SAMPLE_S).contains(&now.saturating_sub(at)))
+    {
+        return Ok(None);
+    }
+    let sample = pace_sample(windows, runs, ready, started, now);
+    let mut stored = serde_json::to_vec(&sample)?;
+    stored.push(b'\n');
+    pg_worker_core::run::record_io::atomic_write_private(&path, &stored)?;
+    Ok(Some(sample))
+}
 
 /// Seconds a quota window lasts, from its key (`daily`, `weekly`, `5h`, `7d`); `None` when unknown.
 fn window_seconds(key: &str) -> Option<i64> {
@@ -190,6 +265,25 @@ mod tests {
     use serde_json::json;
     fn secs(s: f64) -> i128 {
         (s * 1e9).round() as i128
+    }
+    #[test]
+    fn underused_pool_reports_the_places_admitted_by_the_tick() {
+        let windows = vec![json!({"window":"5h","used_pct":20,"pace_pct":60,"reset_at":20000})];
+        let state = tempfile::tempdir().unwrap();
+        let sample = record_pace(state.path(), &windows, &[], 5, 2, 10000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            sample["alert"],
+            json!({"windows":["5h"],"startable_runs":2})
+        );
+        assert!(record_pace(state.path(), &windows, &[], 5, 2, 10599)
+            .unwrap()
+            .is_none());
+        let sample = record_pace(state.path(), &windows, &[], 5, 0, 10600)
+            .unwrap()
+            .unwrap();
+        assert!(sample["alert"].is_null());
     }
     #[test]
     fn pool_use_samples_are_per_window_with_earliest_reset_and_mean_use() {

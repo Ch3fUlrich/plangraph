@@ -15,6 +15,7 @@ fn run(key: &str, files: &[&str]) -> Run {
         host: "dell".into(),
         status: "running".into(),
         role: "implement".into(),
+        leg_id: String::new(),
         files: files.iter().map(|s| (*s).into()).collect(),
         item_keys: vec![],
     }

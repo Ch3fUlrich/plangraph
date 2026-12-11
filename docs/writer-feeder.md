@@ -302,3 +302,12 @@ disabled or set `feeder.off`. The host must show positive evidence of one of two
 output, such as `enabled`, `enabled-runtime`, `active` or `activating`, does not count;
 `systemctl --user disable --now pg-feeder.timer` reaches the state), or
 `~/.config/plangraph/feeder.off` exists.
+
+## Codex pool pace
+
+The live feeder records a Codex pool sample at most once every ten minutes.
+It includes per-window usage and reset times, ready item count, and live and
+waiting runs by leg. When measured usage is below 70% of the elapsed-window
+pace and the tick admits work, oversight reports the number of startable runs.
+The feeder fills those places through its usual admission policy. A successful
+Codex quota probe can clear unscoped 429 bookings captured before that call.

@@ -116,6 +116,8 @@ pub struct Run {
     #[serde(default, deserialize_with = "null_default")]
     pub role: String,
     #[serde(default, deserialize_with = "null_default")]
+    pub leg_id: String,
+    #[serde(default, deserialize_with = "null_default")]
     pub files: Vec<String>,
     /// Every item of a batch run; empty for a run of one item.
     #[serde(default, deserialize_with = "null_default")]

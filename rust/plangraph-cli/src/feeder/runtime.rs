@@ -174,7 +174,7 @@ fn decide(
             .map_err(|_| "invalid host facts")?;
         (sample, None, None)
     };
-    let (mut facts, stale_quota) = match sources::facts(
+    let (outcome, windows) = sources::facts(
         env,
         &o.repo,
         sample,
@@ -185,7 +185,8 @@ fn decide(
         now,
         off,
         o.local_quota,
-    )? {
+    )?;
+    let (mut facts, stale_quota) = match outcome {
         sources::FactsOutcome::Ready(facts) => (facts, None),
         sources::FactsOutcome::QuotaStale { reason, facts } => (facts, Some(reason)),
     };
@@ -236,6 +237,15 @@ fn decide(
         }
         // Every tick row names its host so the decision log line stands alone.
         row["host"] = json!(facts.host);
+        if o.live && !o.dry && !off {
+            let ready = ready["items"].as_array().map_or(0, Vec::len);
+            let started = row["slots"].as_u64().unwrap_or(0);
+            match super::pool::record_pace(state, &windows, running, ready, started, now) {
+                Ok(Some(sample)) => row["codex_pool"] = sample,
+                Ok(None) => {}
+                Err(error) => row["codex_pool_sample_error"] = json!(error.kind().to_string()),
+            }
+        }
         row
     };
     if !eligible || !reasons.is_empty() {

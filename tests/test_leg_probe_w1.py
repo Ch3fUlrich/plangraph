@@ -869,3 +869,33 @@ def test_committed_codex_probe_books_usage_limit(tmp_path, monkeypatch):
     for model in quota_models(leg_state.leg_key(leg), leg.harness):
         assert store.leg_status(model, harness='codex')['state'] == 'limited', model
     assert _events(store, 'provider-probe') == []
+
+
+def test_successful_codex_probe_clears_current_unscoped_limit(tmp_path, monkeypatch):
+    """A real probe after an upgrade can clear a Codex window before its old reset."""
+    from plangraph.spawner import leg_probe
+    from plangraph.planner.legs import spawnable_legs
+
+    leg = next(leg for leg in spawnable_legs() if leg.id == 'cx-gpt-6.2-sol')
+    monkeypatch.setattr(leg_probe, 'resolve_harness_client', lambda _harness: ('/fixture/codex', None))
+    monkeypatch.setattr(leg_probe.time, 'time', lambda: 10_000)
+    store = LegStateStore(tmp_path / 'legs.sqlite')
+    model = leg_probe.key(leg)
+    for account in (None, 'fixture-account'):
+        store.record_provider_response(model, 429, 'quota', {'retry-after': '7200'}, 'fixture',
+                                       now=6000, account=account)
+    calls = []
+
+    async def spawn(**options):
+        calls.append(options['model_or_combo'])
+        return SimpleNamespace(job_id='j', status='completed', exit_code=0, stdout='OK')
+
+    async def cancel(_job_id):
+        pass
+
+    runner = SimpleNamespace(leg_reader=store, spawn=spawn, cancel=cancel)
+    result = asyncio.run(leg_probe.probe_many(runner, legs=[leg.id], timeout=45))
+    assert calls == [leg.model]
+    assert result['ok'] and not result['limited_legs']
+    assert store.leg_status(model)['state'] == 'ok'
+    assert store.leg_status(model, account='fixture-account')['state'] == 'limited'

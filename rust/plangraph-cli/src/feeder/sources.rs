@@ -53,6 +53,15 @@ fn read_runs(data: &Value) -> Result<Vec<Run>, String> {
     let mut runs: Vec<Run> =
         serde_json::from_value(rows.clone()).map_err(|_| "invalid runs JSON")?;
     for (run, row) in runs.iter_mut().zip(rows.as_array().expect("decoded runs")) {
+        if run.leg_id.is_empty() {
+            run.leg_id = row["chosen_leg"]["id"]
+                .as_str()
+                .or_else(|| row["leg"].as_str())
+                .or_else(|| row["plan"]["static_v0"].as_str())
+                .or_else(|| (row["run_kind"] == "native-codex").then_some("native-codex"))
+                .unwrap_or_default()
+                .into();
+        }
         if run.item_key.is_empty() {
             run.item_key = row["card"]["item_key"].as_str().unwrap_or("").into();
         }
@@ -257,7 +266,7 @@ pub(super) fn facts(
     now: i64,
     off: bool,
     read_quota: LocalQuota,
-) -> Result<FactsOutcome, String> {
+) -> Result<(FactsOutcome, Vec<Value>), String> {
     check_work()?;
     let mounts = work_disks::worktree_disk_with(
         env.get(work_disks::WORKTREE_MOUNTS).map(OsStr::new),
@@ -289,7 +298,20 @@ pub(super) fn facts(
         p.quota_facts_max_age_seconds,
         p.quota_max_age_seconds,
     );
+    let windows = rows
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .map_or_else(Vec::new, |rows| {
+            super::pool::pool_use_samples(
+                rows,
+                "codex",
+                i128::from(now) * 1_000_000_000,
+                p.quota_max_age_seconds,
+            )
+        });
     finish_facts(f, runs, p, now, off, host_override(env).or(local), rows)
+        .map(|outcome| (outcome, windows))
 }
 
 /// Quota can refuse admission while the sampled capacity is still usable for diagnostics.
