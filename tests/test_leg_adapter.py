@@ -160,6 +160,24 @@ def test_model_discovery_uses_the_spawner_harness_path_and_reports_missing_binar
     assert str(tmp_path / "empty") in state["reason"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="user install executable fixture")
+@pytest.mark.parametrize("harness", ["codex", "agy"])
+def test_harness_bootstrap_recovers_user_install_from_empty_path(tmp_path, monkeypatch, harness):
+    """Host bootstrap can find user tools, while an explicit child PATH stays empty."""
+    from plangraph.routing_support.clients import resolve_harness_client
+    from plangraph.spawner.host_ready import harness_path
+
+    node_root = tmp_path / "node-manager"
+    monkeypatch.delenv(f"PLANGRAPH_{harness.upper()}_BIN", raising=False)
+    binary = node_root / "versions/node/v99.0.0/bin" / harness
+    binary.parent.mkdir(parents=True)
+    binary.touch(mode=0o755)
+    empty = {"PATH": "", "HOME": str(tmp_path), "NVM_DIR": str(node_root)}
+
+    assert resolve_harness_client(harness, empty)[0] is None
+    assert resolve_harness_client(harness, dict(empty, PATH=harness_path(empty)))[0] == str(binary)
+
+
 def test_discovery_child_never_inherits_parent_only_management_token(monkeypatch):
     from plangraph.routing_support.opencode_render import TOKEN_ENV, TOKEN_FILE_ENV
     monkeypatch.setenv(TOKEN_ENV, 'synthetic-management-value')

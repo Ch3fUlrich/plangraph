@@ -87,9 +87,16 @@ STDIN_PROMPT_HARNESSES: tuple[str, ...] = ("opencode", "claude", "agy", "qodercl
 CODEX_REVIEW_CLIENT_MISSING = 10
 
 
+def _harness_search_path(env):
+    """Keep an explicit empty child PATH distinct from host PATH bootstrap."""
+    from plangraph.spawner.host_ready import harness_path
+    if env.get("PATH") == "":
+        return ""
+    return harness_path(env)
+
+
 def resolve_codex_client(env=None):
     """Use the configured executable, the user install, then the process PATH."""
-    from plangraph.spawner.host_ready import harness_path
     env = os.environ if env is None else env
     configured = env.get("PLANGRAPH_CODEX_BIN")
     if configured:
@@ -101,7 +108,8 @@ def resolve_codex_client(env=None):
         local = Path(home) / ".local" / "bin" / ("codex.exe" if os.name == "nt" else "codex")
         if local.is_absolute() and (executable := shutil.which(str(local))):
             return executable, str(local)
-    return shutil.which("codex", path=harness_path(env)), "PATH"
+    path = _harness_search_path(env)
+    return (shutil.which("codex", path=path) if path else None), "PATH"
 
 
 @lru_cache(maxsize=32)
@@ -114,14 +122,13 @@ def resolve_harness_client(harness, env=None):
     """Resolve a host-configured harness or use the spawner's effective PATH."""
     if harness == "codex":
         return resolve_codex_client() if env is None else resolve_codex_client(env)
-    from plangraph.spawner.host_ready import harness_path
     env = os.environ if env is None else env
     name = f"PLANGRAPH_{harness.upper()}_BIN"
     if configured := env.get(name) or os.environ.get(name):
         candidate = Path(configured).expanduser()
         return (shutil.which(str(candidate)) if candidate.is_absolute() else None), configured
-    path = harness_path(env)
-    executable = shutil.which(harness, path=path)
+    path = _harness_search_path(env)
+    executable = shutil.which(harness, path=path) if path else None
     if executable:
         _warn_harness_path(harness)
     return (os.path.abspath(executable) if executable else None), path

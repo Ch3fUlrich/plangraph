@@ -24,6 +24,7 @@ and preserves the existing imports; S01 changes no launch behavior.
 ## Harness lookup
 
 Planning, model discovery, launch specifications and liveness probes share the host executable resolver. Set an absolute `PLANGRAPH_<HARNESS>_BIN` in the host's service environment to select a binary outside PATH. Otherwise lookup uses the spawner's PATH, including user-managed installations on bare service paths. Native launch preparation refuses when the executable is missing and reports the harness and search path.
+Host bootstrap can construct a harness PATH from an empty environment PATH. A subsequent lookup given an explicitly empty child PATH performs no PATH search.
 
 `tools/judge_prompt.py` assembles offline findings, diff, CI and whole file
 bodies, prioritizing cited files under the byte budget. Its default prompt-only
