@@ -678,3 +678,15 @@ def test_docs_only_paths_never_enable_the_pytest_job_that_requires_tests(paths):
     # documentation-only edits is that their selection never enables that job at all.
     res = select(paths)
     assert not (res["pytest"] or res["pytest-postgres"] or res["browser"]), res
+
+
+def test_part_pr_shared_configuration_defers_full_selection(capsys):
+    """A part PR keeps the affected selection when a shared input requests full CI."""
+    assert ci_select.main([
+        "select", "--event", "pull_request", "--base-ref", "main",
+        "--head-ref", "codex/part", "--files", "requirements-ci.txt",
+    ]) == 0
+    captured = capsys.readouterr()
+    assert "full=false" in captured.out
+    assert "pytest-postgres=false" in captured.out
+    assert "full run deferred to the train:" in captured.err

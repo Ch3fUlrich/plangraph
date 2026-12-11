@@ -107,7 +107,7 @@ fn fast_checks_matches_ci_for_three_fixture_diffs() {
         for line in expected.lines() {
             assert!(actual.lines().any(|row| row == line), "{line}: {actual}");
         }
-        if path.contains("worker/") || path.contains("pg-spawnd/") {
+        if path.contains("worker/") {
             assert!(actual.contains("rust/worker/Cargo.toml"));
         }
         if path == "README.md" {
@@ -139,9 +139,8 @@ fn fast_checks_includes_reverse_dependents_and_rust_test_preflight() {
         "{plan}"
     );
     for required in [
-        "pg-worker/test: cargo run",
-        "--bin ci-temporal -- cargo test",
-        "--local --files-only --run",
+        "pg-worker-core/",
+        "--local --files-only --keep-local-bound --run",
     ] {
         assert!(plan.contains(required), "missing {required}: {plan}");
     }
@@ -150,10 +149,10 @@ fn fast_checks_includes_reverse_dependents_and_rust_test_preflight() {
         plan_line(&plan, "rust/clippy"),
         "cargo clippy --manifest-path rust/Cargo.toml -p pg-worker-core --all-targets -- -D warnings"
     );
-    let tests = plan_line(&plan, "rust/test");
-    for package in ["pg-worker-core", "pg-spawnd", "plangraph-cli"] {
-        assert!(tests.contains(&format!(" -p {package}")), "{tests}");
-    }
+    assert!(plan
+        .lines()
+        .any(|line| line.starts_with("pg-worker-core/") && line.contains("/test:")));
+    assert!(!plan.contains("rust/test:"));
     assert!(!plan.contains("pg-worker/clippy:") && !plan.contains("pg-worker/fmt:"));
     assert!(!plan.contains("temporal-spike/test:"));
 }
@@ -181,7 +180,7 @@ fn fast_checks_plan_for_a_rust_test_file_runs_the_bare_python_guard_and_affected
     );
     for required in [
         "affected-tests: python3 tools/affected_tests.py",
-        "--run --require-tests --changed rust/pg-spawnd/tests/head_gate.rs",
+        "--run --require-tests --skip-postgres --changed rust/pg-spawnd/tests/head_gate.rs",
     ] {
         assert!(plan.contains(required), "missing {required}: {plan}");
     }
@@ -203,8 +202,9 @@ fn fast_checks_keeps_external_rust_inputs_in_a_mixed_diff() {
         .unwrap();
     assert!(output.status.success());
     let plan = String::from_utf8(output.stdout).unwrap();
-    let tests = plan_line(&plan, "rust/test");
-    assert!(tests.contains(" -p pg-hook") && tests.contains(" -p plangraph-cli"));
+    assert!(plan
+        .lines()
+        .any(|line| line.starts_with("pg-hook/") && line.contains("/test:")));
     assert_eq!(
         plan_line(&plan, "rust/clippy"),
         "cargo clippy --manifest-path rust/Cargo.toml -p plangraph-cli --all-targets -- -D warnings"
@@ -232,13 +232,15 @@ fn worker_fast_checks_execute_with_fixture_mode_and_visible_output() {
         fs::write(dir.join("Cargo.toml"), manifest).unwrap();
     }
     fs::write(root.join("rust/Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    fs::create_dir(root.join("rust/worker/tests")).unwrap();
+    fs::write(root.join("rust/worker/tests/fixture.rs"), "").unwrap();
     let bin = tempfile::tempdir().unwrap();
     let selector = "#!/bin/sh\ncase \"$1\" in tools/ci_select.py) echo rust-worker=true;; esac\n";
     let cargo = r#"#!/bin/sh
 [ "$1" = run ] || exit 0
 test "${PG_FAST_CHECK_FIXTURES_ONLY-}|${PG_RECORD_DIR+x}|${PG_TEMPORAL_CLI+x}" = '1||' || exit 7
 prefix='[run][--manifest-path][rust/Cargo.toml][-p][pg-spawnd][--bin][ci-temporal][--]'
-test "$(printf '[%s]' "$@")" = "$prefix"'[cargo][test][--manifest-path][rust/worker/Cargo.toml][-p][pg-worker][--][--show-output]' || exit 8
+test "$(printf '[%s]' "$@")" = "$prefix"'[cargo][test][--manifest-path][rust/worker/Cargo.toml][-p][pg-worker][--test][fixture][--][--show-output]' || exit 8
 echo worker-fixture-command-verified
 printf '%s\n' 'test result: ok. 1 passed; 0 failed; 0 ignored'
 "#;
@@ -661,12 +663,71 @@ fn fast_checks_plan_for_a_spawner_python_change_tests_pg_spawnd() {
             .unwrap();
         assert!(result.status.success());
         let plan = String::from_utf8(result.stdout).unwrap();
-        let tests = plan_line(&plan, "rust/test");
-        assert!(tests.contains(" -p pg-spawnd"), "{path}: {plan}");
+        assert!(
+            plan.lines()
+                .any(|line| line.starts_with("pg-spawnd/") && line.contains("/test:")),
+            "{path}: {plan}"
+        );
         // No Rust source changed: nothing to format or lint.
         assert!(
             !plan.contains("/clippy:") && !plan.contains("/fmt:"),
             "{path}: {plan}"
         );
+    }
+}
+
+/// A shared input keeps local selection bounded, and full selection requires a train ref.
+#[test]
+fn shared_input_defers_full_until_a_train_ref() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    git(root, &["init", "-b", "codex/part"]);
+    git(root, &["commit", "--allow-empty", "-m", "fixture"]);
+    fs::create_dir(root.join("tools")).unwrap();
+    fs::write(
+        root.join("tools/ci_select.py"),
+        "print('full=' + ('true' if '--full' in __import__('sys').argv else 'false'))\n",
+    )
+    .unwrap();
+    let plan = |train| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_plangraph"));
+        command.current_dir(root).args(["fast-checks", "--plan"]);
+        if train {
+            command.arg("--train");
+        }
+        command
+            .args(["--files", "pyproject.toml"])
+            .output()
+            .unwrap()
+    };
+    let refused = plan(true);
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("full_run_only_for_a_train"),
+        "{refused:?}"
+    );
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let local = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .current_dir(checkout)
+        .args(["fast-checks", "--plan", "--files", "pyproject.toml"])
+        .output()
+        .unwrap();
+    assert!(local.status.success(), "{local:?}");
+    assert!(String::from_utf8_lossy(&local.stderr).contains("full run deferred to the train:"));
+    let local_plan = String::from_utf8_lossy(&local.stdout);
+    assert!(local_plan.contains("full=false") && local_plan.contains("--files-only"));
+    git(root, &["branch", "-m", "batch/train"]);
+    let train = plan(true);
+    assert!(train.status.success(), "{train:?}");
+    let stdout = String::from_utf8_lossy(&train.stdout);
+    assert!(stdout.contains("full=true"), "{stdout}");
+    for lint in [
+        "scrub",
+        "file-size",
+        "new-code-lang",
+        "changelog-docs",
+        "commit-gate",
+        "diff-check",
+    ] {
+        assert!(stdout.contains(&format!("{lint}: ")), "{stdout}");
     }
 }

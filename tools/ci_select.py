@@ -517,8 +517,11 @@ def gate(needs: dict, require_full: bool = False) -> list[str]:
     # A proven full run still requires the current run's fast jobs.
     if require_full and outputs.get("full") != "true" and outputs.get("tested") != "true":
         problems.append("select: merge candidate ran the affected selection, not the full suite")
+    affected_only = outputs.get("affected") == "true"
     local_full = outputs.get("full") == "true" and not _reused_dispatch(outputs)
     for suite in ALWAYS + SUITES + tuple(FOLLOWERS):
+        if affected_only and suite == "rust-test":
+            continue
         selection = FOLLOWERS.get(suite, suite)
         selected = local_full or suite in ALWAYS or outputs.get(selection) != "false"
         if not selected:
@@ -717,8 +720,35 @@ def write_part_cost(path, record: dict) -> None:
         handle.write(json.dumps(record, sort_keys=True) + "\n")
 
 
-def _selection_output(selection, packages=(), evidence=None):
+def run_affected_rust(family, commands):
+    """Execute the Cargo argv from the shared Rust planner for one hosted job."""
+    result = 0
+    for argv in commands:
+        kind = ("worker" if "--bin" in argv and "ci-temporal" in argv else
+                "spike" if any(p.startswith("rust/spikes/") for p in argv) else "workspace")
+        if kind == family or family == "windows" and kind == "workspace" and argv[5] in {"pg-spawnd", "pg-worker-core"}:
+            result |= subprocess.run(argv, check=False).returncode != 0
+    return result
+
+
+def budget_selection(paths, selection):
+    """Keep path signals for an affected run and disable suites that require a train."""
+    if selection["full"]:
+        print("full run deferred to the train: shared inputs or unavailable diff", file=sys.stderr)
+        paths = paths or []
+        known = [p for p in paths if _is_known(p) and not _is_ci_deps(p)]
+        selection = select(known) if known else dict.fromkeys(SUITES, False)
+        if selection.get("full"):
+            selection = dict.fromkeys(SUITES, False)
+        selection["pytest"] = True  # shared inputs still select policy tests
+        selection["rust"] |= not paths or any(not _is_text(p) for p in paths)
+    return selection | {"full": False, "pytest-postgres": False, "browser": False}
+
+
+def _selection_output(selection, packages=(), evidence=None, affected=False):
     lines = [f"{key}={str(selection[key]).lower()}" for key in (*SUITES, "full")]
+    if affected:
+        lines.append("affected=true")
     if packages:
         lines.append(f"rust-packages={' '.join(packages)}")
     if evidence:
@@ -730,10 +760,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="CI selector and gate verdict")
     subparsers = parser.add_subparsers(dest="command")
     select_parser = subparsers.add_parser("select")
+    select_parser.add_argument("--affected", action="store_true", help="Refuse full suite fallback")
     select_parser.add_argument("--full", action="store_true", help="Force full CI run")
     select_parser.add_argument("--base", type=str, default=None, help="Base commit SHA")
     select_parser.add_argument("--head", type=str, default=None, help="Head commit SHA")
     select_parser.add_argument("--files", nargs="*", default=None, help="Explicit list of files")
+    scoped = subparsers.add_parser("run-affected-rust")
+    scoped.add_argument("--family", choices=["workspace", "worker", "spike", "windows"], required=True)
     entry_parser = subparsers.add_parser("entry-set", help="the entry set of a part head; --run executes it")
     entry_parser.add_argument("--base", required=True)
     entry_parser.add_argument("--head", required=True)
@@ -814,9 +847,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         candidate = full_run_required(args.event, args.base_ref, args.head_ref, labels)
 
+    if args.command == "run-affected-rust":
+        return run_affected_rust(args.family, json.load(sys.stdin))
+
     if args.command == "select":
         paths = None
-        if args.full or candidate:
+        if candidate or (args.full and args.event is None and not args.affected):
             pass
         elif args.base and args.head:
             try:
@@ -828,6 +864,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.base is None and args.head is None and args.files is not None:
             paths = args.files
         selection = select(paths) if paths is not None else {s: True for s in SUITES} | {"full": True}
+        affected = args.affected or (args.event is not None and not candidate)
+        if affected:
+            selection = budget_selection(paths, selection)
         evidence = None
         if args.event == "push" and args.statuses:
             try:
@@ -847,7 +886,7 @@ def main(argv: list[str] | None = None) -> int:
                 packages = _rust_plan(Path.cwd(), args.base, args.head)[1]
             except Exception:
                 packages = []
-        output_str = _selection_output(selection, packages, evidence)
+        output_str = _selection_output(selection, packages, evidence, affected)
         sys.stdout.write(output_str)
         gh_out = os.environ.get("GITHUB_OUTPUT")
         if gh_out:

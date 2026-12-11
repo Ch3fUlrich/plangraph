@@ -27,8 +27,9 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "base"]);
     let base = git(root, &["rev-parse", "HEAD"]);
-    fs::write(root.join("README.md"), "fixture\n").unwrap();
-    git(root, &["add", "README.md"]);
+    fs::create_dir_all(root.join("rust/worker/tests")).unwrap();
+    fs::write(root.join("rust/worker/tests/fixture.rs"), "").unwrap();
+    git(root, &["add", "rust/worker/tests/fixture.rs"]);
     git(root, &["commit", "-qm", "head"]);
     let head = git(root, &["rev-parse", "HEAD"]);
 

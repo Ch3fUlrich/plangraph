@@ -804,7 +804,7 @@ def _main(root=None):
             if args.require_tests and not code and not {"passed", "failed"}.intersection(first.values()):
                 code = 1
             batches = [("pytest", code)]
-            if args.within is None and keeper_postgres_files(root, changed):
+            if not args.skip_postgres and args.within is None and keeper_postgres_files(root, changed):
                 batches.append(("keeper-postgres", run_keeper_postgres(root, changed, env, runner=affected_postgres_runner(pytest))))
             return report_batches(batches)
     return 0

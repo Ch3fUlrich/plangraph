@@ -238,11 +238,15 @@ fn execute(args: &[String]) -> Result<()> {
     let mut base = "origin/main".to_string();
     let mut dry = false;
     let mut owned = false;
+    let mut train = false;
+    let mut rust_test_plan = false;
     let mut files = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--plan" => dry = true,
+            "--train" => train = true,
+            "--rust-test-plan" => rust_test_plan = true,
             "--owned-worktree" => owned = true,
             "--base" => {
                 index += 1;
@@ -256,6 +260,16 @@ fn execute(args: &[String]) -> Result<()> {
         }
         index += 1;
     }
+    if rust_test_plan {
+        if owned || train || files.is_some() {
+            return Err("--rust-test-plan requires a real affected diff".into());
+        }
+        let (_, paths) = gate::inputs(&root, &base, None, true)?;
+        return selector::print_rust_test_plan(&root, &paths);
+    }
+    if train {
+        gate::require_train(&root)?;
+    }
     if owned {
         if dry || files.is_some() {
             return Err("--owned-worktree checks the committed HEAD and cannot be used with --plan or --files".into());
@@ -267,7 +281,7 @@ fn execute(args: &[String]) -> Result<()> {
         selection,
         steps,
         _scratch,
-    } = gate.plan(&root, &base, &paths)?;
+    } = gate.plan(&root, &base, &paths, train)?;
     print!("{selection}");
     if dry {
         for step in steps {
@@ -331,7 +345,7 @@ fn execute(args: &[String]) -> Result<()> {
         {
             replay::scrub_test_env(&mut command);
         }
-        if step.label == "pg-worker/test" {
+        if step.label.starts_with("pg-worker/") && step.label.ends_with("/test") {
             command
                 .env_remove("PG_JAIL_BIN")
                 .env_remove("PG_RECORD_DIR")
@@ -350,8 +364,11 @@ fn execute(args: &[String]) -> Result<()> {
             .env("FILESIZE_REQUIRE_BASE", &base)
             .env("NEWCODE_BASE", &base)
             .env("CHANGELOG_BASE", &base);
-        if step.label == "pg-worker/test" {
-            command.args(["--", "--show-output"]);
+        if step.label.starts_with("pg-worker/") && step.label.ends_with("/test") {
+            if !step.args.iter().skip(12).any(|arg| arg == "--") {
+                command.arg("--");
+            }
+            command.arg("--show-output");
         }
         let status = if let Some((pin, encoded, _mount, target, cargo_path)) = &cargo {
             if let Some(path) = cargo_path {
@@ -362,7 +379,7 @@ fn execute(args: &[String]) -> Result<()> {
                 .env("CARGO_BUILD_BUILD_DIR", &target.path)
                 .env(PIN_ENV, encoded)
                 .env("CARGO_INCREMENTAL", "0");
-            if step.label != "pg-worker/test" {
+            if !(step.label.starts_with("pg-worker/") && step.label.ends_with("/test")) {
                 command.env("PG_JAIL_BIN", jail_binary(&target.path));
             }
             pin.revalidate().map_err(|error| error.to_string())?;

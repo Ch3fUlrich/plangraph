@@ -316,3 +316,12 @@ close plangraph:LEDGER-AUTO-FILL, whose land-row part needs its own keeper item.
 Reviewer findings and queued steering messages enter writer prompts in
 delimited blocks. They use the same delimiter escaping as inline review
 diffs, including when a writer restarts with open findings.
+
+## Test selection
+
+Fast checks run affected Python files and named Rust integration targets or unit
+modules. Shared configuration can request broader coverage. The selector records
+that deferral and keeps the affected plan. Use `plangraph fast-checks --train` on a
+checked-out `batch/*`, `train/*` or `land/train-*` branch for full selection.
+Hosted checks consume the same affected Rust plan and run the full archives only
+for a merge candidate or a trusted full dispatch.
