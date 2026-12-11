@@ -247,6 +247,9 @@ Keeper must show each additional key as claimed by the principal recorded at
 launch. The worker adds verified keys to the run and its `Plan-Item` trailer
 allowlist. Use `--add-item KEY --decision D-ID` on the CLI. The worker checks the
 digest of `native-request.json` at reopen and at the trailer gate.
+If an admission resolves the trailer refusal for an existing commit, the
+worker can resume the same session once to record the new key's disposition
+with HEAD still at that commit.
 
 Native records include each Codex turn's start and end in `writer_turns` and
 the review's `accepted_at` timestamp for the throughput collector.

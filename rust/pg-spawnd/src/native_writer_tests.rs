@@ -803,14 +803,16 @@ fn malformed_writer_slices_get_one_repair_turn_and_never_hold_the_head() {
 
 #[test]
 fn typed_steer_resolves_a_trailer_refusal_without_another_commit() {
-    let mut driver = Fake {
-        head_script: vec!["base", "final-head"],
-        scope_addition: true,
-        ..fake()
-    };
-    let record = run(&mut driver, json!({}), "brief");
+    let (driver, record) = deferral::typed_steer_batch();
     assert_eq!(record["exit_code"], 0, "{record}");
-    assert_eq!(driver.calls, [None, Some("same-session".into())]);
+    assert_eq!(
+        driver.calls,
+        [
+            None,
+            Some("same-session".into()),
+            Some("same-session".into())
+        ]
+    );
     assert_eq!(
         record["scope_admissions"][0]["add_items"],
         json!(["demo:ADMITTED"])

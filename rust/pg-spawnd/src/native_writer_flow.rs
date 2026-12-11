@@ -54,7 +54,7 @@ fn unreported_items(record: &Value) -> Result<Vec<String>, (i32, String)> {
     Ok(declared.into_iter().map(str::to_owned).collect())
 }
 
-/// A writer turn can finish several items; continue the same session while it makes progress.
+/// Continue a batch after a commit or the first time an admitted key needs a status line.
 fn continue_batch(
     driver: &mut impl Driver,
     record: &mut Value,
@@ -66,9 +66,15 @@ fn continue_batch(
         return Ok(false);
     }
     let next = open.join(", ");
+    let admitted = crate::native_writer_scope::admitted_keys(record);
+    let previous = record["unreported_items"].as_array();
+    let new_admission = open.iter().any(|key| {
+        admitted.contains(key)
+            && !previous.is_some_and(|keys| keys.iter().any(|entry| entry == key.as_str()))
+    });
     record["unreported_items"] = json!(open);
     let used = record["batch_continuations"].as_u64().unwrap_or(0);
-    if !committed || used >= 6 || session.is_empty() {
+    if !(committed || new_admission) || used >= 6 || session.is_empty() {
         return Err((
             7,
             format!("batch incomplete: missing writer status for {next}"),
