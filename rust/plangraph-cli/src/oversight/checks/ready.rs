@@ -2,7 +2,7 @@ use super::{Context, Observation};
 use crate::ci_watch::github::{repository, same_head_repository, Gh, Github};
 use crate::land::{
     accept::{self, AcceptGate},
-    git, reseat,
+    git, reseat, review_retry,
     waiting::{Status, Waiting},
 };
 use crate::oversight::{
@@ -29,12 +29,23 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
     let accept_dir = ctx.env.get("PG_LAND_ACCEPT_DIR").map(Path::new);
     let single = ctx.env.get("PG_LAND_SINGLE_SEAT").map(String::as_str);
     let mut rows = observe(ctx.home, Path::new("."), ctx.now, accept_dir, single)?;
+    let mut requests = BTreeMap::new();
+    let mut queue_error = None;
     if let Some(dir) = accept_dir {
         let gate = AcceptGate::new(
             dir.to_owned(),
             single.unwrap_or(accept::DEFAULT_SINGLE_SEAT),
         );
         let state = ctx.home.join(".local/state/plangraph");
+        let repository = if rows
+            .iter()
+            .any(|row| matches!(row.status, Status::ReviewUncounted) && row.recheck.is_none())
+        {
+            let origin = git::out(Path::new("."), &["remote", "get-url", "origin"])?;
+            Some(repository(&origin)?)
+        } else {
+            None
+        };
         for row in &mut rows {
             if !matches!(row.status, Status::ReviewUncounted) {
                 continue;
@@ -44,7 +55,25 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
                     Ok(()) => "seat requeued".into(),
                     Err(error) => format!("seat queue pending: {error}"),
                 },
-                None => "seat queue pending on the owning writer host".into(),
+                None => match review_retry::enqueue(
+                    ctx.home,
+                    repository
+                        .as_deref()
+                        .ok_or("review queue repository unavailable")?,
+                    &gate,
+                    row,
+                    ctx.now,
+                ) {
+                    Ok(path) => {
+                        requests.insert(row.head.clone(), path);
+                        "seat request queued for dispatch".into()
+                    }
+                    Err(error) => {
+                        let reason = format!("seat queue pending: {error}");
+                        queue_error = Some(error);
+                        reason
+                    }
+                },
             });
         }
     }
@@ -55,13 +84,16 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
             let mut signal = Signal::new(&row.head, Severity::Warn, &row.line());
             signal.window_count = Some(1);
             signal.evidence = json!(row);
+            if let Some(path) = requests.get(&row.head) {
+                signal.evidence["review_request"] = json!(path);
+            }
             signal
         })
         .collect();
     Ok(Observation {
         signals,
-        complete: true,
-        blind: None,
+        complete: queue_error.is_none(),
+        blind: queue_error,
         data: json!(rows),
     })
 }
