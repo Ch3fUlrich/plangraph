@@ -56,10 +56,6 @@ struct Fake {
     slice_refusal: Option<&'static str>,
 }
 impl Driver for Fake {
-    fn define_writer_slices(&self, _: &Value, _: &str) -> Result<Option<Value>, String> {
-        self.slice_refusal
-            .map_or(Ok(None), |reason| Err(reason.into()))
-    }
     fn prepare(&mut self) -> Result<String, String> {
         if self.stale {
             Err("stale base".into())
@@ -229,6 +225,9 @@ impl Driver for Fake {
         Ok(())
     }
     fn define_writer_slices(&self, record: &Value, head: &str) -> Result<Option<Value>, String> {
+        if let Some(reason) = self.slice_refusal {
+            return Err(reason.into());
+        }
         let remaining = self.malformed_slices.get();
         if remaining == 0 {
             return Ok(None);

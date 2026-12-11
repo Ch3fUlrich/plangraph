@@ -1,7 +1,7 @@
 //! The native writer's exclusive target for its turns, fast checks and push.
 use super::{Host, Placement, PIN_ENV};
 use pg_worker_core::{cargo_cache, cargo_pool, cargo_run_target};
-use std::{path::Path, process::Command};
+use std::{path::Path, process::Command, time::Duration};
 
 /// Preserve the pool admission and set both Cargo directories to the selected target.
 pub(super) fn configure_build(
