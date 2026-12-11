@@ -320,6 +320,26 @@ print(json.dumps({'run_id':run_id,'status':'completed','head_sha':head,'host':'f
         &cargo,
         "#!/bin/sh\necho 'fixture cargo'\n",
     );
+    // Exercise the current tool and an older installation with the same lifecycle assertions.
+    let legacy_nav = if hostile_policy { "yes" } else { "no" };
+    pg_worker_core::executable_test_support::write_executable(
+        bin.join("pg-ctx"),
+        format!(
+            r#"#!/bin/sh
+[ "$1" = nav-build ] && [ "$2" = --commit ] && [ -n "$3" ] || exit 2
+if [ "{legacy_nav}" = yes ]; then
+    if [ "$4" = --default ]; then
+        echo 'pg-ctx: usage: pg-ctx nav <key> | nav-build [--commit REV]' >&2
+        exit 1
+    fi
+    [ "$#" = 3 ] || exit 2
+else
+    [ "$#" = 4 ] && [ "$4" = --default ] || exit 2
+fi
+printf '{{"index_identity":"fixture-index","index_commit":"%s","index":"fixture-index.json"}}\n' "$3"
+"#
+        ),
+    );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let runtime = home.join("runtime");
     fs::create_dir_all(&runtime).unwrap();
@@ -385,6 +405,7 @@ print(json.dumps({'run_id':run_id,'status':'completed','head_sha':head,'host':'f
         .env("PATH", format!("{}:{inherited_path}", bin.display()))
         .env_remove("NVM_DIR").env("FIXTURE_CODEX", &codex)
         .env("FIXTURE_SYSTEMD_PATH", if systemd_path { "1" } else { "0" })
+        .env("FIXTURE_LEGACY_NAV", legacy_nav)
         .env("FIXTURE_BATCH_INPUT", include_str!("fixtures/batch-writer-input.txt"))
         .env("FIXTURE_BATCH_RUN_VALUES", include_str!("fixtures/batch-writer-run-values.txt"))
         .env("GIT_AUTHOR_NAME", "Fixture").env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
@@ -527,6 +548,12 @@ async def check():
     # The launch boundary admitted the keys and the supervisor published the mark.
     assert record['item_keys'] == (['demo:FIXTURE', 'demo:SECOND'] if os.environ['FIXTURE_SYSTEMD_PATH'] == '1' else ['demo:FIXTURE']) and record['lane_admitted'] is True, record
     assert record['base_sha'] == os.environ['FIXTURE_BASE'], record
+    index = record['nav_index']
+    assert index['index_commit'] == record['base_sha'] and index['index_identity'] == 'fixture-index', index
+    if os.environ['FIXTURE_LEGACY_NAV'] == 'yes':
+        assert 'does not support --default' in index['warning'], index
+    else:
+        assert 'warning' not in index, index
     assert record['final_head'] != record['base_sha'], record
     assert record['host'] and record['exit_code'] == 0, record
     assert record['session_id'] == 'fixture-session' and record['resumes'] == 0, record

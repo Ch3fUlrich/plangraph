@@ -492,11 +492,14 @@ impl Driver for Host {
         self.prepare_review_base(head).map(Some)
     }
     fn prepare_context(&mut self, commit: &str) -> Result<Option<Value>, String> {
-        let mut command = self.command("pg-ctx");
-        command
-            .current_dir(&self.cwd)
-            .args(["nav-build", "--commit", commit, "--default"]);
-        native_writer::nav::build_index(command, commit)
+        let command = || {
+            let mut command = self.command("pg-ctx");
+            command
+                .current_dir(&self.cwd)
+                .args(["nav-build", "--commit", commit]);
+            command
+        };
+        native_writer::nav::build_default_index(command, commit)
     }
     /// Prepare navigation and record slot admission independently of Codex turn time.
     fn prepare_turn(&mut self, record: &mut Value) -> Result<(), String> {
