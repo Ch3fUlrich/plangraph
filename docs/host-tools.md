@@ -361,10 +361,10 @@ Resume digests can call `plangraph oversight inbox --role overseer --open`.
 Handoff checks can call `plangraph oversight handoff-check`, which exits 2 and
 prints unresolved findings when friction is unacknowledged or coverage is incomplete.
 
-The same inbox reports `READY <pr> <head> since <time>: merge?` for open,
-non-draft PRs into main that have required checks green and a review acceptance
-receipt on that exact head for over an hour. The check clears when the head
-is folded, moves, or loses a required green result.
+The same inbox alarms exact accepted heads that have waited outside a train
+for more than an hour. Run `plangraph land-train waiting --repo DIR` to see the
+current state and age of the repository’s accepted heads, including those with
+draft, red, conflicting, or missing pull requests.
 
 Fast checks acquire a dedicated Cargo pool slot. When every check slot is
 leased, the admission record names the lock, holder PID, and run while the

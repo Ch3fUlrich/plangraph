@@ -8,7 +8,7 @@ use super::train::{check_freeze, require_open_main, BuildOpen, Freeze, Manifest,
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train tick --repo DIR --config FILE\n  plangraph land-train drive --repo DIR --request FILE\n  plangraph land-train plan --main SHA --trains FILE\n  plangraph land-train remerge --main SHA --repo DIR --branch NAME --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE --out FILE\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE] [--replay-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
+const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train waiting --repo DIR [--accept-dir DIR] [--single-seat LEGS]\n  plangraph land-train tick --repo DIR --config FILE\n  plangraph land-train drive --repo DIR --request FILE\n  plangraph land-train plan --main SHA --trains FILE\n  plangraph land-train remerge --main SHA --repo DIR --branch NAME --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE --out FILE\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE] [--replay-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
   plangraph land-train check-chain --repo DIR --head SHA --heads FILE\n\
   plangraph land-train deploy-plan --repo DIR (--manifest FILE | --base SHA --head SHA) [--role-hosts H=R+R,..] [--hosts FILE] [--authorized-hosts A,B] [--probe-cmd CMD | --probe hosts] [--declared FILE] [--blockers-out FILE] [--plan-out FILE]\n\
   plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--go-evidence FILE] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
@@ -311,6 +311,17 @@ pub(super) fn run_inner(
     };
     if cmd == "tick" {
         return super::tick::run(home, &flags);
+    }
+    if cmd == "waiting" {
+        let repo = PathBuf::from(need("repo")?);
+        let rows = crate::oversight::landing_waiting(
+            home,
+            &repo,
+            chrono::Utc::now().timestamp(),
+            flags.get("accept-dir").map(Path::new),
+            flags.get("single-seat").map(String::as_str),
+        )?;
+        return Ok(rows.iter().map(super::waiting::Waiting::line).collect());
     }
     if cmd == "drive" {
         return super::driver::run(home, &flags);

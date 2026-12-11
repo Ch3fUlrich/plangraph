@@ -11,7 +11,7 @@ mod feeder;
 #[cfg(test)]
 mod feeder_tests;
 pub(super) mod friction;
-pub(super) mod ready;
+pub(crate) mod ready;
 
 pub(super) const CHECK_IDS: &[&str] = &[
     "feeder.error",

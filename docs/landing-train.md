@@ -366,3 +366,18 @@ and uses paths disjoint from the active trains and other candidates. A
 Set `admission.publish` to open a train PR for each admitted candidate. GitHub
 starts full CI when each PR opens, and the result includes their numbers and
 exact heads. Use the parallel driver when the one-train timer is off.
+
+### Accepted heads waiting for landing
+
+`plangraph land-train waiting --repo DIR` lists dated exact-head ACCEPT records
+from the local native writer journal for the repository. It reports train
+membership, draft PRs, the required context holding up a red PR, conflicts and
+their paths when the local objects are available, pending gates, and missing
+PRs. Heads outside a train show an alarm after one hour. The same observation
+feeds the `pr.ready` oversight check.
+
+Provide `--accept-dir DIR` and optionally `--single-seat LEGS` to compare the
+historical receipt with the current train seat policy. The oversight runner
+takes the corresponding settings from `PG_LAND_ACCEPT_DIR` and
+`PG_LAND_SINGLE_SEAT`. A historically accepted head with an available answer
+that no longer counts under the current policy is named for follow-up.
