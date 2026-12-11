@@ -1,5 +1,8 @@
 pub(super) const CODEX: &str = r#"#!/usr/bin/env python3
 import sys, pathlib, subprocess, json
+if sys.argv[1] == '--version':
+    print('codex-cli 0.169.0')
+    sys.exit(0)
 if sys.argv[1] == 'sandbox':
     sys.exit(subprocess.call(sys.argv[sys.argv.index('--') + 1:]))
 prompt = sys.stdin.read()

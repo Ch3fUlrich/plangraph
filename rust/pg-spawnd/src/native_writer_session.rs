@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Seek, SeekFrom, Write},
     path::Path,
-    process::Stdio,
+    process::{Command, Stdio},
     time::Duration,
 };
 
@@ -51,8 +51,14 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
         .open(&log_path)
         .map_err(|e| e.to_string())?;
     let log_start = log.metadata().map_err(|e| e.to_string())?.len();
-    let mut command = host.writer_command(codex, session, directory)?;
+    let mut command = host.writer_command(&codex, session, directory)?;
     let pin = host.cargo_build()?;
+    if session.is_none()
+        && super::commands::read_record(&host.record_path)
+            .is_ok_and(|record| record["resolved_tools"]["codex"].is_string())
+    {
+        preflight(host, &codex, &command)?;
+    }
     command
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log);
@@ -159,6 +165,34 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
         let _ = child.wait();
     }
     result
+}
+
+/// Test the resolved Codex executable and its sandbox in the actual writer checkout.
+fn preflight(host: &Host, codex: &Path, writer: &Command) -> Result<(), String> {
+    let mut command = pg_worker_core::writer_families::python_command(host.python_src.as_deref());
+    command
+        .current_dir(&host.cwd)
+        .env("PATH", &host.tool_path)
+        .args(["-c", "import sys; from plangraph.spawner.launch_spec import native_codex_preflight; sys.exit(native_codex_preflight(sys.argv[1:]))"])
+        .arg(codex)
+        .arg(&host.state);
+    for option in writer
+        .get_args()
+        .filter(|arg| arg.to_string_lossy().starts_with("sandbox_"))
+    {
+        command.arg("-c").arg(option);
+    }
+    let output = pg_worker_core::host_command::capture(&mut command, Duration::from_secs(1500))
+        .map_err(|error| format!("preflight_shell: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(stderr
+        .lines()
+        .find(|line| line.starts_with("preflight_"))
+        .unwrap_or("preflight_shell: native preflight process failed")
+        .to_owned())
 }
 
 #[cfg(all(test, unix))]

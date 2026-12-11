@@ -22,6 +22,20 @@ absolute against the caller's directory so they retain their meaning in the
 worktree. The writer, its resumed sessions and final gates all use that recorded
 PATH, including tools launched by gate scripts.
 
+## Host preflight
+
+Before a new Codex session, the target checks the client version and the
+unattended approval policy, then checks that a shell can run and Git can read
+the worktree HEAD inside the writer sandbox. Each probe has a 30-second bound.
+Set a routing leg's `minimum_client_version` to require a newer Codex CLI.
+Failed preflights retry after 60, 180 and 600 seconds and then report
+`preflight_version`, `preflight_approval`, `preflight_shell` or `preflight_head`.
+When one-minute load exceeds the CPU count, writer starts are reserved at
+least 45 seconds apart. Stale base refusals show the refresh command
+`git fetch && git merge origin/main`.
+
+## Writer lifecycle
+
 The Rust worker fetches the pushed base into a per-run ref, refuses ancestry
 behind fetched origin/main, and creates a detached worktree in the
 run state directory under `runs/<run-id>/worktree`, outside the repository. It runs gpt-6.2-sol (lead writer leg, operator D-6397) at medium

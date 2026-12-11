@@ -393,6 +393,8 @@ class SpawnService(SeatSpawnMixin):
                       **({'skipped': exc.skipped} if getattr(exc, 'skipped', None) else {}),
                       legs=list(exc.legs) if isinstance(exc, BenchRequired) else [],
                       evidence=list(exc.gaps) if isinstance(exc, BenchRequired) else [], **extra)
+        if isinstance(record['error'], str) and record['error'].startswith('base_stale:'):
+            record['next_step'] = 'git fetch && git merge origin/main'
         if placement is not None: record.update(placement=placement, host=placement['host'])
         from .item_key import annotate_card_identity
         annotate_card_identity(record, card)

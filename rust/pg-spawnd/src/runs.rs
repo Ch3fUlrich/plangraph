@@ -38,11 +38,14 @@ impl Runs {
         plan: Value,
     ) -> Result<Value, ToolError> {
         self.spawn_using(state, args, host, role, plan, |state, request| {
-            crate::launch::LaunchAdapter::from_env().request(
-                state,
-                request,
-                Duration::from_secs(30),
-            )
+            // Each Codex writer probe has its own deadline and host retries can back off.
+            let timeout = if request["role"] == "implement" && request["leg"]["harness"] == "codex"
+            {
+                Duration::from_secs(1500)
+            } else {
+                Duration::from_secs(30)
+            };
+            crate::launch::LaunchAdapter::from_env().request(state, request, timeout)
         })
     }
     fn spawn_using(

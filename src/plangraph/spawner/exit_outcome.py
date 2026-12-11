@@ -14,6 +14,7 @@ from .env_redact import early_refusal, first_reason, harness_limit_line, unavail
 from .probe_cleanup import LocalLaunchFault
 
 REVIEW_CHECKOUT_DIRTY = 'review_checkout_dirty'
+CODEX_PREFLIGHT_REASONS = ('preflight_shell', 'preflight_head', 'preflight_version', 'preflight_approval')
 
 def review_auth_required(service, record, chosen, job):
     """Book a failed seat's login diagnostic and surface the login step once."""
@@ -35,7 +36,7 @@ def review_auth_required(service, record, chosen, job):
 #: Verdicts a guard or a cancel owns.  No later fallthrough outcome may stomp
 #: them and terminal_reason never pops them (M9/M15, Q14).
 TERMINAL_REASONS = ('git_config_mutated', 'writer_no_changes', 'cancelled', 'reasoning_output_limit',
-                    'tool_loop', 'stuck', 'disk_run_stopped', REVIEW_CHECKOUT_DIRTY)
+                    'tool_loop', 'stuck', 'disk_run_stopped', REVIEW_CHECKOUT_DIRTY, *CODEX_PREFLIGHT_REASONS)
 LOCAL_FAULTS = ('cargo_lease_timeout', 'probe_pre_dispatch_timeout')
 
 
@@ -629,12 +630,17 @@ _VERSION_TIMEOUT_S = 10
 @lru_cache(maxsize=None)
 def client_version(name: str) -> str:
     """First line of ``<name> --version`` or ``unknown``."""
-    path = shutil.which(name)
+    return probe_client_version(name)
+
+
+def probe_client_version(name, *, timeout=_VERSION_TIMEOUT_S, env=None):
+    """Read the selected client's version without caching transient probe failures."""
+    path = shutil.which(name) if env is None else shutil.which(name, path=env.get('PATH'))
     if not path:
         return UNKNOWN_HARNESS
     try:
         out = subprocess.run([path, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                             timeout=_VERSION_TIMEOUT_S, stdin=subprocess.DEVNULL)
+                             timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.SubprocessError):
         return UNKNOWN_HARNESS
     lines = (out.stdout or out.stderr).strip().splitlines() if out.returncode == 0 else []
