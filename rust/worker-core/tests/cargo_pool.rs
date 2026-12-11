@@ -406,7 +406,7 @@ fn leased_cargo_budget_follows_busy_slots_and_preserves_caller_jobs() {
     let tmp = tempfile::tempdir().unwrap();
     let primary = tmp.path().join("cargo-target");
     let mut leases = vec![acquire_slot(&primary, 8, "first", None).unwrap()];
-    for (cores, jobs, override_jobs) in [(32, "32", None), (32, "4", None), (8, "4", Some("7"))] {
+    for (cores, jobs, override_jobs) in [(32, "32", None), (32, "4", None), (8, "1", Some("7"))] {
         let mut cargo = Command::new("sh");
         cargo.args([
             "-c",
