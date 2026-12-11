@@ -3,3 +3,5 @@ Native Codex writers queue for an exclusive Cargo pool slot and keep it for
 writer turns, owned fast checks and the push gate. Plain navigation queries use
 the index built for the admitted base. Configured memory endpoint and token-file
 variables reach the writer without passing a token in the environment.
+- Keep the native memory fallback in the structured-memory skill's existing
+  failure entry to meet the 120-line budget.

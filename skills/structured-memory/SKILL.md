@@ -18,8 +18,6 @@ rule and plan to the keeper, state to your card, knowledge to `og-memory remembe
 
 ## Fetch what you need
 
-Native writers without `OG_MEMORY_BASE_URL` and `OG_MEMORY_TOKEN_FILE` skip recall and report the missing configuration in one line.
-
 At session start, and again before a decision in an area you have not recalled yet:
 
 ```
@@ -107,7 +105,7 @@ Exit 1 is a transport or verification failure, exit 2 a content refusal (import,
 | Output | Meaning and next step |
 |---|---|
 | `Outage`, brief banner | Work without recall and say so; absence of a fact is not evidence. No fallback store, no side channel: remember once the server is back. |
-| `HttpUnconfigured` | Set `OG_MEMORY_BASE_URL` and `OG_MEMORY_TOKEN_FILE` in `~/.config/plangraph/og-memory.env`; never read the token. |
+| `HttpUnconfigured` | Set `OG_MEMORY_BASE_URL` and `OG_MEMORY_TOKEN_FILE` in `~/.config/plangraph/og-memory.env`; never read the token. Native writers without both settings skip recall and report the missing configuration in one line. |
 | `Unknown`, `Unverified` | The write may have committed. Run the same remember again: read-back reconciles without a second write. Never edit the content to retry. |
 | `Conflict` | Three conditional attempts lost to concurrent writes; rerun later. |
 | `PartialPublication` | The record landed without its state; reads of that project fail closed. Report the commit id to the operator; do not retry. |
