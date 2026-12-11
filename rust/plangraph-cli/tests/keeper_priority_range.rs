@@ -1,4 +1,6 @@
 //! Exercise the existing Python keeper until its storage port lands.
+#[path = "../../test_support/keeper_postgres.rs"]
+mod keeper_postgres;
 #[cfg(test)]
 #[path = "../../test_support/python.rs"]
 mod test_python;
@@ -11,12 +13,16 @@ fn keeper_case(case: &str) {
         .unwrap()
         .parent()
         .unwrap();
-    let output = test_python::command()
+    let output = keeper_postgres::command()
         .current_dir(root)
         .env("PYTHONPATH", root.join("src"))
-        .args(["-c", CASE, case])
+        .args([CASE, case])
         .output()
         .expect("run keeper regression");
+    if output.status.code() == Some(77) {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -45,7 +51,7 @@ from plangraph.keeper.oversight_operator import r8_operator
 from plangraph.keeper.store import Store
 
 with tempfile.TemporaryDirectory() as directory:
-    conn = db.open_db(Path(directory) / 'keeper.db', create=True, backend='sqlite')
+    conn = db.open_db(Path(directory) / 'keeper.db', create=True)
     token = auth.add_principal(conn, 'router', 'router', [])
     p = auth.authenticate(conn, token)
     clock = [1_700_000_000.0]
