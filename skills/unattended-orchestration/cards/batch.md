@@ -60,7 +60,9 @@ R-batch-16: Facts first: the brief carries the measured cause, the done criteria
   (why: writers that researched causes themselves spent most of their tokens on it; source: 2026-12-05 Opus package runs, measured briefs)
 R-batch-17: One independent review per PR head; the owner fixes every finding in one round; the re-review reads only the fix commits; a rebase with an unchanged patch keeps its review.
   (why: 509 of 1419 reviews were repeats of failed or stale ones; source: plangraph PR #1349, D-7171, plangraph:EVIDENCE-SURVIVES-CLEAN-REBASE)
-R-batch-18: The writer finishes the package, has its head reviewed through REVIEW_CMD, fixes the findings, then runs the affected tests and lints on a connected host and reports; the report quotes the summary lines. The full suite runs once per train.
+R-batch-18: The writer finishes the package, has its head reviewed through REVIEW_CMD, fixes the findings,
+  then runs the affected tests and lints on a connected host and reports; the report quotes the summary lines.
+  The full suite runs once per train.
   (why: writers without tests and hand-started seats were the slowest steps; source: plangraph:WRITERS-COMPILE-AND-TEST-BEFORE-REPORT, plangraph PR #1356 host-run)
 R-batch-19: Route writers and seats by measured success (share of runs ending with a commit and passing tests, per leg), not price; no hand pins, and a pin keeps the route's fallthrough.
   (why: 70% of runs were pinned; pinned writers died silently on a 429; source: plangraph PR #1359, route-shadow report)

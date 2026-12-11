@@ -155,6 +155,9 @@ live keeper listeners; run it three times with xdist after fixture changes.
 
 ## Writing load-independent tests
 
+Use the [profiling skill](../skills/profiling/SKILL.md) to compare heavy code on
+the same input and verify that the result stays within the stated tolerance.
+
 A test that passes alone and fails inside a full run on a loaded or shared host
 costs every writer a full fast-check run. Measured 2026-11-24 to 2026-11-28 (CI
 run attempts and the dell and workstation fast-check logs), these rules each
