@@ -29,7 +29,7 @@ async def cancel_recorded(service, run_id):
         survivors = await service.runner.kill_recorded(record['pid'], record.get('pid_start'), record.get('job_name'), record.get('escapees', ()))
     task = service.tasks.get(run_id)
     if task and not task.done():
-        task.cancel()
+        if not record.get('review_checkout') or (decision := await asyncio.to_thread(__import__('subprocess').run, [__import__('plangraph.fleet_snapshot', fromlist=['_projection_binary'])._projection_binary(), 'review-cleanup-owner', record.get('role') or '', getattr(service.runner.jobs.get(record.get('job_id')), 'status', ''), str(service._path(run_id).with_name('cancelled'))], timeout=30, capture_output=True)).returncode != 0 or decision.stdout.strip() != b'true': task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     record.update(status='failed' if survivors else 'cancelled', exit_code=1, ended=time.time())
     if survivors:   # unprovable ownership or survivors: terminal kill_incomplete, never 'cancelled'
