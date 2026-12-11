@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ci_select import REPLAY_ENVIRONMENTS, REPLAY_RUNS, stable_observations
 from merge_batch_util import (BATCH_READY, NEEDS_UPDATE, MergeBatchError, first_line, gh_json, git,
-                              pr_labels, run, save_state, worktrees)
+                              plangraph_command, pr_labels, run, save_state, worktrees)
 from preflight import run_test_process
 
 try:
@@ -442,7 +442,7 @@ def lane_cleanup_landed(repo, st, parts):
     if not pairs:
         return
     state = os.environ.get("PG_LANE_STATE", str(Path.home() / ".local/state/plangraph/lane-cleanup"))
-    argv = ["plangraph", "lane-cleanup", "--repo", repo, "--state", state, "--gh-repo", st["repo"],
+    argv = [plangraph_command(), "lane-cleanup", "--repo", repo, "--state", state, "--gh-repo", st["repo"],
             "--refs", ",".join(f"refs/heads/{ref}:{sha}" for ref, sha in pairs), "--apply"]
     for flag, name in (("--claims-reader", "PG_SWEEP_CLAIMS_READER"), ("--remote", "PG_LANE_DELETE_REMOTE"),
                        ("--gh-host", "PG_LANE_GH_HOST")):

@@ -166,6 +166,9 @@ write. The keeper commands come from `--keeper-router` / `--keeper-l1` or `PG_LA
 
 `merge_batch.py push` labels a new train PR into main `ci-full` through the REST labels endpoint
 when it opens it (`gh pr edit --add-label` fails on repositories with classic project cards).
+The batch commands use the installed `plangraph` on PATH for Keeper and rollout commands, with
+`PLANGRAPH_BIN` as a fallback. A push can record the branch and PR when the journal CLI is
+unavailable and prints a warning. Keeper-backed settlement still requires the journal.
 
 ## A red train
 

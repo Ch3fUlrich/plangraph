@@ -5,6 +5,7 @@ import ast
 import json
 import os
 import re
+import shutil
 import sqlite3
 import statistics
 import subprocess
@@ -32,6 +33,13 @@ PR_FIELDS = ("number,title,headRefName,headRefOid,baseRefName,state,isDraft,isCr
 
 class MergeBatchError(Exception):
     """A refusal or failure; the message goes to the operator (exit 1)."""
+
+
+def plangraph_command():
+    """Use the installed landing CLI, falling back to the configured executable."""
+    if shutil.which("plangraph"):
+        return "plangraph"
+    return os.environ.get("PLANGRAPH_BIN") or "plangraph"
 
 
 def first_line(text):
@@ -793,7 +801,7 @@ def keeper_landing_configured():
 def close_merged_items():
     """Run the keeper merge-close job once for the landed batch; its report goes to stderr, never fails the land."""
     try:
-        proc = run(["plangraph", "merge-close"], ok=None, timeout=330)
+        proc = run([plangraph_command(), "merge-close"], ok=None, timeout=330)
     except MergeBatchError as exc:
         print(f"merge-close not run: {exc}", file=sys.stderr)
         return

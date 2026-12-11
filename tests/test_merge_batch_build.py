@@ -461,6 +461,7 @@ def test_push_waits_for_slow_hook_and_records_pr(env, tools_importable, monkeypa
     monkeypatch.chdir(env.repo)
     for key, value in env.env.items():
         monkeypatch.setenv(key, value)
+    monkeypatch.setenv("PLANGRAPH_ENV_FILE", str(env.tmp / "keeper.env"))
     if hook_rc:
         with pytest.raises(merge_batch_util.MergeBatchError, match="failed"):
             merge_batch_land.cmd_push(argparse.Namespace(name="slow", ci_run=None))
@@ -475,7 +476,9 @@ def test_push_waits_for_slow_hook_and_records_pr(env, tools_importable, monkeypa
     # The new train PR into main carries ci-full from its creation (REST labels endpoint).
     assert [label["name"] for label in env.load()["prs"]["100"]["labels"]] == ["ci-full"]
     assert env.git("rev-parse", "refs/heads/batch/slow", cwd=env.origin) == state["head"]
-    assert "slow Rust check" in capfd.readouterr().err
+    stderr = capfd.readouterr().err
+    assert "slow Rust check" in stderr
+    assert "keeper landing journal unavailable" in stderr
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux process-tree liveness check")

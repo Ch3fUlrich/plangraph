@@ -13,14 +13,15 @@ from pathlib import Path
 
 from merge_batch_build import (
     check_landed_parts, cmd_consumed, exclude_consumed, frozen_landing, in_history, landing_journal, landing_lease, landing_mode_of,
-    landing_report, main_tip, prepare_train, read_verified_merge, record_part_cost, record_stage,
+    LandingJournalUnavailable, landing_report, main_tip, prepare_train, read_verified_merge, record_part_cost, record_stage,
     require_tested_ff_evidence, require_train, run_timing_import, seats_acknowledged, wait_marked_merged,
 )
 from merge_batch_util import (landing_now, landing_batch_key, keeper_landing_configured,
                               TESTED_FF, REMOTE, MergeBatchError, add_label, all_states, drop_state, first_line, gh,
                               gh_json, git, load_state, orphan_names, save_state, short, update_pr, worktrees,
                               batch_workflow_gate, keeper_migration, part_review, run, write_landing, write_landing_records,
-                              close_merged_items, active_train, go_key_block, part_items, train_keys, non_test_tests_run)
+                              close_merged_items, active_train, go_key_block, part_items, train_keys, non_test_tests_run,
+                              plangraph_command)
 from merge_batch_plan import cleanup_landed, hold_lane_refs, writers_stopped, windows_commands, windows_gate, windows_needed, windows_report, windows_script, workflow_attempt_jobs
 
 #: gh pr checks buckets that satisfy a required check (a skipped required check passes on GitHub too).
@@ -124,7 +125,11 @@ def cmd_push(args):
     if not active["merged"]:
         raise MergeBatchError("no parts remain in the train")
     started = landing_now()
-    if keeper_landing_configured():
+    journal = keeper_landing_configured()
+    if journal and not shutil.which(plangraph_command()):
+        print("keeper landing journal unavailable: plangraph executable not found; push will continue", file=sys.stderr)
+        journal = False
+    if journal:
         os.environ.update(PG_LANDING_REPO=st["repo"], PG_LANDING_BATCH=landing_batch_key(st),
                           PG_LANDING_STAGE_HEAD=head)
     if not st.get("pr"):
@@ -134,7 +139,7 @@ def cmd_push(args):
         windows_gate(st, workflow.read_text(encoding="utf-8"))
     body_text = render_body(active)
     git("push", REMOTE, f"refs/heads/{st['branch']}:refs/heads/{st['branch']}", cwd=wt)
-    if keeper_landing_configured():
+    if journal:
         record_stage(st["repo"], landing_batch_key(st), "push", head, started)
     title = f"batch {st['name']}: " + " ".join(f"#{rec['pr']}" for rec in active["merged"])
     with tempfile.TemporaryDirectory() as tmp:
@@ -159,9 +164,12 @@ def cmd_push(args):
     run_id = args.ci_run or ((st.get("ci") or {}).get("id") if previous_head == head else None)
     st["ci"] = None  # never keep CI evidence across a new pushed head or a failed lookup
     save_state(st)
-    if keeper_landing_configured():
-        with landing_lease(st["repo"]) as lease:
-            prepare_train(dict(st, merged=active["merged"]), lease)
+    if journal:
+        try:
+            with landing_lease(st["repo"]) as lease:
+                prepare_train(dict(st, merged=active["merged"]), lease)
+        except LandingJournalUnavailable as exc:
+            print(f"keeper landing journal unavailable for pushed batch {st['name']}: {exc}", file=sys.stderr)
     if run_id:
         ci = gh_json("run", "view", str(run_id), "--repo", st["repo"], "--json",
                      "databaseId,headSha,status,conclusion,displayTitle,event,attempt,workflowName")
@@ -486,7 +494,7 @@ def _merge_subject(number, title, custom):
 def prepare_landing_docs(number, base, merge):
     root = git("rev-parse", "--show-toplevel").stdout.strip()
     flags = ["--repo-dir", root, "--train", str(number), "--base", base, "--merge", merge]
-    result = run(["plangraph", "land-train", "fold-docs", *flags], timeout=120)
+    result = run([plangraph_command(), "land-train", "fold-docs", *flags], timeout=120)
     sys.stderr.write(result.stdout + result.stderr)
 
 
@@ -534,18 +542,18 @@ def settle_train(train, lease, st=None, *, wait=0, allow_open=False):
             # What the train merged installs and gets its deploy rows before its items close. A failed first run
             # of an applied deploy stops settlement here; a rerun resumes at this journaled step.
             deploy = os.environ.get("PG_LAND_DEPLOY")
-            result = run(["plangraph", "land-train", "deploy-train", "--base", train["base"], "--merge", merge, "--train-head",
+            result = run([plangraph_command(), "land-train", "deploy-train", "--base", train["base"], "--merge", merge, "--train-head",
                           train["head"]], ok=(0,) if deploy == "apply" else None, timeout=3600)
             sys.stderr.write(result.stdout + result.stderr)
             receipt["deploy"] = {"outcome": {"apply": "applied", "off": "skipped"}.get(deploy, "dry-run")}
         elif step == "close_parts":
             if mode == TESTED_FF and not seats_acknowledged():
                 raise MergeBatchError(f"train #{number} settlement requires PG_MERGE_CLOSE_REQUIRE_SEATS=off (or false, 0)")
-            result = run(["plangraph", "merge-close"], timeout=330)
+            result = run([plangraph_command(), "merge-close"], timeout=330)
             sys.stderr.write(result.stdout + result.stderr)
         elif step == "host_sync":
             started = landing_now()
-            result = run(["plangraph", "landing", "verify-hosts", repo, merge], timeout=600)
+            result = run([plangraph_command(), "landing", "verify-hosts", repo, merge], timeout=600)
             receipt["verification"] = json.loads(result.stdout)["verified"]
             sys.stderr.write(result.stdout)
             record_stage(repo, train["batch_key"], "host_sync", merge, started)
@@ -804,12 +812,14 @@ def deploy_plan_report(st, head):
         return ""
     with tempfile.TemporaryDirectory() as tmp:
         blockers = Path(tmp) / "blockers.json"
-        result = run(["plangraph", "land-train", "deploy-plan", "--repo", st["worktree"], "--base", st["base_head"],
+        result = run([plangraph_command(), "land-train", "deploy-plan", "--repo", st["worktree"], "--base", st["base_head"],
                       "--head", head, "--hosts", hosts, "--probe", "hosts", "--blockers-out", str(blockers)], timeout=600)
         lines = result.stdout.splitlines()
         deploy = next((line for line in lines if line.startswith("deploy: ")), "deploy: none")
         keys = [line[len("blocker "):].split(": ", 1)[0] for line in lines if line.startswith("blocker ")]
         define = os.environ.get("PG_LAND_KEEPER_L1", "").split()
+        if define[:1] == ["plangraph"]:
+            define[0] = plangraph_command()
         if keys and define and blockers.exists():
             run([*define, "define", "--file", str(blockers)], timeout=120)
     return deploy + (f" blockers [{','.join(keys)}]" if keys else "")

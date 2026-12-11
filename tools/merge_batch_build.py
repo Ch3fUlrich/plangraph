@@ -21,7 +21,7 @@ from merge_batch_util import (BATCH_READY, EXIT_CONFLICT, NEEDS_UPDATE, PR_FIELD
                               refresh_diff, run, add_label, check_name, drop_refs, fetch_pr, git, items_in, load_state,
                               parse_prs, first_line, repo_info, save_state, short, state_dir, state_path,
                               workflow_gate, gh, gh_json, landing_now, landing_batch_key,
-                              keeper_landing_configured, landing_receipt_inputs, non_test_tests_run)
+                              keeper_landing_configured, landing_receipt_inputs, non_test_tests_run, plangraph_command)
 
 
 def merge_trailers(st):
@@ -604,9 +604,16 @@ def frozen_landing(st):
     return attempt if head and attempt.get("head") == head else {}
 
 
+class LandingJournalUnavailable(MergeBatchError):
+    """The installed executable cannot run the landing journal command."""
+
+
 def landing_journal(repo, action, **fields):
-    response = run(["plangraph", "landing", "journal"],
-                   input=json.dumps(dict(fields, repo=repo, action=action)), timeout=35)
+    """Send a journal request and distinguish unsupported commands from Keeper refusals."""
+    response = run([plangraph_command(), "landing", "journal"],
+                   input=json.dumps(dict(fields, repo=repo, action=action)), timeout=35, ok=(0, 2))
+    if response.returncode == 2:
+        raise LandingJournalUnavailable("plangraph does not support landing journal")
     return json.loads(response.stdout)
 
 
@@ -621,7 +628,7 @@ def record_stage(repo, batch, stage, head, started, ended=None):
 
 def run_timing_import(repo, batch, head, run_info, attempt):
     try:
-        run(["plangraph", "landing", "ci-import", repo, batch, head,
+        run([plangraph_command(), "landing", "ci-import", repo, batch, head,
              str(run_info["id"]), str(attempt)], timeout=60)
     except MergeBatchError as exc:
         print(f"CI stage for {batch} pending keeper delivery: {exc}", file=sys.stderr)
@@ -629,7 +636,7 @@ def run_timing_import(repo, batch, head, run_info, attempt):
 
 def landing_report(st):
     try:
-        result = run(["plangraph", "landing", "report", st["repo"], landing_batch_key(st)], timeout=35)
+        result = run([plangraph_command(), "landing", "report", st["repo"], landing_batch_key(st)], timeout=35)
         return json.loads(result.stdout)
     except (MergeBatchError, ValueError) as exc:
         print(f"landing timeline unavailable: {exc}", file=sys.stderr)

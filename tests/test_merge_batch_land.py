@@ -813,3 +813,10 @@ def test_go_req_carries_the_deploy_plan_and_files_its_blockers(env):
     calls = log.read_text()
     assert "land-train deploy-plan --repo" in calls and "--probe hosts" in calls and "--blockers-out" in calls
     assert "keeper define --file" in calls
+
+    env.env.update(PATH=env.env["PATH"].split(":", 1)[1], PLANGRAPH_BIN=str(bin_dir / "plangraph"))
+    log.unlink()
+    result = env.run("go-req", "--name", "g1")
+    assert result.returncode == 0, result.stderr
+    assert "deploy: pg-a.service@alpha blockers [plangraph:LE-DEPLOY-BLOCKED-PG-B-BETA]; " in result.stdout
+    assert "keeper define --file" in log.read_text()
