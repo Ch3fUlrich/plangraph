@@ -163,12 +163,24 @@ pub fn publish(repo: &Path, head: &str, checks: &[Check]) -> Result<PathBuf, Str
 pub fn publish_with_budget(
     repo: &Path, head: &str, checks: &[Check], budget: Option<BudgetOverrun>,
 ) -> Result<PathBuf, String> {
+    let text = render(head, checks) + &budget.map_or_else(String::new, |b| b.line() + "\n");
+    publish_text(repo, head, &text)
+}
+
+/// Import an exact-head structured green receipt and publish it as a local push receipt.
+pub fn import_green(repo: &Path, head: &str, text: &str) -> Result<PathBuf, String> {
+    if !well_formed(text, head) || !text_is_green(text, head) {
+        return Err(format!("invalid transported receipt for {head}"));
+    }
+    publish_text(repo, head, text)
+}
+
+/// Write the same receipt into shared state and the parentless Git receipt ref.
+fn publish_text(repo: &Path, head: &str, text: &str) -> Result<PathBuf, String> {
     let stamp = fast_check_stamp(repo, head).map_err(|e| e.to_string())?;
     let _lock = crate::worktree::mutation_lock(repo).map_err(|e| e.to_string())?;
     let state = stamp.parent().ok_or("stamp directory missing")?;
     std::fs::create_dir_all(state).map_err(|e| e.to_string())?;
-    let text = render(head, checks);
-    let text = text + &budget.map_or_else(String::new, |b| b.line() + "\n");
     let mut file = tempfile::NamedTempFile::new_in(state).map_err(|e| e.to_string())?;
     std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| e.to_string())?;
     file.persist(&stamp).map_err(|e| e.to_string())?;
@@ -178,7 +190,7 @@ pub fn publish_with_budget(
         return Ok(stamp);
     }
     let blob =
-        git_stdin(repo, &["hash-object", "-w", "--stdin"], &text).map_err(|e| e.to_string())?;
+        git_stdin(repo, &["hash-object", "-w", "--stdin"], text).map_err(|e| e.to_string())?;
     let tree = git_stdin(repo, &["mktree"], &format!("100644 blob {blob}\t{head}\n"))
         .map_err(|e| e.to_string())?;
     let commit = receipt_commit(repo, &tree, RECEIPT_MESSAGE, RECEIPT_IDENTITY)?;
@@ -410,6 +422,25 @@ mod fast_check_receipt_git;
 mod tests {
     use super::*;
     use crate::testutil::repo;
+
+    /// The transported result creates the same receipt ref used by the lane push gate.
+    #[test]
+    fn imported_exact_head_receipt_is_publishable() {
+        let (dir, head) = repo();
+        let text = render(
+            &head,
+            &[Check {
+                label: "fmt".into(),
+                rc: 0,
+                seconds: 0.0,
+            }],
+        );
+        assert!(import_green(dir.path(), &"f".repeat(40), &text).is_err());
+        assert!(import_green(dir.path(), &head, "green").is_err());
+        let path = import_green(dir.path(), &head, &text).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+        notes_commit_green(dir.path(), &local_receipt_ref(&head), Some(&head)).unwrap();
+    }
 
     pub(super) fn check(label: &str, rc: i32) -> Check {
         Check {

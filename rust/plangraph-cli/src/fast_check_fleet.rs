@@ -2,11 +2,12 @@
 //!
 //! plangraph fast-checks --dispatch --registry FILE --repo ID [--hosts a,b] [--log FILE] -- CMD...
 //! plangraph fast-checks --dispatch --report LOG
+//! plangraph fast-checks --dispatch --registry FILE --repo ID --writer-state STATE
 //!
 //! Capacity comes from the existing probe: this host reads it directly, other hosts
 //! answer `pg-spawnd probe --json`. The memory floor is the registry's `mem_floor_mb`.
 use crate::fast_check_dispatch::{
-    dispatch, summarize, Candidate, Fleet, Outcome, Sample, Verdict, PROBE_TIMEOUT,
+    dispatch, place_writer, summarize, Candidate, Fleet, Outcome, Sample, Verdict, PROBE_TIMEOUT,
 };
 use pg_worker_core::host_command;
 use pg_worker_core::host_probe::{self, HostProbe};
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 struct Machines {
     command: Vec<String>,
     local: String,
+    writer_state: Option<std::path::PathBuf>,
 }
 
 fn words(items: &[&str]) -> Vec<String> {
@@ -92,10 +94,40 @@ impl Fleet for Machines {
                 )?
             }
         };
+        if probe.host_id != host.name {
+            return None;
+        }
+        let unavailable = self.writer_state.as_ref().and_then(|state| {
+            if host.route.is_some() {
+                if let Some(reason) =
+                    pg_worker_core::worker_host::placement_refusal(state, &host.name)
+                {
+                    return Some(reason.into());
+                }
+                let Ok(mut command) = remote_command(
+                    host,
+                    &words(&["plangraph", "fast-checks", "--check-capacity"]),
+                    true,
+                ) else {
+                    return Some("disk or Cargo slot route unavailable".into());
+                };
+                let bytes = host_command::output_before(&mut command, PROBE_TIMEOUT, Some(cutoff));
+                match bytes
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Option<String>>(&bytes).ok())
+                {
+                    Some(reason) => reason,
+                    None => Some("disk or Cargo slot readings unavailable".into()),
+                }
+            } else {
+                check_capacity(Path::new(&host.cwd)).err()
+            }
+        });
         Some(Sample {
             mem_available_mb: probe.mem_available_mb,
             cpus: probe.cpus,
             load1: probe.load1,
+            unavailable,
         })
     }
 
@@ -131,6 +163,42 @@ impl Fleet for Machines {
             ),
         }
     }
+}
+
+/// Verify disk pressure and known Cargo slot occupancy before dispatching writer checks.
+pub(super) fn check_capacity(checkout: &Path) -> Result<(), String> {
+    use pg_worker_core::{cargo_build_target, cargo_pool, disk_hygiene::Thresholds, disk_runtime};
+
+    let target = cargo_build_target::resolve_child().map_err(|error| error.to_string())?;
+    let disk = |path: &Path| {
+        let root = path
+            .ancestors()
+            .find(|candidate| candidate.exists())
+            .ok_or("disk path unavailable")?;
+        let free = disk_runtime::disk_usage(root).map_err(|error| error.to_string())?;
+        if free < Thresholds::default().alarm_free_bytes {
+            return Err("disk floor reached".into());
+        }
+        Ok::<(), String>(())
+    };
+    disk(checkout)?;
+    disk(&target.primary)?;
+    let count = cargo_pool::configured_slot_count(&target.primary);
+    let slots =
+        cargo_pool::pool_slots(&target.primary, count).map_err(|error| error.to_string())?;
+    for slot in slots {
+        // A slot that has never been created has no lease. Otherwise consult the lock,
+        // because a lease record can outlive its process.
+        let parent = slot.parent().ok_or("Cargo slot has no parent directory")?;
+        if !parent.try_exists().map_err(|error| error.to_string())?
+            || pg_worker_core::cargo_cache::try_exclusive_lease(&slot)
+                .map_err(|error| error.to_string())?
+                .is_some()
+        {
+            return Ok(());
+        }
+    }
+    Err("no Cargo slots available".into())
 }
 
 fn candidates(
@@ -190,6 +258,7 @@ pub(super) fn run(args: &[String]) -> super::Result<()> {
     let (mut registry, mut repo, mut log, mut report) = (None, None, None, None);
     let mut only: Vec<String> = Vec::new();
     let mut command: Vec<String> = Vec::new();
+    let mut writer_state = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -197,6 +266,7 @@ pub(super) fn run(args: &[String]) -> super::Result<()> {
             "--repo" => repo = Some(take(args, &mut index)?),
             "--log" => log = Some(take(args, &mut index)?),
             "--report" => report = Some(take(args, &mut index)?),
+            "--writer-state" => writer_state = Some(take(args, &mut index)?),
             "--hosts" => {
                 only = take(args, &mut index)?
                     .split(',')
@@ -219,18 +289,43 @@ pub(super) fn run(args: &[String]) -> super::Result<()> {
         );
         return Ok(());
     }
-    if command.is_empty() {
+    if command.is_empty() && writer_state.is_none() {
         return Err("--dispatch needs a command after --".into());
     }
     let registry = HostRegistry::load(Path::new(
         &registry.ok_or("--dispatch needs --registry FILE")?,
     ))
     .map_err(|e| e.to_string())?;
+    let local = registry.self_host().id.clone();
+    if writer_state.is_some() {
+        if !command.is_empty() {
+            return Err("--writer-state chooses a host and takes no command".into());
+        }
+        only = registry
+            .hosts
+            .iter()
+            .filter(|host| host.id == local || host.remote_placement)
+            .filter(|host| only.is_empty() || only.contains(&host.id))
+            .map(|host| host.id.clone())
+            .collect();
+        if only.is_empty() {
+            return Err("no dispatch candidates enabled".into());
+        }
+    }
     let hosts = candidates(&registry, &repo.ok_or("--dispatch needs --repo ID")?, &only)?;
     let mut fleet = Machines {
         command,
-        local: registry.self_host().id.clone(),
+        local,
+        writer_state: writer_state.map(Into::into),
     };
+    if fleet.writer_state.is_some() {
+        let decision = place_writer(&fleet, &hosts, &fleet.local);
+        println!(
+            "{}",
+            serde_json::to_string(&decision).map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
     let done = dispatch(&mut fleet, &hosts)?;
     print!("{}", done.output);
     if let Some(path) = log {

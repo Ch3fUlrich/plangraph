@@ -37,6 +37,7 @@ pub struct Sample {
     pub mem_available_mb: u64,
     pub cpus: usize,
     pub load1: Option<f64>,
+    pub unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +96,9 @@ pub fn load_per_cpu(sample: &Sample) -> Option<f64> {
 
 /// Why a host may not run the checks; `None` means eligible. An unknown load is never eligible.
 fn rejection(host: &Candidate, sample: &Sample) -> Option<String> {
+    if let Some(reason) = &sample.unavailable {
+        return Some(reason.clone());
+    }
     if sample.mem_available_mb < host.mem_floor_mb {
         return Some(format!(
             "MemAvailable {} MB < floor {} MB",
@@ -168,7 +172,7 @@ fn place<'a>(
     fleet: &dyn Fleet,
     hosts: &'a [Candidate],
     excluded: &[String],
-) -> Result<&'a Candidate, String> {
+) -> Result<(&'a Candidate, f64), String> {
     let mut best: Option<(f64, &Candidate)> = None;
     let mut reasons = Vec::new();
     let hosts: Vec<_> = hosts
@@ -190,7 +194,7 @@ fn place<'a>(
             }
         }
     }
-    best.map(|(_, h)| h).ok_or_else(|| {
+    best.map(|(load, host)| (host, load)).ok_or_else(|| {
         format!(
             "no eligible host for fast checks ({})",
             if reasons.is_empty() {
@@ -202,6 +206,30 @@ fn place<'a>(
     })
 }
 
+#[derive(Serialize)]
+pub(super) struct WriterPlacement {
+    pub host: String,
+    pub reason: String,
+}
+
+/// Choose one host for a writer head, retaining the writer host as the last resort.
+pub(super) fn place_writer(
+    fleet: &dyn Fleet,
+    hosts: &[Candidate],
+    writer: &str,
+) -> WriterPlacement {
+    match place(fleet, hosts, &[]) {
+        Ok((host, load)) => WriterPlacement {
+            host: host.name.clone(),
+            reason: format!("eligible host with least load ({load:.2} per CPU)"),
+        },
+        Err(reason) => WriterPlacement {
+            host: writer.to_owned(),
+            reason: format!("writer fallback: {reason}"),
+        },
+    }
+}
+
 /// Run on the best host; retry a busy-host failure once on another eligible host.
 pub fn dispatch(fleet: &mut dyn Fleet, hosts: &[Candidate]) -> Result<Done, String> {
     let mut attempts: Vec<Attempt> = Vec::new();
@@ -209,7 +237,7 @@ pub fn dispatch(fleet: &mut dyn Fleet, hosts: &[Candidate]) -> Result<Done, Stri
     let mut busy: Option<Outcome> = None;
     loop {
         let host = match place(fleet, hosts, &excluded) {
-            Ok(host) => host,
+            Ok((host, _)) => host,
             // A retry with no other eligible host ends on the busy result already in hand.
             Err(error) => {
                 let Some(outcome) = busy else {

@@ -338,8 +338,17 @@ impl Host {
             None => Ok(checkout),
         }
     }
+    /// Run the local check path used by the writer and local fixtures.
+    fn fast_checks_with_scrub(
+        &mut self,
+        head: &str,
+        scrub: Option<&Path>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.fast_checks_with_scrub_at(head, scrub, &Value::Null)
+    }
+
     #[rustfmt::skip]
-    fn fast_checks_with_scrub(&mut self, head: &str, scrub: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    fn fast_checks_with_scrub_at(&mut self, head: &str, scrub: Option<&Path>, placement: &Value) -> Result<(), Box<dyn std::error::Error>> {
         let _guard = crate::writer_control::mutation_guard(&self.record_path)?;
         if self.git(&["rev-parse", "HEAD"])? != head {
             return Err(format!("worktree is not at {head}").into());
@@ -353,17 +362,35 @@ impl Host {
         fs::create_dir_all(stamp.parent().ok_or("stamp directory missing")?)?;
         self.session_excerpt(&stamp)?;
         let (mut log, _) = self.checks_run(scrub)?;
-        let shared = self.fast_checks_command()?.current_dir(&self.cwd).output()?;
+        let remote = placement["remote"].as_str();
+        let shared = match remote {
+            Some(host) => self.remote_fast_checks(host, head)?,
+            None => self.fast_checks_command()?.current_dir(&self.cwd).output()?,
+        };
         let [stdout, stderr] = [&shared.stdout, &shared.stderr].map(|bytes| String::from_utf8_lossy(bytes));
         let block = format!("== plangraph fast-checks --owned-worktree ({})\nstdout:\n{stdout}{}stderr:\n{stderr}",
             shared.status, if stdout.ends_with('\n') { "" } else { "\n" });
         log.push_str(&block);
         pg_worker_core::run::record_io::atomic_write_private(&stamp.with_extension("log"), log.as_bytes())?;
+        if remote.is_some() && !shared.status.success()
+            && stdout.lines().filter_map(|line| line.strip_prefix("== rc=")).next_back()
+                .and_then(|code| code.parse::<i32>().ok())
+                == Some(pg_worker_core::fast_check_stamp::BUSY_EXIT)
+        {
+            return Err(format!("{}: {block}", native_writer::FAST_CHECKS_BUSY).into());
+        }
         if let Some(error) = shared_check_error(&shared.status, &block) {
             return Err(error.into());
         }
         let receipt = pg_worker_core::worktree::fast_check_stamp(&self.cwd, head)?;
-        let text = fs::read_to_string(receipt).map_err(|e| format!("no shared receipt: {e}"))?;
+        let text = match remote {
+            Some(_) => {
+                let text = transported_receipt(&stdout, head)?;
+                pg_worker_core::fast_check_stamp::import_green(&self.cwd, head, &text)?;
+                text
+            }
+            None => fs::read_to_string(receipt).map_err(|e| format!("no shared receipt: {e}"))?,
+        };
         if !pg_worker_core::fast_check_stamp::text_is_green(&text, head) {
             return Err(format!("shared receipt of {head} is not green").into());
         }
@@ -563,6 +590,21 @@ impl Driver for Host {
         self.fast_checks_with_scrub(head, review::scrub_words().as_deref())
             .map_err(|e| e.to_string())
     }
+    fn place_fast_checks(&mut self, record: &Value) -> Option<Value> {
+        #[cfg(test)]
+        if self.fast_checks_stand_in.is_some() {
+            return None;
+        }
+        Some(self.check_placement(record))
+    }
+
+    fn fast_checks_at(&mut self, head: &str, placement: &Value) -> Result<(), String> {
+        if placement["remote"].is_null() {
+            return self.fast_checks(head);
+        }
+        self.fast_checks_with_scrub_at(head, review::scrub_words().as_deref(), placement)
+            .map_err(|error| error.to_string())
+    }
     fn stamped(&mut self, head: &str) -> bool {
         let Ok(_guard) = crate::writer_control::mutation_guard(&self.record_path) else {
             return false;
@@ -703,3 +745,7 @@ mod sandbox_tests;
 
 #[path = "native_writer_slices.rs"]
 mod slices;
+
+#[path = "native_writer_check_host.rs"]
+mod check_host;
+use check_host::transported_receipt;

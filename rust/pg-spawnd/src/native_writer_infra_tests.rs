@@ -13,6 +13,8 @@ struct Fake {
     stamped: Vec<String>,
     waits: Vec<u32>,
     saved_busy: Vec<Value>,
+    placements: usize,
+    selected_hosts: Vec<String>,
 }
 fn fake(checks: Vec<&'static str>) -> Fake {
     Fake {
@@ -24,6 +26,8 @@ fn fake(checks: Vec<&'static str>) -> Fake {
         stamped: vec![],
         waits: vec![],
         saved_busy: vec![],
+        placements: 0,
+        selected_hosts: vec![],
     }
 }
 impl Driver for Fake {
@@ -60,6 +64,15 @@ impl Driver for Fake {
         self.stamped.push(head.into());
         Ok(())
     }
+    fn place_fast_checks(&mut self, _: &Value) -> Option<Value> {
+        self.placements += 1;
+        Some(json!({"host":"idle","remote":"idle","reason":"spare capacity"}))
+    }
+    fn fast_checks_at(&mut self, head: &str, placement: &Value) -> Result<(), String> {
+        self.selected_hosts
+            .push(placement["host"].as_str().unwrap().into());
+        self.fast_checks(head)
+    }
     fn stamped(&mut self, head: &str) -> bool {
         self.stamped.iter().any(|h| h == head)
     }
@@ -90,6 +103,12 @@ fn a_slot_timeout_reruns_the_gate_on_the_same_head_without_a_writer_turn() {
     assert_eq!(driver.turns, 1, "no follow-up turn: {:?}", driver.prompts);
     assert_eq!(driver.checked, vec!["head-1", "head-1"]);
     assert_eq!(driver.waits, vec![1]);
+    assert_eq!(driver.placements, 1);
+    assert_eq!(driver.selected_hosts, ["idle", "idle"]);
+    assert_eq!(
+        record["fast_check_placements"]["head-1"]["reason"],
+        "spare capacity"
+    );
     assert_eq!(record["fast_check_infra_reruns"], 1);
     assert_eq!(record["final_head"], "head-1");
 }

@@ -204,6 +204,29 @@ fn execute(args: &[String]) -> Result<()> {
             Err(format!("no green fast-checks stamp for {head}"))
         };
     }
+    if matches!(args, [flag] if flag == "--check-capacity") {
+        let refusal = fleet::check_capacity(Path::new(".")).err();
+        println!(
+            "{}",
+            serde_json::to_string(&refusal).map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
+    if let [flag, head] = args {
+        if flag == "--export-stamp" {
+            let path = pg_worker_core::worktree::fast_check_stamp(Path::new("."), head)
+                .map_err(|error| error.to_string())?;
+            let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+            if !stamp::text_is_green(&text, head) {
+                return Err(format!("no green fast-checks stamp for {head}"));
+            }
+            println!(
+                "PG_FAST_CHECK_RECEIPT {}",
+                serde_json::to_string(&text).map_err(|error| error.to_string())?
+            );
+            return Ok(());
+        }
+    }
     let start = Instant::now();
     let root = PathBuf::from(
         output(

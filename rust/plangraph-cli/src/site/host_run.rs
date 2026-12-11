@@ -16,10 +16,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const USAGE: &str = "usage: plangraph host-run [--host ID] CHECKOUT CMD [CMD...]";
+const USAGE: &str =
+    "usage: plangraph host-run [--host ID] [--run-key KEY] [--full-output] CHECKOUT CMD [CMD...]";
 
 pub struct Request {
     pub host: Option<String>,
+    pub run_key: Option<String>,
+    pub full_output: bool,
     pub checkout: PathBuf,
     pub commands: Vec<String>,
 }
@@ -29,10 +32,28 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         [flag, id, rest @ ..] if flag == "--host" => (Some(id.clone()), rest),
         _ => (None, args),
     };
+    let (run_key, rest) = match rest {
+        [flag, key, rest @ ..] if flag == "--run-key" => {
+            if key.is_empty()
+                || key.len() > 80
+                || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            {
+                return Err("invalid host-run key".into());
+            }
+            (Some(key.clone()), rest)
+        }
+        _ => (None, rest),
+    };
+    let (full_output, rest) = match rest {
+        [flag, rest @ ..] if flag == "--full-output" => (true, rest),
+        _ => (false, rest),
+    };
     match rest {
         [checkout, commands @ ..] if !commands.is_empty() && !checkout.starts_with('-') => {
             Ok(Request {
                 host,
+                run_key,
+                full_output,
                 checkout: checkout.into(),
                 commands: commands.to_vec(),
             })
@@ -88,6 +109,8 @@ pub struct Plan<'a> {
     /// Remote path of the uploaded bundle, when HEAD is not on the base ref.
     pub bundle: Option<&'a str>,
     pub commands: &'a [String],
+    pub full_output: bool,
+    pub remove_bundle_ref: bool,
 }
 
 /// The script the host's shell reads on stdin.
@@ -137,15 +160,22 @@ pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
         cfg.jobs
     );
     s += "echo \"host-run HEAD $(git log --oneline -1)\"\nfails=0\nL=$(mktemp)\n";
+    let read_output = if plan.full_output {
+        "cat".into()
+    } else {
+        format!("tail -n {}", cfg.tail_lines)
+    };
     for command in plan.commands {
         s += &format!(
-            "echo {}\n( {command}\n) >\"$L\" 2>&1\nrc=$?\ntail -n {} \"$L\"\necho \"== rc=$rc\"\n[ \"$rc\" = 0 ] || fails=$((fails+1))\n",
+            "echo {}\n( {command}\n) >\"$L\" 2>&1\nrc=$?\n{read_output} \"$L\"\necho \"== rc=$rc\"\n[ \"$rc\" = 0 ] || fails=$((fails+1))\n",
             sh_quote(&format!("== {command}")),
-            cfg.tail_lines
         );
     }
     s += &format!("rm -f \"$L\"\ncd \"$HOME\"\ngit -C {root} worktree remove --force \"$W\"\n");
     if let Some(bundle) = plan.bundle {
+        if plan.remove_bundle_ref {
+            s += &format!("git -C {root} update-ref -d {}\n", sh_quote(plan.git_ref));
+        }
         s += &format!("rm -f {}\n", sh_quote(bundle));
     }
     s += &format!(
@@ -318,7 +348,10 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
     )?
     .status
     .success();
-    let name = run_name(&req.checkout);
+    let name = req
+        .run_key
+        .clone()
+        .unwrap_or_else(|| run_name(&req.checkout));
     let git_ref = format!("refs/host-run/{name}");
     let bundle_path = format!("/tmp/plangraph-host-run-{name}.bundle");
     if !on_base {
@@ -349,6 +382,8 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
             git_ref: if on_base { &head } else { &git_ref },
             bundle: (!on_base).then_some(bundle_path.as_str()),
             commands: &req.commands,
+            full_output: req.full_output,
+            remove_bundle_ref: req.run_key.is_some(),
         },
     )?;
     let exit = feed(command(&prefix, &["bash", "-s"]), text.as_bytes())?;
