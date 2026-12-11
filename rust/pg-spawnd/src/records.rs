@@ -70,6 +70,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mcp_status_list_stays_within_receipt_line_limit() {
+        let job_ids: Vec<_> = (0..24).map(|index| format!("job-{index}")).collect();
+        let jobs: Vec<_> = job_ids
+            .iter()
+            .map(|id| json!({"job_id": id, "status": "running", "stdout": "fixture output"}))
+            .collect();
+        let state = Path::new("fixture-state");
+        let record = json!({"jobs": jobs});
+
+        let compact = mcp_run_text(record.clone(), state, false);
+        let verbose = mcp_run_text(record.clone(), state, true);
+        assert!(compact.lines().count() <= 40);
+        assert!(verbose.lines().count() > 40);
+        assert_eq!(serde_json::from_str::<Value>(&verbose).unwrap(), record);
+        let compact: Value = serde_json::from_str(&compact).unwrap();
+        let expected: Vec<_> = job_ids
+            .iter()
+            .map(|id| json!({"job_id": id, "status": "running"}))
+            .collect();
+        assert_eq!(compact["jobs"], json!(expected));
+    }
+
+    #[test]
     fn batch_item_members_are_ordered_deduplicated_and_all_valid() {
         for (keys, expected) in [
             (
