@@ -195,7 +195,7 @@ mod proc_fixture {
                     format!("#!/bin/sh\ncd \"{}\" || exit 1\n{body}", home.display()),
                 );
             };
-            let slow = "printf started > probe-started; /bin/sleep 8";
+            let slow = "printf started > probe-started; /bin/sleep 30";
             let parsed = options(
                 home,
                 &["--once".into(), "--live-facts".into(), "--readback".into()],
@@ -274,7 +274,8 @@ esac"
             let before = fs::read(&cache).ok();
             let now = Instant::now();
             let _guard = Deadlines {
-                work: now + Duration::from_millis(600),
+                // Discovery must reach the selected probe before testing its expiry.
+                work: now + Duration::from_secs(4),
                 launch: now,
                 hard: now,
             }

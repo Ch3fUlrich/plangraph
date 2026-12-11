@@ -48,7 +48,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
         [ -z "$data" ] || exit 1
         if [ "$SCENARIO" = fair ] && [ -f "$FIXTURE/held-6" ]; then
           printf '202\n' > "$FIXTURE/held-2"
-          /bin/sleep 8
+          /bin/sleep 30
         fi
         printf '{"items":[]}\n200' ;;
       'claim?fmt=json'|'release?fmt=json')
@@ -59,7 +59,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
           epoch=${expected##*-}
           held="$FIXTURE/held-$epoch"
           if [ "$action" = claim ]; then
-            if [ "$epoch" = 2 ] && { [ "$SCENARIO" = claim ] || [ "$SCENARIO" = next_claim ]; }; then /bin/sleep 8; fi
+            if [ "$epoch" = 2 ] && { [ "$SCENARIO" = claim ] || [ "$SCENARIO" = next_claim ]; }; then /bin/sleep 30; fi
             printf '%s\n' "$epoch" > "$held" || exit 1
             printf '{"epoch":%s}\n200' "$epoch"
           else
@@ -69,7 +69,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
               printf '{"error":"epoch_stale"}\n409'
               exit 0
             fi
-            if [ "$SCENARIO" = fair ] && { [ "$epoch" = 1 ] || [ "$epoch" = 6 ]; }; then /bin/sleep 8; fi
+            if [ "$SCENARIO" = fair ] && { [ "$epoch" = 1 ] || [ "$epoch" = 6 ]; }; then /bin/sleep 30; fi
             /bin/rm "$held" || exit 1
             printf '{}\n200'
           fi
@@ -86,9 +86,9 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
     [ "$1:$2:$3" = "-m:plangraph.spawner.cli:spawn" ] || exit 1
     printf 'launch\n' >> "$FIXTURE/calls" || exit 1
     case "$SCENARIO" in
-      launch) /bin/sleep 8; exit 1 ;;
+      launch) /bin/sleep 30; exit 1 ;;
       malformed) printf 'truncated receipt'; exit 0 ;;
-      between) /bin/sleep 1.2 ;;
+      between) /bin/sleep 6 ;;
       fair|next_claim) ;;
       *) exit 1 ;;
     esac
@@ -148,10 +148,12 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
             policy.batch_max_items = 1;
         }
         let now = Instant::now();
-        let hard = now + Duration::from_secs(4);
+        // Allow the real claim and launch setup subprocesses to start under parallel load.
+        // The `between` child finishes after work ends, with time left for its receipt.
+        let hard = now + Duration::from_secs(17);
         let _guard = Deadlines {
-            work: now + Duration::from_secs(1),
-            launch: now + Duration::from_secs(2),
+            work: now + Duration::from_secs(4),
+            launch: now + Duration::from_secs(11),
             hard,
         }
         .install();
@@ -169,7 +171,11 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
         );
         let calls = fs::read_to_string(at("calls")).unwrap();
         let launch_count = calls.lines().filter(|line| *line == "launch").count();
-        assert_eq!(launch_count, usize::from(scenario != "claim"), "{row}");
+        assert_eq!(
+            launch_count,
+            usize::from(scenario != "claim"),
+            "{scenario}: {row}"
+        );
         if matches!(scenario, "between" | "next_claim" | "fair") {
             assert_eq!(row["decision"], "spawned", "{row}");
             assert_eq!(row["started"][0]["run"]["run_id"], "fixture-run", "{row}");
