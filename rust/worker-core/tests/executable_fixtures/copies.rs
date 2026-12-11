@@ -139,11 +139,7 @@ fn copy_is_not_an_executable(path: &str, statement: &str) -> bool {
             args == (
                 r#"Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ci_commit_gate.py")"#,
                 r#"tools.join("ci_commit_gate.py")"#,
-            ) || args
-                == (
-                    r#"tools.join(file)"#,
-                    r#"root.join("tools").join(file)"#,
-                )
+            ) || args == (r#"tools.join(file)"#, r#"root.join("tools").join(file)"#)
         }
         "pg-hook/tests/git_install.rs" => {
             args == (

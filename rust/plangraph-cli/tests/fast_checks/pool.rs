@@ -47,23 +47,24 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let run_in = |state: &std::path::Path, wait, args: &[&str], leased: Option<&std::path::Path>| {
-        let mut command = fast_checks_with_fixture_target(&primary);
-        if let Some(slot) = leased {
-            command.env("CARGO_TARGET_DIR", slot);
-        }
-        command
-            .current_dir(root)
-            .args(["fast-checks", "--base", &base])
-            .args(args)
-            .env("PATH", &path)
-            .env("HOME", fixture.path())
-            .env("CARGO_HOME", fixture.path())
-            .env("PLANGRAPH_STATE_DIR", state)
-            .env("PG_FAST_CHECK_SLOT_WAIT_S", wait)
-            .output()
-            .unwrap()
-    };
+    let run_in =
+        |state: &std::path::Path, wait, args: &[&str], leased: Option<&std::path::Path>| {
+            let mut command = fast_checks_with_fixture_target(&primary);
+            if let Some(slot) = leased {
+                command.env("CARGO_TARGET_DIR", slot);
+            }
+            command
+                .current_dir(root)
+                .args(["fast-checks", "--base", &base])
+                .args(args)
+                .env("PATH", &path)
+                .env("HOME", fixture.path())
+                .env("CARGO_HOME", fixture.path())
+                .env("PLANGRAPH_STATE_DIR", state)
+                .env("PG_FAST_CHECK_SLOT_WAIT_S", wait)
+                .output()
+                .unwrap()
+        };
     let run = |wait, args: &[&str], leased: Option<&std::path::Path>| {
         run_in(&fixture.path().join("state"), wait, args, leased)
     };

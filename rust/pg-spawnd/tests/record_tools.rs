@@ -63,7 +63,11 @@ fn python_record_verbatim_and_read_errors() {
     write(&state, "run-b", json!({"run_id":"run-b","started":1}));
     let (_guard, mut client) = start(&state);
     success(
-        call(&mut client, "agent_result", json!({"run_id":"run-a","verbose":true})),
+        call(
+            &mut client,
+            "agent_result",
+            json!({"run_id":"run-a","verbose":true}),
+        ),
         record.clone(),
     );
     success(
