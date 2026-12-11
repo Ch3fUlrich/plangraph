@@ -31,7 +31,11 @@ worktree so plain `pg-ctx nav <key>` uses that index. It saves `nav_index`
 (`index_identity`, `index_commit`, `index`) in the
 record before the turn starts. A failed build ends the run before any turn with
 `context_refused: <error>`; a host without `pg-ctx` on the recorded PATH runs the
-turn and records `nav_index.unavailable`. A card may name `effort` `high` or `xhigh` only
+turn and records `nav_index.unavailable`. On older installations whose usage
+output omits `--default`, the worker retries `pg-ctx nav-build --commit <base>`
+and records `nav_index.warning`. Use the recorded commit and identity with
+`pg-ctx nav --commit <base> --index <identity> <key>` on those installations.
+A card may name `effort` `high` or `xhigh` only
 together with `effort_decision: "D-<n>"`; any other effort refuses with
 `effort_invalid` or `effort_needs_decision` before Codex starts, and the manifest
 and ledger row record the effort used. The worker queues for an exclusive Cargo pool

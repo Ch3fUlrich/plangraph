@@ -5,3 +5,5 @@ the index built for the admitted base. Configured memory endpoint and token-file
 variables reach the writer without passing a token in the environment.
 - Keep the native memory fallback in the structured-memory skill's existing
   failure entry to meet the 120-line budget.
+- Native writers on older pg-ctx installations use a pinned index and record
+  a warning when the tool does not support publishing a worktree default.
