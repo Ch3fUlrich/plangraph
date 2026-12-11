@@ -261,3 +261,22 @@ pub fn summary(report: &Report) -> String {
         report.missing_dirs
     )
 }
+
+/// Where this host's Rust build settings differ from the repository's: the host file that
+/// `plangraph setup apply` writes is missing a key, or the environment turns incremental off
+/// outside CI. Empty when the host builds as configured.
+pub fn rust_build_drift(home: &Path) -> Vec<String> {
+    let (code, rows) = crate::setup::run_selected(
+        home,
+        crate::setup::MANIFEST,
+        crate::setup::Mode::Check,
+        Some("rust-build"),
+    );
+    let mut drift: Vec<String> = if code == 0 { Vec::new() } else { rows };
+    let wanted = pg_worker_core::rust_build::RustBuild::current();
+    let ci = std::env::var("CI").is_ok_and(|v| v == "true" || v == "1");
+    if wanted.incremental && !ci && std::env::var("CARGO_INCREMENTAL").is_ok_and(|v| v == "0") {
+        drift.push("the environment turns incremental builds off outside CI".into());
+    }
+    drift
+}

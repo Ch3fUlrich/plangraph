@@ -360,8 +360,8 @@ fn execute(args: &[String]) -> Result<()> {
             command
                 .env("CARGO_TARGET_DIR", &target.path)
                 .env("CARGO_BUILD_BUILD_DIR", &target.path)
-                .env(PIN_ENV, encoded)
-                .env("CARGO_INCREMENTAL", "0");
+                .env(PIN_ENV, encoded);
+            pg_worker_core::rust_build::RustBuild::current().force_incremental(&mut command);
             if step.label != "pg-worker/test" {
                 command.env("PG_JAIL_BIN", jail_binary(&target.path));
             }

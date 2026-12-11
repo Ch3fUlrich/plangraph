@@ -100,6 +100,19 @@ pub struct HostProfile {
     /// Repository id -> the host's checkout of it, for `host-run` and readiness.
     #[serde(default)]
     pub checkouts: BTreeMap<String, String>,
+    /// Keys of the repository's `[rust_build]` this host sets differently.
+    #[serde(default)]
+    pub rust_build: RustBuildOverride,
+}
+
+/// A host's own values of the repository's `[rust_build]`; absent keys keep the default.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RustBuildOverride {
+    pub incremental: Option<bool>,
+    pub min_jobs: Option<usize>,
+    pub debug_info: Option<String>,
+    pub sccache: Option<bool>,
 }
 
 /// Where a profile and its configured state disagree.
@@ -190,6 +203,9 @@ impl HostProfile {
                 "host profile: host id {:?} is not a registry id",
                 self.host
             ));
+        }
+        if self.rust_build.min_jobs == Some(0) {
+            return Err("host profile: rust_build.min_jobs must be at least 1".into());
         }
         let (mut paths, mut orders) = (BTreeSet::new(), BTreeSet::new());
         for drive in &self.drives {
@@ -371,6 +387,26 @@ impl HostProfile {
                 "PREFLIGHT_PYTHON".into(),
                 format!("{}/bin/python", python.trim_end_matches('/')),
             );
+        }
+        let rb = &self.rust_build;
+        for (key, value) in [
+            (
+                crate::rust_build::ENV_INCREMENTAL,
+                rb.incremental.map(|v| v.to_string()),
+            ),
+            (
+                crate::rust_build::ENV_MIN_JOBS,
+                rb.min_jobs.map(|v| v.to_string()),
+            ),
+            (crate::rust_build::ENV_DEBUG_INFO, rb.debug_info.clone()),
+            (
+                crate::rust_build::ENV_SCCACHE,
+                rb.sccache.map(|v| v.to_string()),
+            ),
+        ] {
+            if let Some(value) = value {
+                env.insert(key.into(), value);
+            }
         }
         env.values_mut()
             .for_each(|value| *value = expand_home(value, home));

@@ -1,0 +1,13 @@
+# The one place Rust build settings are chosen. Every build path (writers, review seats,
+# fast checks, host-run) reads it through pg_worker_core::rust_build; a host overrides single
+# keys in its host profile ([rust_build], see configuration/hosts/example-host.toml). CI keeps
+# incremental off whatever this says. Skill: skills/rust-builds/SKILL.md.
+[rust_build]
+# Incremental compilation: an edit rebuilds only what it changed.
+incremental = true
+# Floor of CARGO_BUILD_JOBS; a build gets threads / running builds, at least this many.
+min_jobs = 4
+# Debug info of the dev profile ("" keeps the workspace profile).
+debug_info = ""
+# Compiler cache for outside crates. Off: sccache skips incrementally compiled crates.
+sccache = false

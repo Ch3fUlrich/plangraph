@@ -274,6 +274,20 @@ pub(super) fn run(args: &[OsString]) -> i32 {
             // Informational: unmanaged site executables show up in every host-sync log; the
             // failing gate is `plangraph doctor site`.
             if let Some(home) = home {
+                // The host's Rust build settings come with every release: a fresh host has them
+                // after its first sync, an existing host keeps the keys it set itself.
+                let (code, rows) = crate::setup::run_selected(
+                    &home,
+                    crate::setup::MANIFEST,
+                    crate::setup::Mode::Apply,
+                    Some("rust-build"),
+                );
+                for row in rows {
+                    println!("rust-build setup: {row}");
+                }
+                if code != 0 {
+                    eprintln!("WARN rust-build setup failed (exit {code})");
+                }
                 println!("{}", crate::site::check::host_sync_line(&home));
             }
             0

@@ -130,7 +130,11 @@ fn doctor_cli(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, Str
     }
     let line = check::summary(&report);
     println!("{line}");
-    let exit = i32::from(!report.findings.is_empty());
+    let build = check::rust_build_drift(home);
+    for row in &build {
+        println!("RUST-BUILD {row}");
+    }
+    let exit = i32::from(!report.findings.is_empty() || !build.is_empty());
     record(
         home,
         json!({"command": "doctor-site", "summary": line, "exit": exit}),

@@ -1,7 +1,7 @@
 //! Build resources shared by commands using a Cargo target pool.
 use super::try_pool_slots;
 use crate::cargo_cache::try_exclusive_lease;
-use std::{ffi::OsStr, io, path::Path, process::Command};
+use std::{io, path::Path, process::Command};
 
 /// The effective CPU count of this process, including the host's affinity restrictions.
 pub fn host_cores() -> usize {
@@ -10,32 +10,30 @@ pub fn host_cores() -> usize {
 
 /// Give a build its share of cores under the current leases, including shared use of
 /// the primary. Take the sample at spawn time so newly acquired slots affect later commands.
-pub fn configure_build_command(
-    command: &mut Command,
-    primary: &Path,
-    cores: usize,
-    job_limit: Option<usize>,
-) -> io::Result<()> {
+/// Builds running now on the pool of `primary`: its slots under an exclusive lease.
+pub fn busy_slots(primary: &Path) -> io::Result<usize> {
     let mut busy = 0;
     for slot in try_pool_slots(primary)? {
         if try_exclusive_lease(&slot)?.is_none() {
             busy += 1;
         }
     }
-    let share = cores / busy.max(1);
-    let jobs = job_limit.map_or(share, |limit| share.min(limit)).max(2);
-    for key in ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"] {
-        let configured = command
-            .get_envs()
-            .find(|(name, _)| *name == OsStr::new(key))
-            .map_or_else(
-                || std::env::var_os(key).is_some(),
-                |(_, value)| value.is_some(),
-            );
-        if !configured {
-            command.env(key, jobs.to_string());
-        }
+    Ok(busy)
+}
+
+pub fn configure_build_command(
+    command: &mut Command,
+    primary: &Path,
+    cores: usize,
+    job_limit: Option<usize>,
+) -> io::Result<()> {
+    let busy = busy_slots(primary)?;
+    let settings = crate::rust_build::RustBuild::current();
+    let mut jobs = settings.jobs(cores, busy);
+    if let Some(limit) = job_limit {
+        jobs = jobs.min(limit).max(1);
     }
+    settings.apply(command, jobs);
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;

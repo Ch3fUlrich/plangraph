@@ -234,11 +234,15 @@ impl Host {
         if let Some(id) = session {
             command.args(["resume", id]);
         }
+        let settings = pg_worker_core::rust_build::RustBuild::current();
+        settings.force_incremental(&mut command);
+        let running = pg_worker_core::cargo_pool::busy_slots(&pin.primary).unwrap_or(1);
+        let jobs = settings.jobs(pg_worker_core::cargo_pool::host_cores(), running);
+        settings.apply(&mut command, jobs);
         command
             .env("PLANGRAPH_CARGO_TARGET_DIR", &pin.primary)
             .env("CARGO_TARGET_DIR", cargo_target)
             .env("CARGO_BUILD_BUILD_DIR", cargo_target)
-            .env("CARGO_INCREMENTAL", "0")
             .args(["--json"])
             .args(model_args(&self.effort))
             .args(["-c", "approval_policy=never"])

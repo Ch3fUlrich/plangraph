@@ -185,7 +185,10 @@ fn disk_test_writer_process() {
     let Ok(index) = env::var("DISK_TEST_WRITER") else {
         return;
     };
-    assert_eq!(env::var("CARGO_INCREMENTAL").unwrap(), "0");
+    assert!(matches!(
+        env::var("CARGO_INCREMENTAL").unwrap().as_str(),
+        "0" | "1"
+    ));
     let target = std::path::PathBuf::from(env::var("CARGO_TARGET_DIR").unwrap());
     fs::write(target.join(index), vec![0_u8; 4 * 1024 * 1024]).unwrap();
     loop {

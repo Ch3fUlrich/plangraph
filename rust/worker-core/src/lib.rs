@@ -95,6 +95,7 @@ pub mod reaper;
 pub mod redact;
 mod redact_tokens;
 pub mod remote_steps;
+pub mod rust_build;
 mod shared_target;
 pub mod sweep_facts;
 mod sweep_runs;

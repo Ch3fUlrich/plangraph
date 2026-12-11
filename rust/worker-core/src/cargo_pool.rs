@@ -20,7 +20,7 @@ pub use crate::cargo_pool_telemetry::{
 
 #[path = "cargo_pool_command.rs"]
 mod command;
-pub use command::{configure_build_command, host_cores};
+pub use command::{busy_slots, configure_build_command, host_cores};
 
 pub use crate::cargo_pool_trim::{enforce_pool_cap, enforce_review_slots};
 use crate::cargo_pool_trim::{note_incomplete, slot_size};

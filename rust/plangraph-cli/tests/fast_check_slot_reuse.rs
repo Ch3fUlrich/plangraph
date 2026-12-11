@@ -235,7 +235,10 @@ fn sample(
     assert_eq!(probe["target"], json!(arm.primary));
     assert_eq!(probe["build_dir"], json!(arm.primary));
     assert_eq!(probe["pin"], json!(Placement::legacy(arm.primary.clone())));
-    assert_eq!(probe["incremental"], "0");
+    assert_eq!(
+        probe["incremental"],
+        pg_worker_core::rust_build::RustBuild::current().incremental_flag()
+    );
     assert_eq!(probe["wrappers"], json!({}));
     let stamps = fast_check_state_dir(&arm.repo).unwrap();
     assert!(stamps.starts_with(arm.repo.join(".git")));

@@ -36,14 +36,16 @@ wrapped = cargo_child_env(base)
 assert wrapped['RUSTC_WRAPPER'] == str(home/'bin/sccache')
 assert wrapped['SCCACHE_DIR'] == str(home/'.cache/plangraph/sccache')
 assert wrapped['SCCACHE_CACHE_SIZE'] == '20G'
-assert wrapped['CARGO_INCREMENTAL'] == '0'
+assert wrapped['CARGO_INCREMENTAL'] in ('0', '1')
+assert cargo_child_env(dict(base, CI='true'))['CARGO_INCREMENTAL'] == '0'
 assert cargo_child_env(dict(base, PLANGRAPH_SCCACHE_CACHE_SIZE='5G'))['SCCACHE_CACHE_SIZE'] == '5G'
 output = home/'github-env'
 with patch.dict(os.environ, base):
     assert main(['--cargo-cache-env', str(output)]) == 0
 settings = dict(line.split('=', 1) for line in output.read_text().splitlines())
+assert settings.pop('CARGO_INCREMENTAL') == '0'
 assert settings == {key: wrapped[key] for key in (
-    'RUSTC_WRAPPER', 'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE', 'CARGO_INCREMENTAL')}
+    'RUSTC_WRAPPER', 'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE')}
 missing = dict(PATH=str(home/'missing'), RUSTC_WRAPPER='sccache')
 for _ in range(2):
     assert cargo_child_env(missing).get('RUSTC_WRAPPER', '') == ''

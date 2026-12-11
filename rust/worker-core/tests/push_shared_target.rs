@@ -83,6 +83,7 @@ fn preflight_overrides_private_target_and_holds_shared_lease() {
 import importlib.util, json, os, tempfile
 from pathlib import Path
 from unittest.mock import patch
+import plangraph.spawner.host_ready as h
 from plangraph.spawner.host_ready import cargo_lease, shared_cargo_target
 spec = importlib.util.spec_from_file_location('preflight', 'tools/preflight.py')
 p = importlib.util.module_from_spec(spec)
@@ -96,7 +97,7 @@ def run(command, cwd, env):
         assert Path(env['CARGO_TARGET_DIR']).parent == shared / 'policy-bin'
     else:
         assert env['CARGO_TARGET_DIR'] == str(shared)
-    assert env['CARGO_INCREMENTAL'] == '0'
+    assert env['CARGO_INCREMENTAL'] == ('1' if h.rust_build_incremental(os.environ) else '0')
     if command[0] == 'cargo':
         try:
             with cargo_lease(exclusive=True):

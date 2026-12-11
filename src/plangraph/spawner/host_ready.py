@@ -108,9 +108,37 @@ def cargo_child_env(env, *, pin_configured=False, target=None):
     return result
 
 
-def _cargo_cache_env(env):
+def rust_build_incremental(env):
+    """The incremental choice of configuration/rust_build.toml, as the Rust builder resolves it:
+    the repository default, a host's PLANGRAPH_RUST_BUILD_INCREMENTAL, and off in CI."""
+    if env.get('CI') in ('true', '1'):
+        return False
+    key = 'PLANGRAPH_RUST_BUILD_INCREMENTAL'
+    given = env.get(key, os.environ.get(key))
+    if given is None:
+        try:
+            lines = (Path.home() / '.config/plangraph/rust-build.env').read_text(encoding='utf-8').splitlines()
+            given = next((line.partition('=')[2] for line in lines if line.partition('=')[0].strip() == key), None)
+        except OSError:
+            given = None
+    if given is not None and given.strip().lower() in ('0', 'false', 'no', 'off', '1', 'true', 'yes', 'on'):
+        return given.strip().lower() in ('1', 'true', 'yes', 'on')
+    try:
+        import tomllib
+        text = (Path(__file__).resolve().parents[3] / 'configuration/rust_build.toml').read_text(encoding='utf-8')
+        return bool(tomllib.loads(text)['rust_build']['incremental'])
+    except (OSError, KeyError, ValueError):
+        return True
+
+
+def _cargo_cache_env(env, incremental=None):
+    """The cargo environment of a child; `incremental` None follows the configuration, CI passes False."""
     global _sccache_missing_warned
-    result = dict(env, CARGO_INCREMENTAL="0")
+    if incremental is None:
+        incremental = rust_build_incremental(env)
+    flag = '1' if incremental else '0'
+    result = dict(env)
+    result['CARGO_INCREMENTAL'] = flag
     home = Path.home()
     search = env.get('PATH', os.defpath)
     inherited = env.get('RUSTC_WRAPPER')
@@ -739,7 +767,7 @@ def main(argv=None):
     parser.add_argument('--cargo-cache-env', type=Path, metavar='GITHUB_ENV')
     args = parser.parse_args(argv)
     if args.cargo_cache_env is not None:
-        env = _cargo_cache_env(os.environ)
+        env = _cargo_cache_env(os.environ, incremental=False)
         keys = ('RUSTC_WRAPPER', 'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE', 'CARGO_INCREMENTAL')
         lines = {key: env.get(key, '') for key in keys}
         if any('\n' in value or '\r' in value for value in lines.values()):
