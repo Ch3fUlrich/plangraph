@@ -113,6 +113,10 @@ doctests through Cargo. Preflight prints `HUNG <binary>::<test>` for a nextest
 `TIMEOUT` and fails the Rust check. The repository and preflight require a
 nonempty `# reason:` comment above any nextest timeout override.
 
+The hosted `rust-test` jobs reuse the archive's `pg-spawnd` executable once the
+test helper verifies that the namespace target is the current shard's private
+target. Local checkouts that share a Cargo target keep checkout-specific CLI builds.
+
 `tools/preflight.py` runs its Rust family with a private `CARGO_TARGET_DIR`
 (`preflight-cargo-*` under `PLANGRAPH_PREFLIGHT_RUN_DIR`, default the parent of
 the shared target) so concurrent pushes do not wait on one cargo lock, but only
