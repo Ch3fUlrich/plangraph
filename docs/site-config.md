@@ -77,8 +77,8 @@ allow = ["uv", "uvx", "gitleaks", "shellcheck", "protoc"]   # third-party tools 
 | `plangraph resume-digest --role ROLE [--card F] [--tree D]... [--since T] [--job D]` | `paths.keeper_snapshot`, `resume.*` | Keeper, Git and open oversight findings |
 | `plangraph doctor site [--limit N]` | `paths.checkout`, `site_check.*` | nothing: the gate that keeps site directories script-free |
 
-Use `--run-key KEY` to give a concurrent caller a distinct remote checkout and
-bundle name. Use `--full-output` to retain the complete command output, including
+Each invocation owns a distinct remote worktree, bundle and temporary Git ref.
+Use `--run-key KEY` to label the worktree. Use `--full-output` to retain the complete command output, including
 fast-check diagnostics and receipt export.
 Inside a Codex workspace-write sandbox, `host-run` exits before SSH. Use the orchestrator or a worker-placed run.
 

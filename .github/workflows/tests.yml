@@ -1279,6 +1279,9 @@ jobs:
       - name: cargo test -p pg-spawnd
         if: needs.select.outputs.affected != 'true' && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd '))
         run: cargo test -p pg-spawnd --no-fail-fast
+      - name: Setup contract on Windows
+        if: ${{ !cancelled() && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' plangraph-cli ')) }}
+        run: cargo test --locked -p plangraph-cli --test setup_contract --no-fail-fast
       - uses: actions/setup-python@v5
         if: needs.select.outputs.affected == 'true'
         with: {python-version: "3.12"}

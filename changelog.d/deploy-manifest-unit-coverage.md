@@ -1,0 +1,1 @@
+- Exercise deploy manifest coverage for unlisted tracked systemd units, including target and mount files. No deploy needed.

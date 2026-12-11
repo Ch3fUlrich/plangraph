@@ -59,6 +59,58 @@ fn deploy_manifest_scan_sees_the_known_targets() {
     }
 }
 
+/// A tracked unit of each deployed type must appear in the manifest.
+#[test]
+fn deploy_manifest_rejects_unlisted_tracked_units_of_each_type() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init", "--quiet"]);
+    std::fs::create_dir_all(repo.join("deploy/systemd")).unwrap();
+    let names = [
+        "fixture.service",
+        "fixture.timer",
+        "fixture.socket",
+        "fixture.target",
+        "fixture.mount",
+        "fixture.path",
+    ];
+    for name in names {
+        std::fs::write(repo.join("deploy/systemd").join(name), "").unwrap();
+    }
+    git(&["add", "--", "deploy"]);
+
+    let units = scan::unit_files(repo).unwrap();
+    let problems = Manifest::parse("")
+        .unwrap()
+        .coverage(&units, &BTreeSet::new());
+    assert_eq!(problems.len(), names.len(), "{problems:?}");
+    for name in names {
+        let path = format!("deploy/systemd/{name}");
+        assert!(
+            problems.iter().any(|problem| problem.contains(&path)),
+            "{path}: {problems:?}"
+        );
+    }
+
+    std::fs::remove_file(repo.join("deploy/systemd/fixture.mount")).unwrap();
+    let error = scan::unit_files(repo).unwrap_err();
+    assert!(
+        error.contains("fixture.mount") && error.contains("tracked but missing"),
+        "{error}"
+    );
+}
+
 /// Start recovery after the daemon and capture handoffs before it stops.
 #[test]
 fn fleet_lifecycle_unit_tracks_the_daemon() {

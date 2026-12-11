@@ -235,6 +235,7 @@ fn the_windows_legs_together_run_the_two_crates_of_the_windows_selection() {
         all,
         [
             "cargo test -p pg-spawnd --no-fail-fast",
+            "cargo test --locked -p plangraph-cli --test setup_contract --no-fail-fast",
             "cargo test -p pg-worker-core --no-fail-fast"
         ]
     );
