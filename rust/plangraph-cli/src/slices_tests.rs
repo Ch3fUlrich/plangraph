@@ -214,6 +214,10 @@ fn a_lost_create_reply_is_reconciled_without_another_write() {
     let report = define(&items, &mut keeper, None).unwrap();
     assert!(report.created.is_empty());
     assert_eq!(report.existing, ["plangraph:EXAMPLE-SLICE"]);
+    assert_eq!(
+        json!(report)["reconciled"],
+        json!(["plangraph:EXAMPLE-SLICE"])
+    );
     assert_eq!(keeper.writes, 1);
 }
 

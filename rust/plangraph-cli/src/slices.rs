@@ -19,6 +19,8 @@ struct Report {
     created: Vec<String>,
     existing: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    reconciled: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     edited: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<String>,
@@ -188,11 +190,17 @@ fn define(
     }
     if let Err(error) = keeper.create_items(pending) {
         let refusal = format!("{}: {error}", report.created.join(", "));
-        return match inspect(items, keeper, owned) {
-            Ok((mut confirmed, missing, edits)) if missing.is_empty() && edits.is_empty() => {
-                confirmed.edited = report.edited;
-                confirmed.edit_errors = report.edit_errors;
-                Ok(confirmed)
+        let attempted: Vec<_> = items
+            .iter()
+            .filter(|(key, _)| report.created.contains(key))
+            .cloned()
+            .collect();
+        return match inspect(&attempted, keeper, None) {
+            Ok((confirmed, missing, _)) if missing.is_empty() => {
+                report.created.clear();
+                report.reconciled = confirmed.existing;
+                report.existing.extend(report.reconciled.iter().cloned());
+                Ok(report)
             }
             Ok(_) => Err(refusal),
             Err(read_back) => Err(format!("{refusal}. Keeper read-back failed: {read_back}")),

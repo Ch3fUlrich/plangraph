@@ -154,8 +154,9 @@ It creates missing lanes, revises definitions owned by the run and reports
 conflicting foreign keys as skipped. Criteria revisions carry the reason and
 artifact evidence that the Keeper requires. Revisions preserve stored priority.
 A refused edit is reported by key and the command still submits new lanes.
-If a create reply is lost, the command
-checks whether the lanes exist before reporting a refusal.
+If a create reply is lost, the command reads back the definitions it attempted
+to create. Matching read-backs are recorded as `reconciled` and remain owned by
+the writer for later revisions.
 
 The driver saves the writer's head before it registers slices. A malformed file
 gets one correction turn in the same session. The run keeps each registration
