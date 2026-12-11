@@ -564,3 +564,19 @@ def test_the_check_process_path_finds_cargo_in_the_user_cargo_bin(tmp_path, monk
                                         cwd=str(repo), wait_seconds=None))
     assert record['status'] == 'completed'
     assert str(home / '.cargo/bin') in seen['path'].split(os.pathsep)
+
+
+def test_refused_cli_dry_run_has_no_completion(tmp_path, monkeypatch):
+    """Preflight refusals keep a preview's no-delivery contract."""
+
+    for name in ("PLANGRAPH_SPAWN_NOTIFY_CMD", "PLANGRAPH_SPAWN_ITEM",
+                 "PLANGRAPH_SPAWN_PARENT_SESSION", "FLEET_SESSION_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    code = main(["--state", str(tmp_path), "spawn", "--dry-run", "--card", "{}", "preview"])
+    assert code == 2
+    records = list(tmp_path.glob("runs/*/record.json"))
+    assert len(records) == 1
+    record = json.loads(records[0].read_text())
+    assert (record["status"], record.get("dry_run")) == ("refused", True)
+    assert "completion" not in record
+    assert not (tmp_path / "inbox").exists()

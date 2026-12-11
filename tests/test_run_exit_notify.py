@@ -370,3 +370,23 @@ def test_cli_parent_session_reaches_the_supervisor(tmp_path, monkeypatch):
     assert seen == ['build-L1-0412']
     with pytest.raises(SystemExit):
         cli.main(['spawn', 'x', '--card', '{"estimate_tokens":100}', '--parent-session', 'bad name'])
+
+
+def test_dry_run_does_not_publish_completion_or_inbox(tmp_path, monkeypatch):
+    """Both initial and retried completion delivery skip plan-only records."""
+    monkeypatch.delenv('PLANGRAPH_SPAWN_NOTIFY_CMD', raising=False)
+    inbox = FileInbox(tmp_path)
+    service = spawn_service(state=tmp_path, completion_sink=inbox,
+                            keeper_sink=inbox, session_sink=inbox)
+    for run_id, status, dry_run in [
+        ('run-dry', 'dry_run', False),
+        ('run-refusedpreview', 'refused', True),
+        ('run-real', 'completed', False),
+    ]:
+        service._save(dict(run_id=run_id, status=status, dry_run=dry_run, started=1,
+                           ended=2, exit_code=0, item='test:item', parent_role='writer'))
+        assert ('completion' in service.result(run_id)) == (run_id == 'run-real')
+    service.retry_completions()
+    for recipient in ('parent', 'keeper', 'session'):
+        rows = (tmp_path / 'inbox' / f'{recipient}.jsonl').read_text().splitlines()
+        assert [json.loads(row)['run_id'] for row in rows] == ['run-real']

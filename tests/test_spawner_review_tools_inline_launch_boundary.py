@@ -498,3 +498,33 @@ def test_seat_admission_at_launch_boundary(launch_leg_case, monkeypatch, case):
         assert asyncio.run(launch) is jobs[0]
         assert len(calls) == 1
     assert admissions == ([] if case in ("dry-run", "native-writer") else [seat.runner.default_cwd])
+
+
+def test_seat_admission_reports_masked_keeper_conflict(launch_leg_case, monkeypatch, tmp_path):
+    """A refused HTTP response reaches the run reason without exposing its bearer."""
+    from io import BytesIO
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+
+    from plangraph.routing_errors import SpawnRefused
+    from plangraph.spawner import notify
+
+    seat, record, chosen, _, calls = launch_leg_case
+    record['item_key'] = 'demo:A'
+    token_file = tmp_path / 'token'
+    token_file.write_text('fixture-credential')
+    monkeypatch.setenv('PG_URL', 'https://keeper.invalid')
+    monkeypatch.setenv('PG_TOKEN_FILE', str(token_file))
+    monkeypatch.setattr(notify.KeeperSink, 'item', lambda *_: {'epoch': 1, 'round': 2})
+    monkeypatch.setattr(notify.subprocess, 'check_output', lambda *a, **kw: 'a' * 40)
+
+    def refuse(request, timeout):
+        body = BytesIO(b'{"error":"conflict","msg":"seat admission head is no longer current\\nfixture-credential"}')
+        raise HTTPError(request.full_url, 409, 'Conflict', {}, body)
+
+    monkeypatch.setattr(notify.urllib.request, 'build_opener', lambda *_: SimpleNamespace(open=refuse))
+    with pytest.raises(SpawnRefused, match='HTTP 409.*conflict.*head is no longer current') as exc:
+        asyncio.run(seat._launch_leg(record, chosen, prompt_record=None))
+    assert 'fixture-credential' not in str(exc.value)
+    assert '--item' in str(exc.value)
+    assert not calls
