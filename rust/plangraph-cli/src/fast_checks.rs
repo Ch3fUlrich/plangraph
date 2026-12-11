@@ -381,9 +381,6 @@ fn execute(args: &[String]) -> Result<()> {
                 .env("PG_JAIL", "off")
                 .env("PG_TEST_ALLOW_UNJAILED", "1");
         }
-        if step.label == "new-code-lang" {
-            command.env("CLASS_SEARCH_BASE", &base);
-        }
         command
             .env_remove(LEASED_SLOT_ENV)
             .args(&step.args[1..])

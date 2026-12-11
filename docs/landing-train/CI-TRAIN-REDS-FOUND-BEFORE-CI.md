@@ -5,6 +5,10 @@ the build-host registry to run a joined check before opening its CI pull
 request. The worker fetches the advertised ref and checks the frozen head
 in a scratch checkout. The check has a ten-minute budget and runs the
 fixed inventory in `join-regressions.toml` along with the affected checks.
+The inventory exercises the Rust and Temporal setup fixtures and cross-checks
+the Windows worker and spawner targets and the jail’s unsupported-platform
+build. The selected build host needs the pinned Rust toolchain's
+`x86_64-pc-windows-gnu` target and a Windows GNU cross compiler.
 Failures name the candidate and its parts. The preflight uses changed paths
 reported on either output stream to identify a matching part.
 

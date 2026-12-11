@@ -181,7 +181,20 @@ pub(super) fn plan(
         step("file-size", &["python3", "tools/check_file_size.py"]),
         step(
             "new-code-lang",
-            &["python3", "tools/check_new_code_lang.py"],
+            &[
+                "cargo",
+                "run",
+                "--quiet",
+                "--locked",
+                "--manifest-path",
+                "rust/Cargo.toml",
+                "-p",
+                "pg-policy",
+                "--",
+                "--fast-check",
+                "--base",
+                base,
+            ],
         ),
         step(
             "changelog-docs",

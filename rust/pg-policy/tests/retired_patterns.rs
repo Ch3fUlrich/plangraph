@@ -82,6 +82,57 @@ fn a_retired_match_or_higher_allowance_names_the_decision() {
 }
 
 #[test]
+fn fast_check_keeps_test_source_and_retirement_guards() {
+    let (repo, base) = fixture_repo("new_driver = legacy_driver\n", 1, "");
+    let fast_check = || {
+        Command::new(env!("CARGO_BIN_EXE_pg-policy"))
+            .current_dir(repo.path())
+            .args(["--fast-check", "--base", &base])
+            .output()
+            .unwrap()
+    };
+    let output = fast_check();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("D-123"));
+
+    fs::create_dir_all(repo.path().join("rust/example/tests")).unwrap();
+    fs::write(
+        repo.path().join("rust/example/tests/example.rs"),
+        r#"#[test] fn example() {
+            let text = std::fs::read_to_string("fixture.txt").unwrap();
+            let _ = text.split("\n\n");
+        }"#,
+    )
+    .unwrap();
+    let output = fast_check();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("CRLF normalization required"));
+}
+
+#[test]
+fn fast_check_validates_class_search_for_its_base() {
+    let (repo, base) = fixture_repo("driver = postgres\n", 0, "");
+    git(
+        repo.path(),
+        &[
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Follow-up",
+            "-m",
+            "Class-Search: invalid",
+        ],
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_pg-policy"))
+        .current_dir(repo.path())
+        .args(["--fast-check", "--base", &base])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Class-Search: invalid"));
+}
+
+#[test]
 fn live_keeper_files_cannot_be_ignored_by_content() {
     let broad = "def pytest_ignore_collect(collection_path, config):\n    if 'driver' in collection_path.read_text():\n        return True\n";
     assert!(!fixture("driver = postgres\n", 0, broad).status.success());
