@@ -104,3 +104,7 @@ appended makes the run exit 2.
 Ready and boot relaunches run `plangraph oversight handoff-check` before
 claiming the handoff or launching a successor. A refusal leaves the session
 and its retry eligibility intact.
+
+The context guard's `ready` step also runs `plangraph handoff-form check <handoff>`
+(`rust/plangraph-cli/src/handoff_form.rs`): exit 1 prints one reason per line and refuses
+ready; a missing `plangraph` or one that does not know the command (exit 2) skips the check.

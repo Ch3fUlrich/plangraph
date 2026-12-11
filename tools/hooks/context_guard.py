@@ -561,6 +561,28 @@ def _start_successor(marker: Path) -> bool:
     return True
 
 
+def _handoff_form_ok(handoff: Path) -> bool:
+    """Run `plangraph handoff-form check`; False (reasons printed) when the form is refused.
+
+    A missing `plangraph`, one that does not know the subcommand (exit 2) or the value "0" in
+    AUTOOS_HANDOFF_FORM_CHECK (hermetic tests) skips the check, so an older host can still hand over."""
+    command = os.environ.get("AUTOOS_HANDOFF_FORM_CHECK") or "plangraph"
+    binary = None if command == "0" else shutil.which(command, path=os.environ.get("PATH", ""))
+    if binary is None:
+        return True
+    try:
+        result = subprocess.run([binary, "handoff-form", "check", str(handoff)], capture_output=True,
+                                text=True, timeout=HANDOFF_CHECK_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise OSError("handoff-form check timed out after %s seconds; ready needs it to finish"
+                      % HANDOFF_CHECK_TIMEOUT_S) from None
+    if result.returncode != 1:
+        return True
+    print("context_guard: handoff-form check refused ready:\n%s%s" % (result.stdout, result.stderr),
+          file=sys.stderr)
+    return False
+
+
 def cmd_ready(args) -> int:
     """Validate ready <handoff-path> [--reason cap|router|operator|planned], then mark v2."""
     if not args or args[0].startswith("--"):
@@ -601,6 +623,8 @@ def cmd_ready(args) -> int:
         if result.returncode:
             print("context_guard: handoff-check refused ready (exit %s):\n%s%s"
                   % (result.returncode, result.stdout, result.stderr), file=sys.stderr)
+            return 2
+        if not _handoff_form_ok(handoff):
             return 2
         if handoff.read_bytes() != raw_handoff or card.read_bytes() != raw_card:
             raise OSError("handoff or card changed during ready; rerun ready")
