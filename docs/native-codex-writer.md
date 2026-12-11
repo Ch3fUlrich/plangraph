@@ -355,6 +355,12 @@ checked-out `batch/*`, `train/*` or `land/train-*` branch for full selection.
 Hosted checks consume the same affected Rust plan and run the full archives only
 for a merge candidate or a trusted full dispatch.
 
+Fast checks replay each pytest node cited by a `Fails-at-Base` trailer in
+`origin/main..HEAD` once at the integration base. Invalid pins, malformed
+trailers and failures that do not reproduce produce a warning with the claiming
+commit and test. The affected test selection still determines whether the head
+passes.
+
 After the lint and build steps pass, fast checks run each selected test step.
 A red receipt lists the failed steps, and the closing test block names the
 reported Cargo targets and pytest node IDs.
