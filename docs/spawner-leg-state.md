@@ -143,8 +143,9 @@ ordinary successes and failures omit the key, rather than returning null.
 
 D-5966 / D-6310 Antigravity quotas use `agy:<model>` across efforts. D-6952 pools
 Argon and Hydrogen under `agy:gemini-4-hydrogen`. Bookings under legacy Argon and
-Hydrogen keys with either separator and any effort remain readable. Neon and
-Antigravity Sonnet retain their own quotas. Native CLI models use this local
+Hydrogen keys with either separator and any effort remain readable. Neon,
+Antigravity Sonnet, and Antigravity Opus each use a separate quota pool, and
+bookings apply only within that pool. Native CLI models use this local
 evidence independently of the aggregate gateway snapshot.
 Explicit provider resets (including `agy` and `opencode-go`) survive the six-hour
 probe-failure TTL and the 24-hour flat `down_s` cap until their stated `reset_at`.

@@ -13,9 +13,9 @@ _REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^@{}-]{0,199}$")
 
 def smart_review_legs():
     """Rule 3.66(f10) smart review legs, in family preference order."""
-    from .legs import REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_HYDROGEN, REVIEW_NEON, REVIEW_SONNET
+    from .legs import CLAUDE_FALLBACKS, REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_HYDROGEN, REVIEW_NEON
 
-    return REVIEW_HYDROGEN, REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_NEON, REVIEW_SONNET
+    return REVIEW_HYDROGEN, REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_NEON, *CLAUDE_FALLBACKS
 
 
 def weak_review_slots(legs):
@@ -70,12 +70,13 @@ def uses_smart_review(card, writers, *, protected):
 
 def pick_native_review_seats(ordered, writers, *, high, smart_first):
     """Select the (f10) smart seat or pair after route admission has fenced the writers."""
-    from .legs import REVIEW_HYDROGEN, REVIEW_SONNET
+    from .legs import CLAUDE_FALLBACKS, REVIEW_HYDROGEN
 
     if smart_first:
-        primary = REVIEW_HYDROGEN if "anthropic" in writers else REVIEW_SONNET
         by_id = {leg.id: leg for leg in ordered}
-        smart = tuple(by_id[i] for i in (primary, *smart_review_legs()) if i in by_id)
+        primary = (REVIEW_HYDROGEN if "anthropic" in writers
+                   else next((i for i in CLAUDE_FALLBACKS if i in by_id), CLAUDE_FALLBACKS[0]))
+        smart = tuple(by_id[i] for i in dict.fromkeys((primary, *smart_review_legs())) if i in by_id)
         pair = complete_weak_review_pair(ordered)
         selected = (smart[:1] + muse_seat(ordered) if smart else ()) if primary in by_id or not pair else pair
         if selected:

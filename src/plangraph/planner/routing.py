@@ -422,15 +422,18 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     """
     from .route_policy import refuse_card_sandbox
     refuse_card_sandbox(card)   # before any harness probe or leg resolution
-    native_review = role == "review" and legs is DEFAULT_LEGS
-    native_implement = role == "implement" and legs is DEFAULT_LEGS
-    from .legs import (CLIENT_MISSING, LOW_RISK_ONLY_LEGS, REVIEW_AGY_SONNET, REVIEW_ARGON,
-                       REVIEW_ARGON_LOW, REVIEW_GPT, REVIEW_HYDROGEN, REVIEW_MIMO_PRO, REVIEW_ORDER, REVIEW_SEAT_LEGS, REVIEW_SONNET,
-                       review_route_pool)
+    native = legs is DEFAULT_LEGS
+    native_review = role == "review" and native
+    native_implement = role == "implement" and native
+    from .legs import (CLAUDE_FALLBACKS, LOW_RISK_ONLY_LEGS, REVIEW_ARGON,
+                       REVIEW_ARGON_LOW, REVIEW_GPT, REVIEW_MIMO_PRO, REVIEW_ORDER, REVIEW_SONNET,
+                       claude_fallback_legs, review_route_pool)
     if native_review:
         legs = review_route_pool(legs)
     if role == "research":
         legs = research_route_pool(legs)
+    elif native and role == "orchestrate":
+        legs = (*(leg for leg in legs if not leg.claude_family), *claude_fallback_legs())
     harness_skipped = []
     if installed is not None:
         from .legs import resolve_legs
@@ -530,7 +533,7 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
         if required_gaps:
             raise BenchRequired("benchmark rows missing: " + ", ".join(g["leg"] for g in required_gaps),
                                 required_gaps)
-    if native_implement:   # Claude writers join the route behind Codex (rule 3.58); subject to the dual quota guard.
+    if native_implement:   # D-7209 gates the Claude writers after gathering liveness.
         from .legs import EXPLICIT_LEGS   # Added after the strict gap check: explicit legs carry no benchmark row.
         fallbacks = tuple(l for l in EXPLICIT_LEGS if l.id in (*SONNET_WRITERS, *CODEX_FALLBACK_WRITERS)
                           and (l.id != SONNET_WRITER_HARD or card.get('hard'))   # xhigh only for a hard card
@@ -575,23 +578,29 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     agy_models = {leg.id: agy_model_key(leg_key(leg)) for leg in candidates if leg.harness == "agy"}
     argon_quota = "agy:gemini-4-argon"
     gemini_quota = quota_key(argon_quota)
-    sonnet_quota = "agy:claude-sonnet-5-5"
     gemini_legs = [leg_id for leg_id, model in agy_models.items() if quota_key(model) == gemini_quota]
     gemini_status = read_status(gemini_quota)
     states = {leg.id: gemini_status if leg.id in gemini_legs
                and quota_limited(gemini_status) else _leg_status(leg) for leg in candidates}
+    # Read Hydrogen even when the role has no Hydrogen candidate, such as orchestration.
+    hydrogen_states = tuple(states[leg.id] if leg.id in states else _leg_status(leg)
+                            for leg in DEFAULT_LEGS if native and leg.harness == "agy"
+                            and leg.model.startswith("gemini-4-hydrogen-"))
     # Legacy readers can report availability on the bare model instead of its quota key.
     if not quota_limited(gemini_status):
-        gemini_status = next((states[leg_id] for leg_id in gemini_legs if quota_limited(states[leg_id])), gemini_status)
+        gemini_status = next((state for state in (*hydrogen_states, *(states[i] for i in gemini_legs))
+                              if quota_limited(state)), gemini_status)
         if quota_limited(gemini_status):
             states.update(dict.fromkeys(gemini_legs, gemini_status))
-    sonnet_status = read_status(sonnet_quota)
-    if native_review and REVIEW_AGY_SONNET in states:
-        if quota_limited(sonnet_status):
-            states[REVIEW_AGY_SONNET] = sonnet_status
-        else:
-            sonnet_status = states[REVIEW_AGY_SONNET]
-    quotas = {gemini_quota: gemini_status, sonnet_quota: sonnet_status}
+    quotas = {gemini_quota: gemini_status}
+    for pool in ("agy:claude-sonnet-5-5", "agy:claude-opus-5-5"):
+        pool_status = read_status(pool)
+        members = [leg_id for leg_id, model in agy_models.items() if quota_key(model) == pool]
+        if quota_limited(pool_status):
+            states.update(dict.fromkeys(members, pool_status))
+        elif members:
+            pool_status = states[members[0]]
+        quotas[pool] = pool_status
     probe_times = ({model: stamp for model in quotas.keys() | {argon_quota} | set(agy_models.values())
                     if (stamp := probe_time(model, now=now)) is not None}
                    if probe_time is not None else {})
@@ -601,25 +610,19 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
     if pool_stamp is not None:
         quota_states[gemini_quota] = dict(gemini_status, last_probe_at=pool_stamp)
     quota_states[argon_quota] = quota_states[gemini_quota]
+    # D-7209 checks provider availability independently of role and writer-family fences.
+    codex_states = ()
+    if native and (installed is None or installed("codex")):
+        writer_model = next(leg.model for leg in DEFAULT_LEGS if leg.id == LEAD_WRITER)
+        codex_states = tuple(read_status(key, harness="codex") for key in (writer_model, LEAD_WRITER, REVIEW_GPT))
+    codex_stopped = next((state for state in codex_states if unavailable(state)), None)
+    if codex_stopped:
+        states.update(dict.fromkeys(states.keys() & {LEAD_WRITER, REVIEW_GPT}, codex_stopped))
+    primary_available = ((bool(codex_states) and codex_stopped is None)
+                         or ((installed is None or installed("agy")) and not unavailable(gemini_status)
+                             and any(not unavailable(state) for state in hydrogen_states)))
     blocked = {key for key, state in states.items() if unavailable(state)
                or (state["state"] == "unknown" and state.get("reason"))}
-    claude_quota_fallback = False
-    writer_model = next(leg.model for leg in DEFAULT_LEGS if leg.id == LEAD_WRITER)
-    # D-6652 correction: the Sonnet writers serve only while the Codex lead is limited (429 or quota).
-    codex_limited = native_implement and any(
-        quota_limited(read_status(key, harness="codex")) for key in (writer_model, LEAD_WRITER))
-    if native_implement and quota_limited(gemini_status):
-        claude_quota_fallback = any(
-            quota_limited(read_status(key, harness="codex"))
-            for key in (writer_model, LEAD_WRITER, REVIEW_GPT))
-    # D-6652: the Claude review seat only when both required OpenCode seats are out of the route.
-    required_seats_out = native_review and not any(
-        leg.id in REVIEW_SEAT_LEGS and leg.id not in blocked and leg.family not in excluded
-        and not policy.skip_reason(leg, role) for leg in candidates)
-    review_sonnet = REVIEW_AGY_SONNET
-    if native_review and (quota_limited(sonnet_status) or any(
-            skip['leg'] == REVIEW_AGY_SONNET and skip['reason'] == CLIENT_MISSING for skip in harness_skipped)):
-        review_sonnet = REVIEW_SONNET
 
     disabled_skips = [{"leg": l.id, "reason": "disabled: " + l.disabled,
                        "evidence": {"kind": "leg_disabled", "reason": l.disabled}}
@@ -642,16 +645,8 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
         if leg.id in blocked and (status.get("evidence") or {}).get("kind") == "auth_refused":
             state_reason = "auth_refused"
         reason = policy.skip_reason(leg, role) or state_reason or credential_skip_reason(leg)
-        if (not reason and (native_implement or native_review) and leg.claude_family
-                and not (native_implement and leg.id in SONNET_WRITERS and codex_limited)
-                and not (native_implement and leg.id not in SONNET_WRITERS and claude_quota_fallback)
-                and not (native_review and ((leg.id == review_sonnet and (sensitive_review or required_seats_out))
-                                            or (smart_first and leg.id == REVIEW_SONNET)))):
-            if native_review:
-                reason = "review_route_excluded"
-            else:
-                reason = ("claude_requires_codex_limited" if leg.id in SONNET_WRITERS
-                          else "claude_requires_gpt_and_hydrogen_limits")
+        if not reason and primary_available and leg.claude_family:
+            reason = "claude_requires_gpt_and_hydrogen_limits"
         if reason == 'limited' and leg.harness == 'agy':
             reason = agy_limit_reason(leg_key(leg), states[leg.id]) or reason
         if reason == 'limited':
@@ -715,9 +710,9 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
                          catalog_seed_sha=seed_sha)
     ordered = list(route.legs)
     reasons, source = [*route.reasons, *bench_reasons], "operator-order"
-    if native_implement and any(leg.id in SONNET_WRITERS for leg in ordered):
-        reasons.insert(0, CODEX_LIMITED)   # D-6652: the Sonnet writers are routed only while Codex is limited
-    preferred = SONNET_WRITERS[0] if role == 'implement' else REVIEW_ORDER[0] if role == 'review' else None
+    if native_implement and any(map(quota_limited, codex_states)) and any(leg.claude_family for leg in ordered):
+        reasons.insert(0, CODEX_LIMITED)
+    preferred = CLAUDE_FALLBACKS[0] if role == 'implement' else REVIEW_ORDER[0] if role == 'review' else None
     if any(s['leg'] == preferred and s['reason'] == 'window_class' for s in skipped):
         reasons.insert(0, f'{preferred}: window_class (estimate exceeds {USABLE_FRACTION_PCT}% of leg context)')
     if benchmark is not None:
@@ -738,8 +733,6 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
         from .route_policy import implement_key
         order = {leg.id: i for i, leg in enumerate(ordered)}
         ordered.sort(key=lambda leg: implement_key(leg, TIERS.index(leg.tier), order[leg.id]))
-        if card.get('hard'):   # D-6652: xhigh for a hard card, high behind it
-            ordered.sort(key=lambda leg: leg.id != SONNET_WRITER_HARD)
     if role == "review":
         # Benchmarks rank families, not interchangeable seats within a family.
         # Restore table order only in each family's measured slots, retaining
@@ -763,9 +756,6 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
         ))
     if native_review:
         gpt_diff = "openai" in writer_set and bool(card.get("diff_ref"))
-        if gpt_diff and {REVIEW_HYDROGEN, REVIEW_MIMO_PRO}.intersection(l.id for l in ordered) and any(l.id == review_sonnet for l in ordered):
-            skipped.append(dict(leg=review_sonnet, reason="review_route_excluded", evidence=None))
-            ordered = [l for l in ordered if l.id != review_sonnet]
         ordered.sort(key=lambda leg: (
             0 if (large_context and leg.family == "subq") else 1,
             len(REVIEW_ORDER) + 2 + REVIEW_ORDER.index(leg.id) if leg.id in (REVIEW_ARGON_LOW, REVIEW_ARGON)
@@ -773,11 +763,13 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
             else len(REVIEW_ORDER) + (leg.id in LOW_RISK_ONLY_LEGS),
         ))
         if sensitive_review and not gpt_diff:
-            ordered.sort(key=lambda leg: leg.id != review_sonnet)
+            preferred_claude = next((leg.id for leg in ordered if leg.id in CLAUDE_FALLBACKS), None)
+            ordered.sort(key=lambda leg: leg.id != preferred_claude)
         source = "operator-order"
     ordered.sort(key=lambda leg: (
         (leg.family != "subq" if large_context else leg.family == "subq") if role == "research" else False,
         role in ("orchestrate", "research") and leg.claude_family,  # D-4812/D-297: Claude last
+        CLAUDE_FALLBACKS.index(leg.id) if role in ("orchestrate", "research") and leg.id in CLAUDE_FALLBACKS else 0,
     ))
     if role in ('implement', 'review'):
         from plangraph.planner.route_policy import codex_leg_effort
