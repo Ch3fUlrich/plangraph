@@ -38,7 +38,7 @@ from unittest.mock import patch
 from plangraph.spawner.host_ready import cargo_child_env, main
 
 home = Path.home()
-base = dict(PATH=sys.argv[1])
+base = dict(PATH=sys.argv[1], HOME=str(home))
 wrapped = cargo_child_env(base)
 assert wrapped['RUSTC_WRAPPER'] == str(home/'bin/sccache')
 assert wrapped['SCCACHE_DIR'] == str(home/'.cache/plangraph/sccache')
