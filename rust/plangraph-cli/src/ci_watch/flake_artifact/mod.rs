@@ -211,7 +211,7 @@ impl Observed<'_> {
     }
 }
 
-fn repository_id(run: &Value, repo: &str) -> Option<u64> {
+pub(super) fn repository_id(run: &Value, repo: &str) -> Option<u64> {
     let in_repo = |metadata: &Value| {
         metadata["full_name"]
             .as_str()
