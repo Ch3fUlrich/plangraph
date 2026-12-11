@@ -33,6 +33,10 @@ pub(crate) trait Driver {
     fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String>;
     /// Run the fast checks on `head`; success writes that head's stamp.
     fn fast_checks(&mut self, head: &str) -> Result<(), String>;
+    /// Collect the admission record for this run, including wait duration and holder identity.
+    fn cargo_check_waits(&self) -> Option<Value> {
+        None
+    }
     /// Whether the fast-checks stamp for exactly `head` exists.
     fn stamped(&mut self, head: &str) -> bool;
     /// Start one review run on `head` and return its structured verdict, read from the
@@ -132,7 +136,11 @@ fn fast_checks_through_infra(
     let mut attempt = 0;
     let mut busy_runs = 0;
     loop {
-        let Err(failure) = driver.fast_checks(head) else {
+        let result = driver.fast_checks(head);
+        if let Some(waits) = driver.cargo_check_waits() {
+            record["cargo_check_waits"] = waits;
+        }
+        let Err(failure) = result else {
             return Ok(Ok(()));
         };
         if failure == STOPPED {

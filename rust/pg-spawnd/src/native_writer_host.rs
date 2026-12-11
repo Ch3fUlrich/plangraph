@@ -162,7 +162,10 @@ impl Host {
             return Ok(command);
         }
         let mut command = self.command("plangraph");
-        command.args(["fast-checks", "--owned-worktree"]);
+        command
+            .args(["fast-checks", "--owned-worktree"])
+            .env("PLANGRAPH_STATE_DIR", &self.state)
+            .env("PG_FAST_CHECK_RUN_ID", &self.run_id);
         self.apply_cargo_build(&mut command)?;
         Ok(command)
     }
@@ -172,7 +175,13 @@ impl Host {
         pg_worker_core::fast_check_stamp::push_with_receipt(&self.cwd, head, target, |args| {
             let mut command = self.command("git");
             self.apply_cargo_build(&mut command)?;
-            output(command.arg("-C").arg(&self.cwd).args(args))
+            output(
+                command
+                    .arg("-C")
+                    .arg(&self.cwd)
+                    .args(args)
+                    .env("PLANGRAPH_NATIVE_PUSH_RECORD", "1"),
+            )
         })
     }
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -562,6 +571,16 @@ impl Driver for Host {
         // The exact-head gate output, named in the review brief next to the stamp.
         self.fast_checks_with_scrub(head, review::scrub_words().as_deref())
             .map_err(|e| e.to_string())
+    }
+    /// Read the check child's queue record from the native run's state directory.
+    fn cargo_check_waits(&self) -> Option<Value> {
+        let now = pg_worker_core::run::finalize::now() as u64;
+        let waits = pg_worker_core::cargo_pool::check_queue_waits(&self.state, now).ok()?;
+        let waits = waits
+            .into_iter()
+            .filter(|wait| wait.run_id == self.run_id)
+            .collect::<Vec<_>>();
+        (!waits.is_empty()).then(|| json!(waits))
     }
     fn stamped(&mut self, head: &str) -> bool {
         let Ok(_guard) = crate::writer_control::mutation_guard(&self.record_path) else {

@@ -727,10 +727,13 @@ existing Python command retained as a launcher. Added allowlist entries need
 base-revision OPERATOR authority; D-5840 and D-5830 do not count. See
 [the migration plan](docs/PY-TO-RUST-MIGRATION-PLAN.md) for the index and first ports.
 
-The pre-push hook checks commit trailers on `origin/main..head` before scrub and
-preflight. It queries open PR heads and checks
-foreign merges when gh/network access is available; offline pushes still run the
-local trailer gate and explicitly report the skipped open-PR check.
+The pre-push hook runs `git diff --check origin/main...head` on the committed
+tree and checks commit trailers on `origin/main..head` before scrub and
+preflight. It queries open PR heads and checks foreign merges when gh/network
+access is available; offline pushes still run the local trailer gate and
+explicitly report the skipped open-PR check. Whitespace diagnostics show the
+path, line and Git rule. Refused pushes outside a native writer run leave a private event for
+`plangraph oversight run --check friction.untracked`.
 For a landing train re-push, keep the folded parts' head SHAs in the train PR's
 part table. `merge_batch push` uses the batch's saved part heads for the first
 push, before the batch PR exists. See [the commit gate](docs/ci-gate.md).

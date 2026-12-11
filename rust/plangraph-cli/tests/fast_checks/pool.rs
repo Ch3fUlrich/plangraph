@@ -80,6 +80,24 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
         );
     }
     assert!(!stderr.contains("fixture-cargo-ran"), "{stderr}");
+    let now = pg_worker_core::run::finalize::now() as u64;
+    let waits = cargo_pool::check_queue_waits(&fixture.path().join("state"), now).unwrap();
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    let wait = &waits[0];
+    assert!(
+        wait.finished.is_some() && wait.waited_ms >= 1000,
+        "{wait:?}"
+    );
+    assert_eq!(wait.queued_on.len(), count - 1);
+    for (index, holder) in wait.queued_on.iter().enumerate() {
+        let expected = format!("busy-{}", index + 1);
+        assert_eq!(holder.run_id.as_deref(), Some(expected.as_str()));
+        assert_eq!(holder.pid, Some(std::process::id()));
+        assert_ne!(
+            holder.lock_path,
+            pg_worker_core::cargo_cache::lease_lock_path(&primary).unwrap()
+        );
+    }
     assert!(stderr
         .lines()
         .last()

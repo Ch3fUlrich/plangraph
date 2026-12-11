@@ -1,0 +1,1 @@
+- Print Git's whitespace location and rule without echoing the offending source line.

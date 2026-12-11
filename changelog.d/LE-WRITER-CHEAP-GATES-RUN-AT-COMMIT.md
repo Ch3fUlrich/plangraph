@@ -1,0 +1,1 @@
+- Refuse pushes that introduce whitespace errors in the same merge-base diff checked by fast checks.

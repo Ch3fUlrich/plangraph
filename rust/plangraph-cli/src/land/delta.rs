@@ -234,3 +234,61 @@ except (ConfigError, OSError, ValueError) as exc:
 fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
+
+/// Receipt minted by the train admission verifier after it validates the seat and replay.
+#[derive(Serialize, serde::Deserialize)]
+struct AdmissionReceipt {
+    head: String,
+    run_id: String,
+    accepted_at: i64,
+}
+
+/// Record the first admitted review of this train head for later status checks.
+pub(super) fn record_admission(home: &Path, head: &str, run_id: &str) -> Result<(), String> {
+    let path = receipt_path(home, head)?;
+    if !pg_worker_core::run::record::valid_run_id(run_id) {
+        return Err("invalid train review run id".into());
+    }
+    let directory = path.parent().ok_or("train receipt directory missing")?;
+    pg_worker_core::run::record_io::ensure_private_dir(directory).map_err(|e| e.to_string())?;
+    let _lock = crate::atomic::lock(&path).map_err(|e| e.to_string())?;
+    if accepted_at(home, head)?.is_none() {
+        let receipt = AdmissionReceipt {
+            head: head.into(),
+            run_id: run_id.into(),
+            accepted_at: chrono::Utc::now().timestamp(),
+        };
+        let data = serde_json::to_vec(&receipt).map_err(|e| e.to_string())?;
+        pg_worker_core::run::record_io::atomic_write_private(&path, &data)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Read the time of the accepted train review for the exact head.
+pub(crate) fn accepted_at(home: &Path, head: &str) -> Result<Option<i64>, String> {
+    let path = receipt_path(home, head)?;
+    crate::atomic::regular(&path).map_err(|e| e.to_string())?;
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let row: AdmissionReceipt =
+                serde_json::from_slice(&bytes).map_err(|_| "invalid train admission receipt")?;
+            if row.head != head || !pg_worker_core::run::record::valid_run_id(&row.run_id) {
+                return Err("train admission receipt does not match its head".into());
+            }
+            Ok(Some(row.accepted_at))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Resolve the one immutable receipt key for a verified train head.
+fn receipt_path(home: &Path, head: &str) -> Result<std::path::PathBuf, String> {
+    if head.len() != 40 || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid train receipt head".into());
+    }
+    Ok(home
+        .join(".local/state/plangraph/landing/delta-acceptance")
+        .join(format!("{head}.json")))
+}

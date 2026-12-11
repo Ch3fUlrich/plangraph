@@ -326,3 +326,33 @@ both updated binaries on the service PATH. The liveness command delivers
 through the host-link watchdog outbox and retries pending events. Events
 with a permanent payload refusal move to `watchdog/rejected`. Use one
 coordinator timer for the fleet to avoid redundant SSH monitors.
+
+### Oversight handoff
+
+On the keeper host, `plangraph oversight run --due` evaluates local spawner run
+records, native writer push refusals, failed jobs on open main-bound PR heads,
+and failed user units. Failures are grouped by normalized reason over the
+preceding 24 hours. A currently failed unit stays visible until it recovers.
+An unreadable source produces a blind finding.
+
+To link a fix, copy the finding's `evidence.signature` from the JSON inbox into
+the open keeper item's description or note on a line beginning
+`Friction-Signature: `. The same line in a `plangraph lessons seen` note
+acknowledges a known recurrence. CI Watch's open fix items also cover their
+matching jobs. Use `plangraph oversight ack ID --item KEY` to acknowledge a
+finding in the local inbox.
+
+Resume digests can call `plangraph oversight inbox --role overseer --open`.
+Handoff checks can call `plangraph oversight handoff-check`, which exits 2 and
+prints unresolved findings when friction is unacknowledged or coverage is incomplete.
+
+The same inbox reports `READY <pr> <head> since <time>: merge?` for open,
+non-draft PRs into main that have required checks green and a review acceptance
+receipt on that exact head for over an hour. The check clears when the head
+is folded, moves, or loses a required green result.
+
+Fast checks acquire a dedicated Cargo pool slot. When every check slot is
+leased, the admission record names the lock, holder PID, and run while the
+check waits. The final record includes waited milliseconds. The
+`cargo.queue` oversight check reports a host when a wait exceeds ten minutes
+or the last hour's wait time exceeds observed build time.
