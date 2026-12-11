@@ -133,12 +133,14 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
     {
         let mut forge = Forge {
             gh: crate::ci_watch::github::Gh { repo: slug },
+            check_home: home.into(),
         };
         publish_parallel(&mut value, |branch, manifest| {
             forge.require_main(&main.tip)?;
             for part in &manifest.parts {
                 forge.require_part(part.pr, &part.head)?;
             }
+            forge.require_joined(repo, manifest)?;
             forge.publish(repo, branch, &manifest.train_sha)
         })?;
     }

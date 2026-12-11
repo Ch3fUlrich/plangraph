@@ -64,7 +64,8 @@ fn write_order(repo: &Path, branch: &str, manifest: &Manifest, new: bool) -> Res
     } else {
         atomic_write_private(&path, heads.as_bytes())
     }
-    .map_err(|e| format!("cannot save push manifest for {branch}: {e}"))
+    .map_err(|e| format!("cannot save push manifest for {branch}: {e}"))?;
+    super::delivery::record(repo, manifest)
 }
 
 pub(super) fn run(repo: &Path, branch: &str) -> Result<(), String> {

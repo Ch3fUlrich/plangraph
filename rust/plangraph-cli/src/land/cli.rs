@@ -343,7 +343,7 @@ pub(super) fn run_inner(
         if flags.contains_key("accepted") {
             return super::tick::promote_beta(home, &flags);
         }
-        return super::alpha::run(&flags);
+        return super::alpha::run(home, &flags);
     }
     if cmd == "waiting" {
         let repo = PathBuf::from(need("repo")?);
@@ -428,6 +428,9 @@ pub(super) fn run_inner(
     }
     if cmd == "attribute-failure" {
         return super::failure_attribution::run(&flags);
+    }
+    if cmd == "joined-tree" {
+        return super::join_check::tree_cli(&flags, python);
     }
     if cmd == "check-chain" {
         super::chain::check_push(

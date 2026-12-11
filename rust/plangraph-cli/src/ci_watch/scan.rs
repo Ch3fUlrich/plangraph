@@ -292,6 +292,15 @@ fn scan_with_owner(
                 }
             }
             for (job, test, excerpt) in failures {
+                if owner_only && !dry {
+                    if let Some(pr) = pr {
+                        let observations =
+                            reruns.train_failures.entry(repo.to_owned()).or_default();
+                        if super::train_reds::note(observations, pr, &test) {
+                            save(&dir.join("reruns.json"), &reruns)?;
+                        }
+                    }
+                }
                 if !attempted && !rerun_failed && flakes.contains_key(&test) {
                     continue;
                 }

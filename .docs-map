@@ -127,3 +127,8 @@ rust/plangraph-cli/src/throughput/runs.rs -> docs/throughput-telemetry.md
 rust/plangraph-cli/tests/throughput_train* -> docs/throughput-telemetry.md
 rust/plangraph-cli/src/ci_watch/timing/** -> docs/ci-watch.md
 rust/plangraph-cli/tests/ci_timing.rs -> docs/ci-watch.md
+rust/plangraph-cli/src/land/join_regressions.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/join-regressions.toml -> docs/landing-train.md
+rust/plangraph-cli/src/ci_watch/train_reds*.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/delivery.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/reseat*.rs -> docs/landing-train.md
