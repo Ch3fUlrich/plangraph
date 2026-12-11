@@ -10,7 +10,7 @@ from plangraph.spawner.clients import build_command
 
 def test_agy_harness_dispatch():
     assert build_command('hello', 'gemini-4-neon-medium', client='agy') == [
-        'agy', '--dangerously-skip-permissions', '--model',
+        'agy', '--model',
         'gemini-4-neon-medium', '-p', '', '--input-format', 'stream-json', '--output-format', 'stream-json']
 
 

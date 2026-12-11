@@ -121,3 +121,8 @@ The scoped-test seat checks its Python executable, virtual environment and
 review with `checkout_interpreter_refused` if Python startup resolves into
 the review checkout. The review environment drops `PYTHONHOME`,
 `PYTHONPATH` and `PYTHONSTARTUP`.
+
+### Standalone agy permissions
+
+Standalone agy uses the client's normal permissions. Models with an explicit
+review profile still use plan mode and its configured tool permissions.
