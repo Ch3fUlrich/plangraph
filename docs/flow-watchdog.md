@@ -39,6 +39,10 @@ The Linux service sets `PLANGRAPH_WATCHDOG_PROC_ROOT=/proc`. Each tick reports
 live shells older than two hours whose current directory has been unlinked.
 `deleted-cwd-shell` includes the PID, shell name, and process age. The process
 start time keeps the alert stable across ticks and distinguishes PID reuse.
+The watchdog also counts old Codex sandbox wrappers, Cargo, and pytest
+processes in unlinked directories. It reports the count per host as
+`deleted-cwd-review-processes`. Bound commands inside review checkouts with
+`timeout -k 10s` so a process that ignores termination gets a kill signal.
 
 Collectors may also supply `hosts` (an omitted list defaults to empty for compatibility).
 Each entry requires `host`, `checkout_head`, `origin_main_head`, `behind_commits`, and
