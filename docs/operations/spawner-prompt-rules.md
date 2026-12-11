@@ -88,3 +88,7 @@ fleet launcher adds the Claude role header and the batch-writer skill bundled
 with the binary. Native Codex adds its own role header, skill and worker
 instructions. The commands in Run values are brief text. The native worker
 enforces its own fast-check and review policy.
+
+When an admitted Claude batch exits, fleet recovery checks its head in the
+recorded checkout. The run record and the outcome witness carry the same gate
+diagnostic. A rejected head produces the `head_gate_rejected` failure.

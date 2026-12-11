@@ -92,6 +92,15 @@ fn terminal(record: &Value, status: &str, code: i32, reason: Option<&str>, ended
 
 /// Recover only active registrations. A failed roster probe cannot prove a fleet exit.
 pub fn recover(state: &Path) -> io::Result<()> {
+    recover_with(state, crate::session::agent_roster, crate::head_gate::run)
+}
+
+/// Recover fleet exits with a roster observation and an exact-head gate.
+fn recover_with(
+    state: &Path,
+    roster: impl FnOnce() -> io::Result<Vec<Value>>,
+    gate: impl Fn(&crate::head_gate::Gate<'_>) -> Result<crate::head_gate::Checks, String>,
+) -> io::Result<()> {
     let markers = match fs::read_dir(state.join("run-lifecycle/external")) {
         Ok(markers) => markers,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -160,17 +169,68 @@ pub fn recover(state: &Path) -> io::Result<()> {
         }
     }
     if !fleet.is_empty() {
-        let agents = crate::session::agent_roster()?;
+        let agents = roster()?;
         for (path, record, witness) in fleet {
             // Keep the first daemon observation, including across a crash
             // before the corresponding lifecycle publication.
-            if let Some(finished) = fleet_outcome(&record, &agents, now()) {
+            if let Some(mut finished) = fleet_outcome(&record, &agents, now()) {
+                if finished["status"] == "completed" && !record["admitted_base"].is_null() {
+                    gate_completed_with(&record, &mut finished, &gate);
+                }
                 atomic_write_private(&witness, &serde_json::to_vec(&finished)?)?;
                 lifecycle::publish_recovered(state, &path, &record, &finished)?;
             }
         }
     }
     Ok(())
+}
+
+/// Convert a rejected batch head to a failure before publishing either terminal record.
+fn gate_completed_with(
+    record: &Value,
+    finished: &mut Value,
+    check: &impl Fn(&crate::head_gate::Gate<'_>) -> Result<crate::head_gate::Checks, String>,
+) {
+    use crate::head_gate::{self, Gate};
+
+    let base = record["admitted_base"].as_str().unwrap_or_default();
+    let mut head = record["head"].as_str().unwrap_or_default().to_owned();
+    let result = (|| {
+        let cwd = record["cwd"]
+            .as_str()
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .ok_or("admitted Claude batch has no recorded absolute checkout")?;
+        let keys: Vec<String> = serde_json::from_value(record["item_keys"].clone())
+            .map_err(|_| "admitted Claude batch has no recorded item keys")?;
+        if base.is_empty() || keys.is_empty() {
+            return Err("admitted Claude batch has incomplete gate inputs".into());
+        }
+        if head.is_empty() {
+            head = head_gate::git(cwd, &["rev-parse", "HEAD"])?;
+        }
+        let words = head_gate::scrub_words();
+        check(&Gate {
+            cwd,
+            base,
+            head: &head,
+            keys: &keys,
+            words: words.as_deref(),
+        })
+    })();
+    let output = match &result {
+        Ok((log, _)) => log,
+        Err(error) => error,
+    };
+    finished["head_gate"] = head_gate::diagnostic(base, &head, result.is_ok(), output);
+    if !head.is_empty() {
+        finished["head"] = json!(head);
+    }
+    if result.is_err() {
+        finished["status"] = json!("failed");
+        finished["exit_code"] = json!(1);
+        finished["reason"] = json!("head_gate_rejected");
+    }
 }
 
 fn fleet_outcome(record: &Value, agents: &[Value], observed: f64) -> Option<Value> {
@@ -299,3 +359,7 @@ mod tests {
         assert_eq!(lifecycle::page(state.path(), 0).unwrap()["next_cursor"], 2);
     }
 }
+
+#[cfg(test)]
+#[path = "external_run_gate_tests.rs"]
+mod gate_tests;
