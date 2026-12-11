@@ -2,8 +2,10 @@ use plangraph_cli::{
     atomic, env,
     setup::{self, Mode},
 };
+use saphyr::{LoadableYamlNode, Yaml};
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 fn manifest(format: &str, content: &str) -> String {
     format!("[[files]]\ncomponent='test'\ntarget='settings.json'\nformat='{format}'\ncontent='''{content}'''\n")
 }
@@ -124,9 +126,76 @@ fn inline_pat_and_key_credentials_are_refused_without_leaking_values() {
 fn setup_documentation_does_not_claim_windows_test_execution() {
     let documentation = include_str!("../../../docs/setup.md");
     assert!(!documentation.contains("contract tests run on Linux and Windows CI"));
-    assert!(documentation.contains(
+    assert!(!documentation.contains(
         "CI builds and tests this crate on Linux only; Windows CI does not compile or run it."
     ));
+    assert!(documentation.contains("Unix also checks filesystem permissions and symlink refusal."));
+}
+
+/// Follow the embedded setup manifest through the shipped binary in an isolated home.
+#[test]
+fn setup_cli_contract_uses_embedded_manifest_and_refuses_unparsable_env() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join(".config/plangraph/plangraph.env");
+    let cli = |args: &[&str], code: i32| {
+        let result = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .args(args)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("PLANGRAPH_ENV_FILE", &path)
+            .current_dir(home.path())
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(code), "{args:?}: {result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+
+    cli(&["setup", "check"], 1);
+    cli(&["setup", "apply", "--dry-run"], 0);
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    cli(&["setup", "apply"], 0);
+    let defaults = fs::read_to_string(&path).unwrap();
+    assert!(defaults.contains("PG_HEARTBEAT_S=900"));
+    let second = cli(&["setup", "apply"], 0);
+    assert!(
+        !second.is_empty() && second.lines().all(|line| line.contains("skipped")),
+        "{second}"
+    );
+    cli(&["setup", "check"], 0);
+    cli(&["env", "check"], 0);
+
+    fs::write(&path, "PG_URL=http://127.0.0.1:8765\n").unwrap();
+    cli(&["setup", "check"], 1);
+    fs::write(&path, "invalid env line").unwrap();
+    cli(&["setup", "apply"], 2);
+    cli(&["env", "check"], 2);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "invalid env line");
+}
+
+/// The checked-in Windows workflow must exercise the portable setup contract.
+#[test]
+fn setup_documentation_matches_exercised_linux_and_windows_ci() {
+    let workflow = include_str!("../../../.github/workflows/tests.yml");
+    let documents = Yaml::load_from_str(workflow).unwrap();
+    let steps = documents[0]["jobs"]["rust-windows"]["steps"]
+        .as_sequence()
+        .unwrap();
+    let step = steps
+        .iter()
+        .find(|step| {
+            step.as_mapping_get("run").and_then(Yaml::as_str)
+                == Some("cargo test --locked -p plangraph-cli --test setup_contract --no-fail-fast")
+        })
+        .expect("native Windows CI must run setup_contract");
+    let condition = step["if"].as_str().unwrap();
+    assert!(condition.contains("!cancelled()"), "{condition}");
+    assert!(
+        condition.contains("needs.select.outputs.rust-packages == ''"),
+        "{condition}"
+    );
+    assert!(condition.contains("' plangraph-cli '"), "{condition}");
+    assert!(include_str!("../../../docs/setup.md")
+        .contains("Linux and Windows CI run the portable setup contract."));
 }
 
 #[test]

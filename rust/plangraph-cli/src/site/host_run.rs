@@ -5,13 +5,17 @@
 //! exit code, removes the worktree and exits nonzero when any command failed. Host route,
 //! WSL distribution and checkout root come from the host registry; the rest from the
 //! `[host_run]` table of the site config.
-use super::config::{expand, HostRun, SiteConfig};
+use super::config::{expand, SiteConfig};
+
+mod script;
 use pg_worker_core::host_profile::{
     home_form, Drive,
     DriveRole::{Build, Worktree},
 };
 use pg_worker_core::hosts::{HostEntry, HostRegistry, Transport};
+use pg_worker_core::run::record::new_run_id;
 use pg_worker_core::{cargo_cache, cargo_pool, host_command};
+pub use script::{script, sh_quote, Plan};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -62,23 +66,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     }
 }
 
-/// Single-quoted for a POSIX shell.
-pub fn sh_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-/// A configured remote value goes inside double quotes so `$HOME` expands; refuse anything
-/// that could end the quotes or start a command substitution.
-fn remote_value(key: &str, value: &str) -> Result<String, String> {
-    if value.is_empty() || value.contains(['"', '`', '\\', '\n', '\r']) || value.contains("$(") {
-        return Err(format!(
-            "site config host_run.{key} has characters host-run refuses"
-        ));
-    }
-    Ok(format!("\"{value}\""))
-}
-
-/// The worktree and bundle name: the checkout directory name, reduced to safe characters.
+/// A readable worktree label derived from the checkout directory name.
 pub fn run_name(checkout: &Path) -> String {
     let base = checkout
         .file_name()
@@ -86,6 +74,7 @@ pub fn run_name(checkout: &Path) -> String {
         .unwrap_or_default();
     let name: String = base
         .chars()
+        .take(80)
         .map(|c| {
             if c.is_ascii_alphanumeric() || "._-".contains(c) {
                 c
@@ -99,89 +88,6 @@ pub fn run_name(checkout: &Path) -> String {
     } else {
         name
     }
-}
-
-pub struct Plan<'a> {
-    pub root: &'a str,
-    pub name: &'a str,
-    /// Commit id or the ref the bundle is fetched into.
-    pub git_ref: &'a str,
-    /// Remote path of the uploaded bundle, when HEAD is not on the base ref.
-    pub bundle: Option<&'a str>,
-    pub commands: &'a [String],
-    pub full_output: bool,
-    pub remove_bundle_ref: bool,
-}
-
-/// The script the host's shell reads on stdin.
-pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
-    let (remote, branch) = cfg
-        .base
-        .split_once('/')
-        .filter(|(r, b)| !r.is_empty() && !b.is_empty())
-        .ok_or("site config host_run.base must be REMOTE/BRANCH")?;
-    let work = remote_value(
-        "work_dir",
-        &format!("{}/host-run-{}", cfg.work_dir, plan.name),
-    )?;
-    let target = remote_value("target_dir", &cfg.target_dir)?;
-    let mut path = String::new();
-    for dir in &cfg.path_prepend {
-        let quoted = remote_value("path_prepend", dir)?;
-        path.push_str(quoted.trim_matches('"'));
-        path.push(':');
-    }
-    // A profile checkout may start with $HOME, which the host's shell expands.
-    let root = if plan.root.starts_with("$HOME/") {
-        remote_value("checkout", plan.root)?
-    } else {
-        sh_quote(plan.root)
-    };
-    let mut s = String::from("set -e\n");
-    s += &format!(
-        "cd {root}\ngit fetch -q {} {}\n",
-        sh_quote(remote),
-        sh_quote(branch)
-    );
-    if let Some(bundle) = plan.bundle {
-        s += &format!(
-            "git fetch -q {} +HEAD:{}\n",
-            sh_quote(bundle),
-            sh_quote(plan.git_ref)
-        );
-    }
-    s += &format!("W={work}\ngit worktree remove --force \"$W\" 2>/dev/null || true\n");
-    s += &format!(
-        "git worktree add -q --detach \"$W\" {}\ncd \"$W\"\nset +e\n",
-        sh_quote(plan.git_ref)
-    );
-    s += &format!("export CARGO_TARGET_DIR={target} PATH=\"{path}$PATH\"\n");
-    s += "echo \"host-run HEAD $(git log --oneline -1)\"\nfails=0\nL=$(mktemp)\n";
-    let read_output = if plan.full_output {
-        "cat".into()
-    } else {
-        format!("tail -n {}", cfg.tail_lines)
-    };
-    for command in plan.commands {
-        s += &format!(
-            "echo {}\nplangraph host-run --build-step {} {} >\"$L\" 2>&1\nrc=$?\n{read_output} \"$L\"\necho \"== rc=$rc\"\n[ \"$rc\" = 0 ] || fails=$((fails+1))\n",
-            sh_quote(&format!("== {command}")),
-            cfg.jobs,
-            sh_quote(command),
-        );
-    }
-    s += &format!("rm -f \"$L\"\ncd \"$HOME\"\ngit -C {root} worktree remove --force \"$W\"\n");
-    if let Some(bundle) = plan.bundle {
-        if plan.remove_bundle_ref {
-            s += &format!("git -C {root} update-ref -d {}\n", sh_quote(plan.git_ref));
-        }
-        s += &format!("rm -f {}\n", sh_quote(bundle));
-    }
-    s += &format!(
-        "echo \"host-run done commands={} failed=$fails\"\n[ \"$fails\" = 0 ]\n",
-        plan.commands.len()
-    );
-    Ok(s)
 }
 
 /// Execute one host-run command with a shared target lease and the pool's CPU budget.
@@ -375,12 +281,14 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
     )?
     .status
     .success();
-    let name = req
+    let run_id = new_run_id();
+    let label = req
         .run_key
         .clone()
         .unwrap_or_else(|| run_name(&req.checkout));
-    let git_ref = format!("refs/host-run/{name}");
-    let bundle_path = format!("/tmp/plangraph-host-run-{name}.bundle");
+    let name = format!("{label}-{run_id}");
+    let git_ref = format!("refs/host-run/{run_id}");
+    let bundle_path = format!("/tmp/plangraph-host-run-{run_id}.bundle");
     if !on_base {
         let local = tempfile::Builder::new()
             .suffix(".bundle")
@@ -416,7 +324,6 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
             bundle: (!on_base).then_some(bundle_path.as_str()),
             commands: &req.commands,
             full_output: req.full_output,
-            remove_bundle_ref: req.run_key.is_some(),
         },
     )?;
     let exit = feed(command(&prefix, &["bash", "-s"]), text.as_bytes())?;

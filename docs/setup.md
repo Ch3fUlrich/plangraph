@@ -52,5 +52,6 @@ ancestor replacement.
 
 Run `cargo test -p plangraph-cli` and
 `cargo clippy -p plangraph-cli --all-targets -- -D warnings` from `rust/`.
-The contract has portable Rust tests plus Unix-specific filesystem tests.
-CI builds and tests this crate on Linux only; Windows CI does not compile or run it.
+Linux and Windows CI run the portable setup contract. The suite drives setup and
+environment checks through the installed binary's entry point in a temporary home.
+Unix also checks filesystem permissions and symlink refusal.

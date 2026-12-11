@@ -220,16 +220,31 @@ jobs:
     if: *run-suites
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: keeper
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d keeper"
+          --health-interval 2s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - name: Run README 15-minute path in a clean Python 3.12 container
+        shell: bash
+        env:
+          PG_DSN: postgresql://postgres@postgres/keeper
+          POSTGRES_NETWORK: ${{ job.services.postgres.network }}
         run: |
           image=python:3.12
           if ! timeout 90 docker pull "$image"; then
             image=public.ecr.aws/docker/library/python:3.12
             timeout 90 docker pull "$image"
           fi
-          docker run --pull=never --rm -v "${{ github.workspace }}:/src:ro" "$image" bash -c '
+          docker run --pull=never --rm -i --network "$POSTGRES_NETWORK" -e PG_DSN \
+            -v "${{ github.workspace }}:/src:ro" "$image" bash -s <<'CONTAINER'
             set -euo pipefail
             CLONE_CONFIG=$(mktemp)
             printf "[safe]\n\tdirectory = /src\n\tdirectory = /src/.git\n" > "$CLONE_CONFIG"
@@ -237,40 +252,13 @@ jobs:
             rm "$CLONE_CONFIG"
             cd /work
             python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt
-            export PYTHONPATH=src
+            python -m pip install --quiet --no-deps -e '.[postgres]'
             python -m plangraph.render --snapshot examples/snapshot.json --out plan.html --cdn
             test -s plan.html
-            mkdir -p .keeper-demo && chmod 700 .keeper-demo
-            git init --quiet .keeper-demo/repo
-            ROOT=$(git rev-parse --show-toplevel)
-            python -c "import json, os; open(\".keeper-demo/config.json\", \"w\").write(json.dumps({\"db\": \"keeper.db\", \"snapshot\": \"plan.snapshot.json\", \"repos\": {\"demo\": {\"path\": os.path.abspath(\".keeper-demo/repo\"), \"ref\": \"HEAD\"}}}))"
-            chmod 600 .keeper-demo/config.json
-            export PG_CONFIG="$ROOT/.keeper-demo/config.json"
-            python -m plangraph.keeper.cli admin init --router router | awk -F": " "/token/{print \$NF}" > .keeper-demo/router.token
-            chmod 600 .keeper-demo/router.token
-            python -m plangraph.keeper.cli admin import examples/plans --as router
-            python -m plangraph.keeper.cli admin add-principal worker --role worker --projects orchard,lighthouse,demo --family codex | awk -F": " "/token/{print \$NF}" > .keeper-demo/worker.token
-            python -m plangraph.keeper.cli admin add-principal reviewer --role reviewer --projects orchard,lighthouse,demo --family gemini | awk -F": " "/token/{print \$NF}" > .keeper-demo/reviewer.token
-            chmod 600 .keeper-demo/worker.token .keeper-demo/reviewer.token
-            python -m plangraph.keeper.daemon --config "$PG_CONFIG" --host 127.0.0.1 --port 8765 --ready-file .keeper-demo/ready.json 2>.keeper-demo/daemon.err &
-            DAEMON_PID=$!
-            trap "kill $DAEMON_PID 2>/dev/null || true" EXIT
-            for _ in $(seq 1 50); do [ -f .keeper-demo/ready.json ] && break; sleep 0.2; done
-            test -f .keeper-demo/ready.json
-            export PG_URL=http://127.0.0.1:8765
-            python -c "import json; open(\".keeper-demo/item.json\", \"w\").write(json.dumps({\"items\": [{\"project\": \"demo\", \"id\": \"LOCAL-1\", \"title\": \"Verify local check\", \"description\": \"Why: exercise local keeper.\nHow: run a check and commit.\", \"done_criteria\": \"Local check exits 0 on commit.\", \"evidence_kinds\": [\"local\"], \"note\": \"no deploy needed: local quickstart\", \"review_tier\": \"standard\"}, {\"project\": \"demo\", \"id\": \"GOAL\", \"kind\": \"goal\", \"title\": \"Demo goal\", \"description\": \"Why: reach a goal in local demo.\nHow: depend on LOCAL-1.\", \"done_criteria\": \"Demo item complete.\", \"depends_on\": [\"demo:LOCAL-1\"], \"evidence_kinds\": [\"local\"], \"note\": \"no deploy needed: local quickstart\", \"review_tier\": \"standard\"}]}))"
-            PG_TOKEN_FILE=.keeper-demo/router.token python -m plangraph.keeper.cli define --file .keeper-demo/item.json
-            PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli claim demo:LOCAL-1
-            git -C .keeper-demo/repo -c user.name=readme-demo -c user.email=demo@example.invalid commit --allow-empty -m "demo: local check"
-            CHECK_COMMAND="python3 -c \"print(1)\""
-            CHECK_EXIT=0
-            bash -c "$CHECK_COMMAND" || CHECK_EXIT=$?
-            PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli evidence demo:LOCAL-1 --kind local --commit "$(git -C .keeper-demo/repo rev-parse HEAD)" --command "$CHECK_COMMAND" --exit-code "$CHECK_EXIT"
-            PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli submit demo:LOCAL-1
-            PG_TOKEN_FILE=.keeper-demo/reviewer.token python -m plangraph.keeper.cli verdict demo:LOCAL-1 --pass
-            PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli --json show demo:LOCAL-1 | python -c "import json,sys; d=json.load(sys.stdin); assert d[\"state\"]==\"done\", d"
-            ! grep -qE "Traceback|Fleet snapshot projection failed" .keeper-demo/daemon.err
-          '
+            sed -n '/^<!-- keeper-quickstart -->$/,/^```$/p' README.md | sed '1,2d;$d' > keeper-quickstart
+            test -s keeper-quickstart
+            bash keeper-quickstart
+          CONTAINER
 
   # One release build of the fleet projection helper per full run. The six Python jobs take it (the action
   # fleet-helper) when it is there, and build it themselves when it is not; it carries the id of the tree it was built from.
@@ -1192,6 +1180,9 @@ jobs:
       - name: cargo test -p pg-spawnd
         if: needs.select.outputs.affected != 'true' && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd '))
         run: cargo test -p pg-spawnd --no-fail-fast
+      - name: Setup contract on Windows
+        if: ${{ !cancelled() && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' plangraph-cli ')) }}
+        run: cargo test --locked -p plangraph-cli --test setup_contract --no-fail-fast
       - uses: actions/setup-python@v5
         if: needs.select.outputs.affected == 'true'
         with: {python-version: "3.12"}
