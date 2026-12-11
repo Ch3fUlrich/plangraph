@@ -159,6 +159,13 @@ settings, the merge into production, a deploy, a live keeper change, the feeder 
 production needs no word. When he is away, continue on the defaults he accepted and keep a two-minute summary
 ready: what landed, what is green, what is red, what he must decide.
 
+A question never stops work. The owner answers when he has time: the question waits in the next summary, and
+everything else continues, work stacked on a train that waits for its merge word included. Open no question
+dialog, and make no tool call that can open a permission prompt; a session once stood still for six hours on
+one. Every launch and every resume passes the launch record's permission mode, model, effort, context caps and
+MCP configuration. Set a recurring 15-minute wake-up at the start of a session and after every resume, so no
+single wait can stop the passes.
+
 ## How this intent survives a handoff
 
 Sessions load the skill from the main checkout, so an order written only on a branch, in a handoff or in
