@@ -129,7 +129,10 @@ fn a_wrapper_with_option_values_still_runs_the_printing_verb() {
         assert!(bash(&f, command).is_some(), "{command}");
     }
     assert_eq!(bash(&f, "timeout 5s ls ~/.config/plangraph"), None);
-    assert_eq!(bash(&f, "sudo -u root wc -c ~/.config/plangraph/client.key"), None);
+    assert_eq!(
+        bash(&f, "sudo -u root wc -c ~/.config/plangraph/client.key"),
+        None
+    );
 }
 
 #[test]
