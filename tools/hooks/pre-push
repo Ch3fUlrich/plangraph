@@ -32,7 +32,7 @@ Install: git config core.hooksPath tools/hooks (see CONTRIBUTING.md).
 from __future__ import annotations
 
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 import time
 import json
 import tempfile
@@ -49,7 +49,9 @@ FILE_SIZE = TOOLS / "check_file_size.py"
 CHANGELOG_DOCS = TOOLS / "check_changelog_docs.py"
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(SPLIT))
+sys.path.insert(0, str(TOOLS / "hooks"))
 import scrub_check as sc  # noqa: E402
+from redact_common import redact_credentials  # noqa: E402
 
 # Public allow-lists reviewed into the repo; loaded always so pushes of already
 # vetted files behave like the CI tree scan.  Never a place for private words.
@@ -447,13 +449,54 @@ def preflight_policy_tools(root):
         yield tmp
 
 
+class _GateStderr:
+    """Forward diagnostics while retaining the last named pre-push refusal."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.reason = ""
+
+    def write(self, text):
+        for line in text.splitlines():
+            if line.startswith("pre-push: ") and ("refus" in line or "failed" in line):
+                self.reason = line.removeprefix("pre-push: ")
+        return self.stream.write(text)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def _record_refusal(reason, outcome):
+    """Append one private event for a push without a native writer's run record."""
+    if not outcome or os.environ.get("PLANGRAPH_NATIVE_PUSH_RECORD") == "1":
+        return
+    state = Path(os.environ.get("PLANGRAPH_STATE_DIR", Path.home() / ".local/state/plangraph"))
+    payload = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+               "reason": redact_credentials(reason or f"pre-push gate exit {outcome}")[:512]}
+    try:
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(state / "pre-push-refusals.jsonl", flags, 0o600), "ab") as log:
+            log.write((json.dumps(payload) + "\n").encode("utf-8"))
+    except OSError:
+        print("pre-push: could not record refusal", file=sys.stderr)
+
+
 def main():
     started = time.time_ns() // 1_000_000
-    try:
-        outcome = push_main()
-    except subprocess.TimeoutExpired:
-        print("pre-push: subprocess timeout: push refused", file=sys.stderr)
-        outcome = 1
+    diagnostics = _GateStderr(sys.stderr)
+    with redirect_stderr(diagnostics):
+        try:
+            outcome = push_main()
+        except subprocess.TimeoutExpired:
+            print("pre-push: subprocess timeout: push refused", file=sys.stderr)
+            outcome = 1
+        except SystemExit as error:
+            if not isinstance(error.code, str):
+                raise
+            print(error.code, file=sys.stderr)
+            outcome = 1
+    _record_refusal(diagnostics.reason, outcome)
     repo, batch, head = (os.environ.get(name) for name in
                          ("PG_LANDING_REPO", "PG_LANDING_BATCH", "PG_LANDING_STAGE_HEAD"))
     if repo and batch and head:

@@ -172,7 +172,13 @@ impl Host {
         pg_worker_core::fast_check_stamp::push_with_receipt(&self.cwd, head, target, |args| {
             let mut command = self.command("git");
             self.apply_cargo_build(&mut command)?;
-            output(command.arg("-C").arg(&self.cwd).args(args))
+            output(
+                command
+                    .arg("-C")
+                    .arg(&self.cwd)
+                    .args(args)
+                    .env("PLANGRAPH_NATIVE_PUSH_RECORD", "1"),
+            )
         })
     }
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {

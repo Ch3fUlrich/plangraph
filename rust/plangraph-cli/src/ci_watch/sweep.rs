@@ -18,12 +18,18 @@ pub(super) enum Lane {
     None,
 }
 
+/// Whether a pull request is reserved for an operator's CI probe.
+pub(super) fn is_probe(pr: &Value) -> bool {
+    pr["title"].as_str().is_some_and(|title| {
+        title
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("ci probe:")
+    })
+}
+
 pub(super) fn lane(pr: &Value) -> Lane {
-    if pr["draft"].as_bool().unwrap_or(false)
-        || pr["title"]
-            .as_str()
-            .is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("ci probe:"))
-    {
+    if pr["draft"].as_bool().unwrap_or(false) || is_probe(pr) {
         Lane::None
     } else if pr["head"]["ref"]
         .as_str()

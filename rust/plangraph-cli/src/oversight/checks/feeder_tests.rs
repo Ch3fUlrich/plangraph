@@ -14,6 +14,7 @@ fn check(id: &str, probe: &FakeProbe, now: i64, prior: Value) -> Observation {
     super::evaluate(&Context {
         check: config.check.iter().find(|row| row.id == id).unwrap(),
         probe,
+        env: &Default::default(),
         home: Path::new(HOME),
         prior,
         now,

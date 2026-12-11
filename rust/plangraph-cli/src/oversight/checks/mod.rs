@@ -2,13 +2,14 @@ use super::config::{Check, RUNNER_PERIOD};
 use super::finding::{Severity, Signal};
 use super::probe::Probe;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 mod feeder;
 #[cfg(test)]
 mod feeder_tests;
+pub(super) mod friction;
 
-pub(super) const CHECK_IDS: &[&str] = &["feeder.error", "oversight.stale"];
+pub(super) const CHECK_IDS: &[&str] = &["feeder.error", "oversight.stale", friction::ID];
 #[cfg(test)]
 pub(super) const META_IDS: &[&str] = &["oversight.blind"];
 
@@ -21,6 +22,7 @@ pub(super) fn heartbeat_is_stale(age: Option<i64>) -> bool {
 pub(super) struct Context<'a> {
     pub check: &'a Check,
     pub probe: &'a dyn Probe,
+    pub env: &'a BTreeMap<String, String>,
     pub home: &'a Path,
     pub prior: Value,
     pub now: i64,
@@ -31,10 +33,12 @@ pub(super) struct Observation {
     pub signals: Vec<Signal>,
     pub data: Value,
     pub complete: bool,
+    pub blind: Option<String>,
 }
 
 pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
     match ctx.check.id.as_str() {
+        friction::ID => friction::evaluate(ctx),
         "feeder.error" => feeder::evaluate(ctx),
         "oversight.stale" => Ok(stale(ctx.heartbeat_age)),
         id => Err(format!("{id} has no evaluator")),
@@ -55,5 +59,6 @@ fn stale(age: Option<i64>) -> Observation {
         signals: signal.into_iter().collect(),
         data: Value::Null,
         complete: true,
+        blind: None,
     }
 }

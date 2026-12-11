@@ -27,3 +27,13 @@ period = 60
 hosts = ["all"]
 dedup = "oversight.stale:<host>"
 to = ["overseer"]
+
+[[check]]
+id = "friction.untracked"
+signal = "untracked failures in the last day and currently failed user units"
+algorithm = "threshold"
+period = 1800
+hosts = ["keeper"]
+dedup = "<check>:<host>:<normalized reason>"
+to = ["orchestrator", "overseer"]
+clear_after = 1
