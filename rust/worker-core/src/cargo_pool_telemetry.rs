@@ -46,6 +46,21 @@ pub fn record_lock_wait(state: &Path, sample: &LockWaitSample) -> io::Result<()>
 }
 
 pub fn summarize_lock_waits(state: &Path) -> io::Result<BTreeMap<String, LockWaitSummary>> {
+    summarize_since(state, None)
+}
+
+/// Summarize measured Cargo time for the given observation window.
+pub fn summarize_recent_lock_waits(
+    state: &Path,
+    now: u64,
+) -> io::Result<BTreeMap<String, LockWaitSummary>> {
+    summarize_since(state, Some(now))
+}
+
+fn summarize_since(
+    state: &Path,
+    now: Option<u64>,
+) -> io::Result<BTreeMap<String, LockWaitSummary>> {
     let path = state.join(LOCK_WAIT_LOG);
     let content = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -59,6 +74,9 @@ pub fn summarize_lock_waits(state: &Path) -> io::Result<BTreeMap<String, LockWai
             continue;
         }
         let sample: LockWaitSample = serde_json::from_str(trimmed).map_err(io::Error::other)?;
+        if now.is_some_and(|now| sample.ts > now || now - sample.ts > 3600) {
+            continue;
+        }
         let entry = summary.entry(sample.host).or_default();
         entry.builds += 1;
         entry.build_ms += sample.build_ms;
@@ -113,4 +131,93 @@ pub fn host_name() -> String {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// One fast-check admission wait. The same row is updated when a slot is granted or refused.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckQueueWait {
+    pub host: String,
+    pub run_id: String,
+    pub pid: u32,
+    #[serde(default)]
+    pub process_start: Option<u64>,
+    pub started: u64,
+    pub finished: Option<u64>,
+    pub waited_ms: u64,
+    pub queued_on: Vec<CheckQueueHolder>,
+}
+
+/// A leased check slot and the process recorded by the existing Cargo pool lease.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckQueueHolder {
+    pub lock_path: std::path::PathBuf,
+    pub pid: Option<u32>,
+    pub run_id: Option<String>,
+}
+
+/// Publish the current wait or its final duration at its stable per-run location.
+pub fn record_check_queue(state: &Path, row: &CheckQueueWait) -> io::Result<()> {
+    let directory = state.join("cargo-check-waits");
+    crate::run::record_io::ensure_private_dir(&directory)?;
+    let path = directory.join(format!("{}-{}.json", row.pid, row.started));
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut recorded = row.clone();
+    #[cfg(target_os = "linux")]
+    if recorded.finished.is_none() && recorded.process_start.is_none() {
+        recorded.process_start =
+            crate::run::group_unix::proc_start_time(Path::new("/proc"), row.pid);
+    }
+    let bytes = serde_json::to_vec(&recorded).map_err(io::Error::other)?;
+    crate::run::record_io::atomic_write_private(&path, &bytes)
+}
+
+/// Read recent and active check queue waits from the same rows the admission path updates.
+pub fn check_queue_waits(state: &Path, now: u64) -> io::Result<Vec<CheckQueueWait>> {
+    let directory = state.join("cargo-check-waits");
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && state.is_dir() => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut rows = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() || entry.path().extension().is_none_or(|ext| ext != "json")
+        {
+            continue;
+        }
+        let row: CheckQueueWait =
+            serde_json::from_reader(fs::File::open(entry.path())?).map_err(io::Error::other)?;
+        let active = row.finished.is_none() && check_process_alive(&row)?;
+        let recent = row
+            .finished
+            .is_some_and(|end| now >= end && now - end <= 3600);
+        if active || recent {
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+/// Verify the process identity of an unfinished admission without trusting a reused PID.
+fn check_process_alive(row: &CheckQueueWait) -> io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::slots::{GroupLiveness, LinuxLiveness, ProcessState};
+        let start = row
+            .process_start
+            .ok_or_else(|| io::Error::other("check queue process identity unavailable"))?;
+        match LinuxLiveness::host().process_state(row.pid, start) {
+            ProcessState::Alive => Ok(true),
+            ProcessState::Dead => Ok(false),
+            ProcessState::Unknown => {
+                Err(io::Error::other("check queue process liveness unavailable"))
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = row;
+        Err(io::Error::other("check queue process liveness unsupported"))
+    }
 }

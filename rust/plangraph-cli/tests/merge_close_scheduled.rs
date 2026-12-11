@@ -328,3 +328,78 @@ fn a_state_path_without_a_file_name_is_refused_before_any_keeper_request() {
     assert_eq!(fs::read_to_string(&log).unwrap(), "", "no keeper request");
     assert!(!root.path().join(".lock").exists());
 }
+
+#[test]
+fn status_timeout_during_refresh_retries_until_ready() {
+    let control = Script::new([
+        (json!({"refresh":"start"}), json!({"scan":"running"})),
+        (
+            json!({"refresh":"status"}),
+            json!("keeper request timed out"),
+        ),
+        (json!({"refresh":"status"}), json!({"scan":"ready"})),
+        (json!({"refresh":"projects"}), json!({"projects":[]})),
+    ]);
+    let keeper = Script::new([]);
+    let pass = run_pass(
+        &keeper,
+        &control,
+        None,
+        true,
+        None,
+        false,
+        ScheduleTiming::new(Duration::from_secs(2), Duration::from_secs(4)),
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert!(matches!(pass, Pass::Done(_)));
+    control.assert_finished();
+    keeper.assert_finished();
+}
+
+#[cfg(unix)]
+#[test]
+fn reconcile_cli_skips_running_refresh_and_fails_on_real_error() {
+    use std::{fs, process::Command};
+
+    let root = tempfile::tempdir().unwrap();
+    let token = root.path().join("token");
+    let state = root.path().join("watch.json");
+    fs::write(&token, "fixture").unwrap();
+    fs::write(&state, "last proposal").unwrap();
+    pg_worker_core::executable_test_support::write_executable(
+        root.path().join("curl"),
+        r#"#!/bin/sh
+case "$*" in
+  *'"refresh":"start"'*|*'"refresh":"status"'*) printf '{"scan":"%s"}\n200' "$SCAN" ;;
+  *) exit 22 ;;
+esac
+"#,
+    );
+    for (scan, expected) in [("running", 0), ("failed", 1)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .args(["reconcile-merged", "--dry-run", "--state"])
+            .arg(&state)
+            .env_clear()
+            .env("HOME", root.path())
+            .env("PATH", root.path())
+            .env("PG_URL", "http://127.0.0.1")
+            .env("PG_TOKEN_FILE", &token)
+            .env("PG_MERGE_CLOSE_REFRESH_WAIT_SECS", "0")
+            .env("SCAN", scan)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+        if scan == "running" {
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                "refresh_pending\t0\n"
+            );
+        } else {
+            assert!(String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("refresh failed"));
+        }
+        assert_eq!(fs::read_to_string(&state).unwrap(), "last proposal");
+    }
+}

@@ -70,7 +70,7 @@ Outside lane preflight, with sccache on PATH and the effective `RUSTC_WRAPPER` b
 With Keeper configured, `push` journals the open train manifest and `review` refreshes it for a pushed train. `land` checks keeper dependencies before merging. Each dependency must be done, present in the same train, or recorded as included in an earlier landed train. `abort` marks an unmerged train abandoned. Run `tools/merge_batch.py settle` from a checkout of the same repository to reconcile trains. The lander freezes the mode and receipt inputs before attempting to land. The journal can supply those inputs if local state is lost. Tested fast-forward settlement requires an explicit seat-policy acknowledgement at item closure. Settlement leaves open PRs pending, marks closed unmerged PRs abandoned, and verifies merged commits on main before saving the checked part outcomes and advancing the cursor. A documentation fold failure is reported while settlement continues. The [keeper deployment notes](docs/keeper-postgres.md#schema-and-migrations) cover host verification, guarded writer stops, and the landing timeline.
 `tools/merge_batch.py push` also waits without an overall deadline and forwards
 git and hook output to stderr while the hook enforces its per-step bounds.
-Preflight, the affected-test runner and `plangraph fast-checks` put rustup's bin directory (`$CARGO_HOME/bin`, else `~/.cargo/bin`) first on their children's `PATH` when it is missing, so they find cargo from a non-login shell. `plangraph fast-checks` leases its own cargo pool slot (`<target>-pool/slot-N`) and, with every slot taken, shares the writers' target under their shared lease; it lints only the crates whose sources changed and tests those crates and their dependents in one cargo call. The Rust step resolves `protoc` (`PROTOC`, then `~/.local/bin/protoc`, then `PATH`) before cargo when a target pulls a protobuf build script, and refuses within a second with a named message when it is missing. The shared subprocess runner kills the process group on a caller-supplied
+Preflight, the affected-test runner and `plangraph fast-checks` put rustup's bin directory (`$CARGO_HOME/bin`, else `~/.cargo/bin`) first on their children's `PATH` when it is missing, so they find cargo from a non-login shell. `plangraph fast-checks` leases its own cargo pool check slot (`<target>-pool/slot-N`, never slot zero, the writers' target) and, with every check slot taken, waits for one (`PG_FAST_CHECK_SLOT_WAIT_S`, default 900) and then exits 75 busy; a pool of one slot has no check slot and answers busy at once. It lints only the crates whose sources changed and tests those crates and their dependents in one cargo call. The Rust step resolves `protoc` (`PROTOC`, then `~/.local/bin/protoc`, then `PATH`) before cargo when a target pulls a protobuf build script, and refuses within a second with a named message when it is missing. The shared subprocess runner kills the process group on a caller-supplied
 timeout or interruption, including nested worker sessions on Linux, then reaps
 git before reporting the failure.
 When a Rust compile check fails in the shared target, preflight logs the clean target
@@ -727,10 +727,13 @@ existing Python command retained as a launcher. Added allowlist entries need
 base-revision OPERATOR authority; D-5840 and D-5830 do not count. See
 [the migration plan](docs/PY-TO-RUST-MIGRATION-PLAN.md) for the index and first ports.
 
-The pre-push hook checks commit trailers on `origin/main..head` before scrub and
-preflight. It queries open PR heads and checks
-foreign merges when gh/network access is available; offline pushes still run the
-local trailer gate and explicitly report the skipped open-PR check.
+The pre-push hook runs `git diff --check origin/main...head` on the committed
+tree and checks commit trailers on `origin/main..head` before scrub and
+preflight. It queries open PR heads and checks foreign merges when gh/network
+access is available; offline pushes still run the local trailer gate and
+explicitly report the skipped open-PR check. Whitespace diagnostics show the
+path, line and Git rule. Refused pushes outside a native writer run leave a private event for
+`plangraph oversight run --check friction.untracked`.
 For a landing train re-push, keep the folded parts' head SHAs in the train PR's
 part table. `merge_batch push` uses the batch's saved part heads for the first
 push, before the batch PR exists. See [the commit gate](docs/ci-gate.md).
@@ -832,7 +835,8 @@ denies:
   shell running the loop. Wait on the PID or unit, or use the background mode.
 - Bare `pytest` / `cargo test` runs when host opt-in `pgtest-required` is present (`docs/TESTING.md`).
 - A `cargo` build, check, test, clippy or run whose resolved target directory (through `cd`, `-C`,
-  `--manifest-path`, `CARGO_TARGET_DIR`, `pgtest`, `env -S`) lies in a main checkout or
+  `--manifest-path`, `CARGO_TARGET_DIR`, `pgtest`, `env -C`, `env -S`, and Cargo
+  `-C DIR` or `-CDIR`) lies in a main checkout or
   `.claude/worktrees` (`docs/TESTING.md`).
 
 ## Skill lint (`tools/skill-rules.py`)
@@ -845,6 +849,13 @@ config keys they name, never from absolute paths.
 `tools/apply_batch.py` also accepts a role-l1 token that holds a router-written apply grant
 (`pg grant-apply NAME PROJECT`); the keeper refuses any key outside the granted projects and posts
 one `granted_apply` report line per applied batch to `routing`.
+
+When developing an apply batch, use `--dry-run` to check its shape and run the
+checkout's Keeper definition-text guards without contacting Keeper. Use
+`--dry-run --preview` to check the batch against current Keeper state. Split
+large atomic batches into dependency-closed groups of at most 100 operations.
+If a mutation reports an unknown outcome, reconcile its operation fingerprint
+against Keeper history before retrying. [Batch reference](docs/BATCH.md)
 
 The Bash and context guards have a fail-closed fleet registration and an
 isolated missing-file, crash, and timeout fixture. [Guard hooks](docs/guard-hooks.md)

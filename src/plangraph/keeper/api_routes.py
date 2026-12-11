@@ -32,7 +32,7 @@ READ_VERBS = {"ready", "show", "blocked", "waves", "critical_path", "percent",
               "review_receipts"}
 WRITE_VERBS = {"create_items", "import_items", "edit_definition",
                "set_priority", "claim", "claim_batch", "delegate", "heartbeat", "heartbeat_batch", "release",
-               "add_evidence", "add_evidence_router", "incident", "submit", "verdict",
+               "add_evidence", "add_evidence_router", "incident", "reconfirm", "submit", "verdict",
                "cancel", "reap", "waive_second_family", "close_on_decision",
                "set_legacy_state", "apply_ops", "migrate_descriptions",
                "grant_apply", "revoke_apply",
@@ -340,6 +340,8 @@ def _worker_claim(store, principal, body, need):
 
 
 ROUTER_VERBS = {"mint_run_token": _mint_run_token,
+                "reconfirm": lambda store, principal, body, need:
+                    store.reconfirm(principal, need(body, "key"), body.get("decision")),
                 "close_merged": lambda store, principal, body, need: store.close_merged(
                     principal, body.get("key"), body.get("decision_id"),
                     # Omission requests recovery; explicit JSON null is malformed.

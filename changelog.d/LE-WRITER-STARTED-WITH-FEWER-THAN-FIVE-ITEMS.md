@@ -1,0 +1,1 @@
+`plangraph batch form` proposes related batches of five to twenty eligible items from Keeper and the live writer inventory, with their spawn cards. Install the updated plangraph CLI to use the command.

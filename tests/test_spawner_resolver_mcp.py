@@ -209,7 +209,7 @@ def test_clients_offline_emergency_fallback():
     # Agy standalone fallback
     cmd_agy = build_command(prompt=prompt, model_or_combo="agy/claude-sonnet-5-5-high", gateway_online=False)
     assert cmd_agy[0] == "agy"
-    assert "--dangerously-skip-permissions" in cmd_agy
+    assert "--dangerously-skip-permissions" not in cmd_agy
     assert "-p" in cmd_agy
 
     # Qoder standalone fallback

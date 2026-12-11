@@ -90,12 +90,12 @@ impl Effects for Fake {
         self.fixes.push(run);
         Ok(self.fix_task_key(run, episode, d))
     }
-    fn close_fix_task(&mut self, key: &str) -> Result<(), String> {
+    fn close_fix_task(&mut self, key: &str) -> Result<bool, String> {
         if self.close_fails {
             return Err("keeper down".into());
         }
         self.closed.push(key.to_owned());
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -629,7 +629,7 @@ fn each_red_episode_of_a_run_gets_its_own_fix_task_identity() {
         },
         close: |k: &str| {
             closed.push(k.to_owned());
-            Ok(())
+            Ok(true)
         },
     };
     let mut state = FreezeState::default();
@@ -756,7 +756,7 @@ fn a_lost_first_creation_reply_still_advances_the_episode_so_the_next_red_gets_a
         },
         close: |k: &str| {
             closed.push(k.to_owned());
-            Ok(())
+            Ok(true)
         },
     };
     let mut state = FreezeState::default();

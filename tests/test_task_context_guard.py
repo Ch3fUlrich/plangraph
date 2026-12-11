@@ -589,3 +589,51 @@ def test_a_closes_clause_cannot_hide_an_independent_scope_change(w, decisions):
     _mk(w, defn("A", description="per D-10"))
     _decide(decisions, 20, "demo:A scope changed. Closes: demo:A")
     assert "D-20" in _refuses(w, "demo:A")
+
+
+def test_reconfirm_sets_an_audited_floor_for_readiness_and_both_claims(w, decisions):
+    """One router confirmation clears only the reviewed rows for that item."""
+    _mk(w, defn("A", description="per D-10"), defn("B", description="per D-10"))
+    _decide(decisions, 20, "Supersedes D-10. Scope changes for demo:A and demo:B.")
+    router, system = w.p("router"), w.p("system")
+    with pytest.raises(Refused, match="premise D-10 superseded by D-20"):
+        w.store.worker_claim_lease(system, "demo:A")
+    with pytest.raises(Refused, match="not_found"):
+        w.store.reconfirm(router, "demo:A", "D-99")
+    with pytest.raises(Refused, match="forbidden"):
+        w.store.reconfirm(w.p("l1main"), "demo:A", "D-20")
+    assert w.store.reconfirm(router, "demo:A", "D-20") == {
+        "key": "demo:A", "reconfirmed": "D-20"}
+    assert w.store.show(router, "demo:A")["description"] == "per D-10"
+    assert _newer(w, "demo:B") == ["D-20"]
+    ready = w.store.ready_data(router, project="demo")
+    assert any(item["key"] == "demo:A" for item in ready["items"])
+    assert w.store.worker_claim_lease(system, "demo:A")["epoch"] == 1
+    assert w.store.reconfirm(router, "demo:B", "D-20")["reconfirmed"] == "D-20"
+    assert w.store.claim(w.p("l1main"), "demo:B")["epoch"] == 1
+    w.store.release(w.p("l1main"), "demo:B", 1)
+    _decide(decisions, 30, "demo:A and demo:B scope changes again.")
+    assert _newer(w, "demo:A") == ["D-30"]
+    assert "D-30" in _refuses(w, "demo:B")
+    event = w.conn.execute(
+        "SELECT actor, payload FROM events WHERE type='premise_reconfirmed' AND key=?",
+        ("demo:A",)).fetchone()
+    assert event["actor"] == "router" and json.loads(event["payload"])["decision"] == "D-20"
+    assert w.store.verify_integrity() == []
+
+
+def test_session_metadata_on_one_item_does_not_move_another_items_floor(w, decisions):
+    """A stale fallback-based premise still refuses when another event names a session."""
+    _mk(w, defn("A", description="per D-10", session="D-999999"), defn("B"))
+    _decide(decisions, 20, "demo:B scope changed.")
+    assert "D-20" in _refuses(w, "demo:B")
+
+
+def test_explicit_definition_note_cites_a_premise_without_folded_metadata(w, decisions):
+    """The original note is premise input and folded session metadata is not."""
+    _mk(w, defn("A", description="per D-10", note="Premise per D-20",
+                session="D-999999"), defn("B"))
+    _decide(decisions, 20, "demo:A sets the premise.")
+    assert w.store.claim(w.p("l1main"), "demo:A")["epoch"] == 1
+    _decide(decisions, 30, "demo:B scope changed.")
+    assert "D-30" in _refuses(w, "demo:B")

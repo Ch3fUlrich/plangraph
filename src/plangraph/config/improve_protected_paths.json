@@ -1,0 +1,14 @@
+[
+  "^(?:tools/(?:ci_commit_[^/]*|gate_wiring_check[^/]*|check_[^/]*|preflight[^/]*|merge_gate[^/]*|bench_gate|hooks/[^/]*)|\\.githooks/.*|rust/plangraph-cli/src/land/(?:accept|chain|cli|go_verify|main_state|registrar|resolve)[^/]*|(?:.*/)?\\.gitattributes)$",
+  "^(?:.*/)?[^/]*(?:guard|validator|hook)s?[^/]*\\.(?:py|rs|sh|toml)$",
+  "^(?:.*/)?tools/seat_[^/]+\\.py$",
+  "^(?:.*/)?src/plangraph/routing_support/risk\\.py$",
+  "^(?:.*/)?src/plangraph/spawner/(?:opencode_isolation|runner|service|prompt_input)\\.py$",
+  "^(?:.*/)?src/plangraph/review/family\\.py$",
+  "^(?:.*/)?rust/worker-core/src/writer_families[^/]*\\.rs$",
+  "^\\.github/workflows/",
+  "^src/plangraph/(?:governor/metrics|keeper/store_metrics)\\.py$",
+  "^src/plangraph/fleet_bus/discovery\\.py$",
+  "^(?:src/plangraph/spawner/served_telemetry\\.py|rust/pg-telemetry/|rust/worker-core/src/(?:cargo_pool_telemetry|host_metrics)\\.rs$)",
+  "^src/plangraph/config/improve_protected_paths\\.json$"
+]

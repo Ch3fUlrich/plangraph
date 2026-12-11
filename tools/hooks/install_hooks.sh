@@ -47,6 +47,8 @@
 # Optional Rust session guards are installed with --session-rust. Register
 # the Stop event with:
 #   sh -c 'test -x "$1" || exit 1; exec "$1" lesson-stop' _ DEST/pg-hook
+# Register PreToolUse (Bash|Read|Grep, onFailure block) with:
+#   sh -c 'test -x "$1" || exit 1; exec "$1" secret-read' _ DEST/pg-hook
 # See docs/rust-hooks.md for the ledger contract. Register PreToolUse
 # for SendMessage with message-route alone (it runs the message-time check and
 # the routine-line diversion on one clock reading; never register message-time

@@ -13,7 +13,7 @@ pub struct GhEffects<
     'a,
     G: Github,
     F: FnMut(&mut Task) -> Result<bool>,
-    C: FnMut(&str) -> Result<()>,
+    C: FnMut(&str) -> Result<bool>,
 > {
     pub gh: &'a mut G,
     pub repo: String,
@@ -23,7 +23,7 @@ pub struct GhEffects<
     pub close: C,
 }
 
-impl<G: Github, F: FnMut(&mut Task) -> Result<bool>, C: FnMut(&str) -> Result<()>> Effects
+impl<G: Github, F: FnMut(&mut Task) -> Result<bool>, C: FnMut(&str) -> Result<bool>> Effects
     for GhEffects<'_, G, F, C>
 {
     fn attempts(&mut self, run: u64) -> Result<(u32, bool)> {
@@ -124,15 +124,18 @@ impl<G: Github, F: FnMut(&mut Task) -> Result<bool>, C: FnMut(&str) -> Result<()
         }
         Ok(key)
     }
-    fn close_fix_task(&mut self, key: &str) -> Result<()> {
+    fn close_fix_task(&mut self, key: &str) -> Result<bool> {
         let keeper_key = super::load_tasks(&self.dir.join("tasks.jsonl"))?
             .get(key)
             .and_then(|t| t.keeper_key.clone())
             .unwrap_or_else(|| key.to_owned());
-        (self.close)(&keeper_key)?;
-        super::update_tasks(&self.dir.join("tasks.jsonl"), |tasks| {
-            tasks.remove(key);
-        })
+        let closed = (self.close)(&keeper_key)?;
+        if closed {
+            super::update_tasks(&self.dir.join("tasks.jsonl"), |tasks| {
+                tasks.remove(key);
+            })?;
+        }
+        Ok(closed)
     }
 }
 
@@ -379,18 +382,4 @@ pub fn route_owned(dir: &Path, task: &Task, now: i64) -> Result<bool> {
         &system_now,
     )?;
     Ok(true)
-}
-
-/// Intake path: a failing batch head goes to the batch, everything else to the keeper fix lane.
-pub fn route_or_define(
-    dir: &Path,
-    task: &mut Task,
-    now: i64,
-    keeper: impl FnOnce(&mut Task) -> Result<bool>,
-) -> Result<bool> {
-    // The record is open and addressed to the batch: no unassigned fix lane is created.
-    if route_owned(dir, task, now)? {
-        return Ok(true);
-    }
-    keeper(task)
 }

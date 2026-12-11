@@ -31,6 +31,7 @@ impl Severity {
 #[derive(Clone, Debug)]
 pub(super) struct Signal {
     pub subject: String,
+    pub window_count: Option<u64>,
     pub severity: Severity,
     pub summary: String,
     pub evidence: serde_json::Value,
@@ -40,6 +41,7 @@ impl Signal {
     pub(super) fn new(subject: &str, severity: Severity, summary: &str) -> Self {
         Self {
             subject: subject.into(),
+            window_count: None,
             severity,
             summary: one_line(summary, 200),
             evidence: serde_json::json!({}),
@@ -128,7 +130,7 @@ impl Finding {
             state: State::Open,
             first_seen: at,
             last_seen: at,
-            count: 1,
+            count: signal.window_count.unwrap_or(1),
             reopened: 0,
             summary: signal.summary,
             evidence: signal.evidence,

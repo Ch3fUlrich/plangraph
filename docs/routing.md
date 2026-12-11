@@ -432,3 +432,12 @@ Review seats per leg are bounded by `route_policy.json` `review_seat_admission`;
 
 `planner.context_pack` puts the card and files first and the check-output tail last, so a
 `check_fail` retry shares a byte-identical prefix; layout in `docs/PLANNER-KIT.md`.
+
+### Improvement evaluator paths
+
+The Rule 3.3 classifier reads
+`src/plangraph/config/improve_protected_paths.json`. Its entries are regular
+expressions over normalized repository-relative paths. The list covers the
+existing gate and landing-verifier paths, CI workflows, metric definitions,
+telemetry writers, discovery policy, and the list itself. Add evaluation
+assets to this list when they enter the repository.

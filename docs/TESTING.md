@@ -113,6 +113,10 @@ doctests through Cargo. Preflight prints `HUNG <binary>::<test>` for a nextest
 `TIMEOUT` and fails the Rust check. The repository and preflight require a
 nonempty `# reason:` comment above any nextest timeout override.
 
+The hosted `rust-test` jobs reuse the archive's `pg-spawnd` executable once the
+test helper verifies that the namespace target is the current shard's private
+target. Local checkouts that share a Cargo target keep checkout-specific CLI builds.
+
 `tools/preflight.py` runs its Rust family with a private `CARGO_TARGET_DIR`
 (`preflight-cargo-*` under `PLANGRAPH_PREFLIGHT_RUN_DIR`, default the parent of
 the shared target) so concurrent pushes do not wait on one cargo lock, but only
@@ -169,6 +173,9 @@ answer one real failure.
    (`elapsed < 1.0 s`) and :145 (`sleep(1100 ms)`);
    plangraph-cli/src/ci_watch/batch_delivery_tests.rs:228 (`elapsed < 10 s`);
    pg-spawnd/src/evidence_tests.rs:189 (10 s ready wait for two child processes).
+   Reconciliation restart tests resolve the daemon binary before spawning
+   their stand-ins. A pipe keeps each stand-in alive until the fixture kills
+   and reaps it, so a cold build or a busy host cannot expire the live case.
 4. Write-then-exec fixtures use `executable_test_support::write_executable`, never
    `fs::write` plus `Command`: a parallel test that forks while the file is open
    for writing makes the exec fail with "Text file busy" (ETXTBSY). Examples:
@@ -235,7 +242,9 @@ branch after a conditional. Cargo's target sources are `--target-dir`,
 `CARGO_TARGET_DIR`, `--config`, `CARGO_BUILD_TARGET_DIR`, Cargo config files
 found from the command directory and `CARGO_HOME`, and finally the resolved
 `<workspace>/target` path. The denial names the shared target configured by
-`PLANGRAPH_CARGO_TARGET_DIR`, defaulting to `~/.cache/plangraph/cargo-target`.
+`PLANGRAPH_CARGO_TARGET_DIR`, defaulting to `~/.cache/plangraph/cargo-target`. The guard applies the directory selected by
+`env -C` or `env --chdir` and by Cargo `-C DIR` or `-CDIR`. It carries shell
+assignments that reach Cargo through the environment.
 Target values that depend on runtime expansion remain outside the static check.
 
 Git hook callers must not bind tests to their repository. The pre-push gate

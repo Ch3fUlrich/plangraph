@@ -42,6 +42,7 @@ fn result(signals: Vec<Signal>, cursor: Cursor, complete: bool) -> Result<Observ
         signals,
         data,
         complete,
+        blind: None,
     })
 }
 

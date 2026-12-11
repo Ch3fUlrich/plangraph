@@ -145,8 +145,8 @@ pub trait Effects {
     /// Creates (or finds) the fix task for the run; returns its key.
     fn fix_task(&mut self, run: u64, episode: u32, diagnosis: &Diagnosis)
         -> Result<String, String>;
-    /// Closes the fix task of a main that is green again.
-    fn close_fix_task(&mut self, key: &str) -> Result<(), String>;
+    /// Closes the fix task of a main that is green again. False means keeper still has it open.
+    fn close_fix_task(&mut self, key: &str) -> Result<bool, String>;
 }
 
 fn raise(
@@ -346,7 +346,7 @@ pub fn step(
         // Main reads green again (any run, any ref, by the latest-generation rule): the fix tasks close.
         for (key, run) in state.fix_tasks.clone() {
             match fx.close_fix_task(&key) {
-                Ok(()) => {
+                Ok(true) => {
                     state.fix_tasks.remove(&key);
                     // A later red of the same run may create a new task.
                     if let Some(b) = state.budgets.get_mut(&run) {
@@ -355,6 +355,7 @@ pub fn step(
                     }
                     out.push(format!("closed fix task {key}"));
                 }
+                Ok(false) => (),
                 Err(e) => out.push(format!("close pending: {key}: {e}")),
             }
         }

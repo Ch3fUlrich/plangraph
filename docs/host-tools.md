@@ -63,6 +63,8 @@ Candidates must be idle over one hour; recent, unknown and sole variants survive
 `pg-disk-hygiene --repo` also checks the main checkout's own `rust/target` once
 idle for an hour, identified by Cargo's `CACHEDIR.TAG` or `.rustc_info.json`.
 The cap triggers reclamation. Protected artifacts may keep usage above it.
+When the configured target moves, hygiene also checks the original
+`~/.cache/plangraph/cargo-target` and its pool with the same per-slot leases.
 The timer checks each candidate's owning path against process references and
 rechecks protection under its lease immediately before removal. A live build
 protects its own target while unrelated idle candidates can be reclaimed.
@@ -81,11 +83,17 @@ helper selects only the two Cargo target settings from process environments and
 emits only the resolved paths. It never starts children.
 `PG_PROCESS_CWD_READER` can select an absolute path to an equivalent authoritative
 reader. The legacy modes return `[absolute_cwd_paths, build_running_boolean]`.
-Install the updated helper first and verify both legacy modes and the new mode
+Host release installs stage the same build of `pg-process-cwds` and
+`pg-disk-hygiene` in the user binary directory. Promote the staged helper to
+the root-owned path and verify both legacy modes and the new mode
 before deploying the delivery bridge and per-path hygiene binary. The helper
 serves as the fallback after denied direct access and is authoritative in
-reader mode. An unavailable inventory blocks every candidate. Inspect the dry
-run after the bridge and binary are installed and before enabling apply.
+reader mode. If direct access and the reader fail, hygiene can still use readable
+process evidence for owner-private paths when all unreadable processes lack
+the ability to bypass that privacy. An incomplete inventory that cannot prove
+a path idle keeps the path. Apply reports a reader fault as a failed invocation
+and includes the named cause in the report and any associated pressure alert.
+Inspect the dry run after installing the bridge and binary, then enable apply.
 
 Every invocation with a usable state destination replaces
 `~/.local/state/plangraph/disk-hygiene.json` and appends `disk-hygiene.ndjson`.
@@ -318,3 +326,33 @@ both updated binaries on the service PATH. The liveness command delivers
 through the host-link watchdog outbox and retries pending events. Events
 with a permanent payload refusal move to `watchdog/rejected`. Use one
 coordinator timer for the fleet to avoid redundant SSH monitors.
+
+### Oversight handoff
+
+On the keeper host, `plangraph oversight run --due` evaluates local spawner run
+records, native writer push refusals, failed jobs on open main-bound PR heads,
+and failed user units. Failures are grouped by normalized reason over the
+preceding 24 hours. A currently failed unit stays visible until it recovers.
+An unreadable source produces a blind finding.
+
+To link a fix, copy the finding's `evidence.signature` from the JSON inbox into
+the open keeper item's description or note on a line beginning
+`Friction-Signature: `. The same line in a `plangraph lessons seen` note
+acknowledges a known recurrence. CI Watch's open fix items also cover their
+matching jobs. Use `plangraph oversight ack ID --item KEY` to acknowledge a
+finding in the local inbox.
+
+Resume digests can call `plangraph oversight inbox --role overseer --open`.
+Handoff checks can call `plangraph oversight handoff-check`, which exits 2 and
+prints unresolved findings when friction is unacknowledged or coverage is incomplete.
+
+The same inbox reports `READY <pr> <head> since <time>: merge?` for open,
+non-draft PRs into main that have required checks green and a review acceptance
+receipt on that exact head for over an hour. The check clears when the head
+is folded, moves, or loses a required green result.
+
+Fast checks acquire a dedicated Cargo pool slot. When every check slot is
+leased, the admission record names the lock, holder PID, and run while the
+check waits. The final record includes waited milliseconds. The
+`cargo.queue` oversight check reports a host when a wait exceeds ten minutes
+or the last hour's wait time exceeds observed build time.

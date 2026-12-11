@@ -42,7 +42,9 @@ def test_tools_leg_prompt_is_unchanged(working_tree_skill):
                                          tool_mode='tools')
     assert tools.split('\n\n', 1)[0].endswith(
         'Run tests, never edit files, commit, push or change git config. '
-        'Answer in plain text in this reply only; do not create a plan file.'
+        'Answer in plain text in this reply only; do not create a plan file. '
+        'List the Plangraph config directory by file name only. '
+        'Report any printed credential as SECRET-PRINTED <file> in the run status, using only its file name.'
     )
     assert prompt_input.compose('Do it', 'implement', 'claude', None, tool_mode='inline-only').split(
         '\n\n', 1)[0] == prompt_input.header('claude', 'implement')

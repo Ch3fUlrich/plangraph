@@ -557,6 +557,11 @@ def cmd_release(args, session):
                  {"key": args.key, "epoch": _epoch(session, args.key)})
 
 
+def cmd_reconfirm(args, session):
+    """Record a decision acknowledgement for the requested item."""
+    return write(session, "reconfirm", {"key": args.key, "decision": args.decision})
+
+
 def cmd_incident(args, session):
     return write(session, "incident",
                  {"key": args.key, "text": args.text, "evidence": args.evidence})

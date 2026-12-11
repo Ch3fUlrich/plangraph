@@ -223,6 +223,13 @@ expired or unusable snapshot refuses as `quota_stale` with both ages when availa
 and retains the live capacity line. Explicit facts keep their supplied quota
 fallback when the local reader is unavailable. Invalid or exhausted quota refuses.
 
+For manual planning, run `plangraph batch form [--repo PATH] [--reviews PATH]`.
+It reads Keeper ready items and the feeder's live writer inventory, then prints JSON spawn
+cards in priority order. Each proposed batch contains five to twenty related items.
+The command uses the spec write set when present and otherwise uses the Keeper item's file metadata.
+Groups below five appear under `unbatched` and invalid metadata appears under `skipped`.
+The command makes no claims or launches and runs while the feeder is off.
+
 Policy `batch_max_items` defaults to 6 in both the shipped policy loaded by the feeder service
 and the built-in policy. The range is 1..=50. Set it to 1 for single-item runs. A value outside
 the range refuses the tick as `invalid_policy`. A batch holds the
