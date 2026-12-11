@@ -132,9 +132,27 @@ impl Host {
             args.extend(["--base".into(), pin.clone(), "--head".into(), "HEAD".into()]);
             args
         };
+        let diff_range = format!("{pin}...HEAD");
+        let diff = self
+            .command("git")
+            .current_dir(&self.cwd)
+            .args(["diff", "--check", &diff_range, "--"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !diff.status.success() {
+            let stdout = String::from_utf8_lossy(&diff.stdout);
+            let diagnostics = stdout
+                .lines()
+                .filter(|line| !line.starts_with('+'))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(format!(
+                "diff-check: {diagnostics}{}",
+                String::from_utf8_lossy(&diff.stderr)
+            ));
+        }
         let mut gates: Vec<(&str, Vec<String>)> = vec![
             ("check_file_size.py", vec![]),
-            ("check_new_code_lang.py", vec![]),
             ("check_changelog_docs.py", vec![]),
             ("ci_commit_gate.py", range(&["check"])),
         ];
@@ -143,7 +161,12 @@ impl Host {
             args.extend(["--words".into(), words.to_string_lossy().into_owned()]);
             gates.push(("preflight_private_scrub.py", args));
         }
+        // Run the policy build only after the cheap checks have passed.
+        gates.push(("check_new_code_lang.py", vec![]));
         for (gate, args) in gates {
+            if gate == "check_new_code_lang.py" {
+                self.check_writer_format(&diff_range)?;
+            }
             let path = self.cwd.join("tools").join(gate);
             if !path.is_file() {
                 continue;
@@ -192,6 +215,30 @@ impl Host {
         }
         Ok((log, ran))
     }
+    /// Run formatting after the scrub and before a policy build can take a Cargo lease.
+    fn check_writer_format(&self, diff_range: &str) -> Result<(), String> {
+        if self.cwd.join("rust/Cargo.toml").is_file()
+            && !self
+                .git(&["diff", "--name-only", diff_range, "--", "*.rs"])?
+                .is_empty()
+        {
+            let result = self
+                .command("cargo")
+                .current_dir(self.cwd.join("rust"))
+                .args(["fmt", "--check"])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !result.status.success() {
+                return Err(format!(
+                    "cargo fmt --check: {}{}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn check_item_trailers(&self, pin: &str) -> Result<(), String> {
         let assigned = context::item_keys(&self.brief);
         let range = format!("{pin}..HEAD");
@@ -211,6 +258,9 @@ impl Host {
         let log = self.git(&args)?;
         let mut records = log.split_terminator('\0');
         while let (Some(commit), Some(trailers)) = (records.next(), records.next()) {
+            if !assigned.is_empty() && trailers.trim().is_empty() {
+                return Err(format!("commit {commit}: missing Plan-Item trailer"));
+            }
             for item in trailers.lines().map(str::trim) {
                 if !assigned.iter().any(|key| key == item) && !item.is_empty() {
                     return Err(format!(

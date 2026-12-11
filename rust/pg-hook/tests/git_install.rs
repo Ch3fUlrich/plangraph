@@ -101,6 +101,7 @@ fn installing_and_removing_a_lane_preserves_other_worktrees_hooks() {
         "tools/hooks"
     );
     let hooks = lane.path().join("tools/hooks");
+    assert!(hooks.join("pre-commit").is_file());
     assert_eq!(
         String::from_utf8_lossy(&git(lane.path(), &["config", "--get", "core.hooksPath"]).stdout)
             .trim(),
@@ -147,6 +148,7 @@ fn installing_and_removing_a_lane_preserves_other_worktrees_hooks() {
         "tools/hooks"
     );
     assert!(root.join("tools/hooks/pre-push").is_file());
+    assert!(!root.join("tools/hooks/pre-commit").exists());
     let gate_path = root.join("tools/ci_commit_gate.py");
     let modern_gate = std::fs::read_to_string(&gate_path).unwrap();
     let legacy_gate = modern_gate.replace("add_parser('commit-message')", "add_parser('legacy')");
