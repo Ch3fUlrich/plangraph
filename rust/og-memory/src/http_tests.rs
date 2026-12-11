@@ -46,12 +46,23 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
         .unwrap();
     file.write_all(format!("local-{}", std::process::id()).as_bytes())
         .unwrap();
-    let timeout = slow.unwrap_or(if hold { REQUEST_TIMEOUT } else { WATCHDOG });
-    let client = Http::new(&base, &path, timeout).unwrap();
+    let timeout = if hold { REQUEST_TIMEOUT } else { WATCHDOG };
+    let mut client = Http::new(&base, &path, timeout).unwrap();
+    if let Some(response_budget) = slow.filter(|budget| *budget < timeout) {
+        // Apply the short budget to the delayed reply after the request has been sent.
+        client.agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(timeout))
+            .timeout_recv_response(Some(response_budget))
+            .build()
+            .into();
+    }
     assert!(client.agent.config().proxy().is_none());
     std::fs::remove_file(path).unwrap();
     let [status, body] = reply.map(str::to_owned);
     let (done, complete) = mpsc::channel();
+    let (read_request, request_read) = mpsc::channel();
     let server = thread::spawn(move || {
         let fixture = Http::fixture_exchanges(listener, complete);
         let mut stream = fixture.accept();
@@ -83,6 +94,7 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
         } else {
             assert!(headers.starts_with("post /graphs/local/query "));
         }
+        read_request.send(()).unwrap();
         if hold {
             fixture.finish();
         } else {
@@ -123,8 +135,10 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
     } else {
         client.query(&request)
     };
+    let received = request_read.recv_timeout(WATCHDOG);
     let _ = done.send(());
     server.join().unwrap();
+    received.expect("fixture did not read the request");
     result
 }
 
