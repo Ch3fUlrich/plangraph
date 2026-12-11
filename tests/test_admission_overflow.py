@@ -913,10 +913,16 @@ def test_controller_native_writer_waits_for_ready_worker(orchestration, monkeypa
     monkeypatch.setattr(host_ready, 'local_disk_admission',
                         lambda *args, **kwargs: pytest.fail('controller disk admission for native writer'))
     monkeypatch.setattr(overflow, 'worker_host_refusal', lambda *args: None)
+    monkeypatch.setattr(overflow, 'native_queue_card', lambda service, card, options: card)
     clock = SimpleNamespace(now=100)
     monkeypatch.setattr(a, 'time', SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now))
 
     def advance(delay):
+        queued = [run for run in service.ps()['runs'] if run['status'] == 'queued']
+        assert len(queued) == 1
+        assert 'host-b: failed readiness' in queued[0]['reason']
+        assert queued[0]['placement']['host'] is None
+        remote.assert_not_called()
         clock.now += delay
         if becomes_ready:
             rows['host-b']['ok'] = True

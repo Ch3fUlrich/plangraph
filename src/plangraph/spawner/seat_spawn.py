@@ -171,7 +171,7 @@ raise SystemExit(code)
 
 _sleep = time.sleep   # test seam
 
-def _open_queue(service, role, decision, window, host=None, card=None, options=None):
+def _open_queue(service, role, decision, window, host=None, card=None, options=None, placement=None):
     """The queued record of a spawn waiting for room, owned by this process; a native launch is checked and its keys admitted first."""
     if (card or {}).get('run_kind') == 'native-codex':
         from .overflow import native_queue_card; card = native_queue_card(service, card, options or {})
@@ -183,6 +183,8 @@ def _open_queue(service, role, decision, window, host=None, card=None, options=N
               'owner_pid_start': (_stat(os.getpid()) or (None,) * 5)[4]}
     if host:
         record['host'] = host
+    if placement is not None:
+        record['placement'] = placement
     from .item_key import annotate_card_identity, annotate_item
     from .notify import annotate_native
     annotate_item(record, card)
@@ -408,7 +410,7 @@ def admit(service, options, *, card=None, preview=False):
                                        host_order=tuple(config.get('hosts', {})), compare_local=compare_local,
                                        local_fallback=local_host.get('placement_fallback', False),
                                        last_resort=development_last_resort or (orchestration_only and explicit_cwd),
-                                       leg=selected_leg)
+                                       remote_required=remote_required, leg=selected_leg)
             if orchestration_only and explicit_cwd and decision.host is None and not public:
                 decision = overflow.Decision(None, decision.reason + '; explicit cwd cannot be placed: repository is not public')
             placement = dict(host=decision.host or (None if remote_required else local), reason=decision.reason,
@@ -426,9 +428,21 @@ def admit(service, options, *, card=None, preview=False):
                 if remote_deadline is not None and not attempted_remote:
                     remaining = remote_deadline - time.monotonic()
                     if remaining > 0:
+                        if queued is None:
+                            queued = _open_queue(service, role, decision, remaining, card=card,
+                                                 options=options, placement=placement)
                         _sleep(min(admission_poll(), remaining))
                         rows = load_rows()
                         continue
+                if remote_required and queued is not None:
+                    if target_refusal is None:
+                        refused = placement_refusal(decision.reason, held, config.get('hosts'))
+                        refused.setdefault('error', decision.reason)
+                        return _close_queue(service, queued, **refused, placement=placement,
+                                            retry_at=time.time() + admission_poll())
+                    if (settled := _close_queue(service, queued)) is not None:
+                        return settled
+                    queued = None
                 if window > 0 and queued is None:
                     queued = _open_queue(service, role, decision, window, local, card, options)
                 if queued is not None:

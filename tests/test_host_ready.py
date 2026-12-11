@@ -884,14 +884,39 @@ def test_single_doctor_timeout_retries_and_uses_only_clean_recent_readiness(tmp_
                 dict(name='mcp_spawner', status='fail', detail='TimeoutError:')])))
         return runner(argv, **kwargs)
 
-    soft = h.check_host('fiction', CONFIG, tmp_path, timed_out)
+    first = h.check_host('fiction', CONFIG, tmp_path, timed_out)
     assert len(attempts) == 2
-    assert soft['ok'] and not soft['doctor_ok']
-    assert soft['soft_failures'] == ['doctor.mcp_spawner: timeout']
+    assert not first['ok'] and not first['doctor_ok']
+    assert first['failures'] == ['doctor.mcp_spawner: timeout']
+    assert len(first['doctor_timeouts']) == 2
     hard = h.check_host('fiction', CONFIG, tmp_path, timed_out)
     assert len(attempts) == 4
     assert not hard['ok']
     assert 'doctor.mcp_spawner: timeout' in hard['failures']
+
+
+@pytest.mark.parametrize("timeouts", [1, 2])
+def test_doctor_retry_records_the_probe_error_and_its_limit(tmp_path, timeouts):
+    assert h.check_host('fiction', CONFIG, tmp_path, runner)['ok']
+    attempts = []
+
+    def run(argv, **kwargs):
+        if 'doctor --json' in argv[-1]:
+            attempts.append(argv)
+            if len(attempts) <= timeouts:
+                return SimpleNamespace(returncode=1, stdout=json.dumps(dict(ok=False, checks=[
+                    dict(name='keeper_whoami', status='pass'),
+                    dict(name='mcp_spawner', status='fail',
+                         detail='TimeoutError: tools/list exceeded its deadline', timeout_seconds=7)])))
+        return runner(argv, **kwargs)
+
+    result = h.check_host('fiction', CONFIG, tmp_path, run)
+    assert len(attempts) == 2
+    assert result['doctor_ok'] is (timeouts == 1)
+    assert result['ok'] is (timeouts == 1)
+    assert result['doctor_timeouts'] == [
+        dict(probe='mcp_spawner', error='TimeoutError: tools/list exceeded its deadline', seconds=7)
+    ] * timeouts
 
 
 def test_one_failed_served_leg_probe_keeps_the_last_state_and_rechecks_soon(tmp_path):
