@@ -41,6 +41,11 @@ six hours (24 hours for `agy` probe failures). Expired probe failures cannot
 complete a fresh down streak, and a later probe failure never hides an active
 provider reset.
 
+An explicit or scheduled Codex probe can reserve one recovery call per leg
+every ten minutes. An exact successful reply retires the unscoped 429
+bookings captured before the call. Newer and account-scoped bookings continue
+to apply.
+
 Resolver results include state/evidence on every candidate (including excluded
 limited candidates) and the selected leg. MCP catalog queries retain limited
 legs for inspection. `views.leg_state(candidates)` exposes a pure web projection
