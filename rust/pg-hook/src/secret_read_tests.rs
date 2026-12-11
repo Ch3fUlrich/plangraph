@@ -72,6 +72,20 @@ fn every_print_shape_of_a_key_file_is_refused() {
         "echo $(cat ~/.config/plangraph/client.key)".to_owned(),
         "echo `cat ~/.config/plangraph/client.key`".to_owned(),
         "bash -c 'cat ~/.config/plangraph/client.key'".to_owned(),
+        // A shell reads command mode from any `c` of an option cluster.
+        "bash -lc 'cat ~/.config/plangraph/client.key'".to_owned(),
+        "sh -ec 'cat ~/.config/plangraph/client.key'".to_owned(),
+        "sh -c -- 'cat ~/.config/plangraph/client.key'".to_owned(),
+        "bash -O extglob -c 'cat ~/.config/plangraph/client.key'".to_owned(),
+        "bash --norc -c 'cat ~/.config/plangraph/client.key'".to_owned(),
+        "bash --rcfile x -c 'cat ~/.config/plangraph/client.key'".to_owned(),
+        // A leading redirect or reserved word is not the verb.
+        "2>/dev/null cat ~/.config/plangraph/client.key".to_owned(),
+        "2>&1 cat ~/.config/plangraph/client.key".to_owned(),
+        "&>/dev/null cat ~/.config/plangraph/client.key".to_owned(),
+        "if cat ~/.config/plangraph/client.key; then echo x; fi".to_owned(),
+        "while true; do cat ~/.config/plangraph/client.key; done".to_owned(),
+        "! cat ~/.config/plangraph/client.key".to_owned(),
         "sudo -n cat ~/.config/plangraph/client.key".to_owned(),
         "env FOO=1 cat ~/.config/plangraph/client.key".to_owned(),
         "cat < ~/.config/plangraph/client.key".to_owned(),
@@ -151,6 +165,14 @@ fn a_descriptor_redirect_or_an_append_does_not_hide_the_target() {
     for command in [
         "echo hi 2>&1 >> ~/.config/plangraph/new.token",
         "ls ~/.config/plangraph 2>&1",
+        "2>&1 ls ~/.config/plangraph",
+        "2>/dev/null wc -c ~/.config/plangraph/client.key",
+        "if test -s ~/.config/plangraph/client.key; then echo present; fi",
+        "! test -s ~/.config/plangraph/client.key",
+        "bash -lc 'ls ~/.config/plangraph'",
+        "bash -c 'ls'",
+        "bash script.sh",
+        "bash -l script.sh -c 'cat ~/.config/plangraph/client.key'",
         "wc -c ~/.config/plangraph/client.key 2>&1",
     ] {
         assert_eq!(bash(&f, command), None, "{command}");
