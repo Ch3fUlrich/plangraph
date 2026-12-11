@@ -16,10 +16,10 @@ open PR head plus one for main and does not grow with run history.
 
 `--dry-run` prints proposed actions without writing state, rerunning jobs or
 calling keeper. `--keeper` creates priority 10 lanes for main failures under
-`plangraph:PH-ORCH-SETUP` using the keeper CLI's `PG_URL` and `PG_TOKEN_FILE`.
+`plangraph:MAIN-CI-HEALTH` using the keeper CLI's `PG_URL` and `PG_TOKEN_FILE`.
 The CLI loads `~/.config/plangraph/plangraph.env` (or `PLANGRAPH_ENV_FILE`);
 process environment overrides file values. The token must be allowed to create
-lanes in plangraph and attach them to the active PH-ORCH-SETUP parent. A missing
+lanes in plangraph and attach them to the active MAIN-CI-HEALTH parent. A missing
 or terminal parent is reported; ci-watch never changes that parent. Keeper
 uses its project default review tier. Keeper outages leave tasks locally
 for the next invocation to retry; delivery errors never stop other local tasks.
