@@ -138,7 +138,10 @@ fn no_build_path_hard_codes_cargo_settings() {
     sources(&root.join("tools"), &mut files);
     let mut found = Vec::new();
     for file in files {
-        if file.ends_with("worker-core/src/rust_build.rs") {
+        // The builder itself, and the fixed four-job scratch jobs of the CI runner (CI never
+        // builds incrementally and the jobs run in their own container).
+        if file.ends_with("worker-core/src/rust_build.rs") || file.ends_with("tools/dell_ci_jobs.py")
+        {
             continue;
         }
         let text = std::fs::read_to_string(&file).unwrap_or_default();
