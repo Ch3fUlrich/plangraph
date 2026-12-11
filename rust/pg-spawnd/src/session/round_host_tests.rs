@@ -75,26 +75,20 @@ fn racing_signal(member: &Member, _signal: i32) -> bool {
 
 #[test]
 fn a_member_that_exits_before_the_signal_is_no_stop_of_ours() {
-    let world = World::live();
+    let world = World::new();
     let id = "sess-race-0001";
     let root = world.state.parent().unwrap().to_path_buf();
     let mut shell = command_shell(&root, id, "bgR", "sleep 308");
-    let path = root.join("tasks/bgR.output");
-    let task = super::round_wait::TaskRef {
-        id: "bgR".into(),
-        output_path: Some(path.display().to_string()),
-        launched_from_ms: world.origin,
-        launched_to_ms: world.origin + 5_000,
-    };
+    let task = world.task_for("bgR", &shell);
     let mut host = world.host(id);
     host.send_signal = racing_signal;
     let owner = host.resolve_owner("writer-9", &task).expect("owner");
     assert_eq!(host.signal(&owner, &task), super::round_watch::Sent::Gone);
     assert!(shell.wait().is_ok());
-    assert_ne!(
+    assert_eq!(
         RACING.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "a signal was attempted"
+        shell.id(),
+        "a signal was attempted on the recorded owner"
     );
 }
 
@@ -187,15 +181,10 @@ fn refusing_signal(_member: &Member, _signal: i32) -> bool {
 
 #[test]
 fn when_no_signal_is_accepted_the_stop_is_unsignalled_and_nothing_died() {
-    let world = World::live();
+    let world = World::new();
     let root = world.state.parent().unwrap().to_path_buf();
     let mut shell = command_shell(&root, "sess-uns-0001", "bgU", "sleep 310");
-    let task = super::round_wait::TaskRef {
-        id: "bgU".into(),
-        output_path: Some(root.join("tasks/bgU.output").display().to_string()),
-        launched_from_ms: world.origin,
-        launched_to_ms: world.origin + 5_000,
-    };
+    let task = world.task_for("bgU", &shell);
     let mut host = world.host("sess-uns-0001");
     host.send_signal = refusing_signal;
     let owner = host.resolve_owner("writer-9", &task).expect("owner");
@@ -215,15 +204,10 @@ fn when_no_signal_is_accepted_the_stop_is_unsignalled_and_nothing_died() {
 
 #[test]
 fn the_owners_output_carries_one_stop_line_per_action() {
-    let world = World::live();
+    let world = World::new();
     let root = world.state.parent().unwrap().to_path_buf();
     let mut shell = command_shell(&root, "sess-mark-0001", "bgM", "sleep 311");
-    let task = super::round_wait::TaskRef {
-        id: "bgM".into(),
-        output_path: Some(root.join("tasks/bgM.output").display().to_string()),
-        launched_from_ms: world.origin,
-        launched_to_ms: world.origin + 5_000,
-    };
+    let task = world.task_for("bgM", &shell);
     let host = world.host("sess-mark-0001");
     let owner = host.resolve_owner("writer-9", &task).expect("owner");
     assert!(
@@ -244,16 +228,11 @@ fn the_owners_output_carries_one_stop_line_per_action() {
 
 #[test]
 fn the_mark_goes_to_the_owners_file_not_to_whatever_the_path_now_names() {
-    let world = World::live();
+    let world = World::new();
     let root = world.state.parent().unwrap().to_path_buf();
     let mut shell = command_shell(&root, "sess-swap-0001", "bgW", "sleep 312");
     let path = root.join("tasks/bgW.output");
-    let task = super::round_wait::TaskRef {
-        id: "bgW".into(),
-        output_path: Some(path.display().to_string()),
-        launched_from_ms: world.origin,
-        launched_to_ms: world.origin + 5_000,
-    };
+    let task = world.task_for("bgW", &shell);
     let host = world.host("sess-swap-0001");
     let owner = host.resolve_owner("writer-9", &task).expect("owner");
     // After the owner was found, the path is replaced by an unrelated file.
@@ -282,17 +261,11 @@ fn the_mark_goes_to_the_owners_file_not_to_whatever_the_path_now_names() {
 
 #[test]
 fn a_command_that_ignores_terminate_is_killed_by_the_verified_escalation() {
-    let world = World::live();
+    let world = World::new();
     let root = world.state.parent().unwrap().to_path_buf();
-    let tasks = root.join("tasks");
     let script = "trap '' TERM; : > trap-ready; exec /bin/sleep 313";
     let mut shell = fixture_shell(&root, "sess-hup-0001", "bgH", script, false);
-    let task = super::round_wait::TaskRef {
-        id: "bgH".into(),
-        output_path: Some(tasks.join("bgH.output").display().to_string()),
-        launched_from_ms: world.origin,
-        launched_to_ms: world.origin + 5_000,
-    };
+    let task = world.task_for("bgH", &shell);
     let host = world.host("sess-hup-0001");
     let owner = host.resolve_owner("writer-9", &task).expect("owner");
     assert_eq!(
@@ -310,21 +283,15 @@ fn a_command_that_ignores_terminate_is_killed_by_the_verified_escalation() {
 
 #[test]
 fn a_command_that_redirects_its_output_when_signalled_is_still_the_owner_and_still_running() {
-    let world = World::live();
+    let world = World::new();
     let root = world.state.parent().unwrap().to_path_buf();
-    let tasks = root.join("tasks");
     // On SIGTERM the shell moves its own stdout away and carries on.
     let mut shell = fixture_shell(
         &root, "sess-redir-0001", "bgR",
         "trap 'exec 1>/dev/null 2>&1; : > redirected' TERM; : > trap-ready; while :; do read -r line; done",
         false,
     );
-    let task = super::round_wait::TaskRef {
-        id: "bgR".into(),
-        output_path: Some(tasks.join("bgR.output").display().to_string()),
-        launched_from_ms: world.origin,
-        launched_to_ms: world.origin + 5_000,
-    };
+    let task = world.task_for("bgR", &shell);
     let host = world.host("sess-redir-0001");
     let owner = host.resolve_owner("writer-9", &task).expect("owner");
     assert_eq!(
