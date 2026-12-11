@@ -46,6 +46,9 @@ priority, source, note, description, host, corrects, state, epoch, claimed_by, d
 `audit_log(id PK, ts, actor, role, action, key, ok, code, msg)` — **every** attempt incl. refused ones; never locked ·
 `audit_findings(id PK, ts, key, code, msg)`.
 
+Committed snapshot readers use an independent PostgreSQL read-only transaction
+at repeatable-read isolation.
+
 The one-time SQLite copy command was removed after the cutover. Use the
 [keeper backup procedure](keeper-backup.md) for the live schema. Quota alarms
 read the separate gateway snapshot through routing support.
