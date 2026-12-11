@@ -753,6 +753,9 @@ fn batch_driver_refuses_review_without_fast_checks_stamp() {
     assert!(driver.pushed.is_empty());
     assert_eq!(record["exit_code"], 7);
     assert!(record["reason"].as_str().unwrap().contains("stamp"));
+    assert_eq!(record["fast_checks"]["head"], "final-head");
+    assert_eq!(record["fast_checks"]["status"], "failed");
+    assert_eq!(record["fast_checks"]["output"], record["reason"]);
 }
 #[test]
 fn batch_driver_continues_incomplete_batch_before_any_gate() {
