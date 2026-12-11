@@ -743,6 +743,9 @@ impl Driver for Host {
     }
     fn save(&mut self, record: &Value) -> Result<(), String> {
         let mut record = record.clone();
+        if let Some(directory) = self.record_path.parent() {
+            crate::native_steer::project_admissions(directory, &mut record)?;
+        }
         record["cwd"] = json!(self.cwd);
         record["review_dir"] = json!(self.reviews);
         let (status, slices) = self.writer_artifact_paths(&record);

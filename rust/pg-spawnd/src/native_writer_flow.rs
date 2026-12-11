@@ -232,9 +232,18 @@ pub(super) fn writer_attempt(
             }
             gate_fixes += 1;
             record["pre_review_gate_failure"] = json!({"head":head, "output":failure});
+            let admitted = crate::native_writer_scope::admitted_keys(record);
             resume(driver, record, &session, &format!(
-                "The pre-review gates failed on {head}:\n{failure}\nFix the cause, commit and end your turn."
+                "The pre-review gates failed on {head}:\n{failure}\nResolve the refusal and end your turn."
             ))?;
+            if crate::native_writer_scope::admitted_keys(record) != admitted {
+                // A verified scope change can resolve a trailer refusal on the same commit.
+                checked_head = None;
+            } else if failure.contains("Plan-Item outside writer brief")
+                && driver.head().map_err(|e| (7, e))? == head
+            {
+                return Err((7, failure));
+            }
             continue;
         }
         gate_fixes = 0;

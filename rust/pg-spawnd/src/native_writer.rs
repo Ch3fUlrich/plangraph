@@ -510,12 +510,25 @@ fn resume(
     prompt: &str,
 ) -> Result<(), (i32, String)> {
     let messages = driver.pending_steer(record).map_err(|e| (7, e))?;
+    for entry in &messages {
+        if let Some(admission) = &entry.admission {
+            crate::native_writer_scope::record_admission(record, admission);
+        }
+    }
     let prompt = if messages.is_empty() {
         prompt.to_owned()
     } else {
         let steer = messages
             .iter()
-            .map(|entry| entry.message.as_str())
+            .map(|entry| match &entry.admission {
+                Some(grant) => format!(
+                    "{}\nAuthorized by {}: {}.",
+                    entry.message,
+                    grant.decision,
+                    grant.add_items.join(", ")
+                ),
+                None => entry.message.clone(),
+            })
             .collect::<Vec<_>>()
             .join("\n\n");
         format!(

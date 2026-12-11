@@ -343,9 +343,14 @@ def main(argv=None):
     p = commands.add_parser('steer', help='queue a native writer message read from standard input')
     p.add_argument('run_id')
     p.add_argument('--host', help='configured target host when the run has no local receipt')
+    p.add_argument('--add-item', action='append', default=[])
+    p.add_argument('--decision')
+    commands.add_parser('verify-writer-scope', help=argparse.SUPPRESS)
     p = commands.add_parser('resume', help='resume a native writer on its recorded host')
     p.add_argument('run_id')
     p.add_argument('--prompt-file', required=True, type=Path)
+    p.add_argument('--add-item', action='append', default=[])
+    p.add_argument('--decision')
     p = commands.add_parser('recheck', help='review and run checks on the native writer’s saved head')
     p.add_argument('run_id')
     args = parser.parse_args(argv)
@@ -378,6 +383,20 @@ def main(argv=None):
     if args.verb == 'launch-spec':
         from . import launch_spec
         return launch_spec.main(sys.stdin.buffer, sys.stdout, sys.stderr)
+    if args.verb == 'verify-writer-scope':
+        from .notify import KeeperSink
+        try:
+            scope = json.loads(sys.stdin.read(131073))
+            parent, items = scope['parent'], scope['items']
+            if (not isinstance(parent, str) or not parent or not isinstance(items, list)
+                    or not 1 <= len(items) <= 50 or any(not isinstance(key, str) or not key for key in items)):
+                raise ValueError('scope verification needs the writer parent and item keys')
+            KeeperSink().verify_writer_scope(parent, items)
+        except (ValueError, OSError, TypeError, KeyError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps({'ok': True}))
+        return 0
     service = SpawnService(state=args.state)
     try:
         if args.verb == 'probe':
@@ -678,14 +697,16 @@ raise SystemExit(code)
                 result['resume_cmd'] = spawn_command(*state, 'resume', args.run_id, '--prompt-file', 'PROMPT_FILE')
         elif args.verb == 'steer':
             from .remote_ps import steer_run
-            result = steer_run(service, args.run_id, sys.stdin.read(16385), args.host)
+            scope = dict(add_items=args.add_item, decision=args.decision) if args.add_item or args.decision else {}
+            result = steer_run(service, args.run_id, sys.stdin.read(16385), args.host, **scope)
         elif args.verb == 'resume':
             from .remote_ps import MAX_OUTPUT, resume_run
             with args.prompt_file.open('rb') as source:
                 prompt = source.read(MAX_OUTPUT + 1)
             if len(prompt) > MAX_OUTPUT:
                 raise ValueError('resume prompt must contain between 1 byte and 1 MiB of text')
-            result = resume_run(service, args.run_id, prompt.decode('utf-8'))
+            scope = dict(add_items=args.add_item, decision=args.decision) if args.add_item or args.decision else {}
+            result = resume_run(service, args.run_id, prompt.decode('utf-8'), **scope)
         elif args.verb == 'recheck':
             from .remote_ps import resume_run
             result = resume_run(service, args.run_id, '', recheck=True)

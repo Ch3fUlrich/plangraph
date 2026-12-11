@@ -256,7 +256,21 @@ impl Host {
         Ok((log, ran))
     }
     fn check_item_trailers(&self, pin: &str) -> Result<(), String> {
-        let assigned = context::item_keys(&self.brief);
+        let mut assigned = context::item_keys(&self.brief);
+        if self.record_path.is_file() {
+            let mut writer = crate::records::read_record_file(&self.record_path)
+                .map_err(|error| error.into_error_data().message.into_owned())?;
+            let directory = self
+                .record_path
+                .parent()
+                .ok_or("writer record directory missing")?;
+            crate::native_writer_scope::verify_request(
+                &writer,
+                &directory.join("native-request.json"),
+            )?;
+            crate::native_steer::project_admissions(directory, &mut writer)?;
+            assigned.extend(crate::native_writer_scope::admitted_keys(&writer));
+        }
         let range = format!("{pin}..HEAD");
         let mut args = vec![
             "log",
@@ -277,7 +291,7 @@ impl Host {
             for item in trailers.lines().map(str::trim) {
                 if !assigned.iter().any(|key| key == item) && !item.is_empty() {
                     return Err(format!(
-                        "commit {commit}: Plan-Item outside writer brief: {item}"
+                        "commit {commit}: Plan-Item outside writer brief: {item}. Use typed steer with add_items or correct the trailer in your unpushed commit."
                     ));
                 }
             }

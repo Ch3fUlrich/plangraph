@@ -906,9 +906,17 @@ async def native_spawn(self, card, options):
     if placement:
         record['placement'] = placement
     from .item_key import annotate_item
-    from .notify import annotate_native
+    from .notify import KeeperSink, annotate_native
     annotate_item(record, card)
     annotate_native(record, card)
+    keeper = KeeperSink()
+    if keeper.url and keeper.token_file:
+        try:
+            parent = await asyncio.to_thread(keeper.identity)
+            if isinstance(parent.get('name'), str) and parent['name']:
+                record['keeper_parent_principal'] = parent['name']
+        except (OSError, ValueError, AttributeError):
+            pass  # A legacy launch can run; typed scope changes require a verified parent.
     directory = self._path(record['run_id']).parent
     self._save(record)
     request = dict(record=record, card=card, prompt=options.get('prompt', ''), record_path=str(self._path(record['run_id'])))

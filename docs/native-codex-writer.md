@@ -222,6 +222,12 @@ explicit configured host when the parent lacks a local receipt. The worker
 prepends queued messages to its next Codex resume and records their delivery
 times in `steer_messages`. The receipt reports queue acceptance immediately.
 
+A typed steer or resume can include `add_items` and a routing `decision`.
+Keeper must show each additional key as claimed by the principal recorded at
+launch. The worker adds verified keys to the run and its `Plan-Item` trailer
+allowlist. Use `--add-item KEY --decision D-ID` on the CLI. The worker checks the
+digest of `native-request.json` at reopen and at the trailer gate.
+
 Native records include each Codex turn's start and end in `writer_turns` and
 the review's `accepted_at` timestamp for the throughput collector.
 

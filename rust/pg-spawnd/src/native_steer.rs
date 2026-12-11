@@ -2,7 +2,7 @@
 #[cfg(test)]
 use crate::test_python;
 
-use crate::{errors::ToolError, placement::Args};
+use crate::{errors::ToolError, native_writer_scope as scope, placement::Args};
 use pg_worker_core::{
     lockfile,
     run::{record::run_dir, record_io::atomic_write_private},
@@ -23,6 +23,18 @@ pub(crate) struct Message {
     pub id: u64,
     pub message: String,
     queued_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<scope::Admission>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    add_items: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decision: Option<String>,
 }
 
 fn refusal(id: &str, error: &str) -> Value {
@@ -56,6 +68,17 @@ fn read_queue(directory: &Path) -> Result<Vec<Message>, String> {
 }
 
 fn append(state: &Path, id: &str, message: &str) -> Result<Value, String> {
+    append_typed(state, id, message, &[], None)
+}
+
+/// Authorize scope changes before adding them to the durable steer queue.
+fn append_typed(
+    state: &Path,
+    id: &str,
+    message: &str,
+    items: &[String],
+    decision: Option<&str>,
+) -> Result<Value, String> {
     validate(message)?;
     let directory = run_dir(state, id).map_err(|_| "unknown run id")?;
     if !directory.join("record.json").is_file() {
@@ -85,17 +108,34 @@ fn append(state: &Path, id: &str, message: &str) -> Result<Value, String> {
     if messages.len() as u64 >= MAX_MESSAGES {
         return Err("steer queue full".into());
     }
+    let admission = scope::admit(state, &record, items, decision)?;
     let message_id = messages.len() as u64 + 1;
     messages.push(Message {
         id: message_id,
         message: message.into(),
         queued_at: now(),
+        admission,
     });
     let bytes = serde_json::to_vec(&messages).map_err(|e| e.to_string())?;
     atomic_write_private(&directory.join("steer.json"), &bytes).map_err(|e| e.to_string())?;
-    Ok(
-        json!({"run_id":id,"host":record["host"],"ok":true,"steered":true,"queued":true,"message_id":message_id}),
-    )
+    let mut reply = json!({"run_id":id,"host":record["host"],"ok":true,"steered":true,"queued":true,"message_id":message_id});
+    if let Some(admission) = messages
+        .last()
+        .and_then(|message| message.admission.as_ref())
+    {
+        reply["scope_admission"] = json!(admission);
+    }
+    Ok(reply)
+}
+
+/// Project already authorized queued additions even before the next writer turn.
+pub(crate) fn project_admissions(directory: &Path, record: &mut Value) -> Result<(), String> {
+    for message in read_queue(directory)? {
+        if let Some(admission) = message.admission {
+            scope::record_admission(record, &admission);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn pending(directory: &Path, record: &Value) -> Result<Vec<Message>, String> {
@@ -137,18 +177,42 @@ pub(crate) fn local_cli(
     input: impl Read,
     output: &mut dyn Write,
 ) -> Result<(), String> {
+    let (args, typed) = match args.strip_suffix(&["--scope-json".to_owned()]) {
+        Some(rest) => (rest, true),
+        None => (args, false),
+    };
     let (id, state) = match args {
         [id] => (id, None),
         [id, flag, path] if flag == "--state" => (id, Some(path.as_str())),
-        _ => return Err("usage: pg-spawnd steer-local RUN_ID [--state PATH]".into()),
+        _ => {
+            return Err("usage: pg-spawnd steer-local RUN_ID [--state PATH] [--scope-json]".into())
+        }
     };
     let state = crate::state::resolve_state(state, |key| std::env::var_os(key))?;
     let mut message = String::new();
+    let limit = if typed { 128 * 1024 } else { MAX_MESSAGE };
     let reply = input
-        .take(MAX_MESSAGE as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_string(&mut message)
         .map_err(|_| "steer message is unreadable".to_string())
-        .and_then(|_| append(&state, id, &message))
+        .and_then(|_| {
+            if message.len() > limit {
+                return Err("steer request is too large".into());
+            }
+            if typed {
+                let body: Input =
+                    serde_json::from_str(&message).map_err(|_| "invalid typed steer request")?;
+                append_typed(
+                    &state,
+                    id,
+                    &body.message,
+                    &body.add_items,
+                    body.decision.as_deref(),
+                )
+            } else {
+                append(&state, id, &message)
+            }
+        })
         .unwrap_or_else(|reason| refusal(id, &reason));
     writeln!(output, "{reply}").map_err(|e| e.to_string())
 }
@@ -175,16 +239,37 @@ pub(crate) fn mcp(state: &Path, args: &Args) -> Result<Value, ToolError> {
                 .ok_or_else(|| crate::placement::parameter("host must be a string"))
         })
         .transpose()?;
+    let items: Vec<String> = args
+        .get("add_items")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|_| crate::placement::parameter("add_items must be an array of item keys"))?
+        .unwrap_or_default();
+    let decision = args
+        .get("decision")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| crate::placement::parameter("decision must be a D-id string"))
+        })
+        .transpose()?;
     let path = directory.join("record.json");
     if host.is_none() && path.exists() {
         let record = crate::records::read_record_file(&path)?;
         if record["overflow_remote"] != true && record["origin_receipt"] != true {
-            return Ok(append(state, id, message).unwrap_or_else(|e| refusal(id, &e)));
+            return Ok(append_typed(state, id, message, &items, decision)
+                .unwrap_or_else(|e| refusal(id, &e)));
         }
     }
     let mut argv = vec!["steer".into(), id.into()];
     if let Some(host) = host {
         argv.extend(["--host".into(), host.into()]);
+    }
+    for item in items {
+        argv.extend(["--add-item".into(), item]);
+    }
+    if let Some(decision) = decision {
+        argv.extend(["--decision".into(), decision.into()]);
     }
     let (_, stdout, _) =
         crate::adapter::Adapter(state).run_input(&argv, Duration::from_secs(30), Some(message))?;

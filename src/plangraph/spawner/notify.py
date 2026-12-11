@@ -172,8 +172,22 @@ class KeeperSink:
         token = Path(self.token_file).read_text(encoding="utf-8").strip()
         self._post("record_spawn_attempt", attempt, token)
 
+    def identity(self):
+        """Read the authenticated Keeper principal used for a native launch."""
+        return self._get("whoami", {})
+
     def item(self, key):
         return self._get("show", {"key": key, "fmt": "json"})
+
+    def verify_writer_scope(self, parent, items):
+        """Confirm that each added item is currently claimed by the launch principal."""
+        if not self.url or not self.token_file:
+            raise ValueError('Keeper credentials are required to check the writer scope')
+        for key in items:
+            item = self.item(key)
+            if item.get('state') != 'claimed' or item.get('claimed_by') != parent:
+                raise ValueError(f'{key} is not claimed by the native writer parent')
+
 
     def attempt_coverage(self, day):
         return self._get("spawn_attempt_coverage", {"day": day})

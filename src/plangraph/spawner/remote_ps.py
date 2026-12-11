@@ -651,7 +651,7 @@ def native_receipt(record):
     return record
 
 
-def native_result(record, *, verb='result', message=None, seat_group=None):
+def native_result(record, *, verb='result', message=None, seat_group=None, scope_json=False):
     """Run a bounded native control request on the overflow target."""
     from plangraph.keeper.credential_guard import mask
     try:
@@ -672,6 +672,8 @@ def native_result(record, *, verb='result', message=None, seat_group=None):
         argv = (['pg-spawnd', f'{verb}-local', run_id, *state_args]
                 if verb in ('steer', 'resume') else
                 ['python3', '-m', 'plangraph.spawner.cli', *state_args, verb, run_id])
+        if scope_json and verb == 'steer':
+            argv += ['--scope-json']
         if seat_group is not None:
             if verb != 'result' or not re.fullmatch(r'seats-[0-9a-f]{32}', seat_group):
                 raise ValueError('invalid remote review group request')
@@ -728,7 +730,7 @@ def native_result(record, *, verb='result', message=None, seat_group=None):
         return native_receipt(dict(record, remote_query_error='host query failed'))
 
 
-def resume_run(service, run_id, prompt, *, recheck=False):
+def resume_run(service, run_id, prompt, *, recheck=False, add_items=(), decision=None):
     """Resume a recorded native writer on its owning host and save the current round."""
     from plangraph.fleet_snapshot import _projection_binary
 
@@ -752,7 +754,8 @@ def resume_run(service, run_id, prompt, *, recheck=False):
 
     request = json.dumps({**{key: prior[key] for key in pins}, 'final_head': head,
                           'resume_number': round_number, 'prompt': prompt,
-                          **({'recheck': True} if recheck else {})})
+                          **({'recheck': True} if recheck else {}),
+                          **({'add_items': list(add_items), 'decision': decision} if add_items or decision else {})})
     remote = bool(prior.get('overflow_remote') or prior.get('origin_receipt'))
     if remote:
         ack = native_result(prior, verb='resume', message=request)
@@ -790,7 +793,7 @@ def resume_run(service, run_id, prompt, *, recheck=False):
     return running
 
 
-def steer_run(service, run_id, message, host=None):
+def steer_run(service, run_id, message, host=None, *, add_items=(), decision=None):
     """Route a steer to its target using the native run receipt or named host."""
     from plangraph.fleet_snapshot import _projection_binary
     refused = lambda reason: dict(run_id=run_id, ok=False, steered=False, error=reason)
@@ -798,13 +801,19 @@ def steer_run(service, run_id, message, host=None):
         return refused('unknown run id')
     if not isinstance(message, str) or not message.strip() or len(message.encode()) > 16384 or '\0' in message:
         return refused('steer message must contain between 1 byte and 16 KiB of text')
+    typed = bool(add_items or decision is not None)
+    if typed and not isinstance(add_items, (list, tuple)):
+        return refused('add_items must be an array of item keys')
+    wire = json.dumps(dict(message=message, add_items=list(add_items), decision=decision)) if typed else message
     try:
         record = service.result(run_id)
     except ValueError:
         record = None
     if record and not (record.get('overflow_remote') or record.get('origin_receipt')) and host in (None, record.get('host')):
-        reply = subprocess.run([_projection_binary(), 'steer-local', run_id, '--state', str(service.state)],
-                               input=message.encode(), capture_output=True, timeout=10)
+        argv = [_projection_binary(), 'steer-local', run_id, '--state', str(service.state)]
+        if typed:
+            argv.append('--scope-json')
+        reply = subprocess.run(argv, input=wire.encode(), capture_output=True, timeout=30 if typed else 10)
         if reply.returncode:
             return refused('local steer command failed')
         try:
@@ -818,7 +827,8 @@ def steer_run(service, run_id, message, host=None):
         if len(hosts) != 1:
             return refused('steer host is ambiguous' if hosts else 'unknown run id')
         host = hosts.pop()
-    return native_result(dict(run_id=run_id, host=host), verb='steer', message=message)
+    return native_result(dict(run_id=run_id, host=host), verb='steer', message=wire,
+                         **({'scope_json': True} if typed else {}))
 
 
 def collect_local(state):

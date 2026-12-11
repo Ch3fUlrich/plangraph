@@ -48,6 +48,7 @@ mod native_writer_host;
 #[cfg(unix)]
 mod native_writer_remote_resume;
 mod native_writer_sandbox;
+mod native_writer_scope;
 mod native_writer_tool;
 mod native_writer_tools;
 mod place;

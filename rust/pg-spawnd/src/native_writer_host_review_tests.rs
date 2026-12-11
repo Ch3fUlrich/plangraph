@@ -106,8 +106,30 @@ pub(super) fn assert_item_trailers_bound_to_brief(
         host.fast_checks_with_scrub(&wrong, None)
             .unwrap_err()
             .to_string(),
-        format!("commit {wrong}: Plan-Item outside writer brief: plangraph:UNASSIGNED")
+        format!("commit {wrong}: Plan-Item outside writer brief: plangraph:UNASSIGNED. Use typed steer with add_items or correct the trailer in your unpushed commit.")
     );
+    assert!(!host.stamped(&wrong));
+
+    let request = host.record_path.with_file_name("native-request.json");
+    fs::write(&request, "{}").unwrap();
+    let mut writer = json!({"native_request_sha256": crate::native_writer_scope::read_request(&request).unwrap().1});
+    crate::native_writer_scope::record_admission(
+        &mut writer,
+        &crate::native_writer_scope::Admission {
+            decision: "D-1".into(),
+            add_items: vec!["plangraph:UNASSIGNED".into()],
+        },
+    );
+    fs::write(&host.record_path, writer.to_string()).unwrap();
+    host.fast_checks_with_scrub(&wrong, None).unwrap();
+    assert!(host.stamped(&wrong));
+
+    fs::write(&request, r#"{"prompt":"edited"}"#).unwrap();
+    let refused = host
+        .fast_checks_with_scrub(&wrong, None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("native-request.json changed") && refused.contains("typed steer"));
     assert!(!host.stamped(&wrong));
 }
 

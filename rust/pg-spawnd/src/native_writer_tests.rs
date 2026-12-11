@@ -26,6 +26,7 @@ struct Fake {
     check_fix_lines: usize,
     statuses: Vec<&'static str>,
     malformed_slices: std::cell::Cell<usize>,
+    scope_addition: bool,
     stop_on_fast_checks: bool,
     /// HEAD seen at each call count (indexed by calls so far, the last entry repeats); overrides the default.
     head_script: Vec<&'static str>,
@@ -184,7 +185,24 @@ impl Driver for Fake {
         (1..=50).contains(&self.check_fix_lines)
     }
 
+    fn pending_steer(&self, record: &Value) -> Result<Vec<crate::native_steer::Message>, String> {
+        if self.scope_addition
+            && record["scope_admissions"].is_null()
+            && record["pre_review_gate_failure"].is_object()
+        {
+            return serde_json::from_value(json!([{
+                "id": 1, "message": "Apply the authorized item addition", "queued_at": "fixture",
+                "admission": {"decision":"D-1", "add_items":["demo:ADMITTED"]}
+            }]))
+            .map_err(|error| error.to_string());
+        }
+        Ok(Vec::new())
+    }
+
     fn gates(&mut self) -> Result<(), String> {
+        if self.scope_addition && self.last_saved["scope_admissions"].is_null() {
+            return Err("Plan-Item outside writer brief: demo:ADMITTED".into());
+        }
         if self.gates {
             Ok(())
         } else {
@@ -771,6 +789,23 @@ fn malformed_writer_slices_get_one_repair_turn_and_never_hold_the_head() {
         assert_eq!(driver.pushed, ["final-head"]);
         assert_eq!(driver.stamped, ["final-head"]);
     }
+}
+
+#[test]
+fn typed_steer_resolves_a_trailer_refusal_without_another_commit() {
+    let mut driver = Fake {
+        head_script: vec!["base", "final-head"],
+        scope_addition: true,
+        ..fake()
+    };
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(record["exit_code"], 0, "{record}");
+    assert_eq!(driver.calls, [None, Some("same-session".into())]);
+    assert_eq!(
+        record["scope_admissions"][0]["add_items"],
+        json!(["demo:ADMITTED"])
+    );
+    assert_eq!(driver.pushed, ["final-head"]);
 }
 
 #[test]

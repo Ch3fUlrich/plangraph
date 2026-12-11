@@ -23,6 +23,10 @@ pub(crate) struct Request {
     pub(crate) prompt: String,
     #[serde(default)]
     pub(crate) recheck: bool,
+    #[serde(default)]
+    pub(crate) add_items: Vec<String>,
+    #[serde(default)]
+    pub(crate) decision: Option<String>,
 }
 
 impl Request {
@@ -42,6 +46,8 @@ impl Request {
         })?;
         if request.recheck {
             if !request.prompt.is_empty()
+                || !request.add_items.is_empty()
+                || request.decision.is_some()
                 || request.final_head.as_deref().is_none_or(|head| {
                     head.len() != 40 || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
@@ -58,7 +64,12 @@ impl Request {
     }
 
     fn digest(&self) -> String {
-        format!("{:x}", Sha256::digest(self.prompt.as_bytes()))
+        if self.add_items.is_empty() && self.decision.is_none() {
+            format!("{:x}", Sha256::digest(self.prompt.as_bytes()))
+        } else {
+            let scoped = json!([self.prompt, self.add_items, self.decision]).to_string();
+            format!("{:x}", Sha256::digest(scoped.as_bytes()))
+        }
     }
 
     /// Verify the caller's pins, or return the acknowledgement of an identical retry.
