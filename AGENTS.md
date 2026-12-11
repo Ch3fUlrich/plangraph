@@ -47,9 +47,11 @@ skill text names the role in its first lines: follow that role's skill.
   line of every check you ran, and what you did not finish.
 - Start another agent only where your role skill says so.
 - Coding discipline: `skills/coding-principles/SKILL.md`.
-- Language: new code is Rust with Rust tests. No new Python, shell or Node source file
-  and no new line in `tools/new_code_allowlist.txt` without an operator D-id. Fixes
-  inside existing Python files stay allowed until that file's port.
+- Language: all code is written in Rust with Rust tests. Python is frozen (D-7207): no new
+  Python and no changed Python line, tests included. Where Python is wrong or must change,
+  build the behaviour in Rust, point the callers at it and delete the Python; the only
+  Python edits are deletions and the one line that calls the Rust command. No new shell or
+  Node source file and no new line in `tools/new_code_allowlist.txt` without an operator D-id.
 - One implementation per capability: extend what exists, add no second copy. Comments
   state behaviour; history goes in commits.
 - Never push or merge unless your brief says so. Never change git config. Never bypass
