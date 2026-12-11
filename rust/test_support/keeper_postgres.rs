@@ -26,7 +26,7 @@ except ImportError:
 source, *argv = sys.argv[2:]
 with contextlib.nullcontext(supplied) if supplied else disposable_postgres(directory, env) as dsn:
     for key in list(os.environ):
-        if key.startswith('PG') and key != 'PG_BIN':
+        if (key.startswith('PG') and not key.startswith('PG_')) or key in ('PG_DSN', 'PG_SCHEMA', 'PG_KEEPER_BACKEND'):
             del os.environ[key]
     os.environ.update(PG_DSN=dsn, PG_KEEPER_BACKEND='postgres')
     exec(POSTGRES_REFERENCE_REQUEST, {})
@@ -36,7 +36,7 @@ with contextlib.nullcontext(supplied) if supplied else disposable_postgres(direc
 
 /// The first argument is Python source, followed by that fixture's argv.
 pub fn command() -> Command {
-    let mut command = super::test_python::command();
+    let mut command = crate::test_python::command();
     command
         .args(["-c", RUN])
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"));
