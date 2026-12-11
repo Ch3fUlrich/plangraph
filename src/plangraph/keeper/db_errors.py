@@ -1,25 +1,18 @@
-"""Driver-neutral exception groups for the keeper's two storage backends.
-
-The store catches these tuples instead of ``sqlite3`` classes, so the same
-``except`` clause covers SQLite and (when ``psycopg`` is importable) Postgres.
-SQLite-only deployments never need ``psycopg``.
-"""
+"""PostgreSQL exception groups shared by the keeper store and API."""
 from __future__ import annotations
-
-import sqlite3
 
 from .db_pg import DdlDenied
 
 __all__ = ["INTEGRITY", "OPERATIONAL", "PROGRAMMING", "NO_TABLE", "DENIED",
            "have_psycopg"]
 
-INTEGRITY: tuple = (sqlite3.IntegrityError,)
+INTEGRITY: tuple = ()
 #: busy / lock-timeout style failures: a lost race, not a crash.
-OPERATIONAL: tuple = (sqlite3.OperationalError,)
+OPERATIONAL: tuple = ()
 #: a request the database could not even bind or store (wrong type, NUL, overflow).
-PROGRAMMING: tuple = (sqlite3.ProgrammingError,)
-NO_TABLE: tuple = (sqlite3.OperationalError,)
-DENIED: tuple = (sqlite3.DatabaseError, DdlDenied)
+PROGRAMMING: tuple = ()
+NO_TABLE: tuple = ()
+DENIED: tuple = (DdlDenied,)
 
 try:                                          # pragma: no cover - depends on the env
     import psycopg
