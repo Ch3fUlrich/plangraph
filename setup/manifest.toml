@@ -11,7 +11,10 @@ content = "PG_URL=http://127.0.0.1:8765\nPG_LEASE_S=7200\nPG_HEARTBEAT_S=900\n"
 component = "rust-build"
 target = ".config/plangraph/rust-build.env"
 format = "env"
-content = "PLANGRAPH_RUST_BUILD_INCREMENTAL=true\nPLANGRAPH_RUST_BUILD_MIN_JOBS=2\n"
+content = """
+PLANGRAPH_RUST_BUILD_INCREMENTAL=true
+PLANGRAPH_RUST_BUILD_MIN_JOBS=2
+"""
 
 [[files]]
 component = "sccache"
