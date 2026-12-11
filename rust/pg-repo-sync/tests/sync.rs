@@ -524,5 +524,5 @@ fn external_unit_executable_checkout_is_listed_and_protected() {
 }
 
 #[cfg(unix)]
-#[path = "preserve.rs"]
+#[path = "sync/preserve.rs"]
 mod preserve;
