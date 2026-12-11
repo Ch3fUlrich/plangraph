@@ -2,7 +2,9 @@
 //!
 //! `pg-spawnd` reads this per-host copy when the router data checkout (and its
 //! `router/ops` directory) is not on the host.
-use super::Env;
+#[cfg(target_os = "linux")]
+use super::{create_symlink, resolve_bin_dir};
+use super::{resolve_data_dir, Env, Options};
 use pg_worker_core::host_policy_copy::{self, FILENAME};
 use std::{
     ffi::OsString,
@@ -12,6 +14,61 @@ use std::{
 
 pub(super) fn source(data_dir: &Path) -> PathBuf {
     data_dir.join("router").join("ops").join(FILENAME)
+}
+
+/// Synchronize launch policy even when the fleet tools already resolve on PATH.
+pub(super) fn sync_launch_config(
+    options: &Options,
+    env: &Env,
+) -> Vec<(&'static str, io::Result<String>)> {
+    let Ok(data_dir) = resolve_data_dir(options, env) else {
+        return Vec::new();
+    };
+    let mut results = Vec::new();
+    let policy = source(&data_dir);
+    if policy.is_file() {
+        results.push(("host policy", install(&policy, env)));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let ops = data_dir.join("router/ops");
+        if ops.join("required-roles.json").is_file() {
+            results.push(("fleet ops", install_ops(&ops, options, env)));
+        }
+    }
+    results
+}
+
+/// Install the controller's ops directory beside the binary directory without replacing a path.
+#[cfg(target_os = "linux")]
+fn install_ops(source: &Path, options: &Options, env: &Env) -> io::Result<String> {
+    let source = source.canonicalize()?;
+    let bin = std::path::absolute(resolve_bin_dir(options, env).map_err(io::Error::other)?)?;
+    let parent = bin
+        .parent()
+        .ok_or_else(|| io::Error::other("bin directory has no parent"))?;
+    let destination = parent.join("ops");
+    fs::create_dir_all(parent)?;
+    let action = match create_symlink(&source, &destination) {
+        Ok(()) => "LINKED",
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && destination.canonicalize().is_ok_and(|path| path == source) =>
+        {
+            "OK"
+        }
+        Err(error) => {
+            return Err(io::Error::other(format!(
+                "{}: {error}",
+                destination.display()
+            )))
+        }
+    };
+    Ok(format!(
+        "{action} fleet ops: {} -> {}",
+        destination.display(),
+        source.display()
+    ))
 }
 
 pub(super) fn destination(env: &Env) -> Option<PathBuf> {

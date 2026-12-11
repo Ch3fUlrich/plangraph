@@ -137,17 +137,12 @@ pub fn sync(options: &Options, env: &Env) -> (i32, Vec<String>) {
     let mut missing = Vec::new();
     let mut policy_failed = false;
 
-    // A host with the tools already installed still synchronizes the policy
-    // the spawner reads, so every host can answer check-spawn-host.
-    if let Ok(data_dir) = resolve_data_dir(options, env) {
-        let source = policy::source(&data_dir);
-        if source.is_file() {
-            match policy::install(&source, env) {
-                Ok(line) => lines.push(line),
-                Err(error) => {
-                    policy_failed = true;
-                    lines.push(format!("FAIL host policy: {error}"));
-                }
+    for (name, result) in policy::sync_launch_config(options, env) {
+        match result {
+            Ok(line) => lines.push(line),
+            Err(error) => {
+                policy_failed = true;
+                lines.push(format!("FAIL {name}: {error}"));
             }
         }
     }
