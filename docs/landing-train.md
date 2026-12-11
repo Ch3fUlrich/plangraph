@@ -83,8 +83,8 @@ is a passing seat for that key and exact part head.
 
 Immediately before merging, run the same command with `--check BODYFILE` and require exit status
 zero. Pass that file as the forge's merge body with the subject supplied separately, and pin the
-merge to the manifest's `train_sha`. A refusal identifies the part, witness, or trailer that failed.
-The command reads local Git objects and seat records and prints its result.
+merge to the manifest's `train_sha`. The check refuses missing, unexpected, or duplicate citations
+and identifies the affected trailer. It reads local Git objects and seat records.
 
 ## Deploy table and computed GO
 
