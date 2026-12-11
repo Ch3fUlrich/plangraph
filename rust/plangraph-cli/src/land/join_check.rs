@@ -4,7 +4,7 @@ use super::cut_gate::{pin_env, resolve};
 use super::git;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 const CMD: &str = "join-check";
@@ -52,6 +52,11 @@ pub(super) fn dispatch(
         ]);
     let output = pg_worker_core::host_command::capture(&mut cmd, budget)
         .map_err(|error| error.to_string())?;
+    check_output(output)
+}
+
+/// Preserve diagnostics from both output streams for attribution in the calling train or intake.
+pub(super) fn check_output(output: Output) -> Result<(), String> {
     if output.status.success() {
         return Ok(());
     }
@@ -179,11 +184,7 @@ pub(super) fn tree_cli(
         .args(["fast-checks", "--owned-worktree", "--base", base]);
     let output = pg_worker_core::host_command::capture(&mut cmd, budget)
         .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(crate::ci_watch::logs::scrub(&String::from_utf8_lossy(
-            &output.stderr,
-        )));
-    }
+    check_output(output)?;
     Ok(vec![format!("joined check passed for {head}")])
 }
 

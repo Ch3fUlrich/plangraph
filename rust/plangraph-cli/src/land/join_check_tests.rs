@@ -115,6 +115,24 @@ fn commit_detached(dir: &Path, parent: &str, file: &str, content: &str, msg: &st
 }
 
 #[test]
+fn a_joined_check_preserves_the_failed_path_printed_to_stdout() {
+    let output = crate::base_fresh::python_command(None)
+        .args([
+            "-c",
+            "import sys; print('ERROR tests/test_hooks_prepush.py'); \
+             print('fast-checks: pytest failed', file=sys.stderr); sys.exit(1)",
+        ])
+        .output()
+        .unwrap();
+    let failure = super::join_check::check_output(output).unwrap_err();
+    assert!(
+        failure.contains("ERROR tests/test_hooks_prepush.py"),
+        "{failure}"
+    );
+    assert!(failure.contains("fast-checks: pytest failed"), "{failure}");
+}
+
+#[test]
 fn a_clean_batch_joins_and_the_train_head_is_unchanged() {
     let fx = Fx::new();
     let before = fx.refs_snapshot();

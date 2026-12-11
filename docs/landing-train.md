@@ -3,6 +3,9 @@
 `plangraph land-train build` builds one landing train from the READY parts the registrar hands it
 (rust/plangraph-cli/src/land: `registrar`, `train`, `build`, `git`, `cli`). No model turn is involved.
 
+The local Windows replay reads the candidate workflow through `pg-spawnd windows-ci-commands`.
+It replays the cargo test steps from both Windows jobs when both are present and refuses an empty leg.
+
 - **Registrar rules** (`registrar.rs`): every observed head is pinned under `land/seen/<pr>/<head>`, a READY head also
   under `land/ready/<pr>/<head>`. A pull request whose base ref is another open pull request's head branch is its child:
   it registers only while its head contains the parent's READY head (`behind_parent` otherwise) and carries no commit of an
