@@ -366,7 +366,7 @@ with patch.object(o, 'registry_caps', return_value={'self':'primary','hosts':[]}
         row.pop('disk_free_gb')
         refused = s.admit(SimpleNamespace(runner=SimpleNamespace(), state=Path('/nonexistent-state'), ps=lambda: {'runs': []}), opts, card=card, preview=True)
         assert row['refusal'] == 'stale readiness', row
-        assert refused['host'] is None and refused['reason'] == 'no_ready_host: local host is orchestration-only', refused
+        assert refused['host'] is None and refused['reason'] == 'no_ready_host: local host is orchestration-only; refused: other: stale readiness', refused
     # A local host that is not orchestration-only still reports the disk measurement failure.
     with patch.object(o, 'placement_policy', return_value=('primary',False)), patch('shutil.disk_usage', side_effect=FileNotFoundError):
         refused = s.admit(SimpleNamespace(runner=SimpleNamespace(), state=Path('/nonexistent-state'), ps=lambda: {'runs': []}), opts, card=card, preview=True)
