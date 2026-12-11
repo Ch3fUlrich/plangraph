@@ -68,7 +68,7 @@ impl Host {
             return Err("host-run fast checks require full commit IDs".into());
         }
         let remote_command = format!(
-            "test \"$(git rev-parse HEAD)\" = {head} && PLANGRAPH_CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" plangraph fast-checks --owned-worktree --base {base} && plangraph fast-checks --export-stamp {head}"
+            "test \"$(git rev-parse HEAD)\" = {head} && PG_NATIVE_AFFECTED_SERIAL_RETRY=1 PLANGRAPH_CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" plangraph fast-checks --owned-worktree --base {base} && plangraph fast-checks --export-stamp {head}"
         );
         let run_key = format!("{}-{}-{}", self.run_id, &head[..12], std::process::id());
         self.command("plangraph")

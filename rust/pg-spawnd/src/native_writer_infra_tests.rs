@@ -201,3 +201,47 @@ fn busy_fast_checks_end_the_run_after_three_tries_and_can_resume() {
     assert_eq!(driver.turns, 2);
     assert_eq!(driver.stamped, ["head-1"]);
 }
+
+#[test]
+fn native_affected_rerun_only_runs_red_nodes_outside_the_change_once() {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let completed = crate::test_python::command()
+        .current_dir(repo)
+        .args([
+            "-c",
+            r#"
+import sys
+sys.path.insert(0, 'tools')
+from affected_tests import rerun_native_unchanged
+
+calls = []
+def run_pytest(args, capture=False):
+    assert capture
+    calls.append(args)
+    return 0, {node: 'passed' for node in args if '::' in node}, 0
+
+outside = 'tests/test_elsewhere.py::test_failure'
+inside = 'tests/test_patch.py::test_failure'
+change = ['./tests/test_patch.py']
+assert rerun_native_unchanged(run_pytest, [outside, inside], [], change, True, None) is False
+assert len(calls) == 1
+assert calls[0][:2] == ['-n', '0']
+assert calls[0][-1:] == [outside]
+calls.clear()
+assert rerun_native_unchanged(run_pytest, [outside], [], change, True, None) is True
+assert len(calls) == 1
+calls.clear()
+assert rerun_native_unchanged(run_pytest, [inside], [], change, True, None) is False
+assert calls == []
+assert rerun_native_unchanged(
+    lambda *args, **kwargs: (1, {outside: 'passed'}, 0), [outside], [], change, True, None) is False
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        completed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&completed.stderr)
+    );
+}

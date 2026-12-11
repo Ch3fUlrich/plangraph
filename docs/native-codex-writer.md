@@ -100,6 +100,12 @@ The exact-head receipt at `<git-dir>/fast-checks/<head>` keeps check timings and
 results. Read it with `plangraph fast-checks --stamp-green <head>`. Native receipts
 also enumerate named live checks that the worker skipped.
 
+Native affected checks use the fleet dispatcher to choose the least-loaded
+eligible host. Before that host returns a red pytest check, it retries failed
+nodes in files outside the writer diff once with parallel workers disabled.
+An unchanged failure that passes this retry clears the initial failure when
+every red node recovered and the original run completed collection and execution.
+
 A red check sends the whole output to the same session, up to two fix turns. The
 accepted review covers a check fix that changes at most 50 lines since the reviewed head
 and touches no gate path. A larger fix or a gate-path change calls for a delta

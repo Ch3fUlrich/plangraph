@@ -721,6 +721,7 @@ def _main(root=None):
         except (OSError, subprocess.SubprocessError):
             print('FAIL test-env: cannot discover Git repository bindings', file=sys.stderr)
             return 1
+        env.pop("PG_NATIVE_AFFECTED_SERIAL_RETRY", None)
         env["PATH"] = cargo_path(env)
         env["PYTHONPATH"] = os.pathsep.join(
             part for part in (str(root / "src"), env.get("PYTHONPATH")) if part)
@@ -788,7 +789,10 @@ def _main(root=None):
             # A timed-out test is never rerun (each rerun would spend its whole budget again).
             timed_out = sorted(nodeid for nodeid, outcome in first.items() if outcome == "timeout")
             # Exit 1 only: a collection or usage error (2, 3, 4) is not a test failure.
-            if code == 1 and 0 < len(failed) <= MAX_RERUN_FAILURES:
+            if code == 1 and os.environ.get("PG_NATIVE_AFFECTED_SERIAL_RETRY") == "1":
+                if rerun_native_unchanged(pytest, failed, timed_out, changed, parallel, args.maxfail):
+                    code = 0
+            elif code == 1 and 0 < len(failed) <= MAX_RERUN_FAILURES:
                 hashes.append(tree_hash(root))
                 serial = ["-n", "0"] if parallel else []
                 _, low, _ = pytest([*serial, *QUIET_FLAGS, *failed], capture=True)
@@ -811,6 +815,20 @@ def _main(root=None):
 
 
 _RUN_MODE = []
+
+
+def rerun_native_unchanged(pytest, failed, timed_out, changed, parallel, maxfail):
+    """Retry only failed nodes outside the writer diff, once and without workers."""
+    changed_paths = {Path(path).as_posix() for path in changed}
+    eligible = [node for node in failed if Path(node.split("::", 1)[0]).as_posix() not in changed_paths]
+    if not 0 < len(eligible) <= MAX_RERUN_FAILURES:
+        return False
+
+    serial = ["-n", "0"] if parallel else []
+    code, outcomes, _ = pytest([*serial, *QUIET_FLAGS, *eligible], capture=True)
+    recovered = sum(outcomes.get(node) == "passed" for node in eligible)
+    print(f"NATIVE AFFECTED SERIAL RERUN: passed {recovered} of {len(eligible)} unchanged failures")
+    return code == 0 and recovered == len(failed) and not timed_out and not maxfail
 
 
 def _wants_run():
