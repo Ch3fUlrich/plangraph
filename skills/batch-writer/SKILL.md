@@ -33,7 +33,8 @@ Use LSP for symbol navigation or `pg-ctx nav <symbol|path|key>` in Codex and agy
 4. Before the commit: apply `cargo fmt`, run the seconds-fast checks and the tests you
    changed. Build and test only the crates you touched (`-p <crate>`), into the cargo
    target your environment sets; never set `CARGO_TARGET_DIR` or `--target-dir`
-   yourself. Fix until green.
+   yourself (`skills/rust-builds/SKILL.md`: check first, one package, one build at a time).
+   Fix until green.
    A Rust file under `tests/` or with `#[test]` never starts Python bare
    (`Command::new("python3")`); use `test_python::command()` from
    `rust/test_support/python.rs`. Cargo does not run the guard
