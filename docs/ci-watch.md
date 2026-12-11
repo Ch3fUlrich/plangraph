@@ -49,6 +49,8 @@ Known flakes get one failed-job rerun per run ID; a GitHub attempt greater than
 one also counts as already rerun. Further sightings produce fix tasks and
 recurrence records. Other failures on a mixed run get tasks immediately.
 Unparsed build/job failures get a `<job-failure>` task rather than disappearing.
+Nextest `TIMEOUT` lines keep both the binary and test names in the fix task.
+The excerpt preserves any stack output near the timeout.
 Job logs are streamed with a 1 MiB read cap (plus one sentinel byte); excerpts
 contain at most 40 lines. Provider tokens, JWTs, private key blocks, secret
 assignments, bearer tokens,

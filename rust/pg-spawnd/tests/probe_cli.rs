@@ -130,6 +130,63 @@ fn cli_builds_stay_with_their_checkout() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn archive_cli_uses_only_the_current_shards_binary() {
+    use std::{fs, os::unix::fs::symlink, path::PathBuf};
+
+    if let Some(root) = std::env::var_os("PG_TEST_ARCHIVE_CLI") {
+        let root = PathBuf::from(root);
+        let checkout = root.join("workspace");
+        let target = root.join("build/target");
+        let archived = target.join("debug/pg-spawnd");
+        assert_eq!(
+            binary::resolve(&checkout, Some(&target), |_| panic!(
+                "archive rebuilt the CLI"
+            )),
+            archived.to_str().unwrap()
+        );
+
+        // The archive-shaped path alone must not opt a shared target out of isolation.
+        fs::remove_file(&target).unwrap();
+        fs::create_dir(&target).unwrap();
+        assert_eq!(
+            binary::resolve(&checkout, Some(&target), |isolated| {
+                assert!(isolated.starts_with(target.canonicalize().unwrap().join("cli-tests")));
+                "checkout-owned CLI".to_owned()
+            }),
+            "checkout-owned CLI"
+        );
+        return;
+    }
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("archive");
+    let shard = scratch.path().join("shard");
+    fs::create_dir_all(root.join("workspace")).unwrap();
+    fs::create_dir(root.join("build")).unwrap();
+    fs::create_dir_all(shard.join("target/debug")).unwrap();
+    fs::write(shard.join("target/debug/pg-spawnd"), b"archive fixture").unwrap();
+    symlink(shard.join("target"), root.join("build/target")).unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "archive_cli_uses_only_the_current_shards_binary"])
+        .env("PG_TEST_ARCHIVE_CLI", &root)
+        .env("RUST_ARCHIVE_ROOT", &root)
+        .env("RUST_SHARD_DIR", &shard)
+        .env(
+            "NEXTEST_BIN_EXE_pg-spawnd",
+            root.join("build/target/debug/pg-spawnd"),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
 #[test]
 fn checkout_local_targets_use_canonical_paths() {
     let scratch = tempfile::tempdir().unwrap();
