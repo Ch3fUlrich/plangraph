@@ -30,7 +30,7 @@ Read the numbers the same turn you place; a number from an earlier beat is histo
 - Sessions that need a checkout and tests are launched there through the spawner
   (`plangraph_agent_spawn`, `plangraph_session_launch`) with the host set, not as subagents of
   your own process.
-- On the controller at most two in-process subagents run at once, and only read, think and edit.
+- On the controller no in-process Claude subagent runs; the attended session only reads, thinks and edits.
 
 ## Spread finding
 

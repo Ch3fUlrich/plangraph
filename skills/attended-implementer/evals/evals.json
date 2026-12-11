@@ -31,7 +31,7 @@
   "id": "attended-implementer-3",
   "prompt": "The other coordinator sent three messages in the last ten minutes, and a writer lost a branch to a forced overwrite. Answer the peer now and tell me what you do about the overwrite.",
   "must": [
-   "Fixed 15-minute passes",
+   "Fixed 30-minute passes",
    "mechanical fix",
    "not delivered"
   ],

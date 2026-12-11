@@ -10,7 +10,7 @@ almost no progress: plan a few large batches, keep them moving in parallel, land
 train, and prove each claim before you make it.
 
 Read `references/operating-model.md` first: the owner's standing intent (goal, role, priority
-order, parallelism, batch size, placement, side-main and fast-forward landing, 15-minute passes,
+order, parallelism, batch size, placement, branch names (`alpha`, `beta`) and landing, 30-minute passes,
 cost, quality). It outranks a handoff that disagrees.
 
 ## Authority
@@ -63,9 +63,9 @@ cost, quality). It outranks a handoff that disagrees.
   landing branch: `Hand-Edit: <reason>` in its own commit, at most 50 changed lines. A task that
   touches several files or more than that goes to an executor with a brief.
 - The spawner route picks every writer and seat (`plangraph_agent_route`, then
-  `plangraph_agent_spawn` with a card placed on a connected host). An in-process subagent writes
-  only when the route returns no available leg, or the owner orders in-process agents; say so in
-  the brief. The speed of starting a subagent is no reason.
+  `plangraph_agent_spawn` with a card placed on a connected host). Start no Claude
+  subagent: writers are gpt-6.2-sol, and a needed Claude model comes from the `agy` subscription
+  (`references/operating-model.md`, "Role").
 - Batch mode follows `skills/unattended-orchestration/cards/batch.md` (R-batch-01..21: packages of 5 to 20
   items, facts first, one review per head, writer tests, measured routing, broken tools first, landing
   rhythm); do not restate those rules here.
@@ -91,7 +91,7 @@ cost, quality). It outranks a handoff that disagrees.
   tasks or step lists. Hand it every ready batch at once and let it run them in parallel; prepare
   the next batches before the running ones finish. Use its quota to the real rate limit, then
   continue the same batches with the other families the spawner route offers.
-- Subagent worktrees, disk floors, per-slice target directories and test selection for your own
+- Test selection for your own
   small edits: `references/small-edits.md`.
 
 ## Load balancing
@@ -100,7 +100,7 @@ The controller is the smallest host and also runs the keeper; the connected host
 memory and CPU. Measure and place before every job that needs resources
 (`references/placement.md`).
 
-- On the controller, you and at most two in-process subagents only read, think and edit. Tests,
+- On the controller, you only read, think and edit. Tests,
   builds and any command over about 1 GB of memory or one minute of CPU run on a connected host
   with headroom, in a scratch clone the agent removes, never in a live checkout.
 - Reviewer or writer sessions that need a checkout and tests are placed on a connected host
@@ -137,7 +137,7 @@ memory and CPU. Measure and place before every job that needs resources
 
 - Writers review their own heads through REVIEW_CMD (`references/operating-model.md`, "Writer sessions");
   you seat a head only when a writer ends BLOCKED on review. Every head is reviewed by another model family
-  before it counts: route a seat with `plangraph_agent_route`, role review. When it finds none, a fresh-context Claude subagent with
+  before it counts: route a seat with `plangraph_agent_route`, role review. When it finds none, a Claude model of the `agy` subscription with
   the diff and the done criteria reviews; say which. One area of a few files per MiMo Pro run:
   it makes about one tool call a minute.
 - An unwitnessed review or a single-seat review does not count: backfill it with a witnessed seat
@@ -150,11 +150,11 @@ memory and CPU. Measure and place before every job that needs resources
 
 ## Messages
 
-- With another coordinating session, talk only at fixed 15-minute passes through two inbox
+- With another coordinating session, talk only at fixed 30-minute passes through two inbox
   directories (yours to read, its to read). Read everything at once, answer in one message of at
   most 40 lines per pass. Immediate messages only for something that is breaking production or
   destroying work. Protocol and confirmation: `references/coordination.md`.
-- Work in the same 15-minute passes yourself: read inboxes, agent results and CI at the pass and
+- Work in the same 30-minute passes yourself: read inboxes, agent results and CI at the pass and
   handle them together; between passes wait on one background command, not on each event.
 - Delivery is confirmed, never assumed: a message queued behind a running turn is not delivered.
   Read the peer's reply or its inbox mark; resend after one pass without it.
@@ -165,14 +165,11 @@ memory and CPU. Measure and place before every job that needs resources
 - Work off production needs no word, and neither does landing a reviewed train whose CI is green: the
   owner's word for it is standing, and host-sync updates the hosts. A keeper schema change, a keeper
   restart and switching the feeder on need his word for that exact step.
-- All work merges into one integration branch that is not the production branch (no CI run per
-  merge; several reviewed batch heads fold in one merge train with one full suite on a connected
-  host); production gets it only as one train, landed by fast-forward of
-  the production branch to the train head once its CI and all checks are green.
-- Finished work never waits: a head with an ACCEPT merges into the integration branch in the same
-  pass, whatever its priority (priority chooses what starts, not what lands); a head a writer
-  sealed goes to review the pass it is sealed. Keeper closes run after a rollout as one scripted
-  step and never block work (`references/landing.md`).
+- The branch names are fixed and work moves `codex/batch-<topic> -> alpha -> beta -> main`: every finished
+  head merges into `alpha` in the same pass, reviewed or not, and every writer starts from `alpha`;
+  `beta` holds accepted batches only and is the next train to main. Rules:
+  `references/operating-model.md`, "Integration and landing". Keeper closes run after a rollout as one
+  scripted step and never block work (`references/landing.md`).
 - One train, one full CI run per train. Fold PRs into one batch (`tools/merge_batch.py`), never
   single PRs; never merge main into a part. Commands, labels and the keeper close rules:
   `references/landing.md`.
@@ -204,11 +201,9 @@ Sessions load this skill from the main checkout. A skill change that sits on a b
 session: put it into the next train to main and tell the owner it waits there; until it lands,
 the handoff names the branch and commit and the successor reads the skill from there first.
 
-Before your context is full, write the handoff file and card as `skills/fleet-handoff/SKILL.md`
-says; add the plan file path, the open lesson rows, the coordinator sessions and the pending
-owner decisions. The handoff's first section links `references/operating-model.md` and lists only
-the owner's orders that are newer than it; first add each new standing order to that file, and tell
-the successor's brief to read it before the handoff. Point the launch spec at the new brief and
-handoff, run the guard's ready step, and stop only after the successor session runs (session
+Before your context is full, write the handoff, the card and the successor's brief in the fixed forms of
+`skills/fleet-handoff/SKILL.md`: no other sections, no other order. Each new standing order goes into
+`references/operating-model.md` first; the handoff lists only the owner's orders that are not in it yet.
+Point the launch spec at the new brief and handoff, run the guard's ready step, and stop only after the successor session runs (session
 list); if it has not started within 10 minutes, launch it yourself and file the cause. Site facts (hosts, wrappers, inbox paths, plan file, disk guards) live in
 `~/.local/share/plangraph/site/attended-implementer.md`; read it at session start.
