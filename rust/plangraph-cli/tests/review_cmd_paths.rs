@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 mod review_support;
 use review_support::*;
 use std::{fs, process::Command};

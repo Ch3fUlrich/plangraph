@@ -1,6 +1,8 @@
 //! `plangraph review --item A --item B`: every route and spawn card of a landed part names all
 //! of its items and the head the freshness check resolved, so merge close finds one seat for
 //! each landed key.
+#![cfg(unix)]
+
 mod review_support;
 use review_support::*;
 use serde_json::{json, Value};
