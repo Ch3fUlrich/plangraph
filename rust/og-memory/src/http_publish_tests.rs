@@ -5,7 +5,7 @@ use std::{
     io::{ErrorKind::WouldBlock, Read, Write},
     net::TcpListener,
     os::unix::fs::OpenOptionsExt,
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
 };
@@ -26,8 +26,9 @@ impl Exchanges {
                 }
                 Err(e) if e.kind() == WouldBlock => {
                     assert!(Instant::now() < deadline, "missing fixture request");
-                    let complete = self.complete.recv_timeout(Duration::from_millis(5));
-                    assert_eq!(complete, Err(RecvTimeoutError::Timeout));
+                    // The client can report a timeout between this poll and the
+                    // socket becoming readable. Leave completion for finish().
+                    thread::sleep(Duration::from_millis(5));
                 }
                 Err(e) => panic!("fixture accept: {e}"),
             }
@@ -44,6 +45,26 @@ impl Http {
         listener.set_nonblocking(true).unwrap();
         Exchanges { listener, complete }
     }
+}
+
+#[test]
+fn completion_notification_does_not_preempt_fixture_accept() {
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let (done, complete) = mpsc::channel();
+    let (ready, started) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let fixture = Http::fixture_exchanges(listener, complete);
+        ready.send(()).unwrap();
+        let _stream = fixture.accept();
+        fixture.finish();
+    });
+
+    done.send(()).unwrap();
+    started.recv_timeout(WATCHDOG).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let _client = std::net::TcpStream::connect(address).unwrap();
+    server.join().unwrap();
 }
 
 fn publish(updated: bool, fault: &str) -> Result<Receipt, Error> {
