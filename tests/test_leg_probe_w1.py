@@ -351,8 +351,7 @@ def test_probe_many_selection_errors():
 @pytest.mark.parametrize('routed', [True, False])
 @pytest.mark.parametrize('retry_age', [3600, 3601])
 def test_scheduled_agy_probe_clears_a_model_limit_within_an_hour(tmp_path, monkeypatch, scope, routed, retry_age):
-    """The hourly OK probe runs within the hour; its pass does not exercise real quota, so the
-    real 429 holds until its reset (ROUTE-HOST-DEAD-LEG-SKIP-BEFORE-SPAWN)."""
+    """Only the verified unscoped booking clears on the hourly probe pass."""
     from plangraph.planner import legs
     from plangraph.planner.routing import plan_spawn
     from plangraph.spawner import leg_probe
@@ -399,12 +398,58 @@ def test_scheduled_agy_probe_clears_a_model_limit_within_an_hour(tmp_path, monke
         return
     assert second['probes'][0]['ok']
     assert calls == [('agy', leg.model, leg_probe.REVIEW_PROMPT)]
-    assert store.leg_status(model, now=clock[0], **scope)['state'] == 'limited'
+    assert store.leg_status(model, now=clock[0], **scope)['state'] == ('limited' if scope else 'ok')
     assert store.leg_status(model, now=10_000 + 7200, **scope)['state'] == 'ok'
     plan = plan_spawn({'estimate_tokens': 1000, **scope}, role='review', writer_families=('gpt',),
                       legs=(leg,), leg_reader=store, now=clock[0], catalog_rows=())
     assert plan.agy_quota_states['agy:gemini-4-argon']['last_probe_at'] == clock[0]
     assert plan.candidates[0]['last_probe_at'] == clock[0]
+    if not scope:
+        assert leg.id in [candidate.id for candidate in plan.legs]
+
+
+@pytest.mark.parametrize('reply', ['OK', '429', 'concurrent'])
+def test_scheduled_agy_reprobe_claims_the_pool_and_preserves_new_limits(tmp_path, monkeypatch, reply):
+    """One scheduled call covers the shared pool, including across overlapping sweeps."""
+    from plangraph.planner import legs
+    from plangraph.spawner import leg_probe
+
+    both = tuple(leg for leg in legs.routed_review_legs() if leg.id in
+                 ('agy-gemini-4-argon-low', 'agy-gemini-4-hydrogen-high'))
+    assert len(both) == 2
+    monkeypatch.setattr(legs, 'routed_review_legs', lambda: both)
+    monkeypatch.setattr(leg_probe.shutil, 'which', lambda *a, **kw: '/bin/agy')
+    monkeypatch.setattr(leg_probe, '_check_manage_key', lambda runner: None)
+    monkeypatch.setattr(leg_probe.time, 'time', lambda: 10_000)
+    store = LegStateStore(tmp_path / 'legs.sqlite')
+    model = leg_probe.key(both[0])
+    store.record_provider_response(model, 429, 'quota', {'retry-after': '7200'}, 'fixture', now=6000)
+    calls = []
+
+    async def spawn(**kwargs):
+        calls.append(kwargs['model_or_combo'])
+        if len(calls) == 1:
+            overlap = await leg_probe.probe_many(runner, all_reviewers=True, timeout=5)
+            assert overlap['limited_legs'] == [leg.id for leg in both]
+        if reply == 'concurrent':
+            store.record_provider_response(model, 429, 'quota', {'retry-after': '10800'}, 'fixture')
+        if reply == '429':
+            return SimpleNamespace(job_id='j', status='failed', exit_code=7, stdout='',
+                                   stderr='AGY_ERROR RESOURCE_EXHAUSTED: quota resets in 3h')
+        return SimpleNamespace(job_id='j', status='completed', exit_code=0, stdout='OK')
+
+    async def cancel(job_id):
+        pass
+
+    runner = SimpleNamespace(leg_reader=store, spawn=spawn, cancel=cancel)
+    result = asyncio.run(leg_probe.probe_many(runner, all_reviewers=True, timeout=5))
+    assert result['ok']
+    assert calls == [both[0].model]
+    for leg in both:
+        status = store.leg_status(leg_probe.key(leg))
+        assert status['state'] == ('ok' if reply == 'OK' else 'limited')
+        if reply != 'OK':
+            assert status['evidence']['reset_at'] == 20_800
 
 
 @pytest.mark.parametrize('diagnostic', [
@@ -603,6 +648,8 @@ def test_review_probe_selects_routed_legs_and_excludes_failed_from_route(tmp_pat
                                                    'opencode-go-deepseek-v4-flash', 'agy-gemini-4-hydrogen-high']
 
     failing.clear()
+    retry_at = store.leg_status('agy/gemini-4-argon-low')['evidence']['reset_at']
+    monkeypatch.setattr(leg_probe.time, 'time', lambda: retry_at)
     recovered = asyncio.run(leg_probe.probe_many(runner, all_reviewers=True, timeout=5))
     assert recovered['ok'] is True
     assert store.leg_status('agy/gemini-4-argon-low')['state'] == 'ok'

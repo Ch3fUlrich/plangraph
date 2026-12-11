@@ -2,6 +2,8 @@
 
 use std::{fs, path::Path, process::Command};
 
+#[path = "host_sync_release/refresh_main.rs"]
+mod refresh_main;
 #[path = "host_sync_release/restart_plan.rs"]
 mod restart_plan;
 
@@ -111,7 +113,7 @@ done
         Path::new("/bin"),
     ])
     .unwrap();
-    let run = |options: &[&str]| {
+    let run_mode = |mode: &str, options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_host-sync"))
             .env_clear()
             .env("HOME", home)
@@ -120,12 +122,13 @@ done
             .env("CARGO_TARGET_DIR", &target)
             .env("FIXTURE_BINARY", env!("CARGO_BIN_EXE_plangraph"))
             .env("FIXTURE_METADATA", &metadata)
-            .arg("--install-release")
+            .arg(mode)
             .arg(&repo)
             .args(options)
             .output()
             .unwrap()
     };
+    let run = |options: &[&str]| run_mode("--install-release", options);
     let check_release = |head: &str, options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_plangraph"))
             .arg("host-sync")
@@ -323,6 +326,7 @@ done
     assert_eq!(receipt["head"], current);
     assert_eq!(receipt["build_head"], head);
     assert_eq!(check_release(&head, &[]).status.code(), Some(1));
+    refresh_main::verify(home, &tools, &git, &run_mode, &head, &current, &receipt);
 }
 
 #[test]

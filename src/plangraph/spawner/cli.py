@@ -395,6 +395,8 @@ def main(argv=None):
                     if row.get('skipped') == 'limited':
                         # reset_iso guards legacy out-of-range reset_at values.
                         print(f"{row['id']} skipped=limited until {reset_iso(row.get('reset_at'))}")
+                    elif row.get('skipped') == 'down':
+                        print(f"{row['id']} skipped=down until {reset_iso(row.get('reset_at'))}")
                     else:
                         print(f"{row['id']} ok={row['ok']} {row['reason']} {row['seconds']:.2f}s")
             rows = result['probes']

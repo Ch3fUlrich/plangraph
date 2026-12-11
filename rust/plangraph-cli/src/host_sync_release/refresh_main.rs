@@ -1,0 +1,95 @@
+use super::{git, install, readback, Env};
+use std::{ffi::OsString, io, path::Path};
+
+const MAIN: &str = "refs/remotes/origin/main";
+const REFSPEC: &str = "refs/heads/main:refs/remotes/origin/main";
+const FETCH_ATTEMPTS: usize = 3;
+
+/// Read the full tracking commit used by the fetch and final readback.
+fn main_tip(repo: &Path) -> io::Result<String> {
+    git(repo, &["rev-parse", "--verify", MAIN])
+}
+
+/// Retry a failed fetch unless a concurrent fetch advanced the exact ref we need.
+fn fetch_main(repo: &Path) -> io::Result<String> {
+    for attempt in 1..=FETCH_ATTEMPTS {
+        let before = main_tip(repo).ok();
+        match git(repo, &["fetch", "--no-tags", "origin", REFSPEC]) {
+            Ok(_) => return main_tip(repo),
+            Err(error) => {
+                let detail = error.to_string();
+                let lost_lock = detail.lines().any(|line| {
+                    line.contains("cannot lock ref")
+                        && line.contains(MAIN)
+                        && line.contains(" but expected ")
+                });
+                if lost_lock {
+                    let advanced = main_tip(repo)
+                        .ok()
+                        .filter(|after| before.as_deref() != Some(after.as_str()));
+                    if let Some(tip) = advanced {
+                        return Ok(tip);
+                    }
+                }
+                if attempt == FETCH_ATTEMPTS {
+                    return Err(io::Error::other(format!(
+                        "fetch origin/main after {attempt} attempts: {error}"
+                    )));
+                }
+            }
+        }
+    }
+    unreachable!("every last fetch attempt returns its result")
+}
+
+/// Fast-forward the host checkout, install its release, and verify the tracking tip.
+fn refresh(repo: &Path, home: &Path, keeper: bool) -> io::Result<(String, String)> {
+    if git(repo, &["symbolic-ref", "--quiet", "HEAD"])? != "refs/heads/main" {
+        return Err(io::Error::other("host checkout must be on main"));
+    }
+    let expected = fetch_main(repo)?;
+    git(repo, &["merge", "--ff-only", &expected])?;
+    if git(repo, &["rev-parse", "HEAD"])? != expected {
+        return Err(io::Error::other("checkout main differs from origin/main"));
+    }
+    install(repo, home, keeper)?;
+    let receipt = readback(repo, &expected, home, keeper)?;
+    if main_tip(repo)? != expected {
+        return Err(io::Error::other(
+            "origin/main advanced during release install",
+        ));
+    }
+    let tree = receipt["rust_tree"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("installed release readback is missing its Rust tree"))?;
+    Ok((expected, tree.to_owned()))
+}
+
+/// Run the release timer's refresh step and print one verified checkout/release line.
+pub(in crate::host_sync) fn run(args: &[OsString]) -> i32 {
+    let (repo, keeper) = match args {
+        [repo] => (repo, false),
+        [repo, flag] if flag == "--with-keeper-backup" => (repo, true),
+        _ => {
+            eprintln!("usage: host-sync --refresh-main REPO [--with-keeper-backup]");
+            return 2;
+        }
+    };
+    let result = Env::from_process()
+        .home
+        .ok_or_else(|| io::Error::other("HOME is not set"))
+        .and_then(|home| refresh(Path::new(repo), &home, keeper));
+    match result {
+        Ok((head, release)) => {
+            println!("at {head} installed {release}");
+            0
+        }
+        Err(error) => {
+            eprintln!(
+                "FAIL refresh main: {}",
+                pg_worker_core::redact::redact(&error.to_string())
+            );
+            1
+        }
+    }
+}

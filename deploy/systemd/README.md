@@ -171,6 +171,13 @@ the selected SSH route has a confirmed outage.
 
 ## Host release binaries
 
+Use `host-sync --refresh-main REPO` for the host timer's main-checkout update
+and release install. It retries an unsuccessful fetch up to three times and
+uses a ref advanced by a concurrent fetch after a ref-lock race. It fast-forwards
+only, checks the installed artifacts and prints `at <main> installed <rust-tree>`
+after verifying the tracked tip. A checkout or release that falls behind makes
+the step fail.
+
 After fast-forwarding the main checkout, run `host-sync --install-release REPO`
 with the host's shared `CARGO_TARGET_DIR` in the environment. On the first
 rollout, build the entry point with

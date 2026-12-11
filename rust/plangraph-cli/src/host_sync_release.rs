@@ -14,6 +14,8 @@ use std::{env, fs};
 
 #[path = "host_sync_release/projections.rs"]
 mod projections;
+#[path = "host_sync_release/refresh_main.rs"]
+pub(super) mod refresh_main;
 #[path = "host_sync_release/restart_plan.rs"]
 mod restart_plan;
 pub(super) use restart_plan::{apply_run as apply_restart, run as plan_restart};

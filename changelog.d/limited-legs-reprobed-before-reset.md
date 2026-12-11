@@ -1,0 +1,1 @@
+Scheduled review probes can reopen an Antigravity quota pool within an hour of early recovery. One probe per pool verifies existing unscoped bookings. Deploy the spawner and read back the scheduled review probe before verifying an early reset.

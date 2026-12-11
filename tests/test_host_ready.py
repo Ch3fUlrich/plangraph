@@ -71,6 +71,56 @@ def test_green_atomic(tmp_path):
     assert not h.fresh(result, datetime.now(timezone.utc) + timedelta(minutes=11))
 
 
+def test_scheduled_readiness_records_the_remote_served_legs_and_digest(tmp_path, monkeypatch, capsys):
+    """Use the host command transport and publish the result in the host record and digest."""
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({'hosts': {'fiction': CONFIG}}))
+    use_projected_overflow_config(monkeypatch, config)
+    monkeypatch.setattr(h.Path, 'home', lambda: tmp_path)
+    legs = {'sample': {'served': True, 'reason': 'probe_ok'},
+            'other': {'served': False, 'reason': 'not_listed'}}
+    calls = []
+
+    def remote(argv, **kwargs):
+        if 'host_ready --served-legs' in argv[-1]:
+            calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout=json.dumps(legs))
+        return runner(argv, **kwargs)
+
+    original = h.check_host
+    monkeypatch.setattr(h, 'check_host', lambda name, cfg, state: original(name, cfg, state, remote))
+    h.main([])
+    report = json.loads((tmp_path / '.local/state/plangraph/host-ready/fiction.json').read_text())
+    assert report['served_legs'] == legs
+    assert len(calls) == 1
+    assert 'legs served per host: fiction 1/2 (other not_listed)' in capsys.readouterr().out
+    h.main([])
+    assert len(calls) == 1
+    assert 'legs served per host: fiction 1/2 (other not_listed)' in capsys.readouterr().out
+
+
+def test_local_served_legs_calls_only_models_listed_by_this_host(tmp_path, monkeypatch, capsys):
+    """The remote entry point calls the local probe only for locally listed models."""
+    from plangraph.planner import legs
+    from plangraph.routing_support.leg_state import LegAdapter
+    from plangraph.spawner import leg_probe
+    selected = tuple(leg for leg in legs.routed_review_legs() if leg.harness == 'opencode')[:2]
+    monkeypatch.setattr(legs, 'spawnable_legs', lambda: selected)
+    monkeypatch.setattr(LegAdapter, 'standalone_models', staticmethod(lambda: [selected[0].model]))
+    called = []
+
+    async def probe(runner, leg, **kwargs):
+        called.append(leg)
+        return dict(ok=True)
+
+    monkeypatch.setattr(leg_probe, 'probe', probe)
+    assert h.main(['--served-legs']) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert called == [selected[0]]
+    assert result == {selected[0].id: {'served': True, 'reason': 'probe_ok'},
+                      selected[1].id: {'served': False, 'reason': 'not_listed'}}
+
+
 def test_readiness_checks_configured_worktree_disk(tmp_path):
     root = '/mnt/work disk'
 

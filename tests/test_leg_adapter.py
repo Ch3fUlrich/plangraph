@@ -44,6 +44,15 @@ def test_authority(tmp_path, available, expected):
     assert calls == [1]
 
 
+def test_standalone_discovery_names_managed_port_conflict(monkeypatch):
+    def conflict(*args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, args[0], stderr='Managed service port 12345 on 127.0.0.1 is already in use by PID 42')
+
+    monkeypatch.setattr(subprocess, 'run', conflict)
+    assert leg_state.LegAdapter.standalone_models().reason == 'managed_service_port_conflict'
+
+
 def test_not_listed_and_failure(tmp_path):
     reader, _ = adapter(tmp_path, served=())
     assert reader('opencode-go/sample')['reason'] == 'not_listed'
