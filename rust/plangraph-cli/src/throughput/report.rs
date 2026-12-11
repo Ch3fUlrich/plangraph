@@ -106,6 +106,7 @@ impl Db {
             optional("left_out")?,
             optional("fix_tasks")?,
         );
+        let red_main = optional("red_main")?;
         let in_window = "EXISTS(SELECT 1 FROM throughput_hourly h WHERE h.repo=l.repo
             AND unixepoch(l.landed_at)>=h.bucket AND unixepoch(l.landed_at)<h.through)";
         let build = "CASE WHEN unixepoch(l.landed_at)>=unixepoch(l.build_started_at)
@@ -113,6 +114,7 @@ impl Db {
         let trains = query(&format!("SELECT l.train,l.landed_sha,l.landed_at,json_array_length(l.parts) AS parts,
             {build} AS build_seconds,
             1+{reruns} AS attempts, {reruns} AS ci_reruns, {left_out} AS drops, {fix_tasks} AS fix_tasks,
+            {red_main} AS red_runs,
             1.0*({build})/60/NULLIF(json_array_length(l.parts),0) AS minutes_per_merged_batch,
             CASE WHEN COUNT(a.head)>0 OR {complete} THEN COUNT(a.head) END AS accepted_parts,
             CASE WHEN COUNT(a.head)>0 THEN AVG(a.seconds) END AS accept_to_main_seconds,

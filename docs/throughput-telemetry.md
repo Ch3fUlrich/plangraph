@@ -57,7 +57,11 @@ its landing, acceptance wait and the commits first brought in by that part.
 The report's `trains` rows give `accepted_parts`, the mean wait, `attempts`
 (1 + `ci_reruns`), `drops` (`left_out`), `fix_tasks` and `minutes_per_merged_batch`; `hours` gives commits, closed
 items, items landed and batches merged per UTC hour. A landing database without one of those lander columns
-reports it null, and `attempts` is null when `ci_reruns` is. Red-run counts, batch histories and fix-round causes require separate evidence.
+reports it null, and `attempts` is null when `ci_reruns` is. The train's `red_runs` field
+uses the lander's `red_main` observation. It is 0 when completed runs on the landed head
+showed no red, 1 when at least one failed or timed out, and null without a completed
+observation. Exact counts beyond one, batch histories and fix-round causes require
+separate evidence.
 Quota rows (`throughput_quota_window`) hold provider, account, window, the percent and the reset the snapshot
 names; a missing reset or a stale snapshot is null. Rows an earlier collector wrote to `throughput_quota_hourly`
 and `throughput_accept` are carried into the new tables by the next collection (`INSERT OR IGNORE`, once; the old
