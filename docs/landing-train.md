@@ -14,8 +14,8 @@
   `cap`, a failed merge as `conflict`, a part below a left-out part as `descendant`. Conflicts are not resolved here.
 - **Manifest** (`build.rs`): base, parts in stack order with their own-commit digest, dependency graph, Git version, the merge
   attributes used, the merge commit and review receipt of each part, every READY head left out with its reason. The READY
-  snapshot names the previously checked seat as `receipt: {run_id, head}`. The builder requires its exact part head and
-  replay checks that the manifest carries the receipt from the independently supplied READY snapshot. Merges run in a private shared
+  snapshot names the previously checked seat as `receipt: {run_id, head}`. The builder checks the review on its exact part head.
+  Replay checks that the manifest carries the receipt from the independently supplied READY snapshot. Merges run in a private shared
   clone with no user, system or repository configuration and no `info/attributes`; attributes come only from the recorded file.
 - **Verification** (`verify_manifest`, `verify_result`): the registered head and parent of every part, the whole first-parent
   chain (one merge per part with exactly the two expected parents), a clean replay of every merge under the recorded inputs, and
@@ -42,6 +42,20 @@ is the `--base`; it writes the build record (`<name>.open.json`: policy version,
 Adopted resolutions come from the replay of `--resolution-log`, bound to the build and to the part's position in the
 snapshot order. `plangraph land-train verify` repeats the proof with `--manifest`, `--parts` (the selection the verifier
 recomputed), `--open`, `--freeze` and `--result`.
+
+Pass `build --accept-dir DIR` the launcher's review answers. The build requires a completed
+`VERDICT: ACCEPT` with `FILES READ:` and one full `HEAD:` for each receipt. A run belongs to exactly
+one answer across the directory, including answers on older heads. Unreadable answers refuse the
+check. The default single-seat leg is Hydrogen. Use `--single-seat LEGS` with an approved list of
+exact leg IDs to override it. The two required OpenCode legs can qualify together on distinct runs
+at the same head. The build prints one line per part with its review run and answer filename.
+
+To combine waiting trains, pass `build --combine MANIFESTS.json` with a JSON array of their manifests
+and `--parts` with the current READY selection. The selection must match the union of source parts,
+including their heads, parents, and review receipts. The builder replays the union on current main
+and publishes a fresh branch only if every part fits. The build reserves its own artifacts and hold
+ref. A failed build leaves other builds' refs and artifacts in place. Push the combined branch through the regular
+train push and CI path.
 
 `verify --delta-out FILE` exports a replay artifact with the frozen base, train head, policy and each merge's
 parents, actual tree and replay tree. For an adopted resolution it includes the diff from Git's conflict
@@ -142,8 +156,9 @@ a stuck-work alert for a failed child or empty review.
 
 1. It reads the PR (merged into main), its head, its merge commit and the green `tests.yml` run of
    the head, and the `GO-KEYS`: the delivered `Plan-Item` keys of the head not in the previous main,
-   read by the keeper's own `train_trailer_keys`. It drops legacy bare IDs with
-   a surviving project-qualified twin and reports the commit of an unmatched ID.
+   read by the keeper's own `train_trailer_keys`. A legacy bare trailer alongside its qualified
+   twin contributes only the qualified key. A surviving bare key without a twin refuses the train
+   and names the commit to inspect.
 2. It writes the GO row `GO #<pr> GO-HEAD <head> merged as <merge> (CI <run> green[; note])
    GO-KEYS [...]` with the next free `D-<n>` (the highest in the data repository's decisions log
    and changelog, plus one) and checks the cell with the keeper's `go-row check --repo --head
@@ -168,6 +183,13 @@ write. The keeper commands come from `--keeper-router` / `--keeper-l1` or `PG_LA
 
 `merge_batch.py push` labels a new train PR into main `ci-full` through the REST labels endpoint
 when it opens it (`gh pr edit --add-label` fails on repositories with classic project cards).
+
+With keeper landing configured, pass `merge_batch.py build --review-runs FILE` a JSON map of PR
+numbers to item keys and keeper-bound run IDs, such as `{"42":{"demo:A":"run-aaa"}}`. Build checks
+the proposed parts before creating its branch. Push repeats the check on the active parts before
+pushing. The preflight lists unbound reviews, unmet item dependencies, a stale base and migration
+errors together. It names any `MIGRATION <version>` required in the GO row. The landing journal
+returns the keeper's reason and HTTP status on a refusal.
 
 ## A red train
 

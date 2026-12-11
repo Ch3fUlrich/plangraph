@@ -21,7 +21,8 @@ from merge_batch_util import (BATCH_READY, EXIT_CONFLICT, NEEDS_UPDATE, PR_FIELD
                               refresh_diff, run, add_label, check_name, drop_refs, fetch_pr, git, items_in, load_state,
                               parse_prs, first_line, repo_info, save_state, short, state_dir, state_path,
                               workflow_gate, gh, gh_json, landing_now, landing_batch_key,
-                              keeper_landing_configured, landing_receipt_inputs, non_test_tests_run)
+                              keeper_landing_configured, keeper_migration, landing_receipt_inputs,
+                              non_test_tests_run, range_items)
 
 
 def merge_trailers(st):
@@ -105,13 +106,20 @@ def union_warnings(st, merge, head):
 def record_merge(st, num, merge, resolved, files, recovered=False):
     """Add the merged record of PR ``num`` (merge commit ``merge``): Plan-Item values, union warnings. A merge
     found after a crash is listed with the resolution commits, because how it was made is unknown."""
-    wt, head = st["worktree"], st["prs"][str(num)]["head"]
-    msgs = git("log", "--format=%B%x00", f"{merge}^1..{merge}^2", cwd=wt).stdout
+    wt, pr = st["worktree"], st["prs"][str(num)]
+    head = pr["head"]
+    if "review_runs" in pr:
+        items = sorted(range_items(f"{merge}^1", head, cwd=wt))
+    else:
+        items = items_in(git("log", "--format=%B%x00", f"{merge}^1..{merge}^2", cwd=wt).stdout)
     warnings = union_warnings(st, merge, head)
     for text in warnings:
         print(f"warning: PR #{num}: {text}", file=sys.stderr)
-    st["merged"].append({"pr": num, "head": head, "merge": merge, "resolved": resolved or recovered,
-                         "recovered": recovered, "files": files, "items": items_in(msgs), "warnings": warnings})
+    rec = {"pr": num, "head": head, "merge": merge, "resolved": resolved or recovered,
+           "recovered": recovered, "files": files, "items": items, "warnings": warnings}
+    if runs := pr.get("review_runs"):
+        rec["review_runs"] = runs
+    st["merged"].append(rec)
 
 
 def conflict_stop(st, number, files):
@@ -378,6 +386,54 @@ def part_readiness_problems(repo, infos, order, part_bases, attempts_for=ci_atte
     return problems
 
 
+def build_landing_parts(args, order, infos, part_bases):
+    """Capture each part's own item trailers and the review runs supplied for them."""
+    runs = {}
+    if args.review_runs is not None:
+        try:
+            runs = json.loads(args.review_runs.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise MergeBatchError(f"cannot read --review-runs: {exc}") from exc
+        if not isinstance(runs, dict) or set(runs) - set(map(str, order)):
+            raise MergeBatchError("--review-runs must be a JSON object keyed by selected PR numbers")
+    parts = []
+    for num in order:
+        pr, base = infos[num], part_bases[num]
+        keys = range_items(base, pr["head"])
+        parts.append(dict(pr=num, head=pr["head"], ref=pr["ref"], items=sorted(keys),
+                          review_runs=runs.get(str(num), {})))
+    return parts
+
+
+def landing_preconditions(st, parts, migration_ranges, problems=()):
+    """Report keeper, base, and keeper-schema failures before creating or pushing a train."""
+    problems = list(problems)
+    try:
+        answer = landing_journal(st["repo"], "preflight", pr=st.get("pr"), parts=parts)
+        if not isinstance(answer.get("problems"), list) or any(not isinstance(p, str) for p in answer["problems"]):
+            raise ValueError("keeper did not return a list of landing precondition failures")
+        problems.extend(answer["problems"])
+    except (MergeBatchError, ValueError, AttributeError) as exc:
+        problems.append(f"cannot check keeper landing preconditions: {exc} (retry after checking plangraph env check)")
+    try:
+        tip = main_tip(st)
+        if not in_history(st, tip, st.get("head") or st["base_head"]):
+            problems.append(f"stale_base: {st['base']} moved to {tip} (run merge_batch.py build on the new base)")
+    except MergeBatchError as exc:
+        problems.append(f"cannot check the current base: {exc} (run git fetch origin)")
+    versions = []
+    for base, head in migration_ranges:
+        try:
+            versions.append(keeper_migration(dict(st, base_head=base, head=head)) or 0)
+        except MergeBatchError as exc:
+            problems.append(f"{exc} (run plangraph land-train keeper-schema --repo . --base {base} --head {head})")
+    if problems:
+        raise MergeBatchError("landing preflight refused:\n  " + "\n  ".join(problems))
+    if version := max(versions, default=0):
+        print(f"landing preflight: include MIGRATION {version} in the GO row", file=sys.stderr)
+    return version or None
+
+
 def cmd_build(args):
     name = check_name(args.name)
     if state_path(name).exists():
@@ -415,6 +471,12 @@ def cmd_build(args):
         if entry:
             print("FORCE-SET: building despite part entry: " + "; ".join(entry), file=sys.stderr)
         forced = [*forced, *entry]
+        if keeper_landing_configured() or args.review_runs is not None:
+            parts = build_landing_parts(args, order, infos, part_bases)
+            landing_preconditions(dict(repo=repo, base=base, base_head=base_head, worktree=Path.cwd()), parts,
+                                  [(part_bases[p["pr"]], p["head"]) for p in parts])
+            for part in parts:
+                infos[part["pr"]]["review_runs"] = part["review_runs"]
         for num in order:  # a frozen batch push cannot be fixed by a history rewrite: refuse before the build
             workflow_gate(None, f"{REMOTE}/{base}", f"refs/merge-batch/{name}/{num}")
         full_ci_runs = runner_wide_receipts(repo, infos, order)
@@ -427,7 +489,8 @@ def cmd_build(args):
           "status": "creating", "created": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
           "skip_conflicts": bool(args.skip_conflicts), "union": list(dict.fromkeys(default_union(base_head) + list(args.union))), "pending": order,
           "current": None, "merging": None, "merged": [], "skipped": [], "forced": forced, "head": None, "pr": None,
-          "url": None, "prs": {str(n): {k: infos[n][k] for k in ("title", "head", "ref", "base")} for n in order}}
+          "url": None, "prs": {str(n): {k: infos[n][k] for k in ("title", "head", "ref", "base", "review_runs")
+                                        if k in infos[n]} for n in order}}
     for num, run_id in full_ci_runs.items():
         st["prs"][str(num)]["full_ci_run"] = run_id
     save_state(st)  # before the worktree exists: a crash during `worktree add` leaves a state that abort cleans up

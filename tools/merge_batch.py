@@ -246,6 +246,7 @@ def parser():
     cmd.add_argument("--name", required=True)
     cmd.add_argument("--prs", required=True, help="comma separated PR numbers, in merge order")
     cmd.add_argument("--plan", help="keeper key for the batch PLAN block")
+    cmd.add_argument("--review-runs", type=Path, help="JSON mapping of PR numbers to item keys and keeper-bound review run IDs")
     cmd.add_argument("--deviations", default="none", help="batch plan deviations (default: none)")
     cmd.add_argument("--skip-conflicts", action="store_true", help="skip a conflicting PR and label it needs-update")
     set_options(cmd)

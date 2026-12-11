@@ -41,6 +41,10 @@ def test_verified_landing_records_unmet_dependency_and_can_settle(tmp_path, depe
         parts = [dict(pr=2, head="b" * 40, items=["demo:CHILD"])]
         if dependency_in_train:
             parts.insert(0, dict(pr=1, head="a" * 40, items=["demo:PARENT"]))
+        early = w.store.land(router, dict(repo=repo, action="preflight", parts=parts))["problems"]
+        assert any("part #2 lacks a keeper-bound review" in problem for problem in early)
+        assert ("demo:CHILD cannot land before demo:PARENT (run pg show demo:PARENT)" in early) != dependency_in_train
+        assert journal("show")["train"] is None
         journal("prepare", base="0" * 40, head=head, mode="train-pr-merge", parts=parts)
         warning = "demo:CHILD cannot land before demo:PARENT"
         if dependency_in_train:

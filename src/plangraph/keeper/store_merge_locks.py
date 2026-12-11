@@ -168,6 +168,23 @@ class MergeLocksMixin:
         if action in ("stage", "ci_timings", "timeline", "stage_day"):
             return self._landing_timing(principal, repo, action, body)
         self._require_role(principal, "router", "system")
+        if action == "preflight":
+            parts = _land_manifest(body)
+            pr = _land_number(body["pr"]) if body.get("pr") is not None else 0
+            problems = [f"{message} (run pg show {dep})" for message, dep in
+                        self._train_dependency_problems(repo, dict(pr=pr, parts=parts))]
+            adapter = self._adapter("spawner_records")
+            for part in parts:
+                number, head = part["pr"], part["head"]
+                if not part["items"]:
+                    problems.append(f"part #{number} has no Plan-Item (add a qualified trailer and update the PR)")
+                for key in part["items"]:
+                    try:
+                        require_train_review(adapter, key, head, part.get("review_runs", {}).get(key, ""))
+                    except (ValueError, OSError):
+                        problems.append(f"part #{number} lacks a keeper-bound review on {head} "
+                                        f"(run plangraph review --repo . --head {head} --item {key})")
+            return {"problems": problems}
         if action == "acquire":
             return self._lock_acquire(principal, repo, {"owner": body.get("owner"), "ttl_s": 1800}, now)
         if action == "release":

@@ -15,7 +15,8 @@ pub(super) enum Step {
     },
 }
 
-fn full_sha(sha: &str) -> bool {
+/// The object ID format required by the train chain and combination checks.
+pub(super) fn full_sha(sha: &str) -> bool {
     sha.len() == 40
         && sha
             .bytes()

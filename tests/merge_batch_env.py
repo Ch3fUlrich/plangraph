@@ -169,6 +169,12 @@ class Env:
         self.save()
 
     def attach_seat(self, batch, rec):
+        for run_id in self.seat_records(rec).values():
+            result = self.run("review", "--name", batch, "--pr", str(rec["pr"]), "--run-id", run_id)
+            assert result.returncode == 0, result.stderr
+
+    def seat_records(self, rec):
+        """Create keeper-owned test witnesses without recording them in a built train."""
         config = self.home / ".config" / "plangraph" / "keeper.json"
         config.parent.mkdir(parents=True, exist_ok=True)
         mirror = self.tmp / "mirror"
@@ -176,6 +182,7 @@ class Env:
         (mirror / "fixture").mkdir(mode=0o700, exist_ok=True)
         config.write_text(json.dumps({"spawner_records_dir": str(mirror)}))
         config.chmod(0o600)
+        runs = {}
         for index, key in enumerate(rec["items"]):
             run_id = f"run-part-{rec['pr']}-{index}"
             path = mirror / "fixture" / run_id / "record.json"
@@ -190,8 +197,8 @@ class Env:
                 "stdout_tail": "TEST_GAMING: no\nVERDICT: PASS\n",
             }))
             path.chmod(0o600)
-            result = self.run("review", "--name", batch, "--pr", str(rec["pr"]), "--run-id", run_id)
-            assert result.returncode == 0, result.stderr
+            runs[key] = run_id
+        return runs
 
     @contextmanager
     def hook_readiness(self, monkeypatch):
@@ -352,15 +359,25 @@ def first_parent(env, ref, cwd=None):
 def pushed(env, name="l1", prs=(1, 2, 3), checks="pass", plan=None):
     """A pushed batch of PRs 1..3 whose batch PR is #100 with green checks and a passing approval. A PR left out of
     ``prs`` carries no batch-ready label, so it is not ready for main beside the batch."""
+    runs = {}
+    keeper = "PLANGRAPH_ENV_FILE" in env.env
     for number, item in ((1, "A"), (2, "B"), (3, "C")):
         labels = ("batch-ready",) if number in prs else ()
-        env.branch_pr(number, {f"{item.lower()}.txt": f"{item.lower()}\n"}, item=f"ITEM-{item}", labels=labels)
+        head = env.branch_pr(number, {f"{item.lower()}.txt": f"{item.lower()}\n"}, item=f"ITEM-{item}", labels=labels)
+        if keeper and number in prs:
+            runs[str(number)] = env.seat_records(dict(pr=number, head=head, items=[f"plangraph:ITEM-{item}"]))
+    review_args = []
+    if keeper:
+        review_file = env.tmp / "review-runs.json"
+        review_file.write_text(json.dumps(runs))
+        review_args = ["--review-runs", str(review_file)]
     assert env.run("build", "--name", name, "--prs", ",".join(map(str, prs)),
-                   *(["--plan", plan] if plan else [])).returncode == 0
+                   *(["--plan", plan] if plan else []), *review_args).returncode == 0
     push = env.run("push", "--name", name)
     assert push.stdout == "100\n", push.stderr
-    for rec in json.loads(env.state_file(name).read_text())["merged"]:
-        env.attach_seat(name, rec)
+    if not keeper:
+        for rec in json.loads(env.state_file(name).read_text())["merged"]:
+            env.attach_seat(name, rec)
     env.load()  # the stub created PR 100
     env.state["checks"]["100"] = [{"name": "ci-gate", "bucket": checks}]
     env.save()

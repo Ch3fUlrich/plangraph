@@ -116,8 +116,84 @@ fn in_base(repo: &Path, base: &str, sha: &str) -> bool {
     git::is_ancestor(repo, sha, base).unwrap_or(false)
 }
 
+/// Check that the new READY selection is exactly the set of parts in the waiting trains.
+pub(super) fn check_combined_parts(
+    repo: &Path,
+    base: &str,
+    name: &str,
+    manifests: &[Manifest],
+    ready: &[PartIn],
+) -> Result<(), String> {
+    if !super::chain::full_sha(base) {
+        return Err("combine: expected a full main commit ID".into());
+    }
+    let mut union: BTreeMap<_, _> = super::combine::combine_parts(manifests)?
+        .into_iter()
+        .map(|part| (part.pr, part))
+        .collect();
+    for manifest in manifests {
+        if manifest.build == name {
+            return Err(format!(
+                "combine: source {} already owns the build name",
+                manifest.build
+            ));
+        }
+        if !super::chain::full_sha(&manifest.base)
+            || !super::chain::full_sha(&manifest.train_sha)
+            || !manifest
+                .merges
+                .iter()
+                .chain(manifest.resolution.iter().map(|r| &r.commit))
+                .all(|sha| super::chain::full_sha(sha))
+            || !git::is_ancestor(repo, &manifest.base, base)?
+            || !git::is_ancestor(repo, &manifest.base, &manifest.train_sha)?
+            || git::is_ancestor(repo, &manifest.train_sha, base)?
+        {
+            return Err(format!(
+                "combine: source {} must be waiting on an ancestor of {base}",
+                manifest.build
+            ));
+        }
+        for part in &manifest.parts {
+            if !super::chain::full_sha(&part.head)
+                || !git::is_ancestor(repo, &part.head, &manifest.train_sha)?
+                || git::is_ancestor(repo, &part.head, base)?
+            {
+                return Err(format!(
+                    "combine: part #{} is absent from its source or already landed",
+                    part.pr
+                ));
+            }
+        }
+    }
+    for part in ready {
+        if union.remove(&part.pr).as_ref() != Some(part) {
+            return Err(format!(
+                "combine: READY part #{} differs from the waiting trains",
+                part.pr
+            ));
+        }
+    }
+    if let Some(pr) = union.keys().next() {
+        return Err(format!(
+            "combine: part #{pr} is missing from the READY selection"
+        ));
+    }
+    Ok(())
+}
+
 /// Builds the train on a detached checkout and returns manifest and result. The caller pushes nothing here.
 pub fn build(input: &BuildInput) -> Result<Outcome, String> {
+    build_selected(input, false)
+}
+
+/// Require the full READY selection and reserve a fresh hold only for a complete train.
+pub(super) fn build_complete(input: &BuildInput) -> Result<Outcome, String> {
+    build_selected(input, true)
+}
+
+/// Build the selected parts under the requested publication policy.
+fn build_selected(input: &BuildInput, complete: bool) -> Result<Outcome, String> {
     for part in &input.parts {
         part.check_receipt()?;
     }
@@ -231,6 +307,14 @@ pub fn build(input: &BuildInput) -> Result<Outcome, String> {
         left_out: left_out.clone(),
         cap: input.cap,
     };
+    if complete && !left_out.is_empty() {
+        let parts = left_out
+            .iter()
+            .map(|p| format!("#{} ({:?})", p.pr, p.reason))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("combine: parts left out: {parts}"));
+    }
     if parts.is_empty() {
         return Ok(Outcome {
             manifest: None,
@@ -238,7 +322,12 @@ pub fn build(input: &BuildInput) -> Result<Outcome, String> {
         });
     }
     // Keep the train's objects in the repository under a hold ref until the branch is published.
-    checkout.adopt(&prefix, &format!("refs/land/hold/{}", input.build))?;
+    let hold = format!("refs/land/hold/{}", input.build);
+    if complete {
+        checkout.adopt_new(&prefix, &hold)?;
+    } else {
+        checkout.adopt(&prefix, &hold)?;
+    }
     let ids: BTreeSet<u64> = parts.iter().map(|p| p.pr).collect();
     let graph = parts
         .iter()
@@ -284,6 +373,25 @@ pub fn publish(repo: &Path, branch: &str, manifest: &Manifest) -> Result<(), Str
         ],
     )
     .map(|_| ())
+}
+
+/// Reserve a fresh combined train branch, then save its push manifest.
+pub(super) fn publish_combined(
+    repo: &Path,
+    branch: &str,
+    manifest: &Manifest,
+) -> Result<(), String> {
+    if !super::push::is_train_branch(branch) {
+        return Err("combine: choose a fresh land/train-* branch".into());
+    }
+    let reference = format!("refs/heads/{branch}");
+    git::create_ref(repo, &reference, &manifest.train_sha)?;
+    if let Err(error) = super::push::write_new_manifest(repo, branch, manifest) {
+        git::delete_owned_ref(repo, &reference, &manifest.train_sha)
+            .map_err(|cleanup| format!("{error}. Cannot remove {reference}: {cleanup}"))?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// The gate's proof that the train branch is exactly the manifest: closure, own commits, the whole

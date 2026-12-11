@@ -99,6 +99,35 @@ def test_train_keys_come_from_the_trailers_with_checkpoint_only_keys_deferred(tr
         ["plangraph:PART-KEY", "plangraph:RESOLVER-KEY"], ["plangraph:LATER-KEY"])
 
 
+@pytest.mark.parametrize("qualified", [True, False])
+def test_go_row_check_reports_unpaired_legacy_trailers(train_repo, capsys, qualified):
+    """A qualified twin replaces its bare trailer, and a lone bare trailer names its commit."""
+    message = "legacy part\n\nPlan-Item: LEGACY"
+    if qualified:
+        message += "\nPlan-Item: plangraph:LEGACY"
+    _git(train_repo, "commit", "-q", "--allow-empty", "-m", message)
+    commit = _git(train_repo, "rev-parse", "HEAD")
+    row = _row(["plangraph:LEGACY", "plangraph:PART-KEY", "plangraph:RESOLVER-KEY"])
+    rc = cli.main(["go-row", "check", "--repo", str(train_repo), "--head", "train",
+                   "--exclude", "main", "--row", row])
+    output = capsys.readouterr().out
+    if qualified:
+        assert (rc, output) == (0, "accept\n")
+    else:
+        assert rc == 2
+        assert "go_row_train_unreadable" in output and "LEGACY" in output and commit in output
+
+
+def test_a_key_only_drop_removes_both_legacy_trailer_twins(train_repo):
+    """A legacy twin describes the same delivery when a later drop names its key."""
+    _git(train_repo, "commit", "-q", "--allow-empty", "-m",
+         "legacy part\n\nPlan-Item: LEGACY\nPlan-Item: plangraph:LEGACY")
+    _git(train_repo, "commit", "-q", "--allow-empty", "-m",
+         "Train 9: drop legacy part\n\nDropped-Part: plangraph:LEGACY")
+    assert _train_keys(train_repo) == (
+        ["plangraph:PART-KEY", "plangraph:RESOLVER-KEY"], ["plangraph:LATER-KEY"])
+
+
 def test_a_row_must_name_exactly_the_delivered_trailered_keys(train_repo, capsys):
     delivered = ["plangraph:PART-KEY", "plangraph:RESOLVER-KEY"]
     argv = lambda keys: ["go-row", "check", "--repo", str(train_repo), "--head", "train",

@@ -60,6 +60,30 @@ def read(env, name):
     return json.loads(env.state_file(name).read_text())
 
 
+def test_build_reports_an_unbound_review_and_unmet_keeper_dependency_before_branch_creation(env):
+    """The build reports the keeper's preconditions together before creating its branch."""
+    head = env.branch_pr(1, {"part.txt": "part\n"}, item="PART")
+    env.env["PG_URL"] = "http://127.0.0.1:1"
+    journal = env.stubs / "plangraph"
+    journal.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "request = json.load(sys.stdin)\n"
+        "assert sys.argv[1:] == ['landing', 'journal'] and request['action'] == 'preflight'\n"
+        "assert request['parts'][0]['items'] == ['plangraph:PART']\n"
+        "print(json.dumps({'problems': ['plangraph:PART cannot land before plangraph:DEP "
+        "(run pg show plangraph:DEP)', 'part #1 lacks a keeper-bound review "
+        f"on {head} (run plangraph review --repo . --head {head} --item plangraph:PART)']}}))\n"
+    )
+    journal.chmod(0o755)
+    result = env.run("build", "--name", "preflight", "--prs", "1")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "cannot land before plangraph:DEP (run pg show plangraph:DEP)" in result.stderr
+    assert f"plangraph review --repo . --head {head} --item plangraph:PART" in result.stderr
+    assert not env.git("branch", "--list", "batch/preflight")
+    assert not env.state_file("preflight").exists()
+
+
 def install_pre_push(env, *, stub_train_gate=False):
     hook = env.repo / ".git/hooks/pre-push"
     source = Path(__file__).resolve().parents[1] / "tools/hooks/pre-push"

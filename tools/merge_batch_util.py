@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from preflight import run_test_process
-from plangraph.keeper.evidence_pr import drop_bare_twins
+from plangraph.keeper.evidence_pr import drop_bare_twins, train_trailer_keys
 
 REMOTE = "origin"
 BATCH_READY = "batch-ready"  # the label that marks a PR ready to join a batch, draft or not
@@ -115,13 +115,18 @@ def part_items(st, rec, *, require_keys=True):
     wt, merge, head = st["worktree"], rec["merge"], rec["head"]
     if git("rev-parse", f"{merge}^2", cwd=wt).stdout.strip() != head:
         raise MergeBatchError(f"part #{rec['pr']} merge does not bind its head")
-    from plangraph.keeper.evidence_git import plan_items  # the keeper's reading of a commit's trailers
-
-    messages = git("log", "--format=%B%x1d", f"{merge}^1..{head}", cwd=wt).stdout.split("\x1d")
-    keys = drop_bare_twins({key for message in messages for key in plan_items(message)})
+    keys = range_items(f"{merge}^1", head, cwd=wt)
     if (require_keys and not keys) or any(not re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", key) for key in keys):
         raise MergeBatchError(f"part #{rec['pr']} needs a Plan-Item for its keeper-bound review")
     return keys
+
+
+def range_items(base, head, *, cwd=None):
+    """Read each commit's keeper Plan-Item trailers from a known Git range."""
+    from plangraph.keeper.evidence_git import plan_items
+
+    messages = git("log", "--format=%B%x1d", f"{base}..{head}", cwd=cwd).stdout.split("\x1d")
+    return drop_bare_twins({key for message in messages for key in plan_items(message)})
 
 
 def active_train(st, head):
@@ -152,8 +157,6 @@ def train_key_lists(st):
     """``(delivered, deferred)``: the Plan-Item trailers of the train's commits not on main (resolver
     commits and extra slices count; checkpoint-doc-only keys are deferred; reverted work is netted out)."""
     from plangraph.keeper.evidence_git import GitAdapter
-    from plangraph.keeper.evidence_pr import train_trailer_keys
-
     kept = {key for rec in st["merged"] for key in part_items(st, rec, require_keys=False)}
     delivered, deferred = set(kept), set()
     base, head, wt = st.get("base_head"), st.get("head"), st.get("worktree")

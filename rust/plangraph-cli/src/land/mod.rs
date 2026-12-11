@@ -1,9 +1,13 @@
 //! Landing by code: the state of main, the train builder, the red-train split and the stage timeline.
+pub mod accept;
+#[cfg(test)]
+mod accept_tests;
 pub mod build;
 #[cfg(test)]
 mod build_tests;
 mod chain;
 pub mod cli;
+pub mod combine;
 #[cfg(test)]
 mod cut_check_tests;
 mod cut_gate;

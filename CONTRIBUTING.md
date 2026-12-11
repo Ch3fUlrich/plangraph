@@ -75,6 +75,10 @@ Batch GO requests use Keeper's train trailer reader. A legacy bare item ID is
 ignored when the active train also carries its qualified key. The request
 refuses a bare ID with no twin and names the commit.
 
+For keeper-backed landing, give `merge_batch.py build --review-runs FILE` the item-to-run mapping
+for each PR. Build and push both check review bindings, keeper dependencies, the base, and the
+schema change before publishing a train. See [landing trains](docs/landing-train.md).
+
 `tools/merge_batch.py push` also waits without an overall deadline and forwards
 git and hook output to stderr while the hook enforces its per-step bounds.
 Preflight, the affected-test runner and `plangraph fast-checks` put rustup's bin directory (`$CARGO_HOME/bin`, else `~/.cargo/bin`) first on their children's `PATH` when it is missing, so they find cargo from a non-login shell. `plangraph fast-checks` leases its own cargo pool slot (`<target>-pool/slot-N`) and, with every slot taken, shares the writers' target under their shared lease; it lints only the crates whose sources changed and tests those crates and their dependents in one cargo call. The Rust step resolves `protoc` (`PROTOC`, then `~/.local/bin/protoc`, then `PATH`) before cargo when a target pulls a protobuf build script, and refuses within a second with a named message when it is missing. The shared subprocess runner kills the process group on a caller-supplied
@@ -826,6 +830,8 @@ Notification smoke: `tools/smoke-run-exit-notify.sh` targets
 Claude transcript census: see [usage and classification limits](docs/claude-census.md).
 
 The GO-REQ key list (`tools/merge_batch_util.py` `go_key_block`) is generated from the `Plan-Item` trailers of the train's commits not on main; keys trailered only on `docs/checkpoints/**` print as `GO-DEFERRED [..]`. Check a GO row against it with `pg go-row check` (see `docs/KEEPER.md`).
+If a legacy commit names the same item with a bare and a qualified trailer, the qualified key
+is the one that appears in the GO row. An unpaired bare trailer names its commit in the refusal.
 
 ## Bash guard rules (`tools/hooks/bash_guard.py`)
 

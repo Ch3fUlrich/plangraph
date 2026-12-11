@@ -8,7 +8,7 @@ use super::train::{check_freeze, require_open_main, BuildOpen, Freeze, Manifest,
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
+const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
   plangraph land-train check-chain --repo DIR --head SHA --heads FILE\n\
   plangraph land-train deploy-plan --repo DIR (--manifest FILE | --base SHA --head SHA) [--role-hosts H=R+R,..] [--hosts FILE] [--authorized-hosts A,B] [--probe-cmd CMD | --probe hosts] [--declared FILE] [--blockers-out FILE] [--plan-out FILE]\n\
   plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
@@ -32,6 +32,7 @@ pub struct Build {
     pub base: String,
     pub name: String,
     pub parts: Vec<PartIn>,
+    pub accept: super::accept::AcceptGate,
     pub attributes: String,
     pub cap: Option<usize>,
     pub out: PathBuf,
@@ -78,15 +79,45 @@ pub fn require_base_is_tip(tip: &str, base: &str) -> Result<(), String> {
 /// Builds, verifies and publishes one train. Nothing is built while main is red or pending, or when the
 /// tip that was read is not the base; the build record is written before the first merge.
 pub fn build_train(b: &Build, main: &State, tip: &str) -> Result<Vec<String>, String> {
+    build_train_inner(b, main, tip, None)
+}
+
+/// Build one fresh, complete train from the READY union of the waiting source manifests.
+pub fn build_combined_train(
+    b: &Build,
+    main: &State,
+    tip: &str,
+    sources: &[Manifest],
+) -> Result<Vec<String>, String> {
+    build_train_inner(b, main, tip, Some(sources))
+}
+
+/// Run the shared builder and require complete delivery before publishing a combined train.
+fn build_train_inner(
+    b: &Build,
+    main: &State,
+    tip: &str,
+    sources: Option<&[Manifest]>,
+) -> Result<Vec<String>, String> {
     require_open_main(main)
         .map_err(|word| format!("{word}: no train is built while main is not green"))?;
     require_base_is_tip(tip, &b.base)?;
     if b.open.policy_version != POLICY_VERSION || b.open.base != b.base || b.open.build != b.name {
         return Err("the build record does not match this build".into());
     }
-    std::fs::create_dir_all(&b.out).map_err(|e| e.to_string())?;
-    write(&b.out.join(format!("{}.open.json", b.name)), &b.open)?;
-    let outcome = build::build(&BuildInput {
+    if let Some(sources) = sources {
+        build::check_combined_parts(&b.repo, &b.base, &b.name, sources, &b.parts)?;
+    }
+    let combined = sources.is_some();
+    let accepted = super::accept::require(&b.accept, &b.parts)?;
+    let mut artifacts = if combined {
+        Some(super::combine::Artifacts::begin(b)?)
+    } else {
+        std::fs::create_dir_all(&b.out).map_err(|e| e.to_string())?;
+        write(&b.out.join(format!("{}.open.json", b.name)), &b.open)?;
+        None
+    };
+    let input = BuildInput {
         repo: &b.repo,
         build: b.name.clone(),
         base: b.base.clone(),
@@ -95,7 +126,19 @@ pub fn build_train(b: &Build, main: &State, tip: &str) -> Result<Vec<String>, St
         cap: b.cap,
         resolutions: b.resolutions.clone(),
         protected: b.protected.clone(),
-    })?;
+    };
+    let outcome = if let Some(artifacts) = &mut artifacts {
+        let outcome = build::build_complete(&input)?;
+        artifacts.held(
+            outcome
+                .manifest
+                .as_ref()
+                .ok_or("combine: no complete manifest")?,
+        );
+        outcome
+    } else {
+        build::build(&input)?
+    };
     // The proof comes first; the branch is published only for a train that passed it.
     if let Some(m) = &outcome.manifest {
         build::verify_manifest_with(&b.repo, m, &b.parts, &b.resolutions, &b.protected)?;
@@ -103,16 +146,22 @@ pub fn build_train(b: &Build, main: &State, tip: &str) -> Result<Vec<String>, St
     build::verify_result(&b.repo, &b.base, &outcome.result, outcome.manifest.as_ref())?;
     let warnings = if let Some(m) = &outcome.manifest {
         let warnings = build::shared_part_paths(&b.repo, m)?;
-        build::publish(&b.repo, &b.branch, m)?;
-        write(&b.out.join(format!("{}.manifest.json", b.name)), m)?;
+        if let Some(artifacts) = &mut artifacts {
+            artifacts.publish(m, &outcome.result)?;
+        } else {
+            build::publish(&b.repo, &b.branch, m)?;
+            write(&b.out.join(format!("{}.manifest.json", b.name)), m)?;
+        }
         warnings
     } else {
         Vec::new()
     };
-    write(
-        &b.out.join(format!("{}.result.json", b.name)),
-        &outcome.result,
-    )?;
+    if !combined {
+        write(
+            &b.out.join(format!("{}.result.json", b.name)),
+            &outcome.result,
+        )?;
+    }
     let mut lines = vec![format!(
         "train {}: {} merged, {} left out",
         b.name,
@@ -126,6 +175,13 @@ pub fn build_train(b: &Build, main: &State, tip: &str) -> Result<Vec<String>, St
         lines.push(format!("left out #{} ({}) {:?}", l.pr, l.head, l.reason));
     }
     lines.extend(warnings);
+    lines.extend(
+        b.parts
+            .iter()
+            .zip(accepted)
+            .filter(|(part, _)| outcome.result.merged.contains(&part.pr))
+            .map(|(_, line)| line),
+    );
     Ok(lines)
 }
 
@@ -191,6 +247,9 @@ pub(super) fn run_inner(
     let mut it = rest.iter();
     while let Some(k) = it.next() {
         let key = k.strip_prefix("--").ok_or(USAGE)?;
+        if key == "combine" && (cmd != "build" || flags.contains_key("combine")) {
+            return Err("combine: supply --combine once and only with build".into());
+        }
         flags.insert(key.to_owned(), it.next().ok_or(USAGE)?.clone());
     }
     let need = |k: &str| {
@@ -267,6 +326,12 @@ pub(super) fn run_inner(
     match cmd.as_str() {
         "build" => {
             let repo_dir = PathBuf::from(need("repo")?);
+            let accept = super::accept::AcceptGate::new(
+                PathBuf::from(need("accept-dir")?),
+                flags
+                    .get("single-seat")
+                    .map_or(super::accept::DEFAULT_SINGLE_SEAT, String::as_str),
+            );
             // Main is read for the repository this checkout belongs to.
             let origin = super::git::out(&repo_dir, &["remote", "get-url", "origin"])?;
             let slug = crate::ci_watch::github::repository(&origin)?;
@@ -279,41 +344,44 @@ pub(super) fn run_inner(
                 Some(p) => adopted_from_log(p, &name)?,
                 None => vec![],
             };
-            build_train(
-                &Build {
-                    repo: repo_dir,
-                    base: base.clone(),
-                    parts,
-                    attributes: flags
-                        .get("attributes")
-                        .map(|p| std::fs::read_to_string(p).map_err(|e| e.to_string()))
-                        .transpose()?
-                        .unwrap_or_default(),
-                    cap: flags
-                        .get("cap")
-                        .map(|c| c.parse().map_err(|_| "cap must be a number".to_owned()))
-                        .transpose()?,
-                    resolutions: adopted,
-                    protected,
-                    open: BuildOpen {
-                        build: name.clone(),
-                        policy_version: POLICY_VERSION.into(),
-                        base,
-                        grant_digest: need("grant-digest")?,
-                        snapshot_position: need("snapshot-position")?
-                            .parse()
-                            .map_err(|_| "snapshot-position must be a number".to_owned())?,
-                    },
-                    out: PathBuf::from(flags.get("out").cloned().unwrap_or_else(|| ".".into())),
-                    branch: flags
-                        .get("branch")
-                        .cloned()
-                        .unwrap_or_else(|| format!("land/train-{name}")),
-                    name,
+            let b = Build {
+                repo: repo_dir,
+                base: base.clone(),
+                parts,
+                accept,
+                attributes: flags
+                    .get("attributes")
+                    .map(|p| std::fs::read_to_string(p).map_err(|e| e.to_string()))
+                    .transpose()?
+                    .unwrap_or_default(),
+                cap: flags
+                    .get("cap")
+                    .map(|c| c.parse().map_err(|_| "cap must be a number".to_owned()))
+                    .transpose()?,
+                resolutions: adopted,
+                protected,
+                open: BuildOpen {
+                    build: name.clone(),
+                    policy_version: POLICY_VERSION.into(),
+                    base,
+                    grant_digest: need("grant-digest")?,
+                    snapshot_position: need("snapshot-position")?
+                        .parse()
+                        .map_err(|_| "snapshot-position must be a number".to_owned())?,
                 },
-                &answer.state,
-                &answer.tip,
-            )
+                out: PathBuf::from(flags.get("out").cloned().unwrap_or_else(|| ".".into())),
+                branch: flags
+                    .get("branch")
+                    .cloned()
+                    .unwrap_or_else(|| format!("land/train-{name}")),
+                name,
+            };
+            if let Some(path) = flags.get("combine") {
+                let sources: Vec<Manifest> = read(path)?;
+                build_combined_train(&b, &answer.state, &answer.tip, &sources)
+            } else {
+                build_train(&b, &answer.state, &answer.tip)
+            }
         }
         "verify" | "review" | "admit" => {
             let manifest: Manifest = read(&need("manifest")?)?;
