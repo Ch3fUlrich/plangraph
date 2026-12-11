@@ -1,6 +1,32 @@
 #[cfg(target_os = "linux")]
 use super::hygiene::{read_hygiene_processes, scan_hygiene_processes};
 use super::*;
+
+#[test]
+fn pre_push_cap_ignores_legacy_run_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = temp.path().join("checkout");
+    let target = temp.path().join("cargo-target");
+    let legacy = target.join("run-12345678");
+    fs::create_dir(&checkout).unwrap();
+    fs::create_dir_all(&legacy).unwrap();
+    let shared_artifact = target.join("shared-artifact");
+    let private_artifact = legacy.join("private-artifact");
+    fs::write(
+        target.join("CACHEDIR.TAG"),
+        crate::shared_target::CACHEDIR_SIGNATURE,
+    )
+    .unwrap();
+    fs::write(&shared_artifact, [1; 8]).unwrap();
+    fs::write(&private_artifact, [2; 128]).unwrap();
+
+    let pin = crate::cargo_build_target::Placement::legacy(target);
+    pre_push_cargo_with_cap(&checkout, &pin, 64).unwrap();
+
+    assert_eq!(fs::read(shared_artifact).unwrap(), [1; 8]);
+    assert_eq!(fs::read(private_artifact).unwrap(), [2; 128]);
+}
+
 #[test]
 fn disk_hygiene_denied_cwd_needs_authoritative_reader() {
     let rows = resolve_processes(
