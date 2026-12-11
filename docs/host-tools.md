@@ -337,3 +337,8 @@ finding in the local inbox.
 Resume digests can call `plangraph oversight inbox --role overseer --open`.
 Handoff checks can call `plangraph oversight handoff-check`, which exits 2 and
 prints unresolved findings when friction is unacknowledged or coverage is incomplete.
+
+The same inbox reports `READY <pr> <head> since <time>: merge?` for open,
+non-draft PRs into main that have required checks green and a review acceptance
+receipt on that exact head for over an hour. The check clears when the head
+is folded, moves, or loses a required green result.

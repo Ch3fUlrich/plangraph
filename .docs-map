@@ -34,3 +34,4 @@ rust/plangraph-cli/src/lessons/** -> CONTRIBUTING.md
 rust/plangraph-cli/src/site/** -> docs/site-config.md
 rust/plangraph-cli/src/oversight/** -> docs/host-tools.md
 rust/plangraph-cli/src/ci_watch/open_heads.rs -> docs/host-tools.md
+rust/plangraph-cli/tests/oversight_ready.rs -> docs/host-tools.md

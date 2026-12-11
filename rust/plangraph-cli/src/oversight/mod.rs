@@ -78,11 +78,14 @@ fn command(
                 "OVERSIGHT checked={} blind={} dropped={}",
                 report.checked, report.blind, report.dropped
             );
-            if forced.is_none_or(|id| id == checks::friction::ID) {
-                for row in store.read()?.list("overseer", clock.now()) {
-                    if row.check == checks::friction::ID && row.is_open() && row.ack.is_none() {
-                        println!("{} {}", row.id, row.summary);
-                    }
+            for row in store.read()?.list("overseer", clock.now()) {
+                if !row.is_open() || forced.is_some_and(|id| id != row.check) {
+                    continue;
+                }
+                if row.check == checks::ready::ID {
+                    println!("{}", row.summary);
+                } else if row.check == checks::friction::ID && row.ack.is_none() {
+                    println!("{} {}", row.id, row.summary);
                 }
             }
         }
@@ -103,6 +106,10 @@ fn command(
                 );
             } else {
                 for row in rows {
+                    if row.check == checks::ready::ID {
+                        println!("{}", row.summary);
+                        continue;
+                    }
                     let age = clock
                         .now()
                         .saturating_sub(row.first_seen.timestamp())
