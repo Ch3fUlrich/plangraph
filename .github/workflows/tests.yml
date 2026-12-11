@@ -267,6 +267,44 @@ jobs:
             ! grep -qE "Traceback|Fleet snapshot projection failed" .keeper-demo/daemon.err
           '
 
+  # One release build of the fleet projection helper per full run. The six Python jobs take it (the action
+  # fleet-helper) when it is there, and build it themselves when it is not; it carries the id of the tree it was built from.
+  helper:
+    name: 'Fleet projection helper (one release build)'
+    needs: select
+    if: needs.select.outputs.full == 'true' && (needs.select.outputs.pytest == 'true' || needs.select.outputs.pytest-postgres == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+      - name: Restore Rust cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: Build fleet projection helper
+        uses: ./.github/actions/bounded-step
+        with:
+          seconds: 465
+          command: cargo build -j 4 --release -p pg-spawnd --manifest-path rust/Cargo.toml
+      - name: Stage the helper with its tree id
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fleet-helper"
+          cp rust/target/release/pg-spawnd "$RUNNER_TEMP/fleet-helper/pg-spawnd"
+          git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/fleet-helper/tree"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pg-spawnd-release
+          path: ${{ runner.temp }}/fleet-helper
+          if-no-files-found: error
+          retention-days: 1
+
   pytest:
     name: "Python tests, SQLite keeper (shard ${{ fromJSON('[1,2,3,4]')[matrix.shard] }} of ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 4 || 3 }})"
     strategy:
@@ -285,32 +323,6 @@ jobs:
         with: {fetch-depth: 0}
       - uses: ./.github/actions/setup-rust
         timeout-minutes: 3
-      # Restore only: shard 0 saves it, on a push to the default branch alone (a pull request ref's entry is never reused).
-      - uses: actions/cache/restore@v4
-        id: rust-cache
-        timeout-minutes: 3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
-          restore-keys: rust-${{ runner.os }}-
-      - name: Build fleet projection helper
-        timeout-minutes: 8
-        uses: ./.github/actions/bounded-step
-        with:
-          seconds: 465
-          command: cargo build -j 2 --release -p pg-spawnd --manifest-path rust/Cargo.toml
-      - uses: ./.github/actions/cache-save
-        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' }}
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
-          prune: ${{ github.workspace }}/rust/target/debug/incremental
       - name: Set up Python 3.12
         timeout-minutes: 3
         uses: actions/setup-python@v5
@@ -377,6 +389,22 @@ jobs:
             fi
             mkdir -p ~/.local/bin
             install -m 0755 "$dir/gitleaks" ~/.local/bin/gitleaks
+      # The helper comes from the job helper (one build per full run) when it is there after the setup above, which takes
+      # about as long as that build; otherwise it is built here, as before.
+      - name: Fleet projection helper
+        id: fleet
+        uses: ./.github/actions/fleet-helper
+        with:
+          shared: ${{ needs.select.outputs.full == 'true' && !(vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) }}
+      - uses: ./.github/actions/cache-save
+        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
       - name: Workflow archive policy
         timeout-minutes: 3
         if: github.event_name == 'pull_request'
@@ -609,32 +637,6 @@ jobs:
         run: echo "PG_CONTRACT_LATENCY_DIR=$(mktemp -d "$RUNNER_TEMP/pg-contract-latency.XXXXXX")" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-rust
         timeout-minutes: 3
-      # Restore only: shard 0 saves it, on a push to the default branch alone (a pull request ref's entry is never reused).
-      - uses: actions/cache/restore@v4
-        id: rust-cache
-        timeout-minutes: 3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
-          restore-keys: rust-${{ runner.os }}-
-      - name: Build fleet projection helper
-        timeout-minutes: 8
-        uses: ./.github/actions/bounded-step
-        with:
-          seconds: 465
-          command: cargo build -j 2 --release -p pg-spawnd --manifest-path rust/Cargo.toml
-      - uses: ./.github/actions/cache-save
-        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' }}
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
-          prune: ${{ github.workspace }}/rust/target/debug/incremental
       - name: Set up Python 3.12
         timeout-minutes: 3
         uses: actions/setup-python@v5
@@ -666,6 +668,22 @@ jobs:
           git config --global user.name "plangraph-ci"
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
+      # The helper comes from the job helper (one build per full run) when it is there after the setup above, which takes
+      # about as long as that build; otherwise it is built here, as before.
+      - name: Fleet projection helper
+        id: fleet
+        uses: ./.github/actions/fleet-helper
+        with:
+          shared: ${{ needs.select.outputs.full == 'true' }}
+      - uses: ./.github/actions/cache-save
+        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
       # The pg-telemetry keeper queries against this job's Postgres: schema or parity drift fails here.
       - name: pg-telemetry Postgres parity
         if: matrix.shard == 0
@@ -1382,7 +1400,7 @@ jobs:
   ci-gate:
     name: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && 'ci-pr-description' || 'ci-gate' }}
     runs-on: ubuntu-24.04
-    needs: [select, scrub, file-size, new-code-lang, changelog-docs, pytest, pytest-postgres, rust, rust-lint, rust-cross, rust-test, rust-worker, rust-worker-guard, rust-spike, rust-windows, rust-windows-core, browser]
+    needs: [select, scrub, file-size, new-code-lang, changelog-docs, helper, pytest, pytest-postgres, rust, rust-lint, rust-cross, rust-test, rust-worker, rust-worker-guard, rust-spike, rust-windows, rust-windows-core, browser]
     if: ${{ always() }}
     permissions:
       contents: read
@@ -1436,6 +1454,7 @@ jobs:
             if [ "$AFFECTED" != true ]; then require rust-windows-core; fi
           fi
           if [ "$RUST_WORKER" = true ] && [ "$AFFECTED" != true ]; then require rust-worker-guard; fi
+          if [ "$FULL" = true ] && { [ "$PYTEST" = true ] || [ "$PYTEST_PG" = true ]; }; then require helper; fi
           exit "$status"
       # Use BASE: a PR cannot weaken the gate that judges it; L1 needs green ci-gate at merge.
       - name: Commit trailers
