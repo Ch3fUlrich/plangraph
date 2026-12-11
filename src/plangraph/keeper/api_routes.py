@@ -7,17 +7,21 @@ within its size budget as new doors (``close_on_decision``,
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
+import subprocess
 import threading
 from contextlib import ExitStack, nullcontext
 from copy import copy, deepcopy
+from pathlib import Path
 from time import monotonic
 import urllib.parse
 
 from ..inbox import routes as _inbox
 from . import auth, timing
+from .evidence import release_coverage
 from .errors import Refused
 
 __all__ = ["READ_VERBS", "WRITE_VERBS", "TEXT_DEFAULT", "STATUS",
@@ -379,7 +383,7 @@ class MergeRefresh:
     # continued by the next scheduled pass instead of failing the unit.
     SCAN_BUDGET_SECONDS = 180
     _FIELDS = ("_warmed", "_lanes", "_deploy_warm", "_merge_scan_errors", "_landings",
-               "_named_landings", "_landing_decisions")
+               "_named_landings", "_landing_decisions", "_release_project", "_release_coverage")
 
     def __init__(self, server):
         self.server = server
@@ -462,6 +466,32 @@ class MergeRefresh:
             scan.__dict__.setdefault("_deploy_warm", {}).update(deepcopy(deployments))
 
     @staticmethod
+    def _read_release_coverage(scan):
+        """Collect read-only host receipts within the scan's remaining time."""
+        project = "plangraph"
+        registry = os.environ.get("PG_LANDING_HOSTS")
+        index = scan.__dict__.get("_warmed", {}).get(project)
+        if not registry or not index or index.get("origin_stale"):
+            return project, {}
+        # Preserve the finished merge scan when the optional fleet read cannot
+        # fit before publication.
+        if timing.io_timeout(15) < 15:
+            return project, {}
+        try:
+            executable = Path.home() / ".local" / "bin" / "plangraph"
+            proc = subprocess.run(
+                [str(executable), "host-sync", "--release-receipts", registry],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=13, check=False)
+            reports = json.loads(proc.stdout) if not proc.returncode else None
+            if isinstance(reports, dict):
+                return project, release_coverage(index.get("merged_history", {}), reports)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+        logging.getLogger("plangraph.keeper").warning("host_sync_release_receipts_unavailable")
+        return project, {}
+
+    @staticmethod
     def _log_budget_repos(generation, published):
         projects = set(published["_merge_scan_errors"])
         projects.update(project for (project, _), result in published["_deploy_warm"].items()
@@ -497,6 +527,7 @@ class MergeRefresh:
                                 scan.__dict__[field] = deepcopy(value.copy())
                         self._seed_retry(scan, retry_landings, retry_deployments)
                     scan.warm_merge_scan(candidates)
+                    scan._release_project, scan._release_coverage = self._read_release_coverage(scan)
                     published = {field: scan.__dict__[field] for field in self._FIELDS}
                 except Exception:
                     published = None

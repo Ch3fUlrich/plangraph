@@ -495,17 +495,28 @@ class CloseMixin:
         except Exception:  # noqa: BLE001 - an unreadable diff cannot clear the deploy gate
             raise Refused("evidence_unverified", "deploy_scan_unreadable") from None
 
-    def _deploy_pending(self, item, changes, token):
+    def _deploy_pending(self, item, changes, token, release=None):
         """``host:unit`` pairs a merged item ships but has no verified ``deploy`` proof for."""
         targets = deploy_targets(changes)
         if not targets:
             return []
-        hosts, evidence = deploy_hosts(item), self._evidence(item["key"])
+        coverage = self._frozen_release_coverage(item)
+        hosts = (deploy_hosts(item, coverage) or sorted(coverage)) if coverage else deploy_hosts(item)
+        evidence = self._evidence(item["key"])
+        if release:
+            evidence.append({"kind": "deploy", "verified": True, "ref": release})
         per_unit = token[2] if token is not None else {}
         if hosts or not per_unit:
             return deploy_missing(targets, hosts, evidence)
         return sorted({pair for unit in targets
                        for pair in deploy_missing([unit], sorted(per_unit.get(unit, ())), evidence)})
+
+    def _frozen_release_coverage(self, item):
+        """Use release evidence only from the published scan for this repository."""
+        if (self.__dict__.get("_frozen_lanes")
+                and self.__dict__.get("_release_project") == self._merge_project(item)):
+            return self.__dict__.get("_release_coverage", {})
+        return {}
 
     @staticmethod
     def _merge_text(item):

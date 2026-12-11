@@ -1,0 +1,1 @@
+- Keeper merge-close can record verified host-sync deployment evidence from registered release hosts and close eligible items through the existing path. Deploy the Keeper and updated CLI to the release hosts, then set `PG_LANDING_HOSTS` for Keeper. A closed item with a live clause records `live-probe: pending`.
