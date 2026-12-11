@@ -102,6 +102,9 @@ timeout records and the job's shard environment. Landing checks successful execu
 that runner on every SQLite and Postgres shard of the evidence attempt.
 Conservative fallback is the exception for PR changes that cannot safely be mapped.
 Browser tests retain their separate explicit invocation and dependencies.
+PowerShell shim tests warm the interpreter once per pytest worker with a 120-second
+startup budget, then give each shim invocation 60 seconds. The subprocess guard
+flags statically identifiable PowerShell, Node and Cargo launches with limits below 30 seconds.
 Targets: typical affected run under 3 minutes; full parallel run under 8 minutes.
 These are performance goals, not assertions to weaken when a host is overloaded.
 

@@ -1,0 +1,1 @@
+- PowerShell shim tests warm the interpreter before exercising it, and test subprocesses give PowerShell, Node and Cargo time to start.

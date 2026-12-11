@@ -750,7 +750,8 @@ def test_cmd_shim_executes_on_windows(bus):
     assert "usage" in proc.stdout.lower()
 
 
-def test_ps1_shim_parses_or_skips_with_reason(bus):
+@pytest.mark.xdist_group("powershell-shim")
+def test_ps1_shim_parses_or_skips_with_reason(bus, warm_powershell):
     """V7-3: the PowerShell shim is parse-checked where a shell exists."""
     pwsh = shutil.which("pwsh") or shutil.which("pwsh.exe") \
         or shutil.which("powershell.exe")
@@ -767,7 +768,7 @@ def test_ps1_shim_parses_or_skips_with_reason(bus):
                "$null = [System.Management.Automation.Language.Parser]"
                "::ParseFile(" + json.dumps(script) + ", [ref]$null, "
                "[ref]$errors); if ($errors.Count) { exit 1 }")
-    proc = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command",
+    proc = subprocess.run([warm_powershell(pwsh), "-NoProfile", "-NonInteractive", "-Command",
                            command],
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
