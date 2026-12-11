@@ -416,3 +416,14 @@ def test_subq_savant_large_context_research_and_audit_leg(tmp_path):
         fallback = plan_spawn(large, role="research", legs=(subq, peer), leg_reader=store, catalog_rows=())
         assert fallback.first_leg.id == peer.id
         assert any(row["leg"] == subq.id and row["reason"] == "limited" for row in fallback.skipped)
+
+
+def test_muse_and_subq_review_at_max_effort():
+    """Owner 2026-12-11 (D-7206): the shipped provider file starts both review seats at max."""
+    import json
+    from pathlib import Path
+    shipped = Path(__file__).resolve().parents[1] / "configuration/opencode/providers.json"
+    providers = json.loads(shipped.read_text())["providers"]
+    for leg_id in ("opencode-go-muse-ember", "opencode-meta-muse-ember", "opencode-go-subq-savant"):
+        provider, model = next(leg.model for leg in DEFAULT_LEGS if leg.id == leg_id).split("/", 1)
+        assert providers[provider]["models"][model]["settings"] == {"reasoningEffort": "max"}, leg_id
