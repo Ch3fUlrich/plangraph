@@ -2,7 +2,6 @@ use super::{
     paths::{basename, io_text, normalize, read_text, repr, resolve, shell_quote, Paths},
     placement::Host,
     process::capture,
-    read_writer_prompt,
     request::FORWARDED_NUMBERED_RESUME,
     storage::{next_seq, record_path, register_child},
     Caps, Request,
@@ -110,7 +109,7 @@ fn send(request: &Request, paths: &Paths, host: &Host) -> Result<Output, String>
         }
         restart.prompt.clone()
     } else {
-        read_writer_prompt(prompt).map_err(|e| io_text(&e, prompt))?
+        fs::read_to_string(prompt).map_err(|e| io_text(&e, prompt))?
     };
     let mcp = args
         .option("mcp")

@@ -12,6 +12,8 @@ const RUN_WORD_LIMIT: usize = 150;
 struct BatchInput {
     items: Vec<Item>,
     run: RunValues,
+    #[serde(default)]
+    lane_override: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -256,11 +258,42 @@ pub fn render(text: &str) -> Result<Cow<'_, str>, String> {
 /// Render a versioned batch input in the prompt transport. Plain briefs pass through. `checkout`
 /// is the writer's real checkout, where the live gate path list is read.
 pub fn render_in<'a>(text: &'a str, checkout: &Path) -> Result<Cow<'a, str>, String> {
+    render_input(text, checkout).map(|(brief, _)| brief)
+}
+
+/// Launch metadata from the typed input, independently of rendered item prose.
+pub(crate) struct BatchMetadata {
+    pub base: String,
+    pub item_keys: Vec<String>,
+    pub lane_override: Option<String>,
+}
+
+/// Render the input once in the destination checkout and retain its typed fields.
+pub(crate) fn render_input<'a>(
+    text: &'a str,
+    checkout: &Path,
+) -> Result<(Cow<'a, str>, Option<BatchMetadata>), String> {
     let Some(parsed) = parse(text) else {
-        return Ok(Cow::Borrowed(text));
+        return Ok((Cow::Borrowed(text), None));
     };
-    let BatchInput { items, run } = parsed?;
+    let BatchInput {
+        items,
+        run,
+        lane_override,
+    } = parsed?;
     check_items(&items)?;
+    let lane_override = lane_override.map(|reason| reason.trim().to_owned());
+    if lane_override
+        .as_deref()
+        .is_some_and(|reason| !single_line(reason))
+    {
+        return Err("lane_override requires a nonblank single-line reason".into());
+    }
+    let metadata = BatchMetadata {
+        base: run.base.clone(),
+        item_keys: items.iter().map(|item| item.key.clone()).collect(),
+        lane_override,
+    };
     let mut rendered = "# Batch writer brief\n\n# Items\n".to_owned();
     for item in items {
         writeln!(
@@ -274,7 +307,10 @@ pub fn render_in<'a>(text: &'a str, checkout: &Path) -> Result<Cow<'a, str>, Str
     }
     rendered.push('\n');
     run.render(&mut rendered, checkout)?;
-    Ok(Cow::Owned(rendered))
+    if let Some(reason) = &metadata.lane_override {
+        writeln!(rendered, "LANE_OVERRIDE: {reason}").unwrap();
+    }
+    Ok((Cow::Owned(rendered), Some(metadata)))
 }
 
 const REQUIRED_TESTS: &str = "Required test files:";

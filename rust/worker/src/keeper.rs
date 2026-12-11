@@ -34,7 +34,7 @@ use std::time::Duration;
 
 #[path = "keeper_claim.rs"]
 mod claim;
-pub use claim::Claim;
+pub use claim::{Claim, LaneClaim, LaneHolder, LaneLease, LaneOwner};
 /// What one attempt did, sent back so the keeper can pick the next move.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AttemptReport {
@@ -1342,8 +1342,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::thread::JoinHandle;
-
-    fn claim() -> Claim {
+    pub(super) fn claim() -> Claim {
         Claim {
             card: "c-1".into(),
             repo: "org/repo".into(),
@@ -1438,18 +1437,19 @@ mod tests {
         assert_eq!(keeper.alarms(), vec![a]);
     }
 
-    /// A request as the one-shot test server observed it.
-    struct Captured {
+    pub(super) struct Captured {
         head: String,
         method: String,
         path: String,
-        body: String,
+        pub(super) body: String,
     }
 
-    /// Bind a one-shot HTTP server on 127.0.0.1:0. It accepts a single
-    /// request, reads it fully (headers plus `Content-Length` body), replies
-    /// with the canned status line and body, and yields what it saw.
-    fn serve_once(status: u16, reason: &str, body: &str) -> (String, JoinHandle<Captured>) {
+    /// Serve one HTTP fixture request and return the captured request.
+    pub(super) fn serve_once(
+        status: u16,
+        reason: &str,
+        body: &str,
+    ) -> (String, JoinHandle<Captured>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
         let addr = listener.local_addr().expect("read local addr");
         let reason = reason.to_string();
