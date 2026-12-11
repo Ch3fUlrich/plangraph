@@ -82,8 +82,8 @@ as the check: a silent alarm is itself a line-7 finding.
 
 - Search the keeper snapshot by topic first; extend an open item rather than add a second
   one. Edit an open unclaimed item's text; ask routing for anything else.
-- A new item states Why with the measured numbers and their source, How as numbered steps,
-  the checked-against line, a done check by test and by live query, a priority and a gate.
+- A new item follows `references/item-standard.md`: search the keeper first, then every field its
+  writer needs, so that no writer has to search for it.
 - A failure of your own work is a lesson item too, filed in the same turn.
 - Check a claim of a research run, a seat or another session against the source before a
   decision rests on it.
@@ -92,12 +92,10 @@ as the check: a silent alarm is itself a line-7 finding.
 
 ## Specs before work
 
-- The feeder and every writer take an item only with its spec: docs/specs/<ID>.md, .card.yaml
-  with the write set and .tree.tsv. The writer gets its files from the card and never chooses
-  them itself. A ready item without a spec is the planning session's work: write the spec from
-  the plan the item belongs to, get it design-reviewed, then let a writer take it.
-- A new item, a lesson item included, is filed with its spec or gets one before it is claimed.
-  Legacy items without a spec stay out of the feeder until the spec exists.
+- The feeder takes an item only with its spec: docs/specs/<ID>.md, .card.yaml with the write set
+  and .tree.tsv. A batch takes an item that meets `references/item-standard.md`; the writer gets
+  its files and symbols from the item and never has to look for them.
+- An item that falls short is the planning session's work before it is handed out, not the writer's.
 - A change that starts agents (launcher, feeder, policy, host setting) goes live on one host
   first until one live run there commits (rule 3.112). A dry run or a started line proves
   nothing. The next host is a separate step with its own readback.

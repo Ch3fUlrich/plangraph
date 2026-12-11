@@ -150,6 +150,9 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
   the issue from recurring; a note to be careful is no fix. This is the last step of every pass: each error,
   refusal, wait or repeated hand step since the previous pass gets such an item (or `plangraph lessons seen`
   on the existing one) and a place in a batch. A workaround alone is not handled.
+- Most frictions are known ones. Search the whole keeper first and reopen or extend; a new item only when
+  nothing matches, and it states everything its writer needs: `skills/plangraph-oversight/references/item-standard.md`.
+  The same standard holds for old items: fill in what is missing before they go into a batch.
 - New code is Rust; the whole code base moves to Rust; Python only for fixes inside existing files until each
   file's port. One implementation per capability; no duplicate names.
 - Reviews look at the connected area, not only the diff; a vacuous test is test gaming.
@@ -157,6 +160,12 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
   algorithm, not by someone looking.
 - An orchestration step done by hand twice (dispatch, parallelism, placement, rotation, merge, close) becomes an
   item that turns it into an algorithm of the product, so plangraph delegates without a model.
+
+## Other sessions
+
+Send another session a message only when an item cannot go on without it. Starting, resuming and replacing
+sessions is code on the session's own host (the ready step and the boot resume); no session asks or tells
+another to do it, and a start that fails is a defect of that code, fixed there.
 
 ## Asking the owner
 
