@@ -1,0 +1,324 @@
+//! Execute one verified transition of the parallel train planner.
+use super::cli::{self, Build};
+use super::go_verify::Replay;
+use super::main_state::Answer;
+use super::parallel::{self, Ci, Step, TrainState};
+use super::train::{BuildOpen, Freeze, Manifest, PartIn};
+use super::{accept, build, combine, git, remerge, split};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+struct Request {
+    trains: Vec<Train>,
+    out: PathBuf,
+    accept_dir: PathBuf,
+    single_seat: Option<String>,
+    grant_digest: String,
+    snapshot_position: u64,
+    #[serde(default)]
+    attributes: String,
+    #[serde(default)]
+    protected: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Train {
+    branch: String,
+    head: String,
+    ci: Ci,
+    manifest: String,
+    open: String,
+    freeze: String,
+    parts: String,
+    result: String,
+    resolution_log: Option<String>,
+}
+
+struct Ready<'a> {
+    train: &'a Train,
+    manifest: Manifest,
+    replay: Replay,
+}
+
+/// Compare the exact observed CI head with the commit being considered.
+fn check_expected_head(name: &str, tested: &str, actual: &str) -> Result<(), String> {
+    if super::chain::full_sha(tested) && tested == actual {
+        Ok(())
+    } else {
+        Err(format!(
+            "drive: {name} at {actual} does not match observed head {tested}"
+        ))
+    }
+}
+
+/// Bind an observed train to its branch, frozen part selection and replayed Git tree.
+fn load<'a>(repo: &Path, train: &'a Train, protected: &[String]) -> Result<Ready<'a>, String> {
+    super::push::manifest_path(repo, &train.branch)?;
+    let local = git::out(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{}", train.branch),
+        ],
+    )?;
+    check_expected_head(&train.branch, &train.head, &local)?;
+    let bytes = std::fs::read(&train.manifest).map_err(|e| format!("{}: {e}", train.manifest))?;
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    check_expected_head(&train.branch, &train.head, &manifest.train_sha)?;
+    if train.branch != format!("land/train-{}", manifest.build) {
+        return Err(format!(
+            "drive: {} does not name its manifest build",
+            train.branch
+        ));
+    }
+    let parts: Vec<PartIn> = cli::read(&train.parts)?;
+    let open: BuildOpen = cli::read(&train.open)?;
+    let freeze: Freeze = cli::read(&train.freeze)?;
+    let result: build::BuildResult = cli::read(&train.result)?;
+    cli::bind_artifacts(&open, &freeze, &manifest, &result)?;
+    super::train::check_freeze(&open, &result.snapshot, &freeze)
+        .map_err(|e| format!("drive: freeze refused: {e:?}"))?;
+    if freeze.selection != parts {
+        return Err(format!(
+            "drive: {} parts differ from the freeze",
+            train.branch
+        ));
+    }
+    let adopted = train
+        .resolution_log
+        .as_ref()
+        .map(|log| cli::adopted_from_log(log, &manifest.build))
+        .transpose()?
+        .unwrap_or_default();
+    let delta = build::verify_manifest_with(repo, &manifest, &parts, &adopted, protected)?;
+    build::verify_result(repo, &manifest.base, &result, Some(&manifest))?;
+    Ok(Ready {
+        train,
+        manifest,
+        replay: delta.go_replay(&bytes),
+    })
+}
+
+/// Read the live main gate and act on the exact-head observations in CI completion order.
+pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+    let need = |key: &str| {
+        flags
+            .get(key)
+            .ok_or_else(|| format!("usage: drive requires --{key}"))
+    };
+    let repo = Path::new(need("repo")?);
+    let request: Request = cli::read(need("request")?)?;
+    let origin = git::out(repo, &["remote", "get-url", "origin"])?;
+    let slug = crate::ci_watch::github::repository(&origin)?;
+    let (repo_id, ledger) = super::main_gh::repo_and_ledger(home, Some(&slug), "main")?;
+    let matrix = super::main_gh::matrix_from_toml(super::main_gh::MATRIX)?;
+    let main = super::main_gh::answer_for(repo_id, "main", ledger, &matrix);
+    let dir = git::out(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let state = Path::new(&dir).join("plangraph");
+    std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
+    let _lock = crate::atomic::try_lock(&state.join("train-tick.json"))
+        .map_err(|e| format!("drive: lock: {e}"))?;
+    let value = drive(repo, &request, &main)?;
+    Ok(vec![value.to_string()])
+}
+
+/// Execute the first transition and leave CI and the landing GO to their exact-head consumers.
+fn drive(repo: &Path, request: &Request, main: &Answer) -> Result<Value, String> {
+    super::train::require_open_main(&main.state).map_err(str::to_owned)?;
+    let fetched = git::out(repo, &["rev-parse", "--verify", super::chain::MAIN_REF])?;
+    cli::require_base_is_tip(&main.tip, &fetched)?;
+    let mut ready = BTreeMap::new();
+    let mut states = Vec::new();
+    let mut heads = BTreeSet::new();
+    for train in &request.trains {
+        if !super::chain::full_sha(&train.head) {
+            return Err(format!("drive: invalid head for {}", train.branch));
+        }
+        if git::is_ancestor(repo, &train.head, &main.tip)? {
+            continue;
+        }
+        let verified = load(repo, train, &request.protected)?;
+        if !heads.insert(&train.head) || ready.contains_key(&train.branch) {
+            return Err(format!("drive: repeated train {}", train.branch));
+        }
+        states.push(TrainState {
+            name: train.branch.clone(),
+            main_in: verified
+                .replay
+                .main_in
+                .clone()
+                .unwrap_or_else(|| verified.manifest.base.clone()),
+            ci: train.ci.clone(),
+        });
+        ready.insert(train.branch.clone(), verified);
+    }
+    let step = parallel::plan(&main.tip, &states)
+        .into_iter()
+        .next()
+        .ok_or("drive: empty plan")?;
+    match step {
+        Step::Wait => Ok(json!({"action":"wait","base":main.tip})),
+        Step::Land { train } => {
+            let ready = &ready[&train];
+            Ok(
+                json!({"action":"land","branch":train,"head":ready.manifest.train_sha,
+                "manifest":ready.train.manifest,"replay":ready.replay}),
+            )
+        }
+        Step::Remerge { train } => remerge_one(repo, request, main, &ready[&train]),
+        Step::Combine { trains } => {
+            let sources: Vec<_> = trains
+                .iter()
+                .map(|name| ready[name].manifest.clone())
+                .collect();
+            let parts = combine::combine_parts(&sources)?;
+            let candidate = rebuild(repo, request, main, parts, &sources)?;
+            Ok(json!({"action":"test_combination","sources":trains,"candidate":candidate}))
+        }
+        Step::DropPart { train, hints, log } => {
+            let ready = &ready[&train];
+            drop_parts(repo, request, main, ready, &hints, &log)
+        }
+    }
+}
+
+/// Run the existing remerge command with the source's proof inputs and emit one new candidate.
+fn remerge_one(
+    repo: &Path,
+    request: &Request,
+    main: &Answer,
+    ready: &Ready<'_>,
+) -> Result<Value, String> {
+    let train = ready.train;
+    let name = &ready.manifest.build;
+    super::push::manifest_path(repo, &format!("land/train-{name}"))?;
+    if name.contains('/') || name.contains('\\') {
+        return Err("drive: invalid build name".into());
+    }
+    std::fs::create_dir_all(&request.out).map_err(|e| e.to_string())?;
+    let out = request
+        .out
+        .join(format!("{name}-{}.manifest.json", main.tip));
+    let mut flags = BTreeMap::from([
+        ("repo".into(), repo.to_string_lossy().into_owned()),
+        ("branch".into(), train.branch.clone()),
+        ("main".into(), main.tip.clone()),
+        ("manifest".into(), train.manifest.clone()),
+        ("parts".into(), train.parts.clone()),
+        ("open".into(), train.open.clone()),
+        ("freeze".into(), train.freeze.clone()),
+        ("result".into(), train.result.clone()),
+        ("protected".into(), request.protected.join(",")),
+        ("out".into(), out.to_string_lossy().into_owned()),
+    ]);
+    if let Some(log) = &train.resolution_log {
+        flags.insert("resolution-log".into(), log.clone());
+    }
+    if request.protected.is_empty() {
+        flags.remove("protected");
+    }
+    remerge::run(&flags)?;
+    let next: Manifest = cli::read(&out.to_string_lossy())?;
+    Ok(json!({"action":"test_remerge","branch":train.branch,"head":next.train_sha,"manifest":out}))
+}
+
+/// Rebuild split candidates using the same receipt checks and complete publication as a train tick.
+fn drop_parts(
+    repo: &Path,
+    request: &Request,
+    main: &Answer,
+    ready: &Ready<'_>,
+    hints: &[u64],
+    log: &str,
+) -> Result<Value, String> {
+    let parts = combine::source_parts(std::slice::from_ref(&ready.manifest))?;
+    let (mut session, initial) = split::Session::new(parts);
+    let mut evicted = Vec::new();
+    let mut candidates = Vec::new();
+    for action in session.red(&initial.id, hints, log) {
+        match action {
+            split::Action::Evict { pr, head, .. } => evicted.push(json!({"pr":pr,"head":head})),
+            split::Action::Freeze(candidate) => {
+                candidates.push(rebuild(repo, request, main, candidate.parts, &[])?);
+            }
+            _ => (),
+        }
+    }
+    Ok(
+        json!({"action":"recover_red","branch":ready.train.branch,"evicted":evicted,
+        "log":log,"candidates":candidates,"deferred":session.deferred()}),
+    )
+}
+
+/// Publish a single complete rebased selection with its original part reviews.
+fn rebuild(
+    repo: &Path,
+    request: &Request,
+    main: &Answer,
+    parts: Vec<PartIn>,
+    sources: &[Manifest],
+) -> Result<Value, String> {
+    let digest = serde_json::to_vec(&(&main.tip, &parts, sources)).map_err(|e| e.to_string())?;
+    let name = format!("drive-{:x}", Sha256::digest(digest));
+    let b = Build {
+        repo: repo.to_owned(),
+        base: main.tip.clone(),
+        name: name.clone(),
+        parts,
+        accept: accept::AcceptGate::new(
+            request.accept_dir.clone(),
+            request
+                .single_seat
+                .as_deref()
+                .unwrap_or(accept::DEFAULT_SINGLE_SEAT),
+        ),
+        attributes: request.attributes.clone(),
+        cap: None,
+        out: request.out.clone(),
+        branch: format!("land/train-{name}"),
+        resolutions: Vec::new(),
+        protected: request.protected.clone(),
+        open: BuildOpen {
+            build: name.clone(),
+            base: main.tip.clone(),
+            policy_version: git::POLICY_VERSION.into(),
+            grant_digest: request.grant_digest.clone(),
+            snapshot_position: request.snapshot_position,
+        },
+    };
+    let path = b.out.join(format!("{name}.manifest.json"));
+    let reference = format!("refs/heads/{}", b.branch);
+    if git::require_absent_ref(repo, &reference).is_ok() {
+        if sources.is_empty() {
+            cli::build_scheduled_train(&b, &main.state, &main.tip, sources)?;
+        } else {
+            cli::build_combined_train(&b, &main.state, &main.tip, sources)?;
+        }
+    }
+    let manifest: Manifest = cli::read(&path.to_string_lossy())?;
+    check_expected_head(
+        &b.branch,
+        &manifest.train_sha,
+        &git::out(repo, &["rev-parse", "--verify", &reference])?,
+    )?;
+    let parts = combine::source_parts(std::slice::from_ref(&manifest))?;
+    if manifest.base != main.tip || manifest.build != name || parts.len() != b.parts.len() {
+        return Err(format!(
+            "drive: {name} does not match the complete replacement selection"
+        ));
+    }
+    build::verify_manifest_with(repo, &manifest, &b.parts, &b.resolutions, &b.protected)?;
+    Ok(json!({"branch":b.branch,"head":manifest.train_sha,"manifest":path}))
+}
+
+#[cfg(test)]
+#[path = "driver_tests.rs"]
+mod tests;

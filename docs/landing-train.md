@@ -337,3 +337,22 @@ The landing owner can install the user units `pg-land-train-tick.service` and
 `pg-land-train-tick.timer`. Set `PG_LAND_TICK_REPO` and `PG_LAND_TICK_CONFIG` in
 `~/.config/plangraph/land-train-tick.env`. The timer checks each minute, and the
 JSON mode controls whether each tick reports or applies its plan.
+
+### Drive observed parallel trains
+
+Run `plangraph land-train drive --repo DIR --request FILE` on the landing
+checkout with the local branches and current `origin/main` fetched. The JSON
+request supplies `trains` in CI completion order. Each train provides its
+`branch`, exact CI `head`, `ci` observation in the format used by `plan`, and
+paths for `manifest`, `open`, `freeze`, `parts`, and `result` artifacts. Include
+`resolution_log` when replay uses adopted resolutions. The request also carries
+`out`, `accept_dir`, `grant_digest`, and `snapshot_position`. Rebuilds use
+`single_seat`, `attributes` text and `protected` paths when supplied.
+
+Each invocation executes one transition. A landing handoff carries the tested
+head and replay proof for the existing GO gate. A remerge advances the local
+branch and gives the caller one new head for full CI and a remerge-diff review.
+A combination or red-train split uses the regular builder and preserves the
+original part receipts. The caller publishes and tests each emitted candidate
+and refreshes the request before the next invocation. The executor shares the
+timer's repository lock.
