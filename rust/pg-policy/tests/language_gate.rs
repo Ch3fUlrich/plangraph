@@ -147,8 +147,19 @@ fn native_range_uses_the_admitted_base_for_language_and_authority() {
         .contains("tools/new_code_allowlist.txt:2: added entry needs an OPERATOR D-id"));
 }
 
-/// Exercise changed-line policy from before its installation through the proposed edit.
+/// Exercise the proposed edit with the line gate installed in the base.
 fn line_edit(path: &str, replacement: &str, trailer: &str, allowlist: &str) -> Output {
+    line_edit_with_base(path, replacement, trailer, allowlist, true)
+}
+
+/// Exercise the proposed edit with a base before or after the gate installation.
+fn line_edit_with_base(
+    path: &str,
+    replacement: &str,
+    trailer: &str,
+    allowlist: &str,
+    installed_in_base: bool,
+) -> Output {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     git(root, &["init", "-q"]);
@@ -162,7 +173,7 @@ fn line_edit(path: &str, replacement: &str, trailer: &str, allowlist: &str) -> O
     fs::write(root.join(path), "# old\n# second\n# third\n").unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "base"]);
-    let base = git(root, &["rev-parse", "HEAD"]);
+    let before_install = git(root, &["rev-parse", "HEAD"]);
     fs::write(root.join(path), "# inherited\n# second\n# third\n").unwrap();
     git(root, &["commit", "-qam", "finished before the freeze"]);
     fs::create_dir_all(root.join("rust/pg-policy/src")).unwrap();
@@ -173,6 +184,11 @@ fn line_edit(path: &str, replacement: &str, trailer: &str, allowlist: &str) -> O
     .unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "install changed-line gate"]);
+    let base = if installed_in_base {
+        git(root, &["rev-parse", "HEAD"])
+    } else {
+        before_install
+    };
     fs::write(root.join(path), replacement).unwrap();
     git(root, &["commit", "-qam", &format!("edit\n\n{trailer}")]);
     Command::new(env!("CARGO_BIN_EXE_pg-policy"))
@@ -180,6 +196,18 @@ fn line_edit(path: &str, replacement: &str, trailer: &str, allowlist: &str) -> O
         .args(["--base", &base])
         .output()
         .unwrap()
+}
+
+#[test]
+fn the_installing_range_does_not_enforce_the_changed_line_gate() {
+    let result = line_edit_with_base(
+        "existing.py",
+        "# changed\n# second\n# third\n",
+        "",
+        "",
+        false,
+    );
+    assert!(result.status.success(), "{result:?}");
 }
 
 #[test]
