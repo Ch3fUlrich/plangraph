@@ -184,6 +184,24 @@ except (ConfigError, OSError, ValueError) as exc:
         {
             return Err("train delta review needs a clean checkout of the train head".into());
         }
+        if pg_worker_core::review_split::needs_review_parts(
+            &repo,
+            &self.artifact.base,
+            &self.artifact.train_sha,
+        )? {
+            let card = serde_json::json!({
+                "id": item, "item": item, "head_sha": self.artifact.train_sha,
+                "witness_required": true, "review_document": "train_delta",
+                "review_replay_digest": self.diff_sha256, "estimate_tokens": 20000,
+                "diff_ref": {"repo": repo,"base":self.artifact.base,"head":self.artifact.train_sha}
+            });
+            let prompt = format!("Review your part of train replay {}. Read its patch and inspect replay and resolution commits that affected its paths. Report VERDICT: ACCEPT or REQUEST_CHANGES and TEST-GAMING: no or yes.", self.diff_sha256);
+            let writers = self.excluded.iter().cloned().collect::<Vec<_>>();
+            let _group = pg_worker_core::review_split::dispatch_review_parts(
+                &repo, card, &prompt, &writers, 3300, false,
+            )?;
+            return Err("train delta review needs a joined split review receipt".into());
+        }
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let prompt = dir.path().join("review.txt");
         pg_worker_core::run::record_io::atomic_write_private(&prompt, self.prompt.as_bytes())

@@ -1,0 +1,1 @@
+- Dispatch review parts through one spawner executor with durable attempts, scoped patch artifacts, and separate admission for each seat.

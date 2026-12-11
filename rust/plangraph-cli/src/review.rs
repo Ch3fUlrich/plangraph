@@ -578,6 +578,37 @@ pub fn execute(args: &ReviewArgs) -> Result<i32, String> {
         None
     };
 
+    if pg_worker_core::review_split::needs_review_parts(
+        &resolved.repo_root,
+        &resolved.base_sha,
+        &resolved.head_sha,
+    )? {
+        let card = make_card(
+            &resolved.repo_root,
+            &resolved.base_sha,
+            &resolved.head_sha,
+            &args.items,
+            None,
+        );
+        let prompt = build_base_prompt(
+            &resolved.base_sha,
+            &resolved.head_sha,
+            &args.items,
+            focus_text.as_deref(),
+            None,
+        );
+        let group = pg_worker_core::review_split::dispatch_review_parts(
+            &resolved.repo_root,
+            card,
+            &prompt,
+            &families,
+            args.wait_s,
+            args.dry_run,
+        )?;
+        println!("{group}");
+        return Ok(if args.dry_run { 0 } else { 1 });
+    }
+
     let tmp = tempfile::tempdir().map_err(|e| format!("tempdir failed: {e}"))?;
     let state_dir = resolve_state_dir(args.state.as_deref())
         .map(std::path::absolute)
