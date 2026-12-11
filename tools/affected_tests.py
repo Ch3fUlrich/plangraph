@@ -243,11 +243,11 @@ def changed_bindings(before, after):
     return None if changed & {"*", "__all__", "__getattr__"} else changed
 
 
-def dependency_graph(texts, *, local=False, init_changes=None):
-    """Reverse imports plus static module launches and tool-script consumers."""
+def dependency_graph(texts, *, local=False, init_changes=None, missing=()):
+    """Reverse imports and launches, resolving references to missing modules when supplied."""
     modules = {}
     tool_aliases = {}
-    for rel in texts:
+    for rel in (*missing, *texts):
         p = Path(rel)
         if p.suffix != ".py":
             continue
@@ -279,7 +279,7 @@ def dependency_graph(texts, *, local=False, init_changes=None):
             names.append(prefix)
         return names
 
-    tool_paths = [rel for rel in texts if rel.startswith("tools/")]
+    tool_paths = [rel for rel in (*missing, *texts) if rel.startswith("tools/")]
     for rel, text in texts.items():
         names = []
         launches = []
@@ -410,6 +410,18 @@ def base_dependency_graph(root, base, head):
     return dependency_graph(texts)
 
 
+def deleted_test_consumers(reverse, path, texts):
+    """Return surviving Python tests reachable from a deleted path or one of its importers."""
+    seen, pending = set(), [path]
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(reverse.get(current, ()))
+    return {p for p in seen if p in texts and p.startswith("tests/")
+            and Path(p).name.startswith("test_") and not p.startswith("tests/browser/")}
+
+
 def selection_plan(selected, within, reason, *, bounded=False, priority=(), direct=(), required=()):
     tests = filter_within(sorted(selected), within)
     plan = {"tests": tests, "reason": reason}
@@ -441,7 +453,9 @@ def select_tests(root, changed, within=None, *, files_only=False, local=False,
                 if p.is_file() and (p.suffix == ".py" or folder == "tools" and p.suffix == ".sh"):
                     texts[p.relative_to(root).as_posix()] = p.read_text(encoding="utf-8")
         init_changes = initializer_changes(root, changed, texts, base, head) if local else {}
-        reverse = dependency_graph(texts, local=local, init_changes=init_changes)
+        missing = sorted({p for p in changed if p.endswith(".py") and p not in texts
+                          and p.startswith(("src/", "tests/", "tools/"))}) if local and files_only else ()
+        reverse = dependency_graph(texts, local=local, init_changes=init_changes, missing=missing)
     except (SyntaxError, UnicodeError, OSError) as exc:
         if files_only:
             return {"tests": [], "reason": "graph unreadable: " + str(exc), "error": True}
@@ -494,26 +508,26 @@ def select_tests(root, changed, within=None, *, files_only=False, local=False,
         if p.parts[0] in {"src", "tests", "tools"} and path not in texts and p.suffix == ".py":
             if p.name == "conftest.py":
                 return fallback("deleted shared fixture")
+            if local and files_only and p.parts[0] == "tests" and p.name.startswith("test_"):
+                continue
             try:
                 if base_reverse is None:
                     base_reverse = base_dependency_graph(root, base, head)
-                for dep, consumers in base_reverse.items():
-                    reverse.setdefault(dep, set()).update(consumers)
             except (OSError, subprocess.SubprocessError, tarfile.TarError,
                     SyntaxError, UnicodeError):
                 return fallback("deleted module graph unreadable")
-            seen, todo = set(), [path]
-            while todo:
-                current = todo.pop()
-                if current not in seen:
-                    seen.add(current)
-                    todo.extend(reverse.get(current, ()))
-            hits = {s for s in seen if s in texts and s.startswith("tests/")
-                    and Path(s).name.startswith("test_") and not s.startswith("tests/browser/")}
+            hits = deleted_test_consumers(base_reverse, path, texts) | deleted_test_consumers(reverse, path, texts)
             hits.update(s for s, text in texts.items() if s.startswith("tests/")
                         and Path(s).name.startswith("test_") and not s.startswith("tests/browser/")
                         and (p.name in text or path in text))
-            if not hits:
+            if local and files_only:
+                unresolved = sorted(consumer for consumer in reverse.get(path, ()) if consumer in texts
+                                    and not deleted_test_consumers(reverse, consumer, texts))
+                if unresolved:
+                    return {"tests": [], "reason": f"deleted module {path} has unresolved importers: "
+                            + ", ".join(unresolved), "error": True}
+                required.update(hits)
+            elif not hits:
                 return fallback("deleted module importers unresolved")
             selected.update(hits)
             continue
@@ -683,6 +697,8 @@ def _main(root=None):
         return 2
     if args.files_only and (plan.get('error') or any(not (root / path).is_file() for path in plan['tests'])):
         print('FAIL local-selection: cannot determine explicit test files; repair the graph or selection; full collection refused', file=sys.stderr)
+        if plan.get('error'):
+            print(plan['reason'], file=sys.stderr)
         return 1
     if args.within is not None and not plan["tests"]:
         print("no pg-affected tests")

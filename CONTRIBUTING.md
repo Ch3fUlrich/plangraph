@@ -227,8 +227,10 @@ legacy provenance fixture select Rust CI checks.
 
 The selector follows static Python module launches (`-m`) and calls through
 `tools/*.sh`, including imports in shell Python heredocs. Deleted Python modules
-use the base revision’s importer graph; unresolved importers select the full suite,
-including deleted leaf tests. Deleted `conftest.py` files select the full suite for
+use the base revision’s importer graph. Local file-only checks skip deleted leaf tests and
+name surviving importers with no reachable test. A deletion with no remaining importer adds no tests.
+Outside local file-only checks, unresolved deletions select the full suite.
+Deleted `conftest.py` files select the full suite for
 implicit fixture consumers. Local preflight refuses these full-suite selections.
 The affected selector falls back to the full suite for shared fixtures and suite
 configuration; unmapped code selects a bounded smoke set (tests naming its directory,
