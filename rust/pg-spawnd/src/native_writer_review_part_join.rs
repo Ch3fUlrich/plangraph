@@ -20,7 +20,7 @@ pub(crate) fn verdict(
         }
         let paths: Vec<String> = serde_json::from_value(record["review_group"]["paths"].clone())
             .map_err(|_| "split seat paths are invalid")?;
-        let mut seat = super::review::review_record_verdict(
+        let mut seat = super::review::scoped_review_record_verdict(
             state,
             record,
             record["head_sha"]

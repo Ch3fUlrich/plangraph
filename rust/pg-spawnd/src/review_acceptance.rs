@@ -113,6 +113,7 @@ struct Terminal<'a> {
 
 fn terminal(record: &Value) -> Option<(&str, Terminal<'_>)> {
     if record["role"] != "review"
+        || record["review_shadow_for"].is_string()
         || !signal::completed(&record["status"])
         || signal::is_origin_copy(record)
     {

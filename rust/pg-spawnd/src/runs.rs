@@ -64,7 +64,20 @@ impl Runs {
         let cwd =
             std::env::current_dir().map_err(|_| internal("could not read current directory"))?;
         let leg = plan["first_leg"].clone();
-        let cwd = if role == "review" && crate::cli_review::eligible(&leg) {
+        let shadow = args["card"]["review_shadow_for"]
+            .as_str()
+            .filter(|_| role == "review");
+        let cwd = if let Some(head) = shadow {
+            let checkout = args["card"]["review_checkout"]
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .ok_or_else(|| internal("review comparison checkout missing"))?;
+            if crate::cli_review::git(&checkout, &["rev-parse", "HEAD"])? != head {
+                return Err(internal("review comparison checkout moved"));
+            }
+            checkout
+        } else if role == "review" && crate::cli_review::eligible(&leg) {
             crate::cli_review::cwd(args, cwd)?
         } else {
             cwd
@@ -76,7 +89,7 @@ impl Runs {
             "prompt":args["prompt"],"card":args["card"],"cwd":cwd.to_string_lossy(),"state":state.to_string_lossy()
         });
         let mut launch = launch_adapter(state, &launch_req)?;
-        if role == "review" {
+        if role == "review" && shadow.is_none() {
             if let Some(scopes) = crate::review_part_scope::plan(args, &leg, &launch)? {
                 drop(admission);
                 return crate::review_part_executor::run(
@@ -170,12 +183,17 @@ impl Runs {
         if let Some(part) = part {
             base["seat_group"] = json!(part.group);
             base["review_group"] = part.record();
+            base["head_sha"] = json!(part.manifest.head);
             // Legacy receipt readers already refuse pinned seats. A part becomes eligible
             // only through a consumer that validates the full independent manifest.
             base["spawn_pin"] = json!(true);
             if let Some(replay) = args["card"].get("review_replay_digest") {
                 base["review_replay_digest"] = replay.clone();
             }
+        }
+        if let Some(head) = args["card"]["review_shadow_for"].as_str() {
+            base["review_shadow_for"] = json!(head);
+            base["spawn_pin"] = json!(true);
         }
         // D-6652: a Claude writer routed only while the Codex lead is limited records why.
         if plan["reasons"]

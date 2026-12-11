@@ -18,6 +18,8 @@ use std::process::Command;
 mod completion;
 #[path = "review_outcome.rs"]
 mod outcome;
+#[path = "review_part_report.rs"]
+mod part_report;
 use outcome::evaluate_seat_record;
 
 #[derive(Debug, Clone)]
@@ -56,7 +58,7 @@ pub struct SeatOutcome {
 }
 
 pub fn usage() -> &'static str {
-    "usage: plangraph review --repo <path> --head <sha> [--base origin/main] [--item <key>]... [--focus <file>] [--approval <path>] [--state <path>] [--wait <secs>] [--no-fetch] [--dry-run] [--seats]"
+    "usage: plangraph review --repo <path> --head <sha> [--base origin/main] [--item <key>]... [--focus <file>] [--approval <path>] [--state <path>] [--wait <secs>] [--no-fetch] [--dry-run] [--seats]\n       plangraph review --report [--state <path>] [--head <sha>]"
 }
 
 pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
@@ -728,6 +730,17 @@ pub fn execute(args: &ReviewArgs) -> Result<i32, String> {
 }
 
 pub fn run(args: &[String]) -> i32 {
+    if let Some((flag, rest)) = args.split_first() {
+        if flag == "--report" {
+            return match part_report::run(rest) {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("plangraph review: {error}");
+                    2
+                }
+            };
+        }
+    }
     if let [flag, rest @ ..] = args {
         if flag == "--finish-seat" {
             return match completion::finish(rest) {

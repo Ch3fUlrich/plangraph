@@ -89,7 +89,8 @@ pub(super) fn evaluate_seat_record(
     let head_ok =
         parse_head_line_text(&text).is_some_and(|seen| seen.eq_ignore_ascii_case(expected_head));
 
-    let passed = status == "completed"
+    let passed = record["review_group"]["manifest_digest"].is_null()
+        && status == "completed"
         && exit_code == 0
         && verdict == Some(SeatVerdict::Pass)
         && test_gaming == TestGaming::No

@@ -146,6 +146,7 @@ pub(crate) fn dispatch(
         result["status"] = json!("completed");
         result["passed"] = json!(true);
         result["reason"] = Value::Null;
+        crate::review_part_shadow::start(state, args, host, runs, route, &result);
     }
     Ok(result)
 }

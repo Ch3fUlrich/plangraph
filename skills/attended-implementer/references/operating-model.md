@@ -162,9 +162,9 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
   The same standard holds for old items: fill in what is missing before they go into a batch.
 - Review seats are Muse Ember and SubQ Savant, both at max effort, the cheapest fast pair of two families (owner,
   2026-12-11, D-7206). SubQ trains on what it reads: never give it private code.
-- A large head is reviewed in small parts side by side, one seat per part, never by one seat over the whole diff
-  (owner, 2026-12-11): a review of 167 files took over an hour, parts of it run at the same time. The split, the
-  seats and the joined verdict are code of `plangraph review` and the writer worker, not a hand step.
+- Use `plangraph review` for a large head. It seats both families on every file and integration scope.
+  The joined verdict covers the pinned head. Read times, repeats and integration findings with
+  `plangraph review --report`. The background full-diff comparison is a measurement seat.
 - A session start never fails, and a working successor retires its predecessor (owner, 2026-12-11, D-7205); test the
   start with a dry run before the ready step. The successor runs on Opus at medium effort.
 - The basic-analysis project has its own writer limit and does not count in the fleet's (D-7205). A small fix such as a

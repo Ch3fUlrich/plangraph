@@ -82,6 +82,7 @@ mod review_part_executor;
 mod review_part_families;
 mod review_part_keeper;
 mod review_part_scope;
+mod review_part_shadow;
 mod review_retry;
 mod review_split;
 mod review_test_evidence;

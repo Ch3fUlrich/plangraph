@@ -296,6 +296,12 @@ pub(crate) fn attach(
     }
     let path = format!("out/plangraph-review-{run_id}.patch");
     if !dry {
+        let observed = crate::cli_review::git(&launch.cwd, &["rev-parse", "HEAD"])?;
+        if observed != part.manifest.head {
+            return Err(parameter(
+                "review patch checkout moved since manifest planning",
+            ));
+        }
         write_patch(&launch.cwd, &path, part.bytes)?;
     }
     let mut prefix = format!("{banner}Pinned review head {}. Read your diff with one plain command: cat {path}\nUse one plain command per shell call, without pipes or chained commands.\nPart map:\n", part.manifest.head);
