@@ -101,7 +101,7 @@ def parse_opts(items):
     i = 0
     while i < len(items):
         k = items[i]
-        if k in ("--card", "--role", "--prompt-file", "--cwd", "--wait"):
+        if k in ("--card", "--role", "--prompt-file", "--cwd", "--wait", "--leg"):
             opts[k[2:].replace("-", "_")] = items[i + 1]
             i += 2
         elif k == "--exclude-family":
@@ -121,7 +121,7 @@ card = json.loads(Path(opts["card"][1:]).read_text()) if opts.get("card", "").st
 ORDER = ("google", "openai", "deepseek", "xiaomi") if MODE in ("family_order", "fenced_pass") else ("xiaomi",)
 SEAT_FAMILY = next(f for f in ORDER if f not in opts["writer_family"])
 with LOG.open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({{"verb": verb, "writer_families": opts["writer_family"], "seat_family": SEAT_FAMILY, "diff_ref": card.get("diff_ref"), "item": card.get("item"), "item_keys": card.get("item_keys"), "cwd": opts.get("cwd"), "review_workspace": card.get("review_workspace"), "repository_review_required": card.get("repository_review_required")}}) + "\n")
+    fh.write(json.dumps({{"verb": verb, "writer_families": opts["writer_family"], "seat_family": SEAT_FAMILY, "diff_ref": card.get("diff_ref"), "item": card.get("item"), "item_keys": card.get("item_keys"), "cwd": opts.get("cwd"), "review_workspace": card.get("review_workspace"), "repository_review_required": card.get("repository_review_required"), "seats_requested": opts.get("seats", False)}}) + "\n")
 
 if verb == "route":
     # Budget for the review contract and one small patch while still forcing multiple patches to split.
@@ -129,8 +129,13 @@ if verb == "route":
     if MODE == "null_leg":
         print(json.dumps({{"first_leg": None, "legs": []}}))
         sys.exit(0)
-    if MODE == "agy_build":
-        leg = {{"id": "agy-gemini-4-hydrogen-high", "family": SEAT_FAMILY, "harness": "agy", "tool_mode": "tools", "max_request_tokens": max_tok}}
+    if MODE in ("retry_wrong_head", "retry_auth"):
+        legs = [{{"id": name, "family": SEAT_FAMILY, "harness": "opencode", "tool_mode": "inline-only", "max_request_tokens": max_tok}} for name in ("mimo-v2.6-pro", "alternate")]
+        print(json.dumps({{"first_leg": legs[0], "legs": legs}}))
+        sys.exit(0)
+    if MODE in ("agy_build", "opencode_tools"):
+        leg_id, harness = ("agy-gemini-4-hydrogen-high", "agy") if MODE == "agy_build" else ("mimo-v2.6-pro", "opencode")
+        leg = {{"id": leg_id, "family": SEAT_FAMILY, "harness": harness, "tool_mode": "tools", "max_request_tokens": max_tok}}
         print(json.dumps({{"first_leg": leg, "legs": [leg]}}))
         sys.exit(0)
     print(json.dumps({{
@@ -197,15 +202,19 @@ while not (run / "release").exists() and time.monotonic() < deadline:
             print(json.dumps(record))
         sys.exit(0)
 
+    if MODE == "retry_wrong_head" and not opts.get("leg"):
+        reply = reply.replace(head_sha, diff_ref["base"])
     live_log.write_text(reply, encoding="utf-8")
     rec = {{
         "run_id": run_id,
         "status": "completed",
         "exit_code": 0,
-        "chosen_leg": {{"id": "mimo-v2.6-pro", "family": SEAT_FAMILY, "harness": "opencode"}},
+        "chosen_leg": {{"id": opts.get("leg", "mimo-v2.6-pro"), "family": SEAT_FAMILY, "harness": "opencode"}},
         "live_log": str(live_log),
         "stdout_tail": "" if MODE == "fenced_pass" else reply,
     }}
+    if MODE == "retry_auth" and not opts.get("leg"):
+        rec.update(status="failed", exit_code=1, reason="auth_required", host="fixture-worker", stdout_tail="")
     (run_dir / "record.json").write_text(json.dumps(rec), encoding="utf-8")
     if MODE == "seats_envelope":
         print(json.dumps({{"seat_group": "seats-test", "seats": [rec]}}))

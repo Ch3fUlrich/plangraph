@@ -372,6 +372,7 @@ async def collect(runner, job_id, proc):
     ticker = asyncio.ensure_future(gate.run())
     try:
         sample_interval = min(limits['interval'], 30)
+        review_cutoff = job.start_time + .8 * w.budget() if job.role == 'review' else None
         async def sample_cpu():
             # A short review cannot reach the stuck threshold; its hard wall has priority.
             now = time.time()
@@ -391,7 +392,23 @@ async def collect(runner, job_id, proc):
                  stdout_activity=stdout_at, children=getattr(job, '_watchdog_children', None))
         while not task.done():
             # Deadlines stay accurate even with the default 120s sample interval.
+            now = time.time()
+            if review_cutoff is not None and review_cutoff <= now:
+                review_cutoff = None
+                delivered = False
+                remaining = job.start_time + w.budget() - now
+                if remaining > 0:
+                    try:
+                        result = await asyncio.wait_for(runner.steer(
+                            job_id, 'Time is nearly up. Please stop using tools and write your verdict now from the evidence you read.'),
+                            min(1, remaining))
+                        delivered = result['steered']
+                    except asyncio.TimeoutError:
+                        pass
+                job.events.append({'event': 'review_finalize_requested', 'delivered': delivered})
             deadline = min(job.start_time + w.budget(), w.stuck_deadline(stdout_at))
+            if review_cutoff is not None:
+                deadline = min(deadline, review_cutoff)
             delay = quota.delay(min(sample_interval, max(.001, deadline - time.time())))
             if limits.get('hard_first_edit') and w.writer and not w.edited and w.edit_baseline_known and w.edit is not None:
                 delay = min(delay, max(.001, job.start_time + limits['first_edit_s'] - time.time()))
