@@ -65,6 +65,62 @@ def test_verified_landing_records_unmet_dependency_and_can_settle(tmp_path, depe
         w.close()
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_deploy_step_is_journaled_between_evidence_and_close_parts(tmp_path, legacy):
+    """Require a deploy receipt for new trains and preserve the legacy cursor."""
+    w = World(tmp_path, backend="sqlite")
+    try:
+        seed(w, [("ONE", [])])
+        router = w.p("router")
+        repo, head, merge = "example/repo", "c" * 40, "d" * 40
+        lease = w.store.land(router, dict(repo=repo, action="acquire", owner="fixture"))
+
+        def journal(action, **fields):
+            return w.store.land(router, dict(lease, repo=repo, pr=100, action=action, **fields))
+
+        journal("prepare", base="0" * 40, head=head, mode="train-pr-merge", parts=[dict(pr=1, head="a" * 40, items=["demo:ONE"])])
+        if legacy:
+            row = w.store.conn.execute("SELECT manifest FROM landing_trains WHERE repo=? AND pr=100", (repo,)).fetchone()
+            manifest = json.loads(row["manifest"])
+            manifest.pop("deploy_required", None)
+            w.store.conn.execute("UPDATE landing_trains SET manifest=? WHERE repo=? AND pr=100", (json.dumps(manifest), repo))
+        landed = journal("landed", merge=merge, included=[1])
+        if legacy:
+            assert journal("advance", merge=merge, step="evidence")["open_steps"] == ["close_parts", "host_sync", "cleanup"]
+            closed = journal("advance", merge=merge, step="close_parts")
+            assert closed["open_steps"] == ["host_sync", "cleanup"] and "deploy" not in closed
+            with pytest.raises(Refused, match="deploy receipt"):
+                journal("advance", merge=merge, step="deploy", deploy={"outcome": "maybe"})
+            with pytest.raises(Refused, match="deploy step"):
+                journal("advance", merge=merge, step="deploy", deploy={"outcome": "skipped"})
+            return
+        assert landed["open_steps"] == ["evidence", "deploy", "close_parts", "host_sync", "cleanup"]
+        with pytest.raises(Refused, match="cursor is out of order"):
+            journal("advance", merge=merge, step="deploy", deploy={"outcome": "skipped"})
+        pending = journal("advance", merge=merge, step="evidence")
+        assert pending["open_steps"] == ["deploy", "close_parts", "host_sync", "cleanup"]
+        with pytest.raises(Refused, match="deploy receipt"):
+            journal("advance", merge=merge, step="close_parts")
+        assert journal("show")["train"] == pending
+        with pytest.raises(Refused, match="deploy receipt"):
+            journal("advance", merge=merge, step="deploy")
+        with pytest.raises(Refused, match="deploy receipt"):
+            journal("advance", merge=merge, step="deploy", deploy={"outcome": "maybe"})
+        done = journal("advance", merge=merge, step="deploy", deploy={"outcome": "applied", "plan": "e" * 64})
+        assert done["open_steps"] == ["close_parts", "host_sync", "cleanup"]
+        assert done["deploy"] == {"outcome": "applied", "plan": "e" * 64}
+        # A repeated advance keeps the first receipt.
+        assert journal("advance", merge=merge, step="deploy", deploy={"outcome": "skipped"})["deploy"] == done["deploy"]
+        with pytest.raises(Refused, match="deploy receipt"):
+            journal("advance", merge=merge, step="deploy", deploy={"outcome": "maybe"})
+        assert journal("advance", merge=merge, step="close_parts")["open_steps"] == ["host_sync", "cleanup"]
+        with pytest.raises(Refused, match="deploy receipt"):
+            journal("advance", merge=merge, step="deploy", deploy={"outcome": "applied", "plan": "junk"})
+        assert journal("advance", merge=merge, step="deploy", deploy=done["deploy"])["deploy"] == done["deploy"]
+    finally:
+        w.close()
+
+
 def test_train_receipts_cover_only_verified_heads_with_every_manifest_item(batch):
     router = batch.p("router")
     repo = "example/repo"

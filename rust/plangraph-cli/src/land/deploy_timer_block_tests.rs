@@ -25,7 +25,7 @@ fn service_plan() -> DeployPlan {
         }],
         blockers: vec![refused_timer()],
         skipped: Default::default(),
-        keeper_migration: None,
+        ..Default::default()
     }
 }
 

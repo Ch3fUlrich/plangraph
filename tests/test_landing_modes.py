@@ -292,7 +292,7 @@ def test_settlement_deploys_before_merge_close_and_an_applied_failed_first_run_s
     del env.env["INTERRUPT_LANDING"]
     failed = env.run("settle")
     assert failed.returncode == 1 and "first run of pg-x.service" in failed.stderr, failed.stderr
-    assert journal()["train"]["open_steps"] == ["close_parts", "host_sync", "cleanup"]
+    assert journal()["train"]["open_steps"] == ["deploy", "close_parts", "host_sync", "cleanup"]
     assert (env.tmp / "order").read_text().splitlines() == ["land-train deploy-train apply"]
 
     del env.env["DEPLOY_FAIL"]
@@ -300,6 +300,7 @@ def test_settlement_deploys_before_merge_close_and_an_applied_failed_first_run_s
     assert resumed.returncode == 0, resumed.stderr
     assert journal()["train"]["open_steps"] == []
     assert (env.tmp / "order").read_text().splitlines()[1:] == ["land-train deploy-train apply", "merge-close apply"]
+    assert journal()["train"]["deploy"] == {"outcome": "applied"}
 
 
 def test_a_failed_deploy_dry_run_never_stops_settlement(env, journal):

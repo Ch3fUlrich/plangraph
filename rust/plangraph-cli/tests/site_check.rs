@@ -137,3 +137,36 @@ fn the_cli_fails_on_findings_and_passes_a_clean_home() {
     assert_eq!(log.lines().count(), 2);
     assert!(log.contains("\"command\":\"doctor-site\""));
 }
+
+#[test]
+fn site_check_reads_schema_1_and_schema_2_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path();
+    let sha1 = "a".repeat(64);
+    let sha2 = "b".repeat(64);
+    write(
+        &state.join("release-built-tree.json"),
+        &serde_json::json!({
+            "schema": 1, "build_head": "h", "rust_tree": "t",
+            "binaries": {"plangraph": sha1}
+        })
+        .to_string(),
+    );
+    write(
+        &state.join("release-keeper-built-tree.json"),
+        &serde_json::json!({
+            "schema": 2, "build_head": "h", "rust_tree": "t",
+            "binaries": {"pg-keeper-backup": {"sha256": sha2, "release_stamp": "s"}}
+        })
+        .to_string(),
+    );
+    let found = plangraph_cli::site::check::receipted(state);
+    assert_eq!(
+        found.get("plangraph").map(String::as_str),
+        Some(sha1.as_str())
+    );
+    assert_eq!(
+        found.get("pg-keeper-backup").map(String::as_str),
+        Some(sha2.as_str())
+    );
+}

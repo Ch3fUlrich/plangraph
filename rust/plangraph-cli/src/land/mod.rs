@@ -18,9 +18,14 @@ pub mod deploy;
 pub mod deploy_apply;
 #[cfg(test)]
 mod deploy_apply_tests;
+pub mod deploy_approval;
+#[cfg(test)]
+mod deploy_approval_tests;
 pub mod deploy_derive;
 #[cfg(test)]
 mod deploy_derive_tests;
+#[cfg(test)]
+mod deploy_evidence_tests;
 pub mod deploy_host;
 mod deploy_host_check;
 #[cfg(all(test, unix))]
@@ -33,6 +38,7 @@ mod deploy_post_cleanup_tests;
 mod deploy_post_tests;
 mod deploy_probe;
 pub mod deploy_run;
+pub(crate) mod deploy_telemetry;
 #[cfg(test)]
 mod deploy_tests;
 mod deploy_timer_block;

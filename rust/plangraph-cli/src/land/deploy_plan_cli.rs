@@ -112,6 +112,11 @@ pub(super) fn run_cli(
         lines.push(format!("target {}@{} items {items}", t.family, t.host));
     }
     lines.extend(
+        plan.no_deploy_items
+            .iter()
+            .map(|k| format!("no-deploy {k}")),
+    );
+    lines.extend(
         plan.skipped
             .iter()
             .map(|(f, why)| format!("skipped {f}: {why}")),

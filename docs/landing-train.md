@@ -183,6 +183,9 @@ write. The keeper commands come from `--keeper-router` / `--keeper-l1` or `PG_LA
 
 `merge_batch.py push` labels a new train PR into main `ci-full` through the REST labels endpoint
 when it opens it (`gh pr edit --add-label` fails on repositories with classic project cards).
+The batch commands use the installed `plangraph` on PATH for Keeper and rollout commands, with
+`PLANGRAPH_BIN` as a fallback. A push can record the branch and PR when the journal CLI is
+unavailable and prints a warning. Keeper-backed settlement still requires the journal.
 
 With keeper landing configured, pass `merge_batch.py build --review-runs FILE` a JSON map of PR
 numbers to item keys and keeper-bound run IDs, such as `{"42":{"demo:A":"run-aaa"}}`. Build checks
@@ -268,3 +271,15 @@ protected-main path. If main has advanced, use the normal train admission checks
 the new base. Settlement reports direct reference edits in the original train range. To
 repeat the query, run `plangraph land-train fold-docs --repo-dir DIR --measure BASE..MERGE`
 with the frozen base and the verified merge so the writeback itself is outside the range.
+
+## Rollout evidence, attribution and telemetry
+
+Each `plangraph land-train` rollout command (`deploy-plan`, `deploy-apply`, `deploy-host`,
+`deploy-train`, `finish`) and `plangraph landing verify-hosts` records one JSON telemetry
+line in `<state>/site-commands.jsonl` and enqueues a `train-deploy-failed` watchdog alert
+for routing when it returns an error. Binary release verification accepts both receipt
+schema 1 (`binaries.<name> = sha256`) and schema 2 (`binaries.<name>.sha256`), and
+`deploy-plan` / `deploy-apply` emit a `no-deploy <key>` line for every landed `Plan-Item`
+whose files do not ship in a deployed unit or binary. When `PG_LANDING_HOSTS` or
+`PG_LAND_DEPLOY_HOSTS` is unset, host registry lookup falls back to the site config's
+`paths.hosts` (`~/.config/plangraph/hosts.json` by default).

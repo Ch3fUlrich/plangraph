@@ -111,12 +111,15 @@ a `.git` entry (checkout copies), and reports each executable or script that is 
 installed from the repository: `UNMANAGED <kind> <path>` with kind `script`, `binary`,
 `link` (a symlink leaving the product checkout), `backup` or `modified` (a receipted release
 binary whose bytes changed). Installed means named with its digest in a release receipt
-written by `plangraph host-sync --install-release`, or a symlink into `paths.checkout`. The
-last line is `site-check: unmanaged=N (...) installed=M allowed=K dirs=D missing_dirs=E`;
+(schema 1 or schema 2) written by `plangraph host-sync --install-release`, or a symlink into
+`paths.checkout`. The last line is `site-check: unmanaged=N (...) installed=M allowed=K dirs=D missing_dirs=E`;
 exit 1 when N > 0. `host-sync --install-release` prints the same line after an install.
 
-Every run of these commands appends one JSON line (command, outcome, counts; no values or
-arguments) to `<state>/site-commands.jsonl`.
+Every run of these commands (and of `plangraph landing verify-hosts` and the
+`plangraph land-train` rollout steps) appends one JSON line (command, outcome, counts; no
+values or arguments) to `<state>/site-commands.jsonl`. `landing verify-hosts` and
+`land-train deploy-train` also fall back to `paths.hosts` from this configuration when
+`PG_LANDING_HOSTS` / `PG_LAND_DEPLOY_HOSTS` are unset.
 
 The inventory of the site scripts these commands retire is
 [site-scripts-inventory.md](site-scripts-inventory.md).

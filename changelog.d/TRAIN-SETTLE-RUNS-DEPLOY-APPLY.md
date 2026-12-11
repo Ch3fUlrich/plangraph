@@ -1,0 +1,2 @@
+`land-train deploy-apply --mode apply` now requires `--go-evidence FILE`: protected GO evidence that passes go_verify, names the landed head and binds the plan digest and the target list; `deploy-train` forwards the evidence, adopts a saved preflight `--plan` and defaults the row command to the keeper deploy evidence.
+Train settlement journals a `deploy` step between `evidence` and `close_parts`. New trains need a valid deploy receipt before closing parts, and retries preserve the first receipt. Trains prepared before this requirement can finish on their existing journal.

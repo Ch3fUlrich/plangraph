@@ -96,7 +96,7 @@ with TemporaryDirectory() as tmp:
         landing.settle_train(pending[0], lease, allow_open=True)
     assert journal(identity['repo'], 'show', pr=17)['train']['merge'] is None
     first = journal(identity['repo'], 'landed', pr=17, merge='d'*40, **lease)
-    assert first['open_steps'] == ['evidence', 'close_parts', 'host_sync', 'cleanup']
+    assert first['open_steps'] == ['evidence', 'deploy', 'close_parts', 'host_sync', 'cleanup']
     assert 'included' not in first
     try:
         journal(identity['repo'], 'advance', pr=17, merge='d'*40, step='evidence', **lease)

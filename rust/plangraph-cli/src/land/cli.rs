@@ -11,9 +11,9 @@ use std::process::Command;
 const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
   plangraph land-train check-chain --repo DIR --head SHA --heads FILE\n\
   plangraph land-train deploy-plan --repo DIR (--manifest FILE | --base SHA --head SHA) [--role-hosts H=R+R,..] [--hosts FILE] [--authorized-hosts A,B] [--probe-cmd CMD | --probe hosts] [--declared FILE] [--blockers-out FILE] [--plan-out FILE]\n\
-  plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
+  plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--go-evidence FILE] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
   plangraph land-train deploy-host --op check|install|read|disable --unit UNIT --repo CHECKOUT --rev SHA\n\
-  plangraph land-train deploy-train --base SHA --merge SHA --train-head SHA [--repo DIR] [--state-dir DIR] (PG_LAND_DEPLOY=apply|off)\n\
+  plangraph land-train deploy-train --base SHA --merge SHA --train-head SHA [--repo DIR] [--state-dir DIR] [--plan FILE] [--go-evidence FILE] (PG_LAND_DEPLOY=apply|off)\n\
   plangraph land-train fold-docs --repo-dir DIR [--check 1 | --measure BASE..HEAD | --train PR --base SHA --merge SHA]\n\
   plangraph land-train require-full-stamp --repo DIR --repo-id ID --head SHA --host H --run-id R --job-id J --sha256 D (PG_LANDING_HOSTS names the registry)\n\
   plangraph land-train go-verify --evidence FILE\n\
@@ -212,9 +212,49 @@ fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
         .map_err(|e| format!("{path}: {e}"))
 }
 
+fn flag_value(args: &[String], names: &[&str]) -> String {
+    args.windows(2)
+        .find_map(|w| names.contains(&w[0].as_str()).then(|| w[1].clone()))
+        .unwrap_or_default()
+}
+
 pub fn run(home: &Path, args: &[String]) -> i32 {
     let python = || crate::base_fresh::python_command(None);
-    match run_inner(home, args, &python) {
+    let started = std::time::Instant::now();
+    let result = run_inner(home, args, &python);
+    if let Some(cmd) = args.first().map(String::as_str).filter(|c| {
+        matches!(
+            *c,
+            "deploy-plan" | "deploy-apply" | "deploy-host" | "deploy-train" | "finish"
+        )
+    }) {
+        let host = Some(flag_value(args, &["--host"]))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "train".to_owned());
+        let head = flag_value(
+            args,
+            &[
+                "--landed-head",
+                "--head",
+                "--merge",
+                "--train-head",
+                "--rev",
+                "--previous-main",
+                "--pr",
+            ],
+        );
+        super::deploy_telemetry::record_and_notify(
+            home,
+            &format!("land-train-{cmd}"),
+            cmd,
+            &host,
+            &head,
+            started,
+            &result,
+            |lines| Some(lines.len()),
+        );
+    }
+    match result {
         Ok(lines) => {
             lines.iter().for_each(|l| println!("{l}"));
             // The host install dry run exits 1 when it found something missing.

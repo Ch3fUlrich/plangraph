@@ -14,6 +14,7 @@ use std::{
 pub const WORKER_ALERT_REFUSED_EXIT: i32 = 3;
 pub const DISK_HYGIENE_ZERO_PROGRESS: &str = "disk-hygiene-zero-progress";
 pub const DISK_HYGIENE_BELOW_ALARM: &str = "disk-hygiene-below-alarm-floor";
+pub const TRAIN_DEPLOY_FAILED: &str = "train-deploy-failed";
 
 pub fn probe_peer(peer: &str) -> io::Result<bool> {
     if peer.is_empty()
@@ -306,6 +307,39 @@ pub fn observe_ssh(
 pub fn ssh_down_since(root: &Path, destination: &str) -> io::Result<Option<u64>> {
     let state = ssh_link(root, destination)?.state;
     Ok(state.down_since.filter(|_| state.alerted))
+}
+
+/// Queue a train deploy failure notification into the shared watchdog outbox.
+pub fn enqueue_train_deploy_failure(
+    root: &Path,
+    host: &str,
+    step: &str,
+    head: &str,
+    reason: &str,
+    now: u64,
+) -> io::Result<()> {
+    let id = format!(
+        "{:x}",
+        Sha256::digest(format!("{TRAIN_DEPLOY_FAILED}:{host}:{step}:{head}:{now}"))
+    );
+    let event = json!({
+        "kind": "alert",
+        "rule": TRAIN_DEPLOY_FAILED,
+        "recipient": "routing",
+        "item_key": "plangraph:ROLLOUT-RUNS-FROM-THE-PRODUCT-AND-WRITES-DEPLOY-EVIDENCE",
+        "host": host,
+        "step": step,
+        "head": head,
+        "reason": reason,
+        "down_since": now,
+        "observed_at": now,
+        "event_id": id,
+    });
+    write_outbox(
+        root,
+        &format!("{now:020}-{TRAIN_DEPLOY_FAILED}-{id}.json"),
+        &event,
+    )
 }
 
 #[cfg(all(test, target_os = "linux"))]

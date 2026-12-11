@@ -364,11 +364,11 @@ pub(super) fn run(env: &Env, args: &[String]) -> Result<Value, String> {
     if !valid_head(head) {
         return Err("landing verification requires an exact merged head".into());
     }
-    let path = env
-        .get("PG_LANDING_HOSTS")
-        .ok_or("PG_LANDING_HOSTS required")?;
-    let registry =
-        HostRegistry::load(Path::new(path)).map_err(|_| "cannot load landing host registry")?;
+    let path = crate::site::config::resolve_hosts_path(&|k| {
+        env.get(k).cloned().or_else(|| std::env::var(k).ok())
+    })
+    .ok_or("PG_LANDING_HOSTS required")?;
+    let registry = HostRegistry::load(&path).map_err(|_| "cannot load landing host registry")?;
     converge(&registry, repo, head, request)
 }
 
