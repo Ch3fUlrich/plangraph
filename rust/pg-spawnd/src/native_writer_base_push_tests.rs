@@ -53,8 +53,16 @@ fn host_push_reclaims_cargo_after_the_other_build_releases_its_lease() {
     let artifact = target.join("debug/artifact");
     fs::create_dir_all(artifact.parent().unwrap()).unwrap();
     fs::write(target.join("debug/.cargo-lock"), []).unwrap();
-    fs::write(&artifact, [0; 1024]).unwrap();
     let pin = Placement::legacy(target.clone());
+    fs::write(&artifact, b"active build output").unwrap();
+    let build = pg_worker_core::cargo_cache::try_shared_lease(&target)
+        .unwrap()
+        .unwrap();
+    pg_worker_core::disk_runtime::pre_push_cargo(&host.cwd, &pin).unwrap();
+    assert_eq!(fs::read(&artifact).unwrap(), b"active build output");
+    drop(build);
+
+    fs::write(&artifact, [0; 1024]).unwrap();
     let record = json!({
         "run_id": host.run_id, "status": "failed", "exit_code": 7, "base_sha": head,
         "cargo_build": pin, "final_head": head, "push_pending": head,
