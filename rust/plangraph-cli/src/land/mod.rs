@@ -26,6 +26,9 @@ pub mod deploy_derive;
 mod deploy_derive_tests;
 #[cfg(test)]
 mod deploy_evidence_tests;
+mod deploy_guard;
+#[cfg(test)]
+mod deploy_guard_tests;
 pub mod deploy_host;
 mod deploy_host_check;
 #[cfg(all(test, unix))]

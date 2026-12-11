@@ -12,6 +12,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train check-chain --repo DIR --head SHA --heads FILE\n\
   plangraph land-train deploy-plan --repo DIR (--manifest FILE | --base SHA --head SHA) [--role-hosts H=R+R,..] [--hosts FILE] [--authorized-hosts A,B] [--probe-cmd CMD | --probe hosts] [--declared FILE] [--blockers-out FILE] [--plan-out FILE]\n\
   plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--go-evidence FILE] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
+  plangraph land-train deploy-guard --repo DIR [--base SHA] [--refresh yes|no] [--hosts FILE] [--deploy-ledgers DIR]\n\
   plangraph land-train deploy-host --op check|install|read|disable --unit UNIT --repo CHECKOUT --rev SHA\n\
   plangraph land-train deploy-train --base SHA --merge SHA --train-head SHA [--repo DIR] [--state-dir DIR] [--plan FILE] [--go-evidence FILE] (PG_LAND_DEPLOY=apply|off)\n\
   plangraph land-train fold-docs --repo-dir DIR [--check 1 | --measure BASE..HEAD | --train PR --base SHA --merge SHA]\n\
@@ -309,6 +310,9 @@ pub(super) fn run_inner(
     }
     if cmd == "deploy-apply" {
         return super::deploy_apply::run_cli(&flags);
+    }
+    if cmd == "deploy-guard" {
+        return super::deploy_guard::run_cli(home, &flags);
     }
     if cmd == "deploy-host" {
         return super::deploy_host::run_cli(&flags);

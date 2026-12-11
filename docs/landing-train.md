@@ -305,3 +305,16 @@ the same part, it prints the part number and writes the remaining parts to
 through the normal admission checks. Failures without a unique owner leave the
 selection unwritten. If all parts depend on the implicated part, there is no
 independent train to build.
+
+## Check the fleet before landing
+
+When the current landing base tracks `deploy/manifest.toml`, the landing step
+runs `plangraph land-train deploy-guard --repo DIR --base SHA --refresh yes`
+before either a merge or a tested fast-forward. The base supplies the release
+pins and dated exceptions. An overdue deployment entry or a missing response
+from an expected host refuses the landing. The verdict uses this refresh's
+ledger responses. The command updates the fleet cache after judging them.
+
+For an inspection of the existing cache, omit `--refresh` or pass
+`--refresh no`. Supply `--hosts FILE` and `--deploy-ledgers DIR` to read a
+specific registry and ledger directory.
