@@ -87,21 +87,19 @@ impl Http {
 
 #[test]
 fn completion_notification_does_not_preempt_fixture_accept() {
+    // The client connected and finished before the fixture polls: its connection waits in the
+    // listener, and the completion signal must not hide it. A client that finishes without ever
+    // connecting is a deadline, which accept_until_complete reports as None.
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = listener.local_addr().unwrap();
     let (done, complete) = mpsc::channel();
-    let (ready, started) = mpsc::channel();
+    let _client = std::net::TcpStream::connect(address).unwrap();
+    done.send(()).unwrap();
     let server = thread::spawn(move || {
         let fixture = Http::fixture_exchanges(listener, complete);
-        ready.send(()).unwrap();
         let _stream = fixture.accept();
         fixture.finish();
     });
-
-    done.send(()).unwrap();
-    started.recv_timeout(WATCHDOG).unwrap();
-    thread::sleep(Duration::from_millis(50));
-    let _client = std::net::TcpStream::connect(address).unwrap();
     server.join().unwrap();
 }
 

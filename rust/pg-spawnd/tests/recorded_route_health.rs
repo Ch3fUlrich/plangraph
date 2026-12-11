@@ -73,6 +73,8 @@ card = {'estimate_tokens': 1000}
 with (
     patch.object(socket.socket, 'connect', side_effect=AssertionError('network access')),
     patch.object(leg_state, '_default_store', return_value=store),
+    # The adapter probes the leg's launch listener; the replay proves health, not the network.
+    patch.object(leg_state, 'tcp_gateway_probe', return_value=True),
     patch.object(leg_state.LegAdapter, 'standalone_models', return_value=listed),
     patch.object(quota_snapshots, 'from_env', return_value=SimpleNamespace(snapshot=lambda: snapshot)),
     patch.object(quota_snapshots, 'fetch_snapshot_rows', return_value=[]),
