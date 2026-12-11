@@ -1,4 +1,9 @@
-use super::{fixture, fs, git, run};
+#![cfg(unix)]
+
+#[path = "support/sync.rs"]
+mod support;
+use std::fs;
+use support::{fixture, git, run};
 
 /// An explicit repair fast-forwards only after both versions of tracked edits are readable on a branch.
 #[test]

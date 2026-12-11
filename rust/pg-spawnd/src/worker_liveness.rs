@@ -23,13 +23,18 @@ fn now() -> Result<u64, String> {
         .map_err(|_| "system clock predates epoch".into())
 }
 
-pub(crate) fn registry() -> Result<HostRegistry, String> {
+/// Locate the registry shared by worker liveness and check placement.
+pub(crate) fn registry_path() -> Result<PathBuf, String> {
     let config = env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .ok_or("cannot resolve fleet configuration directory")?;
-    HostRegistry::load(&config.join("plangraph/hosts.json"))
+    Ok(config.join("plangraph/hosts.json"))
+}
+
+pub(crate) fn registry() -> Result<HostRegistry, String> {
+    HostRegistry::load(&registry_path()?)
         .map_err(|_| "fleet host registry unavailable or invalid".into())
 }
 

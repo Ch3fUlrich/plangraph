@@ -42,6 +42,8 @@ fn script_fetches_the_bundle_runs_each_command_and_counts_failures() {
             git_ref: "refs/host-run/wt",
             bundle: Some("/tmp/b.bundle"),
             commands: &commands,
+            full_output: false,
+            remove_bundle_ref: false,
         },
     )
     .unwrap();
@@ -70,6 +72,8 @@ fn script_refuses_config_values_that_escape_quotes() {
         git_ref: "abc",
         bundle: None,
         commands: &commands,
+        full_output: false,
+        remove_bundle_ref: false,
     };
     for bad in ["$(id)", "a\"b", "a`b`"] {
         let cfg = HostRun {
@@ -244,6 +248,42 @@ mod e2e {
             log.contains("\"command\":\"host-run\"") && log.contains("\"bundled\":true"),
             "{log}"
         );
+    }
+
+    /// A keyed remote run keeps earlier diagnostics and removes its disposable bundle ref.
+    #[test]
+    fn keyed_remote_run_preserves_output_and_cleans_its_ref() {
+        let w = World::new();
+        let local = w.local();
+        fs::write(local.join("a.txt"), "local edit\n").unwrap();
+        git(&local, &["commit", "-q", "-am", "local edit"]);
+        let command = "printf 'first diagnostic\\n'; yes progress | head -n 60; git rev-parse HEAD";
+        let result = w.run(&[
+            "--host",
+            "far",
+            "--run-key",
+            "run-fixture",
+            "--full-output",
+            local.to_str().unwrap(),
+            command,
+        ]);
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            stdout.lines().any(|line| line == "first diagnostic"),
+            "{stdout}"
+        );
+        let head = git(&local, &["rev-parse", "HEAD"]);
+        assert!(stdout.lines().any(|line| line == head.trim()), "{stdout}");
+        let refs = git(
+            &w.dir.path().join("remote-main"),
+            &["for-each-ref", "refs/host-run"],
+        );
+        assert!(refs.trim().is_empty(), "{refs}");
     }
 
     #[test]

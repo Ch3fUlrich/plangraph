@@ -191,6 +191,9 @@ Running service WorkingDirectory, ExecStart executable and FragmentPath
 checkouts are also listed as `UNIT` lines; existing live-unit protection still prevents their automatic fast-forward.
 Pinned and excluded checkouts are not inspected for hook targets.
 
+The `preserve` integration target exercises the repair command directly.
+The regular sync target and the repair target share the repository fixture.
+
 During host recovery, run `pg-repo-sync --repo PATH --preserve-tracked` on the
 specific checkout. It prints a `RECOVERY` branch that retains the original HEAD,
 index, and tracked working files before a fast-forward. The command refuses

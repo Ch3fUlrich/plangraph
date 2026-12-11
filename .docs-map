@@ -47,7 +47,6 @@ rust/pg-spawnd/src/native_writer_prompt.rs -> docs/native-codex-writer.md
 rust/pg-spawnd/tests/mcp_run_receipts.rs -> docs/SPAWNER.md
 rust/worker-core/src/bin/pg_disk_hygiene/transient_units.rs -> docs/host-tools.md
 rust/pg-repo-sync/src/preserve.rs -> docs/host-tools.md
-rust/pg-repo-sync/tests/sync/preserve.rs -> docs/host-tools.md
 rust/worker-core/src/cargo_pool_command.rs -> docs/operations/spawner-disk-admission.md
 rust/plangraph-cli/src/host_sync_release/refresh_main.rs -> deploy/systemd/README.md
 rust/plangraph-cli/tests/host_sync_release/refresh_main.rs -> deploy/systemd/README.md
@@ -63,3 +62,6 @@ rust/plangraph-cli/src/keeper_define.rs -> docs/KEEPER.md
 rust/plangraph-cli/tests/keeper_define_check.rs -> docs/KEEPER.md
 rust/plangraph-cli/src/brief_tests.rs -> CONTRIBUTING.md
 rust/pg-spawnd/src/batch_writer_brief_tests.rs -> docs/SPAWNER.md
+rust/pg-repo-sync/tests/preserve.rs -> docs/host-tools.md
+rust/pg-repo-sync/tests/support/sync.rs -> docs/host-tools.md
+rust/pg-spawnd/src/native_writer_check_host.rs -> docs/SPAWNER.md

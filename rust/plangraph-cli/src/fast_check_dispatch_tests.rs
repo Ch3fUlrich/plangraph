@@ -16,6 +16,7 @@ fn sample(mem: u64, cpus: usize, load1: Option<f64>) -> Sample {
         mem_available_mb: mem,
         cpus,
         load1,
+        unavailable: None,
     }
 }
 const BUSY: &str = r#"{"reason": "host_busy", "load_per_cpu": 0.93, "cpus": 8}"#;
@@ -273,4 +274,23 @@ fn the_report_counts_busy_retries_apart_from_test_failures() {
         ),
         (2, 1, 1, 1)
     );
+}
+
+/// Writer checks use a ready remote pool and fall back to the writer when the fleet is full.
+#[test]
+fn writer_checks_choose_once_with_a_local_fallback() {
+    let hosts = [host("writer", 1), host("idle", 1)];
+    let mut full = sample(10_000, 8, Some(0.0));
+    full.unavailable = Some("no Cargo slots".into());
+    let idle = sample(10_000, 8, Some(1.0));
+    let fleet = Fixture::new(&[("writer", full.clone()), ("idle", idle)], &[]);
+    let decision = place_writer(&fleet, &hosts, "writer");
+    assert_eq!(decision.host, "idle");
+    assert!(decision.reason.contains("load"));
+    assert_eq!(fleet.sampled.lock().unwrap().len(), 2);
+
+    let fleet = Fixture::new(&[("writer", full.clone()), ("idle", full)], &[]);
+    let decision = place_writer(&fleet, &hosts, "writer");
+    assert_eq!(decision.host, "writer");
+    assert!(decision.reason.contains("no Cargo slots"));
 }

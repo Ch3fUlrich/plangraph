@@ -45,6 +45,14 @@ pub(crate) trait Driver {
     fn cargo_check_waits(&self) -> Option<Value> {
         None
     }
+    /// Choose a host for a new head, when the driver supports fleet placement.
+    fn place_fast_checks(&mut self, _record: &Value) -> Option<Value> {
+        None
+    }
+    /// Run on the host previously selected for this head.
+    fn fast_checks_at(&mut self, head: &str, _placement: &Value) -> Result<(), String> {
+        self.fast_checks(head)
+    }
     /// Whether the fast-checks stamp for exactly `head` exists.
     fn stamped(&mut self, head: &str) -> bool;
     /// Start one review run on `head` and return its structured verdict, read from the
@@ -141,10 +149,17 @@ fn fast_checks_through_infra(
     record: &mut Value,
     head: &str,
 ) -> Result<Result<(), String>, (i32, String)> {
+    if record["fast_check_placements"][head].is_null() {
+        if let Some(decision) = driver.place_fast_checks(record) {
+            record["fast_check_placements"][head] = decision;
+            driver.save(record).map_err(|error| (6, error))?;
+        }
+    }
+    let placement = record["fast_check_placements"][head].clone();
     let mut attempt = 0;
     let mut busy_runs = 0;
     loop {
-        let result = driver.fast_checks(head);
+        let result = driver.fast_checks_at(head, &placement);
         if let Some(waits) = driver.cargo_check_waits() {
             record["cargo_check_waits"] = waits;
         }
