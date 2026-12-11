@@ -13,6 +13,7 @@ mod feeder;
 mod feeder_tests;
 pub(super) mod friction;
 pub(crate) mod ready;
+mod retirement;
 pub(super) use alpha::ID as ALPHA_ID;
 
 pub(super) const CHECK_IDS: &[&str] = &[
@@ -22,6 +23,7 @@ pub(super) const CHECK_IDS: &[&str] = &[
     ready::ID,
     cargo_queue::ID,
     alpha::ID,
+    retirement::ID,
 ];
 #[cfg(test)]
 pub(super) const META_IDS: &[&str] = &["oversight.blind"];
@@ -55,6 +57,7 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
         ready::ID => ready::evaluate(ctx),
         cargo_queue::ID => cargo_queue::evaluate(ctx),
         alpha::ID => alpha::evaluate(ctx),
+        retirement::ID => retirement::evaluate(ctx),
         "feeder.error" => feeder::evaluate(ctx),
         "oversight.stale" => Ok(stale(ctx.heartbeat_age)),
         id => Err(format!("{id} has no evaluator")),

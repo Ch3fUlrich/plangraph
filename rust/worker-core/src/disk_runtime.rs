@@ -459,9 +459,9 @@ fn shared_cache_levels(
         return Ok(());
     }
     // Sizes, candidates and removals all use the canonical path, the key of the dry-run projection.
-    let mut bytes = match crate::disk_hygiene::scan(&canonical) {
-        Ok((bytes, _)) if !apply => bytes.saturating_sub(report.projected.under(&canonical)),
-        Ok((bytes, _)) => bytes,
+    let mut bytes = match crate::cargo_pool_trim::pool_slot_size(&canonical) {
+        Ok(bytes) if !apply => bytes.saturating_sub(report.projected.under(&canonical)),
+        Ok(bytes) => bytes,
         Err(e) => {
             crate::cargo_pool_trim::note_incomplete(report, &canonical, &e);
             return Ok(());

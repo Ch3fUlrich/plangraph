@@ -372,7 +372,8 @@ transports may have no open steering channel.
 passing verdict only for the requested commit. A terminal seat without a usable
 verdict gets one replacement when the next routed leg is available.
 With `--seats`, each part of a split diff asks the spawner for the family's
-required seat coverage. Repository-tool legs request a worker checkout of
+required seat coverage. A replacement request pins one eligible leg to replace
+the failed seat in that group. Repository-tool legs request a worker checkout of
 the reviewed commit.
 
 ### Refused dispatch (D-3605 a)

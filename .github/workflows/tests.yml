@@ -392,11 +392,13 @@ jobs:
       # The helper comes from the job helper (one build per full run) when it is there after the setup above, which takes
       # about as long as that build; otherwise it is built here, as before.
       - name: Fleet projection helper
+        timeout-minutes: 12
         id: fleet
         uses: ./.github/actions/fleet-helper
         with:
           shared: ${{ needs.select.outputs.full == 'true' && !(vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) }}
       - uses: ./.github/actions/cache-save
+        timeout-minutes: 3
         if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
         with:
           path: |
@@ -439,7 +441,8 @@ jobs:
           command: |
             # With a committed durations file the shards are cut by measured time: the same file in every shard, so
             # each test id still runs in exactly one. The artifact below is the next input; without the file the cut is by hash.
-            if [ -f deploy/ci-watch/pytest-durations-sqlite.json ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/deploy/ci-watch/pytest-durations-sqlite.json"; fi
+            durations=deploy/ci-watch/pytest-durations-sqlite.json
+            if [ -f "$durations" ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/$durations"; fi
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
               python tools/affected_tests.py --base "$BASE_SHA" --local --files-only --keep-local-bound --skip-postgres --run -n auto --maxfail 10
             else
@@ -674,11 +677,13 @@ jobs:
       # The helper comes from the job helper (one build per full run) when it is there after the setup above, which takes
       # about as long as that build; otherwise it is built here, as before.
       - name: Fleet projection helper
+        timeout-minutes: 12
         id: fleet
         uses: ./.github/actions/fleet-helper
         with:
           shared: ${{ needs.select.outputs.full == 'true' }}
       - uses: ./.github/actions/cache-save
+        timeout-minutes: 3
         if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
         with:
           path: |
@@ -724,7 +729,8 @@ jobs:
         with:
           seconds: 1785
           command: |
-            if [ -f deploy/ci-watch/pytest-durations-postgres.json ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/deploy/ci-watch/pytest-durations-postgres.json"; fi
+            durations=deploy/ci-watch/pytest-durations-postgres.json
+            if [ -f "$durations" ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/$durations"; fi
             # keeper modules that never open the SQLite file directly
             FILES=$(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py \
                     | xargs grep -L sqlite3 | tr '\n' ' ')

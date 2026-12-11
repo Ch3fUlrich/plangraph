@@ -1,5 +1,5 @@
 use super::{Context, Observation};
-use crate::ci_watch::github::{repository, Gh, Github};
+use crate::ci_watch::github::{repository, same_head_repository, Gh, Github};
 use crate::land::{
     accept::{self, AcceptGate},
     git, reseat,
@@ -308,9 +308,7 @@ fn pull_head(pr: &Value) -> Result<&str, String> {
 /// Only an open main-bound train from this repository can cover a head.
 fn train_pr(pr: &Value, slug: &str) -> bool {
     pr["base"]["ref"] == "main"
-        && pr["head"]["repo"]["full_name"]
-            .as_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case(slug))
+        && same_head_repository(pr, slug)
         && pr["head"]["ref"]
             .as_str()
             .is_some_and(|branch| branch.starts_with("land/train-"))

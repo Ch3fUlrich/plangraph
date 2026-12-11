@@ -130,9 +130,17 @@ rust/plangraph-cli/src/ci_watch/timing/** -> docs/ci-watch.md
 rust/plangraph-cli/tests/ci_timing.rs -> docs/ci-watch.md
 rust/plangraph-cli/src/land/join_regressions.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/join-regressions.toml -> docs/landing-train.md
+rust/pg-spawnd/src/windows_ci_commands.rs -> docs/landing-train.md
+rust/pg-spawnd/tests/windows_ci_commands.rs -> docs/landing-train.md
 rust/plangraph-cli/src/ci_watch/train_reds*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/delivery.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/reseat*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/host_sync_release/rollout*.rs -> deploy/systemd/README.md
 rust/plangraph-cli/tests/host_sync_rollout.rs -> deploy/systemd/README.md
 rust/plangraph-cli/src/land/deploy_sequence_landed*.rs -> docs/landing-train.md
+rust/worker-core/src/retired.rs -> docs/ci-gate.md
+rust/pg-policy/src/keeper_collection.rs -> docs/ci-gate.md
+rust/pg-policy/tests/retired_patterns.rs -> docs/ci-gate.md
+configuration/retired.toml -> docs/ci-gate.md
+rust/worker-core/src/retired_orders.rs -> docs/host-tools.md
+rust/worker-core/tests/retirement_orders.rs -> docs/host-tools.md

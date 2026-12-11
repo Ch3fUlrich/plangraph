@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+pg-worker-core = { path = "../worker-core" }
 regex = "1"
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }

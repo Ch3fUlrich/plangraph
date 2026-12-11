@@ -79,23 +79,16 @@ fn python_table(name: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// A display name with its expressions replaced, as the jobs of one kind share a prefix.
-fn static_name(name: &str) -> String {
-    Regex::new(r"\$\{\{.*?\}\}")
-        .unwrap()
-        .replace_all(name, "N")
-        .into_owned()
-}
-
 #[test]
 fn every_job_has_a_distinct_name_and_every_pinned_name_exists() {
     let wf = workflow();
     let all = jobs(&wf);
+    let expression = Regex::new(r"\$\{\{.*?\}\}").unwrap();
     let mut names = vec![];
     for (id, job) in all {
-        let name = job["name"].as_str().unwrap_or("").trim().to_owned();
+        let name = job["name"].as_str().unwrap_or("").trim();
         assert!(!name.is_empty(), "{id} has no display name");
-        names.push(static_name(&name));
+        names.push(expression.replace_all(name, "N").into_owned());
     }
     let mut unique = names.clone();
     unique.sort();
@@ -284,11 +277,12 @@ fn check_steps(list: &[&Value], name: &str, shared_installer: bool) -> bool {
     )
     .unwrap();
     let pinned = Regex::new(r"^dtolnay/rust-toolchain@[0-9a-f]{40}$").unwrap();
+    let installer = Regex::new(r"(?i)rust|toolchain").unwrap();
     let mut installs = false;
     for step in list {
         check_no_toolchain_env(step, name);
         let uses = step["uses"].as_str().unwrap_or("");
-        if Regex::new(r"(?i)rust|toolchain").unwrap().is_match(uses) {
+        if installer.is_match(uses) {
             assert!(
                 uses == SETUP || (shared_installer && pinned.is_match(uses)),
                 "{name}: {uses}"

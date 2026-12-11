@@ -3,6 +3,9 @@
 `plangraph land-train build` builds one landing train from the READY parts the registrar hands it
 (rust/plangraph-cli/src/land: `registrar`, `train`, `build`, `git`, `cli`). No model turn is involved.
 
+The local Windows replay reads the candidate workflow through `pg-spawnd windows-ci-commands`.
+It replays the cargo test steps from both Windows jobs when both are present and refuses an empty leg.
+
 - **Registrar rules** (`registrar.rs`): every observed head is pinned under `land/seen/<pr>/<head>`, a READY head also
   under `land/ready/<pr>/<head>`. A pull request whose base ref is another open pull request's head branch is its child:
   it registers only while its head contains the parent's READY head (`behind_parent` otherwise) and carries no commit of an
@@ -342,7 +345,8 @@ The tick checks main and closes a selection when three uncovered parts are ready
 or the oldest has waited an hour. It also combines multiple open trains even
 when no new parts are ready. The selection takes up to five new parts in
 registrar order. The complete replacement includes every part of every open
-same-repository `land/train-*` PR. Keep each source's manifest in `out`, named
+same-repository `land/train-*` PR. Repository names match case-insensitively.
+Keep each source's manifest in `out`, named
 after the branch suffix. The validator rechecks each source head, the counted
 part reviews and the complete replacement before publication.
 
@@ -413,11 +417,11 @@ build's `--base`, `--name`, unused `--parts` output path, `--accept-dir`,
 
 The command checks the train replay and reads the failed jobs of that exact
 attempt. When every reported failure has a pytest path owned exclusively by
-the same part, it prints the part number and writes the remaining parts to
-`--parts`. The printed build command uses the new base and selection and goes
-through the normal admission checks. Failures without a unique owner leave the
-selection unwritten. If all parts depend on the implicated part, there is no
-independent train to build.
+the same part, it prints the part number and writes the remaining parts and
+their original replay bases to `--parts`. The printed build command uses the
+new base and selection and goes through the normal admission checks. Failures
+without a unique owner leave the selection unwritten. If all parts depend on
+the implicated part, there is no independent train to build.
 
 ## Check the fleet before landing
 

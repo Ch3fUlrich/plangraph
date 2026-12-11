@@ -1,5 +1,36 @@
 use super::*;
 
+#[test]
+fn check_fix_review_bound_counts_lines_and_refuses_gate_paths() {
+    let directory = tempfile::tempdir().unwrap();
+    let (host, _, cwd) = super::sandbox_tests::fixture_host(&directory);
+    let commit = |message: &str| {
+        for args in [&["add", "."][..], &["commit", "-qm", message]] {
+            assert!(pg_worker_core::git_test_support::command(&cwd)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        host.git(&["rev-parse", "HEAD"]).unwrap()
+    };
+    fs::create_dir(cwd.join("tools")).unwrap();
+    let gate = cwd.join("tools/ci_commit_gate.py");
+    let gate_source = include_str!("../../../tools/ci_commit_gate.py");
+    fs::write(&gate, gate_source).unwrap();
+    let accepted = commit("accepted basis");
+    fs::write(cwd.join("small.txt"), "small\n".repeat(10)).unwrap();
+    let small = commit("ten lines");
+    assert!(host.check_fix_within_review(&accepted, &small).unwrap());
+    fs::write(cwd.join("large.txt"), "large\n".repeat(60)).unwrap();
+    let large = commit("sixty lines");
+    assert!(!host.check_fix_within_review(&small, &large).unwrap());
+    fs::write(&gate, format!("{gate_source}\n")).unwrap();
+    let protected = commit("change a protected path");
+    assert!(!host.check_fix_within_review(&large, &protected).unwrap());
+    assert!(host.check_fix_within_review(&large, &small).is_err());
+}
+
 pub(super) fn saved_prompt(host: &Host, head: &str, round: usize) -> String {
     let path = host
         .reviews

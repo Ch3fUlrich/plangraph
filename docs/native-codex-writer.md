@@ -58,7 +58,9 @@ and ledger row record the effort used. The worker queues for an exclusive Cargo 
 slot before launching the first turn. It uses the same target and build directory
 for each turn and its owned fast checks and push gate. The supervisor reports waits
 and the recorded holder PIDs, records the assigned slot as `cargo_slot`, and releases
-the OS lease when the run ends. The worker drives the batch writer loop itself (R-batch-01..04, 06;
+the OS lease when the run ends. At terminal exit, the supervisor removes the
+private Cargo target while it still holds the lease. A live Cargo lock defers
+removal to the idle-target sweep. The worker drives the batch writer loop itself (R-batch-01..04, 06;
 `rust/pg-spawnd/src/native_writer.rs`). The worker reads the writer's status file for each batch item. A turn that commits
 and leaves items open continues in the same session with the remaining keys, with
 up to six continuation turns. A turn with no commit beyond the base runs no gate.
@@ -67,6 +69,8 @@ After two no-commit resumes the run ends exit 7 `no_commit`.
 Once the batch is written, the worker runs the repository's seconds-fast gates,
 including formatting and Clippy for the changed crates, file size, code and docs
 policy, item trailers and private scrub.
+Pre-review Cargo lints use the writer's reserved target and the shared Rust
+build settings for incremental compilation, debug information and parallel jobs.
 The writer records the exact candidate head and review basis before launching a review.
 The basis records the destination base, the upstream fork, the observed main and
 the selected diff base. The review worker checks the upstream fork against its own
@@ -159,8 +163,12 @@ When a writer turn reports DONE for its exact HEAD, the native host calls
 `plangraph slices define` with the status artifact, head and keys previously
 created by this run. The command validates the file before opening the keeper.
 It creates missing lanes, revises definitions owned by the run and reports
-conflicting foreign keys as skipped. If a create reply is lost, the command
-checks whether the lanes exist before reporting a refusal.
+conflicting foreign keys as skipped. Criteria revisions carry the reason and
+artifact evidence that the Keeper requires. Revisions preserve stored priority.
+A refused edit is reported by key and the command still submits new lanes.
+If a create reply is lost, the command reads back the definitions it attempted
+to create. Matching read-backs are recorded as `reconciled` and remain owned by
+the writer for later revisions.
 
 The driver saves the writer's head before it registers slices. A malformed file
 gets one correction turn in the same session. The run keeps each registration
@@ -251,6 +259,9 @@ Keeper must show each additional key as claimed by the principal recorded at
 launch. The worker adds verified keys to the run and its `Plan-Item` trailer
 allowlist. Use `--add-item KEY --decision D-ID` on the CLI. The worker checks the
 digest of `native-request.json` at reopen and at the trailer gate.
+If an admission resolves the trailer refusal for an existing commit, the
+worker can resume the same session once to record the new key's disposition
+with HEAD still at that commit.
 
 Native records include each Codex turn's start and end in `writer_turns` and
 the review's `accepted_at` timestamp for the throughput collector.

@@ -180,3 +180,13 @@ dependencies. Dependabot groups weekly lock updates into one pull request so
 that pytest and pytest-xdist are tested together. Use `plangraph setup apply
 --component ci-dependencies` to install the lock in an active local virtual
 environment.
+
+### Retirement rules
+
+`configuration/retired.toml` names each retirement, its decision and date, Git
+search patterns, search paths and allowed counts per file. The policy checks
+committed revisions. It refuses newly matching lines, raised allowances and
+changes that remove or weaken an existing row. Existing matches can be removed
+and the corresponding allowances reduced. The PostgreSQL keeper collection
+hook may name individual tests with reasons. The policy refuses new hooks that
+read test source to decide whether to skip an entire file.
