@@ -1,6 +1,9 @@
-use super::sweep::sweep;
+use super::github::Github;
+use super::keeper::Cancellation;
+use super::sweep::{close_main, sweep};
 use super::sweep_tests::{live, tasks, World};
-use super::{cancel_item, scan};
+use super::{cancel_item, save_tasks, scan, Result};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 #[test]
@@ -114,8 +117,10 @@ fn keeper_conflict_is_quarantined_and_missing_successor_counts_as_closed() {
     stop.store(true, Ordering::SeqCst);
     server.join().unwrap();
     assert_eq!(posts.load(Ordering::SeqCst), 2);
-    let recorded: BTreeMap<String, i64> = serde_json::from_str(&recorded.unwrap()).unwrap();
-    assert_eq!(recorded.keys().collect::<Vec<_>>(), [&task.key]);
+    let recorded: serde_json::Value = serde_json::from_str(&recorded.unwrap()).unwrap();
+    assert_eq!(recorded.as_object().unwrap().len(), 1);
+    let reason = recorded[&task.key]["reason"].as_str().unwrap();
+    assert!(reason.contains(&format!("{} has active dependents", task.key)));
     assert_eq!(std::fs::read_to_string(refusal_path).unwrap(), "{}");
     assert!(
         first.iter().any(|row| row.contains("active dependents")),
@@ -130,4 +135,94 @@ fn keeper_conflict_is_quarantined_and_missing_successor_counts_as_closed() {
     );
     assert!(third.is_empty(), "{third:?}");
     assert!(tasks(temp.path()).is_empty());
+}
+
+#[test]
+fn merged_legacy_pr_head_closes_with_the_merge_go_decision() {
+    struct Merged;
+    impl Github for Merged {
+        fn pages(&mut self, _: &str, _: Option<&str>) -> Result<Vec<Value>> {
+            Ok(vec![])
+        }
+        fn page(&mut self, _: &str, _: Option<&str>) -> Result<Vec<Value>> {
+            unreachable!()
+        }
+        fn log(&mut self, _: u64) -> Result<String> {
+            unreachable!()
+        }
+        fn rerun(&mut self, _: u64) -> Result<()> {
+            unreachable!()
+        }
+        fn value(&mut self, endpoint: &str) -> Result<Value> {
+            match endpoint {
+                "pulls/5" => Ok(json!({
+                    "state": "closed", "merged": true,
+                    "merge_commit_sha": "0123456789abcdef0123456789abcdef01234567"
+                })),
+                "commits/0123456789abcdef0123456789abcdef01234567" => {
+                    Ok(json!({"commit": {"message": "Fix train (GO D-1234) (#5)\n\nD-9876"}}))
+                }
+                _ => panic!("{endpoint}"),
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    scan(
+        &mut World {
+            prs: vec![live(5, "s5")],
+        },
+        "o/r",
+        dir.path(),
+        &BTreeMap::new(),
+        false,
+        |_| Ok(true),
+    )
+    .unwrap();
+    let mut task = tasks(dir.path()).pop().unwrap();
+    task.pr = None;
+    save_tasks(
+        &dir.path().join("tasks.jsonl"),
+        &BTreeMap::from([(task.key.clone(), task)]),
+    )
+    .unwrap();
+    let key = tasks(dir.path()).pop().unwrap().key;
+    super::save(
+        &dir.path().join("cancel-active-dependents.json"),
+        &BTreeMap::from([(key, 123)]),
+    )
+    .unwrap();
+    let mut requests = 0;
+    sweep(&mut Merged, dir.path(), false, |_, reason| {
+        assert_eq!(reason, Some("pull request #5 merged (GO D-1234)"));
+        requests += 1;
+        Ok(Cancellation::Closed)
+    })
+    .unwrap();
+    assert_eq!(requests, 1);
+    assert!(tasks(dir.path()).is_empty());
+}
+
+#[test]
+fn main_close_checks_a_refused_key_without_repeating_the_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "plangraph:CI-FIX-example";
+    let reason = format!("HTTP 409 conflict {key} has active dependents");
+    let first = close_main(dir.path(), key, |_, cause| {
+        assert_eq!(cause, Some("main is green again"));
+        Ok(Cancellation::Refused(reason.clone()))
+    })
+    .unwrap();
+    assert!(!first);
+    let second = close_main(dir.path(), key, |_, cause| {
+        assert_eq!(cause, None);
+        Ok(Cancellation::Open)
+    })
+    .unwrap();
+    assert!(!second);
+    let closed = close_main(dir.path(), key, |_, cause| {
+        assert_eq!(cause, None);
+        Ok(Cancellation::Closed)
+    })
+    .unwrap();
+    assert!(closed);
 }

@@ -1,6 +1,7 @@
 use super::github::Github;
 use super::main_freeze::{Diagnosis, Effects, Kind};
 use super::main_freeze_gh::*;
+use super::route_or_define;
 use super::Task;
 use crate::land::main_state::{Answer, Blocking, Failure, State};
 use serde_json::{json, Value};
@@ -85,7 +86,7 @@ fn the_effects_read_the_recorded_attempt_and_request_one_failed_job_rerun() {
         repo: "o/r".into(),
         dir: dir.path(),
         define: |_: &mut Task| Ok(false),
-        close: |_: &str| Ok(()),
+        close: |_: &str| Ok(true),
     };
     assert_eq!(fx.attempts(5).unwrap(), (1, true));
     let d: Diagnosis = fx.diagnose(5, 1);
@@ -108,7 +109,7 @@ fn a_pass_reruns_the_flake_once_records_the_budget_and_survives_a_restart() {
             repo: "o/r".into(),
             dir: dir.path(),
             define: |_: &mut Task| Ok(false),
-            close: |_: &str| Ok(()),
+            close: |_: &str| Ok(true),
         };
         let out = pass(dir.path(), &red(100), &flakes(), &mut fx, 100).unwrap();
         assert!(out.iter().any(|l| l.starts_with("requested RerunFailed")));
@@ -119,7 +120,7 @@ fn a_pass_reruns_the_flake_once_records_the_budget_and_survives_a_restart() {
         repo: "o/r".into(),
         dir: dir.path(),
         define: |_: &mut Task| Ok(false),
-        close: |_: &str| Ok(()),
+        close: |_: &str| Ok(true),
     };
     pass(dir.path(), &red(200), &flakes(), &mut fx, 200).unwrap();
     assert_eq!(gh.verbs.len(), 1);
@@ -137,7 +138,7 @@ fn a_spent_budget_is_published_for_routing() {
         repo: "o/r".into(),
         dir: dir.path(),
         define: |_: &mut Task| Ok(true),
-        close: |_: &str| Ok(()),
+        close: |_: &str| Ok(true),
     };
     let mut a = red(100);
     if let State::Red { blocking } = &mut a.state {
@@ -150,7 +151,7 @@ fn a_spent_budget_is_published_for_routing() {
         repo: "o/r".into(),
         dir: dir.path(),
         define: |_: &mut Task| Ok(true),
-        close: |_: &str| Ok(()),
+        close: |_: &str| Ok(true),
     };
     let mut b = red(300);
     if let State::Red { blocking } = &mut b.state {
@@ -218,9 +219,13 @@ fn a_train_failure_reaches_its_recorded_writer_and_defines_no_fix_lane() {
         std::fs::read_to_string(sent.path()).unwrap().trim(),
         "writer-2"
     );
-    // A pull request of no batch still takes the unchanged keeper path.
+    // An unowned PR stays in the local ledger. Main still takes the keeper path.
     let mut other = task.clone();
     other.pr = Some(8);
+    other.head = "pr-8".into();
+    assert!(!route_or_define(dir.path(), &mut other, 100, |_| panic!("PR keeper lane")).unwrap());
+    other.pr = None;
+    other.head = "main".into();
     assert!(route_or_define(dir.path(), &mut other, 100, |_| Ok(true)).unwrap());
 }
 
@@ -236,7 +241,7 @@ fn two_blocking_runs_with_the_same_diagnosis_share_one_fix_task_key() {
         repo: "o/r".into(),
         dir: dir.path(),
         define: |_: &mut Task| Ok(false),
-        close: |_: &str| Ok(()),
+        close: |_: &str| Ok(true),
     };
     let d = Diagnosis {
         tests: vec!["same::test".into()],
@@ -357,7 +362,7 @@ fn green_then_red_of_the_same_run_creates_a_new_keeper_item() {
                 entry.0 = true;
             }
             cancelled_c.borrow_mut().push(key.to_owned());
-            Ok(())
+            Ok(true)
         },
     };
     let no_flakes = BTreeMap::new();
