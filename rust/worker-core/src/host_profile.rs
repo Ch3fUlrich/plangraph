@@ -88,6 +88,7 @@ pub struct HostProfile {
     /// Directory of the python environment the test tools live in (`bin/python` inside).
     pub python_env: Option<String>,
     /// Configured writer cap, independent of the hardware.
+    #[serde(alias = "writer_places")]
     pub max_writers: Option<u32>,
     /// Configured cargo pool size; wins over the cores-and-RAM rule.
     pub pool_slots: Option<u32>,

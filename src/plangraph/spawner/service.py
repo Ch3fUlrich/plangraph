@@ -251,6 +251,10 @@ class SpawnService(SeatSpawnMixin):
         next_refresh = 0
         while True:
             record = self.result(run_id)
+            if record.get('status') == 'completed' and record.get('child_run_id'):
+                run_id = record['child_run_id']
+                next_refresh = 0
+                continue
             if remote_native_running(record) and time.monotonic() >= next_refresh:
                 remaining = None if deadline is None else max(0, deadline - time.monotonic())
                 try:

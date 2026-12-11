@@ -6,20 +6,22 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import uuid
 from typing import NamedTuple
 
 from plangraph.keeper.credential_guard import mask
 from plangraph.fleet_sync.genconfig import REMOTE_PLACEMENT_CLOSED, config_dir, generate, remote_open
-from plangraph.routing_errors import ParameterRefused
+from plangraph.routing_errors import ParameterRefused, SpawnRefused
 
-from .host_ready_source import available_memory_mb, _windows_available_memory_mb
+from .host_ready_source import available_memory_mb, _windows_available_memory_mb, live_native_writers
 from .private_io import atomic_write_private
 from .run_refusal import named_spawn_refusal, remote_refusal_fields
 
@@ -111,6 +113,65 @@ def host_config(registry, name):
             continue
         return host
     return {}
+
+
+NO_WRITER_PLACE = 'no_writer_place'
+
+
+class WriterPlaceUnavailable(SpawnRefused):
+    """The target lost its last place between placement and registration."""
+
+
+def native_writer_profile(registry, name):
+    """Read writer places from the host's profile in the trusted product checkout."""
+    row = host_config(registry, name)
+    key = row.get('id') or name
+    if not isinstance(key, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,31}', key):
+        return row
+    local = host_config(registry, registry.get('self'))
+    repo = local.get('repos', {}).get('plangraph', {}).get('root')
+    root = Path(repo).expanduser() if repo else Path(__file__).resolve().parents[3]
+    path = root / 'configuration' / 'hosts' / (key + '.toml')
+    try:
+        with path.open('rb') as handle:
+            profile = tomllib.load(handle)
+    except FileNotFoundError:
+        return row
+    except (OSError, ValueError):
+        logging.warning('native writer host profile unreadable')
+        return dict(row, writer_places=0)
+    capacity = profile.get('writer_places', profile.get('max_writers'))
+    return dict(row, writer_places=capacity) if capacity is not None else row
+
+
+def local_writer_hardware():
+    """Sample the local CPU count and total host memory in MiB."""
+    try:
+        cores = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
+        if os.name == 'nt':
+            return cores, _windows_available_memory_mb(total=True)
+        total = re.search(r'^MemTotal:\s+(\d+) kB$', Path('/proc/meminfo').read_text(), re.M)
+        return cores, int(total[1]) // 1024 if total else None
+    except OSError:
+        return None, None
+
+
+def writer_places(profile, cores=None, total_mb=None):
+    """Use the host's explicit limit first, then hardware for worker hosts."""
+    if 'writer_places' in profile:
+        value = profile['writer_places']
+        return max(0, value) if type(value) is int else 0
+    if profile.get('orchestration_only') is True:
+        return 0
+    if type(cores) is not int or type(total_mb) is not int:
+        return None
+    return max(0, min(cores // 8, total_mb // (12 * 1024)))
+
+
+def local_writer_places(profile):
+    """Read hardware only when the profile leaves the limit to the host formula."""
+    configured = writer_places(profile)
+    return configured if configured is not None else (writer_places(profile, *local_writer_hardware()) or 0)
 
 
 def placement_policy(registry, config):
@@ -377,7 +438,8 @@ def ready_records(config, role='implement'):
             data = read_readiness(name)
             row.update({key: data.get(key) for key in ('ok', 'live_runs', 'mem_available_mb', 'disk_free_gb', 'fresh',
                                                      'sandbox_ok', 'sandbox_error', 'run_root_ok', 'target_dir_ok',
-                                                     'served_legs', 'served_legs_checked_at')})
+                                                     'served_legs', 'served_legs_checked_at', 'live_native_writers',
+                                                     'writer_cores', 'mem_total_mb')})
             if data.get('work_drives') is not None:
                 row['work_drives'] = data['work_drives']
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -909,12 +971,27 @@ async def native_spawn(self, card, options):
     from .notify import annotate_native
     annotate_item(record, card)
     annotate_native(record, card)
-    directory = self._path(record['run_id']).parent
-    self._save(record)
-    request = dict(record=record, card=card, prompt=options.get('prompt', ''), record_path=str(self._path(record['run_id'])))
-    if cargo_build := CARGO_BUILD.get():
-        request['cargo_build'] = cargo_build
-    atomic_write_private(directory / 'native-request.json', json.dumps(request))
+    record_path = self._path(record['run_id'])
+    directory = record_path.parent
+    from .notify import inbox_lock
+    from .stall_watchdog import read_runs
+    registry = registry_caps()
+    _, controller = placement_policy(registry, placement_config(registry, 'implement'))
+    profile = native_writer_profile(registry, host)
+    if controller:
+        profile = dict(profile, orchestration_only=True)
+    places = local_writer_places(profile)
+    # The target's run records are authoritative. Readiness is only a placement hint.
+    with inbox_lock(self.state / 'native-writer-admission'):
+        active = live_native_writers(read_runs(self.state))
+        if active >= places:
+            raise WriterPlaceUnavailable(f'{NO_WRITER_PLACE}: {active}/{places} places occupied')
+        record['writer_places'] = places
+        request = dict(record=record, card=card, prompt=options.get('prompt', ''), record_path=str(record_path))
+        if cargo_build := CARGO_BUILD.get():
+            request['cargo_build'] = cargo_build
+        atomic_write_private(directory / 'native-request.json', json.dumps(request))
+        self._save(record)
     # The lease admits the launch only (refused while a reclaim holds it); the native writer
     # takes it again around each writer turn and cargo check, so an idle run never blocks a trim.
     lease = None

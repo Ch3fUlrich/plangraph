@@ -15,6 +15,18 @@ def test_direct_plan_records_placement_gap():
         host=None, reason='placement_not_evaluated', free_mb=None)
 
 
+def test_native_writer_places_use_the_host_profile_before_hardware(tmp_path):
+    profile = tmp_path / 'configuration' / 'hosts' / 'fixture.toml'
+    profile.parent.mkdir(parents=True)
+    profile.write_text('host = "fixture"\nwriter_places = 6\n')
+    registry = {'self': 'fixture', 'hosts': [
+        {'id': 'fixture', 'repos': {'plangraph': {'root': str(tmp_path)}}},
+    ]}
+    assert overflow.writer_places({}, 31, 36 * 1024 - 1) == 2
+    assert overflow.writer_places(overflow.native_writer_profile(registry, 'fixture'), 8, 12 * 1024) == 6
+    assert overflow.writer_places({'orchestration_only': True}, 96, 192 * 1024) == 0
+
+
 @pytest.mark.parametrize('legs', [(), None])
 def test_direct_plan_accepts_sampled_placement(legs):
     placement = dict(host='host-b', reason='remote_most_free_ram', free_mb=9000)

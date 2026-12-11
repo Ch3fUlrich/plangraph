@@ -100,7 +100,8 @@ See [doctor checks](operations/spawner-doctor.md). To check Omnigraph health and
 On Linux, doctor and MCP skip Windows-mounted PATH entries. The spawner MCP
 server stops on EOF or Linux reparenting. Readiness allows one transient
 doctor timeout after a clean sample. From an orchestration-only host, native
-Codex placement waits for a worker and reports its retry time if none is ready.
+Codex placement prefers an eligible worker. The host can take writers as a
+fallback when its profile declares writer places.
 See [doctor checks](operations/spawner-doctor.md) and
 [admission timing](operations/spawner-admission-queue.md).
 
@@ -141,7 +142,7 @@ Dry runs launch nothing; a workspace review's dry run still records the `placeme
 Repository-required reviews that use the existing checkout apply orchestration fallback
 health thresholds. In-worker native reviews with a disposable checkout can run locally
 without host registration if worker placement is allowed and the host meets disk and RAM limits.
-See [placement rules](placement-rules.md).
+Native writer capacity and its queue are described in [placement rules](placement-rules.md).
 
 Named hosts, the host launch policy, explicit overflow and the remote launch
 (receipts, commit transfer) are in

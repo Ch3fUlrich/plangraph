@@ -476,7 +476,15 @@ async def _admitted_spawn(service, payload):
                     run.update(service.result(run['run_id']))
         return record
     try:
-        return await asyncio.wait_for(wait(), ADMISSION_TIMEOUT)
+        async with asyncio.timeout(ADMISSION_TIMEOUT) as startup:
+            if report := getattr(service, '_report_writer_queue', None):
+                loop = asyncio.get_running_loop()
+                def acknowledge_queue(record):
+                    """A writer in the capacity queue has completed the admission handshake."""
+                    startup.reschedule(None)
+                    report(record)
+                service._report_writer_queue = lambda record: loop.call_soon_threadsafe(acknowledge_queue, record)
+            return await wait()
     except asyncio.TimeoutError:
         owned = {key: task for key, task in service.tasks.items() if key not in prior_tasks}
         for run_id, task in owned.items():

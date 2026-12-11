@@ -60,3 +60,17 @@ fn missing_decision_log_has_no_refusals() {
     let path = state.path().join("decisions.jsonl");
     assert!(read_refusals(&path, 3600, 7200).unwrap().is_empty());
 }
+
+#[test]
+fn reports_native_writers_over_the_host_limit() {
+    let records = vec![
+        json!({"run_id":"run-one","run_kind":"native-codex","host":"worker","status":"waiting","writer_places":1}),
+        json!({"run_id":"run-two","run_kind":"native-codex","host":"worker","status":"running","writer_places":1}),
+        json!({"run_id":"run-three","run_kind":"native-codex","host":"worker","status":"queued","writer_places":1}),
+    ];
+    let (_, alerts) = report(&records, &BTreeMap::new(), 0, 3600);
+    assert_eq!(
+        alerts,
+        ["RED native writer places exceeded: host=worker active=2 places=1"]
+    );
+}

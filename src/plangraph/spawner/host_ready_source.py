@@ -564,6 +564,8 @@ def probe_host(name, config, state, runner, timeout, *, persist):
             record['startup_writability_error'] = clean(reason)
         elif check == 'served-legs':
             record['served_legs_error'] = clean(reason)
+        elif check == 'writer_cores':
+            record['writer_cores_error'] = clean(reason)
         else:
             record['failures'].append(clean(f'{check}: {reason}'))
 
@@ -688,8 +690,14 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                 record['python_ok'] = python_test_tools(
                     measure, fail, prefix, config['repo'],
                     session if session.endswith('.service') else None, spawner)
-            record['mem_available_mb'] = measure('memory', 'cat /proc/meminfo',
-                lambda s: int(re.search(r'^MemAvailable:\s+(\d+) kB$', s, re.M)[1]) // 1024)
+            def memory_fields(output):
+                available = re.search(r'^MemAvailable:\s+(\d+) kB$', output, re.M)
+                total = re.search(r'^MemTotal:\s+(\d+) kB$', output, re.M)
+                return int(available[1]) // 1024, int(total[1]) // 1024 if total else None
+            memory = measure('memory', 'cat /proc/meminfo', memory_fields)
+            if memory is not None:
+                record['mem_available_mb'], record['mem_total_mb'] = memory
+            record['writer_cores'] = measure_argv('writer_cores', ['nproc'], lambda s: int(s.strip()))
             record['disk_free_gb'] = measure_argv('disk', ['df', '-Pk', '--', config['repo']],
                 lambda s: int(s.splitlines()[-1].split()[3]) // (1024 * 1024))
             for mount in config.get('work_mounts', []):
@@ -783,9 +791,10 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                 runs = json.loads(output)['runs']
                 if not isinstance(runs, list) or any(not isinstance(row['status'], str) for row in runs):
                     raise ValueError()
-                return sum(row['status'] == 'running' for row in runs)
-            record['live_runs'] = measure('runs', prefix + run_probe, count_live_runs,
-                                          **spawner(run_probe))
+                return sum(row['status'] == 'running' for row in runs), live_native_writers(runs)
+            counts = measure('runs', prefix + run_probe, count_live_runs, **spawner(run_probe))
+            if counts is not None:
+                record['live_runs'], record['live_native_writers'] = counts
             if config.get('sample_served_legs'):
                 record.update(recent_served_legs(Path(state) / (name + '.json'), time.time()))
                 if 'served_legs' not in record:
@@ -830,8 +839,8 @@ def probe_host(name, config, state, runner, timeout, *, persist):
     return record
 
 
-def _windows_available_memory_mb():
-    """MemAvailable's Windows twin: GlobalMemoryStatusEx ullAvailPhys."""
+def _windows_available_memory_mb(*, total=False):
+    """Read Windows physical memory in MiB, available by default."""
     import ctypes
 
     class MemoryStatus(ctypes.Structure):
@@ -843,7 +852,7 @@ def _windows_available_memory_mb():
     status.dwLength = ctypes.sizeof(status)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         raise OSError('GlobalMemoryStatusEx failed')
-    return status.ullAvailPhys // (1024 * 1024)
+    return (status.ullTotalPhys if total else status.ullAvailPhys) // (1024 * 1024)
 
 
 def available_memory_mb():
@@ -867,9 +876,18 @@ def _seconds(name, default):
         return default
     return value if value >= 0 else default
 
-def admission_window():
+def admission_window(default=120.0):
     """Seconds a spawn without room keeps re-checking admission before it is refused."""
-    return _seconds(ADMISSION_WAIT_ENV, 120.0)
+    return _seconds(ADMISSION_WAIT_ENV, default)
+
+
+def live_native_writers(runs):
+    """Count open native writers owned by this host, including waits inside a run."""
+    return sum(row.get('run_kind') == 'native-codex'
+               and row.get('status') in ('running', 'waiting')
+               and row.get('ended') is None
+               and not row.get('origin_receipt') and not row.get('overflow_remote')
+               for row in runs)
 
 def admission_poll():
     """Seconds between re-checks (at most 60: a queued run is never left unchecked longer)."""

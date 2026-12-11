@@ -9,7 +9,7 @@ import pytest
 
 from registry_route_util import use_projected_overflow_config
 
-from plangraph.spawner import seat_spawn as a, overflow
+from plangraph.spawner import seat_spawn as a, overflow, host_ready
 from plangraph.spawner.seat_spawn import SeatSpawnMixin
 
 pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
@@ -943,3 +943,58 @@ def test_controller_native_writer_waits_for_ready_worker(orchestration, monkeypa
         reply = asyncio.run(server.handle_rpc_request(
             {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'plangraph_agent_spawn', 'arguments': {}}}))
         assert reply.get('error', {}).get('data', {}).get('retry_at') == record['retry_at'], reply
+
+
+def test_native_writer_waits_for_a_place(tmp_path, monkeypatch):
+    """An existing waiting writer occupies the sixth place until it ends."""
+    service = overflow.cli.SpawnService(state=tmp_path / 'state')
+    host = {'id': 'fixture', 'writer_places': 6}
+    monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '60')
+    monkeypatch.setattr(overflow, 'registry_caps', lambda: {'self': 'fixture', 'hosts': [host]})
+    monkeypatch.setattr(overflow, 'placement_config', lambda *args: {'hosts': {}})
+    monkeypatch.setattr(a, 'resources', lambda service: (0, 50000))
+    monkeypatch.setattr(host_ready, 'local_disk_admission', lambda *args, **kwargs: (None, None))
+    monkeypatch.setattr(overflow, 'lane_admit', lambda service, card, prompt: card)
+    for index in range(6):
+        service._save(dict(run_id=f'run-fixture{index}', run_kind='native-codex', host='fixture',
+                           status='waiting' if index == 5 else 'running', started=10 + index))
+
+    def finish_one(_delay):
+        queued = [row for row in service.ps()['runs'] if row['status'] == 'queued']
+        assert len(queued) == 1
+        assert queued[0]['reason'] == 'no_writer_place'
+        assert queued[0]['queue_position'] == 1
+        record = service.result('run-fixture5')
+        service._save(dict(record, status='completed', ended=20))
+
+    wait = Mock(side_effect=finish_one)
+    monkeypatch.setattr(a, '_sleep', wait)
+    options, card = {'role': 'implement'}, dict(run_kind='native-codex', repo=str(tmp_path))
+    assert service.admit_spawn(options, card=card) is None
+    assert options['_placement']['host'] == 'fixture'
+    wait.assert_called_once()
+
+
+@pytest.mark.parametrize('occupied,expected', [(0, 'host-b'), (1, 'host-a'), (2, 'host-a'), (3, None)])
+def test_controller_capacity_is_the_last_resort(orchestration, tmp_path, monkeypatch, occupied, expected):
+    """A controller with two places admits native writers only after the worker is full."""
+    service, rows, remote, _, registry = orchestration
+    config = json.loads(registry.read_text())
+    config['hosts'][0]['writer_places'] = 2
+    config['hosts'][1]['writer_places'] = 1
+    registry.write_text(json.dumps(config))
+    rows['host-b'].update(disk_free_gb=30, sandbox_ok=True, live_native_writers=min(occupied, 1))
+    for index in range(max(0, occupied - 1)):
+        service._save(dict(run_id=f'run-fixture{index}', host='host-a', run_kind='native-codex',
+                           status='running', started=10 + index))
+    monkeypatch.setattr(host_ready, 'local_disk_admission', lambda *args, **kwargs: (None, None))
+    options = {'role': 'implement'}
+    card = dict(run_kind='native-codex', repo=str(tmp_path))
+    result = service.admit_spawn(options, card=card)
+    if expected is None:
+        assert result['status'] == 'refused' and 'no_writer_place' in result['reason']
+        remote.assert_not_called()
+        return
+    placement = options['_placement'] if result is None else result['placement']
+    assert placement['host'] == expected
+    assert remote.call_count == (expected == 'host-b')
