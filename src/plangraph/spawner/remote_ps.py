@@ -706,18 +706,21 @@ def resume_run(service, run_id, prompt):
     from plangraph.fleet_snapshot import _projection_binary
 
     prior = service.result(run_id)
-    pins = ('host', 'session_id', 'cwd', 'final_head')
+    pins = ('host', 'session_id', 'cwd')
+    head = prior.get('final_head')
+    cancelled = prior.get('status') == 'cancelled'
     round_number = prior.get('resume_number', 0)
     if (prior.get('run_kind') != 'native-codex' or prior.get('role') != 'implement'
-            or not all(isinstance(prior.get(key), str) and prior[key] for key in pins)):
+            or not all(isinstance(prior.get(key), str) and prior[key] for key in pins)
+            or not ((isinstance(head, str) and head) or (cancelled and head is None))):
         raise ValueError('resume requires a native writer record with host, session, worktree and head')
-    if (prior.get('status') not in ('completed', 'failed') or prior.get('ended') is None
+    if (prior.get('status') not in ('completed', 'failed', 'cancelled') or prior.get('ended') is None
             or type(round_number) is not int or not 0 <= round_number < 2**64 - 1):
         raise ValueError('native writer has no ended round to resume')
     if not prompt.strip() or len(prompt.encode()) > MAX_OUTPUT or '\0' in prompt:
         raise ValueError('resume prompt must contain between 1 byte and 1 MiB of text')
 
-    request = json.dumps({**{key: prior[key] for key in pins},
+    request = json.dumps({**{key: prior[key] for key in pins}, 'final_head': head,
                           'resume_number': round_number, 'prompt': prompt})
     remote = bool(prior.get('overflow_remote') or prior.get('origin_receipt'))
     if remote:
@@ -742,7 +745,7 @@ def resume_run(service, run_id, prompt):
     if not remote or current.get('resume_number', 0) >= new_round:
         return current
 
-    previous = dict(head=prior['final_head'], status=prior['status'],
+    previous = dict(head=head, status=prior['status'],
                     started=prior.get('started'), ended=prior['ended'],
                     exit_code=prior.get('exit_code'))
     running = dict(prior, status='running', started=started, overflow_remote=True,

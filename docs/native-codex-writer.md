@@ -173,7 +173,9 @@ message and reset time); a resume clears these fields.
 
 Run `pg-spawnd resume RUN_ID --prompt-file PATH` on the writer's host for an
 external fix round. Use `--state PATH` when the run has a custom state root.
-The run must have ended and its worktree must still match its recorded head.
+The run must have ended, and its worktree must still match any saved final head.
+A cancelled run with a saved session and no final head resumes from the current
+HEAD of its recorded worktree. A run with surviving processes cannot resume.
 The command reuses the recorded Codex session, tool PATH, worktree and review
 directory. It runs the same gates and exact-head review before publishing the
 new result. The record keeps the previous outcome in `resume_from` and the
