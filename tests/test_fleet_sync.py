@@ -336,3 +336,15 @@ def test_fleet_sync_host_sync_delegates_and_fails_when_missing(tmp_path, monkeyp
     monkeypatch.setattr('plangraph.fleet_sync.__main__.Path', lambda *a: tmp_path / 'missing')
     assert main(['host-sync']) == 1
     assert 'FAIL host-sync:' in capsys.readouterr().out
+
+
+def test_main_ff_status_is_bounded_and_degrades_on_timeout(monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    assert drift.main_ff_status('/nonexistent/repo') is None
+    assert seen['timeout'] == drift.MAIN_FF_STATUS_TIMEOUT
