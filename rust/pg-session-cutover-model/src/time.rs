@@ -124,10 +124,8 @@ impl Model {
     /// Recovery hands the successor only fallback payloads; fired waits belong to the old session.
     pub(crate) fn recover(&mut self) -> Result<(), Denied> {
         Self::guard(
-            self.session.life != Life::Active
-                && self
-                    .pending()
-                    .any(|e| e.fallback_at.is_some() && e.age >= self.at(e, |b| b.alarm_secs)),
+            self.pending()
+                .any(|e| e.fallback_at.is_some() && e.age >= self.at(e, |b| b.alarm_secs)),
         )?;
         self.recover_slot()?;
         self.asleep_age = 0;

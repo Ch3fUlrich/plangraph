@@ -37,6 +37,17 @@ fn a_refused_launch_names_the_launcher_stderr_and_the_retry_starts_from_the_hand
         why.contains("launcher exit 2: noise | PROMPT-STALE two"),
         "{why}"
     );
+    let (message, argv) = why
+        .rsplit_once("; argv=")
+        .expect("launcher argv in failure");
+    assert!(message.contains("PROMPT-STALE two"));
+    let argv: Vec<String> = serde_json::from_str(argv).unwrap();
+    assert_eq!(&argv[..4], ["launcher", "session", "routing", "/work"]);
+    assert!(argv
+        .windows(2)
+        .any(|pair| { pair[0] == "--handoff" && pair[1].ends_with("h.ready-snapshot.md") }));
+    assert_eq!(host.alerts.borrow().len(), 1);
+    assert!(host.alerts.borrow()[0].contains(&why));
 }
 
 #[test]

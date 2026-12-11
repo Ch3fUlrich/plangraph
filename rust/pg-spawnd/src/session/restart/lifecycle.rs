@@ -351,10 +351,16 @@ const GUARD_WAIT_S: f64 = 2.0;
 /// How many trailing stderr lines a failed launch reports.
 const STDERR_LINES: usize = 6;
 
-/// The last lines of a launcher's stderr, joined on one line.
-fn stderr_tail(stderr: &str) -> String {
+/// Format a launch failure with bounded stderr and unambiguous argument boundaries.
+fn launch_error(message: &str, argv: &[String], stderr: &str) -> String {
     let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
-    lines[lines.len().saturating_sub(STDERR_LINES)..].join(" | ")
+    let tail = lines[lines.len().saturating_sub(STDERR_LINES)..].join(" | ");
+    let argv = serde_json::json!(argv);
+    if tail.is_empty() {
+        format!("{message}; argv={argv}")
+    } else {
+        format!("{message}: {tail}; argv={argv}")
+    }
 }
 
 /// Starts the role from `handoff` through the session launcher and returns the new session id.
@@ -391,18 +397,23 @@ pub fn launch(
     }
     let (code, stdout, stderr) = host
         .run_captured(&argv)
-        .map_err(|e| format!("launch failed: {e}"))?;
+        .map_err(|e| launch_error(&format!("launch failed: {e}"), &argv, ""))?;
     let id = STARTED
         .captures_iter(&stdout)
         .last()
         .map(|m| m[1].to_owned());
     match (code, id) {
         (0, Some(id)) => Ok(id),
-        (0, None) => Err("launch output has no started session id".to_owned()),
-        (code, _) => Err(match stderr_tail(&stderr) {
-            tail if tail.is_empty() => format!("launcher exit {code}"),
-            tail => format!("launcher exit {code}: {tail}"),
-        }),
+        (0, None) => Err(launch_error(
+            "launch output has no started session id",
+            &argv,
+            &stderr,
+        )),
+        (code, _) => Err(launch_error(
+            &format!("launcher exit {code}"),
+            &argv,
+            &stderr,
+        )),
     }
 }
 

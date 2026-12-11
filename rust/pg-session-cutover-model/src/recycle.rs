@@ -42,10 +42,16 @@ impl Model {
         Ok((self.slots.len() - 1) as u8)
     }
 
-    pub(crate) fn begin_recycle(&mut self) -> Result<(), Denied> {
+    /// Both replacement paths require live authorization and a safe handoff point.
+    fn require_replacement(&self) -> Result<(), Denied> {
         Self::guard(
             self.mode == Mode::Active && self.go && self.recycle.is_none() && self.quiescent(),
-        )?;
+        )
+    }
+
+    /// Reserve a fenced successor while the predecessor remains current.
+    pub(crate) fn begin_recycle(&mut self) -> Result<(), Denied> {
+        self.require_replacement()?;
         let successor = self.reserve()?;
         self.recycle = Some(Recycle {
             predecessor: self.current,
@@ -138,7 +144,7 @@ impl Model {
     /// S1 recovery as one compound step: reserve a slot, install it as an adoption does, and
     /// stop the old session. The caller then supplies the authorized fallback receipt.
     pub(crate) fn recover_slot(&mut self) -> Result<(), Denied> {
-        Self::guard(self.recycle.is_none())?;
+        self.require_replacement()?;
         let old = self.current;
         let slot = self.reserve()?;
         self.install(slot);
