@@ -334,3 +334,10 @@ def test_a_push_to_the_same_pull_request_cancels_the_older_head_run():
     assert older == newer
     assert _value(concurrency["cancel-in-progress"], action="synchronize")
 
+
+def test_the_affected_rust_tests_export_the_jail_helper_path():
+    """Tests assert PG_JAIL_BIN, so the affected path builds the helper and exports it like the archive path."""
+    step = next(s for s in JOBS["rust"]["steps"] if s.get("name") == "Affected Rust tests")
+    assert "-p pg-jail" in step["run"]
+    assert "export PG_JAIL_BIN=" in step["run"]
+    assert step["run"].index("export PG_JAIL_BIN=") < step["run"].index("run-affected-rust")
