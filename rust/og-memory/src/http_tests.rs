@@ -109,8 +109,10 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
                     body.len()
                 );
                 if early_timeout {
-                    // Keep the successful response pending until the client crosses its deadline.
-                    fixture.finish();
+                    // Release on the client's response deadline or on a fixture bound well before
+                    // the global watchdog. The latter still returns success if the client ignores
+                    // its response budget, so the timeout assertion catches that regression.
+                    fixture.wait_for_completion(Duration::from_secs(10));
                 } else if slow.is_some() {
                     thread::sleep(SLOW_REPLY_DELAY);
                 }
@@ -121,9 +123,7 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
                 }
             }
             drop(stream);
-            if !early_timeout {
-                fixture.finish();
-            }
+            fixture.finish();
         }
     });
     #[derive(Serialize)]
