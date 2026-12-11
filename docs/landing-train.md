@@ -142,7 +142,9 @@ a stuck-work alert for a failed child or empty review.
 
 1. It reads the PR (merged into main), its head, its merge commit and the green `tests.yml` run of
    the head, and the `GO-KEYS`: the delivered `Plan-Item` keys of the head not in the previous main,
-   read by the keeper's own `train_trailer_keys`.
+   read by the keeper's own `train_trailer_keys`. A legacy bare trailer alongside its qualified
+   twin contributes only the qualified key. A surviving bare key without a twin refuses the train
+   and names the commit to inspect.
 2. It writes the GO row `GO #<pr> GO-HEAD <head> merged as <merge> (CI <run> green[; note])
    GO-KEYS [...]` with the next free `D-<n>` (the highest in the data repository's decisions log
    and changelog, plus one) and checks the cell with the keeper's `go-row check --repo --head

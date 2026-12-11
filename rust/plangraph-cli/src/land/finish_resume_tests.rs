@@ -187,3 +187,85 @@ fn a_schema_raising_train_includes_migration_in_the_go_row() {
         "expected MIGRATION 29 in dry-run row: {text}"
     );
 }
+#[path = "../../../test_support/python.rs"]
+mod test_python;
+
+/// Run the finish command's local evidence readers against a synthetic train.
+struct TrailerHost {
+    fake: Fake,
+    head: String,
+}
+
+impl Host for TrailerHost {
+    fn run(&mut self, command: Command) -> Result<String, String> {
+        let args: Vec<_> = command.get_args().collect();
+        if args.starts_with(&[std::ffi::OsStr::new("pr"), std::ffi::OsStr::new("view")]) {
+            return self
+                .fake
+                .run(command)
+                .map(|view| view.replace(HEAD, &self.head));
+        }
+        if args.first().is_some_and(|arg| *arg == "go-row") {
+            let mut python = test_python::command();
+            python.args(["-m", "plangraph.keeper.cli"]).args(args);
+            return RealHost.run(python);
+        }
+        if args.iter().any(|arg| *arg == "-c") {
+            let mut python = test_python::command();
+            python.args(args);
+            return RealHost.run(python);
+        }
+        self.fake.run(command)
+    }
+
+    fn tests_run(&mut self, _: &str, _: &str, head: &str) -> Result<Option<Run>, String> {
+        assert_eq!(head, self.head);
+        let mut run = self.fake.run.clone();
+        run.head_sha = self.head.clone();
+        Ok(Some(run))
+    }
+
+    fn wait_pr(&mut self, slug: &str, pr: u64, workflow: &str, deadline: Duration) -> Outcome {
+        self.fake.wait_pr(slug, pr, workflow, deadline)
+    }
+
+    fn time(&self) -> String {
+        self.fake.time()
+    }
+}
+
+#[test]
+fn finish_checks_legacy_trailer_twins_and_reports_the_commit_of_a_lone_bare_key() {
+    let fx = fixture();
+    let mut f = args(&fx, false);
+    let commit = |message| {
+        sh_git(
+            &fx.train,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
+        sh_git(&fx.train, &["rev-parse", "HEAD"])
+    };
+    f.previous_main = commit("base");
+    let mut host = TrailerHost {
+        fake: Fake::new(),
+        head: commit("legacy\n\nPlan-Item: LEGACY\nPlan-Item: plangraph:LEGACY"),
+    };
+    let text = finish(&f, &mut host).unwrap().join("\n");
+    assert!(text.contains("GO-KEYS [plangraph:LEGACY]"), "{text}");
+    host.head = commit("unpaired\n\nPlan-Item: UNPAIRED");
+    let error = finish(&f, &mut host).unwrap_err();
+    assert!(
+        error.contains("UNPAIRED") && error.contains(&host.head),
+        "{error}"
+    );
+}

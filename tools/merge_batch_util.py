@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from preflight import run_test_process
+from plangraph.keeper.evidence_pr import drop_bare_twins, train_trailer_keys
 
 REMOTE = "origin"
 BATCH_READY = "batch-ready"  # the label that marks a PR ready to join a batch, draft or not
@@ -110,12 +111,6 @@ def items_in(text):
     return [key for key in found if key in kept]
 
 
-def drop_bare_twins(keys):
-    """Drop a key without its project when the same id is also named with one (one commit of a part forgot it)."""
-    qualified = {key.split(":", 1)[1] for key in keys if ":" in key}
-    return {key for key in keys if ":" in key or key not in qualified}
-
-
 def part_items(st, rec, *, require_keys=True):
     wt, merge, head = st["worktree"], rec["merge"], rec["head"]
     if git("rev-parse", f"{merge}^2", cwd=wt).stdout.strip() != head:
@@ -157,15 +152,16 @@ def train_key_lists(st):
     """``(delivered, deferred)``: the Plan-Item trailers of the train's commits not on main (resolver
     commits and extra slices count; checkpoint-doc-only keys are deferred; reverted work is netted out)."""
     from plangraph.keeper.evidence_git import GitAdapter
-    from plangraph.keeper.evidence_pr import train_trailer_keys
-
     kept = {key for rec in st["merged"] for key in part_items(st, rec, require_keys=False)}
     delivered, deferred = set(kept), set()
     base, head, wt = st.get("base_head"), st.get("head"), st.get("worktree")
     if base and head and wt:
         origin = f"origin/{st.get('base') or 'main'}"
         known = git("rev-parse", "--verify", "-q", f"{origin}^{{commit}}", cwd=wt, ok=(0, 1)).returncode == 0
-        found, held = train_trailer_keys(GitAdapter(), wt, head, [base, *([origin] if known else [])])
+        try:
+            found, held = train_trailer_keys(GitAdapter(), wt, head, [base, *([origin] if known else [])])
+        except (RuntimeError, ValueError) as exc:
+            raise MergeBatchError(str(exc)) from exc
         delivered, deferred = drop_bare_twins((delivered | set(found)) - set(held)), set(held)
     if re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", st.get("plan") or ""):
         delivered.add(st["plan"])
