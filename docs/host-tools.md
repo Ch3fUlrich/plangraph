@@ -29,6 +29,11 @@ The main checkout, locked trees, pinned paths, `plangraph-md-sync`, keeper
 The mandatory pins file is a JSON array of absolute paths exported by md-sync;
 missing or malformed protection data fails closed. Unknown run state fails closed.
 
+An apply pass also resets failed transient user units with generated run-scope or
+watcher-service names after they have stayed failed for over a day. It verifies
+the unit identity and transient property before resetting it. The report lists
+confirmed resets and any reason the cleanup stopped.
+
 The shared cache roots are `PLANGRAPH_CARGO_TARGET_DIR` (default
 `$HOME/.cache/plangraph/cargo-target`, with home expansion and absolute-path
 resolution) and `$HOME/.cache/pg-target-po`. They can be reclaimed only with no
@@ -185,6 +190,13 @@ owning checkout. Targets outside `$HOME/code`, such as a dedicated
 Running service WorkingDirectory, ExecStart executable and FragmentPath
 checkouts are also listed as `UNIT` lines; existing live-unit protection still prevents their automatic fast-forward.
 Pinned and excluded checkouts are not inspected for hook targets.
+
+During host recovery, run `pg-repo-sync --repo PATH --preserve-tracked` on the
+specific checkout. It prints a `RECOVERY` branch that retains the original HEAD,
+index, and tracked working files before a fast-forward. The command refuses
+divergence, missing recovery evidence, and concurrent tracked changes. Use
+`git show RECOVERY_REF:PATH` to inspect saved working content, or
+`git show RECOVERY_REF^2:PATH` for its staged version.
 
 Pre-push prints its own checkout HEAD before evaluating pushed refs. If its
 locally fetched `origin/main` contains a missing commit older than 24 hours,

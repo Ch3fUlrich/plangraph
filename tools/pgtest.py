@@ -70,7 +70,7 @@ def main(argv=None, *, platform=None, job_api=None):
                 child.wait()
     args = ["nice", "-n", "10"]
     if platform.startswith("linux") and shutil.which("systemd-run"):
-        args += ["systemd-run", "--user", "--scope", "-q",
+        args += ["systemd-run", "--user", "--scope", "-q", "--collect",
                  "--slice=agent-tests.slice", "-p",
                  "MemoryMax=" + os.environ.get("PGTEST_MEMORY_MAX", "2G"), "--"]
     else:

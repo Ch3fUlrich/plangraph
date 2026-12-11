@@ -27,6 +27,9 @@ When the local affected selection includes the fleet projection tests, the selec
 builds `pg-spawnd` from the selected checkout before pytest starts.
 `tools/pgtest.py` runs the bounded test subprocess and handles process-tree
 cleanup when it times out. Preflight chooses the deadline and reports failures.
+On Linux, `tools/pgtest.py` and the full run in `tools/measure-test-speed.sh`
+pass `--collect` to `systemd-run` so failed transient test scopes are unloaded
+after their processes exit.
 When preflight selects `tests/test_hooks_prepush_paths.py`, it builds and stages one `plangraph` CLI before the 420-second step and shares it with pytest workers through `PLANGRAPH_TEST_CLI`.
 Direct pytest and selector runs build once per session when the variable is unset. Set it to a prebuilt executable's path to reuse a build.
 

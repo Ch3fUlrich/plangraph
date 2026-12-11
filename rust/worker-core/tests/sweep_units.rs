@@ -223,3 +223,57 @@ fn sweep_keeps_a_worktree_named_through_a_dangling_intermediate_link() {
     assert!(topic.exists(), "{out}");
     assert!(out.contains("example.service"), "{out}");
 }
+
+/// Keep failed transient launchers from accumulating in the user manager.
+#[test]
+fn systemd_run_invocations_request_collection() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = std::process::Command::new("git")
+        .current_dir(&root)
+        .args([
+            "grep",
+            "--untracked",
+            "-n",
+            "-e",
+            "systemd-run",
+            "--",
+            ":(glob)**/*.rs",
+            ":(glob)**/*.py",
+            ":(glob)**/*.sh",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let mut missing = Vec::new();
+    for entry in String::from_utf8(output.stdout).unwrap().lines() {
+        let (path, rest) = entry.split_once(':').unwrap();
+        let (line, source) = rest.split_once(':').unwrap();
+        let launch = [
+            "Command::new(\"systemd-run\")",
+            ".arg(\"systemd-run\")",
+            "cwd, \"systemd-run\")",
+            "['systemd-run',",
+            "[\"systemd-run\",",
+        ]
+        .iter()
+        .any(|form| source.contains(form))
+            || source.trim_start().starts_with("systemd-run ");
+        if !launch || path == "rust/worker-core/tests/sweep_units.rs" {
+            continue;
+        }
+        let file = fs::read_to_string(root.join(path)).unwrap();
+        let arguments = file
+            .lines()
+            .skip(line.parse::<usize>().unwrap() - 1)
+            .take(8)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let collects = arguments
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '(' | ')'))
+            .any(|word| word == "--collect");
+        if !collects {
+            missing.push(format!("{path}:{line}"));
+        }
+    }
+    assert!(missing.is_empty(), "missing --collect: {missing:?}");
+}

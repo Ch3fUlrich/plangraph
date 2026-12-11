@@ -14,6 +14,10 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
+#[path = "pg_disk_hygiene/transient_units.rs"]
+mod transient_units;
+
+#[cfg(target_os = "linux")]
 fn execute(
     args: &[String],
     state: &Path,
@@ -366,6 +370,7 @@ fn run() -> io::Result<()> {
         report.summary.error = Some(error.to_string());
         report
     });
+    transient_units::cleanup(&mut report.summary, budget.start + budget.pass_for);
     let (bytes, queued) =
         report.persist(&state, pg_worker_core::host_link::disk_hygiene_alert_host);
     if let Err(error) = &queued {

@@ -41,3 +41,6 @@ rust/plangraph-cli/src/fast_check_queue.rs -> docs/host-tools.md
 src/plangraph/config/improve_protected_paths.json -> docs/routing.md
 rust/pg-spawnd/src/native_writer_prompt.rs -> docs/native-codex-writer.md
 rust/pg-spawnd/tests/mcp_run_receipts.rs -> docs/SPAWNER.md
+rust/worker-core/src/bin/pg_disk_hygiene/transient_units.rs -> docs/host-tools.md
+rust/pg-repo-sync/src/preserve.rs -> docs/host-tools.md
+rust/pg-repo-sync/tests/preserve.rs -> docs/host-tools.md

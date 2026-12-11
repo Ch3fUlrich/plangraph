@@ -13,6 +13,6 @@ if [[ "$mode" != full ]]; then
     --base "$base" --changed src/plangraph/spawner/runner.py --run -n auto
 fi
 if [[ "$mode" != affected ]]; then
-  systemd-run --user --scope -p MemoryMax=6G \
+  systemd-run --user --scope --collect -p MemoryMax=6G \
     python3 -c 'import subprocess,sys,time; start=time.monotonic(); result=subprocess.run([sys.executable,"-m","pytest","-q","-n","auto","tests"]); print(f"full -n auto wall seconds: {time.monotonic()-start:.3f}", flush=True); sys.exit(result.returncode)'
 fi
