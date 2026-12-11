@@ -3,6 +3,11 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "../../test_support/keeper_schema.rs"]
+mod keeper_schema_fixture;
+#[path = "../../test_support/python.rs"]
+mod test_python;
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -18,13 +23,25 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// Commit a registry that the runtime can read before exercising the CLI's static reader.
 fn commit(dir: &Path, entries: u32) -> String {
-    let body: Vec<_> = (1..=entries)
-        .map(|v| format!("Migration({v}, a, X)"))
-        .collect();
     let file = dir.join("src/plangraph/keeper/schema_pg.py");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, format!("MIGRATIONS = ({})\n", body.join(", "))).unwrap();
+    let registry = keeper_schema_fixture::registry(1..=entries);
+    std::fs::write(file, &registry).unwrap();
+    let runtime = test_python::command()
+        .args(["-I", "-c", &format!("{registry}\nprint(LATEST)")])
+        .output()
+        .unwrap();
+    assert!(
+        runtime.status.success(),
+        "{}",
+        String::from_utf8_lossy(&runtime.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&runtime.stdout).trim(),
+        entries.to_string()
+    );
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", &format!("v{entries}")]);
     git(dir, &["rev-parse", "HEAD"])

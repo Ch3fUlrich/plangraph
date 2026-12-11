@@ -43,16 +43,14 @@ fn evidence_without_the_schema_versions_does_not_parse() {
 fn collected_schema_evidence_accepts_or_refuses_the_exact_go_row_by_its_migration_field() {
     use super::build_tests::{g, Fx};
     use super::keeper_schema::SCHEMA_PATH;
+    use super::keeper_schema_tests::registry;
     let fx = Fx::new();
     let at = |entries: u32, name: &str| {
         let p = fx.path();
         g(p, &["checkout", "-q", "--detach", &fx.base()]);
-        let body: Vec<_> = (1..=entries)
-            .map(|v| format!("Migration({v}, a, X)"))
-            .collect();
         let path = p.join(SCHEMA_PATH);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, format!("MIGRATIONS = ({})\n", body.join(", "))).unwrap();
+        std::fs::write(path, registry(1..=entries)).unwrap();
         g(p, &["add", "-A"]);
         g(p, &["commit", "-q", "-m", name]);
         let sha = g(p, &["rev-parse", "HEAD"]);

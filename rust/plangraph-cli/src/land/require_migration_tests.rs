@@ -1,10 +1,7 @@
 use super::build_tests::Fx;
-use super::keeper_schema_tests::{commit, python};
+use super::keeper_schema_tests::{commit, python, registry};
 use super::require_migration::*;
 use std::collections::BTreeMap;
-
-const TWO: &str = "MIGRATIONS = (Migration(1, a), Migration(2, b))\n";
-const THREE: &str = "MIGRATIONS = (Migration(1, a), Migration(2, b), Migration(3, c))\n";
 
 fn refused(fx: &Fx, base: &str, head: &str, body: &str) -> Result<String, String> {
     check(fx.path(), base, head, body, &python)
@@ -13,7 +10,8 @@ fn refused(fx: &Fx, base: &str, head: &str, body: &str) -> Result<String, String
 #[test]
 fn a_schema_rise_is_refused_without_its_migration_line_and_accepted_with_it() {
     let fx = Fx::new();
-    let (base, head) = (commit(&fx, Some(TWO)), commit(&fx, Some(THREE)));
+    let base = commit(&fx, Some(&registry(1..=2)));
+    let head = commit(&fx, Some(&registry(1..=3)));
     let err = refused(&fx, &base, &head, "a train\n\nGO-KEYS [a]\n").unwrap_err();
     assert!(
         err.contains("MIGRATION 3") && err.contains("keeper-restart"),
@@ -40,10 +38,9 @@ fn a_schema_rise_is_refused_without_its_migration_line_and_accepted_with_it() {
 #[test]
 fn no_rise_needs_no_line_and_a_bad_revision_is_refused() {
     let fx = Fx::new();
-    let (two, same) = (
-        commit(&fx, Some(TWO)),
-        commit(&fx, Some(&format!("# again\n{TWO}"))),
-    );
+    let source = registry(1..=2);
+    let two = commit(&fx, Some(&source));
+    let same = commit(&fx, Some(&format!("# again\n{source}")));
     assert!(refused(&fx, &two, &same, "no field here").is_ok());
     assert!(refused(&fx, &two, &"0".repeat(40), "MIGRATION 3").is_err());
     assert!(refused(&fx, &two, &same, "MIGRATION 3").is_ok());
@@ -52,7 +49,8 @@ fn no_rise_needs_no_line_and_a_bad_revision_is_refused() {
 #[test]
 fn the_command_reads_the_body_file() {
     let fx = Fx::new();
-    let (base, head) = (commit(&fx, Some(TWO)), commit(&fx, Some(THREE)));
+    let base = commit(&fx, Some(&registry(1..=2)));
+    let head = commit(&fx, Some(&registry(1..=3)));
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("body.md");
     let flags = |body: &str| {

@@ -217,12 +217,20 @@ fn dry_run_output_is_parsed_strictly() {
 
 #[test]
 fn a_schema_rise_adds_migration_and_keeper_restart_to_the_deploy_line() {
+    use super::keeper_schema_tests::registry;
     let fx = Fx::new();
     let schema = "src/plangraph/keeper/schema_pg.py";
-    let two = "MIGRATIONS = (Migration(1, a), Migration(2, b))\n";
-    let three = "MIGRATIONS = (Migration(1, a), Migration(2, b), Migration(3, c))\n";
-    let a = commit(&fx, &[(schema, two)], "v2\n\nPlan-Item: demo:A");
-    let b = commit_from(&fx, &a, &[(schema, three)], "v3\n\nPlan-Item: demo:B");
+    let a = commit(
+        &fx,
+        &[(schema, &registry(1..=2))],
+        "v2\n\nPlan-Item: demo:A",
+    );
+    let b = commit_from(
+        &fx,
+        &a,
+        &[(schema, &registry(1..=3))],
+        "v3\n\nPlan-Item: demo:B",
+    );
     let input = BuildInput {
         repo: fx.path(),
         build: "b1".into(),
