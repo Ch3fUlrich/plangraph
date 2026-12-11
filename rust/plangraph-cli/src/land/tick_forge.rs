@@ -1,7 +1,8 @@
-//! Forge operations for a train tick, with exact-head checks before each mutation.
-use super::{git, push};
+//! Forge operations for landing trains, with exact-head checks before each mutation.
+use super::train::Manifest;
+use super::{cli, git, push};
 use crate::ci_watch::github::{command, Gh, Github};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::Path;
 
 pub(super) struct Forge {
@@ -203,4 +204,42 @@ impl Forge {
             .map(|_| ())
             .map_err(|error| format!("tick: {} {}: {error}", args[0], args[1]))
     }
+}
+/// Compare the exact observed CI head with the commit being considered.
+pub(super) fn check_expected_head(name: &str, tested: &str, actual: &str) -> Result<(), String> {
+    if super::chain::full_sha(tested) && tested == actual {
+        Ok(())
+    } else {
+        Err(format!(
+            "drive: {name} at {actual} does not match observed head {tested}"
+        ))
+    }
+}
+
+/// Open one full-CI pull request per admitted candidate and report the exact PR bindings.
+pub(super) fn publish_parallel(
+    decision: &mut Value,
+    mut publish: impl FnMut(&str, &Manifest) -> Result<Pull, String>,
+) -> Result<(), String> {
+    let candidates = decision["candidates"]
+        .as_array()
+        .ok_or("drive: missing candidates")?;
+    let mut pulls = Vec::new();
+    for candidate in candidates {
+        let branch = candidate["branch"]
+            .as_str()
+            .ok_or("drive: candidate branch missing")?;
+        let head = candidate["head"]
+            .as_str()
+            .ok_or("drive: candidate head missing")?;
+        let manifest: Manifest = cli::read(
+            candidate["manifest"]
+                .as_str()
+                .ok_or("drive: candidate manifest missing")?,
+        )?;
+        check_expected_head(branch, head, &manifest.train_sha)?;
+        pulls.push(publish(branch, &manifest)?);
+    }
+    decision["pulls"] = json!(pulls);
+    Ok(())
 }

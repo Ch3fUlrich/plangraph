@@ -74,27 +74,9 @@ fn own_commits(repo: &Path, base: &str, part: &PartIn) -> Result<Vec<String>, St
 pub(super) fn shared_part_paths(repo: &Path, manifest: &Manifest) -> Result<Vec<String>, String> {
     let mut owners: BTreeMap<Vec<u8>, Vec<u64>> = BTreeMap::new();
     for part in &manifest.parts {
-        let from = part_base(repo, &manifest.base, part.parent.as_ref());
-        let paths = git::bytes(
-            repo,
-            &[
-                "diff",
-                "--merge-base",
-                "--no-ext-diff",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                from,
-                &part.head,
-                "--",
-            ],
-        )?;
-        for path in paths
-            .split(|&byte| byte == 0)
-            .filter(|path| !path.is_empty())
-        {
-            if crate::batch_size::part_source_path(&String::from_utf8_lossy(path)) {
-                owners.entry(path.to_vec()).or_default().push(part.pr);
+        for path in part_paths(repo, &manifest.base, &part.head, part.parent.as_ref())? {
+            if crate::batch_size::part_source_path(&String::from_utf8_lossy(&path)) {
+                owners.entry(path).or_default().push(part.pr);
             }
         }
     }
@@ -109,6 +91,35 @@ pub(super) fn shared_part_paths(repo: &Path, manifest: &Manifest) -> Result<Vec<
                 String::from_utf8_lossy(&path)
             )
         })
+        .collect())
+}
+
+/// Read a part's own changed paths, including both sides of a rename.
+pub(super) fn part_paths(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    parent: Option<&Parent>,
+) -> Result<Vec<Vec<u8>>, String> {
+    let from = part_base(repo, base, parent);
+    let paths = git::bytes(
+        repo,
+        &[
+            "diff",
+            "--merge-base",
+            "--no-ext-diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            from,
+            head,
+            "--",
+        ],
+    )?;
+    Ok(paths
+        .split(|&byte| byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(<[u8]>::to_vec)
         .collect())
 }
 

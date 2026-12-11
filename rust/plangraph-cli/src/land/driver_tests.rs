@@ -1,4 +1,5 @@
 use super::*;
+use crate::land::tick_forge::Pull;
 
 #[test]
 fn driver_names_the_exact_tested_head_and_rejects_moved_evidence() {
@@ -36,6 +37,7 @@ impl Fixture {
         };
         let request = Request {
             trains: Vec::new(),
+            admission: None,
             out: data.path().into(),
             accept_dir: accepts,
             single_seat: None,
@@ -237,4 +239,45 @@ fn three_waiting_trains_emit_one_combined_candidate_on_the_new_main() {
             .collect::<Vec<_>>()
     );
     assert_eq!(fixture.run(), output);
+}
+
+#[test]
+fn driver_builds_two_parallel_candidates_when_both_capacity_sources_admit_them() {
+    let mut fixture = Fixture::new();
+    let first = fixture.add("source-one", &[1], Ci::Running);
+    let second = fixture.add("source-two", &[2], Ci::Running);
+    fixture.request.trains.clear();
+    let parts = combine::combine_parts(&[first, second]).unwrap();
+    let ready = fixture.data.path().join("ready.json");
+    std::fs::write(&ready, serde_json::to_vec(&parts).unwrap()).unwrap();
+    fixture.request.admission = Some(Capacity {
+        ready,
+        free_hosts: 3,
+        free_runners: 2,
+        publish: false,
+    });
+    let output = fixture.run();
+    assert_eq!(output["action"], "test_parallel");
+    let candidates = output["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    for (candidate, part) in candidates.iter().zip(&parts) {
+        let manifest: Manifest = cli::read(candidate["manifest"].as_str().unwrap()).unwrap();
+        assert_eq!(manifest.parts[0].receipt, part.receipt);
+    }
+    assert_eq!(fixture.run(), output);
+    let expected = output["candidates"][0]["head"].clone();
+    let mut opened = output;
+    let mut calls = Vec::new();
+    publish_parallel(&mut opened, |branch, manifest| {
+        calls.push(manifest.train_sha.clone());
+        Ok(Pull {
+            number: calls.len() as u64,
+            branch: branch.into(),
+            head: manifest.train_sha.clone(),
+        })
+    })
+    .unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0], calls[1]);
+    assert_eq!(opened["pulls"][0]["head"], expected);
 }

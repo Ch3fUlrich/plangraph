@@ -1,8 +1,10 @@
 //! Execute one verified transition of the parallel train planner.
+use super::admission::{self, Capacity};
 use super::cli::{self, Build};
 use super::go_verify::Replay;
 use super::main_state::Answer;
 use super::parallel::{self, Ci, Step, TrainState};
+use super::tick_forge::{check_expected_head, publish_parallel, Forge, LandingForge};
 use super::train::{BuildOpen, Freeze, Manifest, PartIn};
 use super::{accept, build, combine, git, remerge, split};
 use serde::Deserialize;
@@ -14,6 +16,7 @@ use std::path::{Path, PathBuf};
 #[derive(Deserialize)]
 struct Request {
     trains: Vec<Train>,
+    admission: Option<Capacity>,
     out: PathBuf,
     accept_dir: PathBuf,
     single_seat: Option<String>,
@@ -42,17 +45,6 @@ struct Ready<'a> {
     train: &'a Train,
     manifest: Manifest,
     replay: Replay,
-}
-
-/// Compare the exact observed CI head with the commit being considered.
-fn check_expected_head(name: &str, tested: &str, actual: &str) -> Result<(), String> {
-    if super::chain::full_sha(tested) && tested == actual {
-        Ok(())
-    } else {
-        Err(format!(
-            "drive: {name} at {actual} does not match observed head {tested}"
-        ))
-    }
 }
 
 /// Bind an observed train to its branch, frozen part selection and replayed Git tree.
@@ -126,7 +118,24 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
     std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
     let _lock = crate::atomic::try_lock(&state.join("train-tick.json"))
         .map_err(|e| format!("drive: lock: {e}"))?;
-    let value = drive(repo, &request, &main)?;
+    let mut value = drive(repo, &request, &main)?;
+    if request
+        .admission
+        .as_ref()
+        .is_some_and(|admission| admission.publish)
+        && value["action"] == "test_parallel"
+    {
+        let mut forge = Forge {
+            gh: crate::ci_watch::github::Gh { repo: slug },
+        };
+        publish_parallel(&mut value, |branch, manifest| {
+            forge.require_main(&main.tip)?;
+            for part in &manifest.parts {
+                forge.require_part(part.pr, &part.head)?;
+            }
+            forge.publish(repo, branch, &manifest.train_sha)
+        })?;
+    }
     Ok(vec![value.to_string()])
 }
 
@@ -165,7 +174,7 @@ fn drive(repo: &Path, request: &Request, main: &Answer) -> Result<Value, String>
         .next()
         .ok_or("drive: empty plan")?;
     match step {
-        Step::Wait => Ok(json!({"action":"wait","base":main.tip})),
+        Step::Wait => admit(repo, request, main, ready.values().map(|row| &row.manifest)),
         Step::Land { train } => {
             let ready = &ready[&train];
             Ok(
@@ -188,6 +197,38 @@ fn drive(repo: &Path, request: &Request, main: &Answer) -> Result<Value, String>
             drop_parts(repo, request, main, ready, &hints, &log)
         }
     }
+}
+
+/// Start the next disjoint stacks only after previous trains need no other transition.
+fn admit<'a>(
+    repo: &Path,
+    request: &Request,
+    main: &Answer,
+    active: impl Iterator<Item = &'a Manifest>,
+) -> Result<Value, String> {
+    let wait = || json!({"action":"wait","base":main.tip});
+    let Some(capacity) = &request.admission else {
+        return Ok(wait());
+    };
+    let manifests: Vec<_> = active.cloned().collect();
+    let active = combine::source_parts(&manifests)?;
+    let ready: Vec<PartIn> = cli::read(&capacity.ready.to_string_lossy())?;
+    let candidates = admission::select(
+        repo,
+        &main.tip,
+        &ready,
+        &active,
+        capacity.free_hosts,
+        capacity.free_runners,
+    )?;
+    if candidates.is_empty() {
+        return Ok(wait());
+    }
+    let candidates = candidates
+        .into_iter()
+        .map(|parts| rebuild(repo, request, main, parts, &[]))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({"action":"test_parallel","base":main.tip,"candidates":candidates}))
 }
 
 /// Run the existing remerge command with the source's proof inputs and emit one new candidate.

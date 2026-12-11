@@ -356,3 +356,13 @@ A combination or red-train split uses the regular builder and preserves the
 original part receipts. The caller publishes and tests each emitted candidate
 and refreshes the request before the next invocation. The executor shares the
 timer's repository lock.
+
+The optional `admission` object starts new trains when no observed train needs
+a transition. It supplies the regular READY parts file as `ready`, and the
+controller's currently free `free_hosts` and `free_runners` counts after
+accounting for work already in progress. Each candidate keeps its whole stack
+and uses paths disjoint from the active trains and other candidates. A
+`test_parallel` result names the candidates the controller can start together.
+Set `admission.publish` to open a train PR for each admitted candidate. GitHub
+starts full CI when each PR opens, and the result includes their numbers and
+exact heads. Use the parallel driver when the one-train timer is off.
