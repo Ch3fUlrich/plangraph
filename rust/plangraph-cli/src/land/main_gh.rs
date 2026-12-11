@@ -35,8 +35,8 @@ fn job_name(raw: &str) -> String {
 }
 
 /// The tier an attempt ran on: `fast` when it listed jobs but none of the full suite (a landed tip's own
-/// run), otherwise the general Python group distinguishes self-hosted from fallback runners.
-fn tier_of(jobs: &[Job]) -> String {
+/// run). The general Python job's runner labels distinguish the two full tiers.
+fn tier_of(jobs: &[Job], rows: &[Value]) -> String {
     let full_only = |j: &Job| {
         j.name.starts_with("Python tests")
             || j.name.starts_with("Rust workspace")
@@ -45,10 +45,13 @@ fn tier_of(jobs: &[Job]) -> String {
     if !jobs.is_empty() && !jobs.iter().any(full_only) {
         return "fast".into();
     }
-    let own = jobs.iter().any(|j| {
+    let own = jobs.iter().zip(rows).any(|(j, row)| {
         (j.name.starts_with("Python tests, general")
             || j.name.starts_with("Python tests, SQLite keeper"))
-            && j.name.ends_with("of 4)")
+            && row["labels"].as_array().map_or_else(
+                || j.name.ends_with("of 4)"),
+                |labels| labels.iter().any(|label| label == "self-hosted"),
+            )
     });
     if own { "self" } else { "hosted" }.into()
 }
@@ -183,7 +186,7 @@ impl<G: Github> GhSource<G> {
             } else {
                 0
             },
-            tier: tier_of(&jobs),
+            tier: tier_of(&jobs, &rows),
             jobs,
         })
     }

@@ -47,6 +47,11 @@ Pytest CI environment (read by `tests/conftest.py`, implemented in `tests/_split
   or the active xdist worker count scales parallel test time).
 - `PYTEST_SHARD_DURATIONS_OUT`: path where a fully green run writes the same JSON, summing
   setup, call and teardown per canonical test ID (xdist `@group` suffix removed).
+  The selector publishes one pair of maps from a green landed run with all timing
+  artifacts for both backends from the same attempt. Without a retained pair, the
+  shards use the committed maps if present or hash sharding.
+  Full runs use four shards per backend. Affected runs keep their smaller matrices
+  where the hosted or Postgres job already uses three shards.
 - `PYTEST_SHARD_SLOWEST_OUT`: path updated incrementally with in-flight and slowest completed
   tests so `bounded-step` prints them when a shard hits `CI_STEP_SECONDS`.
 - `PYTEST_SHARD_TELEMETRY_OUT`: path where `bounded-step` writes per-shard wall duration, bound,
