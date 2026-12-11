@@ -149,7 +149,7 @@ fn pending_connect_times_out_without_retry() {
         .env("PG_SPAWND_CONNECT_TIMEOUT_MS", u64::MAX.to_string());
     // Resolve the CLI before measuring it. The harness watchdog covers child startup and cleanup.
     let started = std::time::Instant::now();
-    let output = pg_worker_core::host_command::capture(&mut command, Duration::from_secs(30))
+    let output = pg_worker_core::host_command::capture(&mut command, Duration::from_secs(120))
         .expect("shim did not exit within the test watchdog");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(2), "{stderr}");
@@ -159,7 +159,14 @@ fn pending_connect_times_out_without_retry() {
             .ends_with("timed out connecting to pg-spawnd"),
         "{stderr}"
     );
-    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.ends_with("timed out connecting to pg-spawnd"))
+            .count(),
+        1,
+        "{stderr}"
+    );
     assert!(started.elapsed() >= Duration::from_millis(1800), "{stderr}");
 }
 

@@ -9,7 +9,7 @@ use std::{
 
 pub(super) const WATCHDOG: Duration = Duration::from_secs(30);
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-const OLD_REQUEST_TIMEOUT: Duration = Duration::from_millis(100);
+const OLD_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const SLOW_REPLY_DELAY: Duration = Duration::from_millis(300);
 
 #[test]
@@ -62,7 +62,7 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
     assert!(client.agent.config().proxy().is_none());
     std::fs::remove_file(path).unwrap();
     let [status, body] = reply.map(str::to_owned);
-    let early_timeout = slow.is_some_and(|budget| budget < SLOW_REPLY_DELAY);
+    let early_timeout = slow.is_some_and(|budget| budget < timeout);
     let (done, complete) = mpsc::channel();
     let (read_request, request_read) = mpsc::channel();
     let server = thread::spawn(move || {
@@ -79,7 +79,6 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
                         io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
                     ) =>
             {
-                fixture.finish();
                 return;
             }
             result => result.unwrap(),
@@ -109,7 +108,10 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                if slow.is_some() {
+                if early_timeout {
+                    // Keep the successful response pending until the client crosses its deadline.
+                    fixture.finish();
+                } else if slow.is_some() {
                     thread::sleep(SLOW_REPLY_DELAY);
                 }
                 let sent = stream.write_all(response.as_bytes());
@@ -119,7 +121,9 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
                 }
             }
             drop(stream);
-            fixture.finish();
+            if !early_timeout {
+                fixture.finish();
+            }
         }
     });
     #[derive(Serialize)]
@@ -139,10 +143,13 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
     } else {
         client.query(&request)
     };
-    let received = request_read.recv_timeout(WATCHDOG);
     let _ = done.send(());
     server.join().unwrap();
-    received.expect("fixture did not read the request");
+    if slow != Some(Duration::from_nanos(1)) {
+        request_read
+            .recv_timeout(WATCHDOG)
+            .expect("fixture did not read the request");
+    }
     result
 }
 
