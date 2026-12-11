@@ -1,0 +1,1 @@
+- Report cut input writer failures as command errors before branch publication.

@@ -249,9 +249,11 @@ the base's pinned policy before the first pick. It replays the commits in a priv
 markers and writes the full source IDs as Picked-From trailers. The same pinned gate verifies the picked range.
 The cutter then imports the verified objects and creates the branch in a create-only transaction. A competing
 branch or symbolic ref wins if it appears before publication. The caller's current checkout stays in place.
+An input failure during commit rewriting returns a cut error before publication.
 
-Cut records the requested branch, base, duration and outcome in site-commands.jsonl. The command accepts plain
-ranges. Until the grant-record producer lands, an operator cuts gate-path or Gate-Edit ranges by hand.
+Cut refuses duplicate flags and records the parsed branch, base, duration and outcome in site-commands.jsonl.
+The command accepts plain ranges. Until the grant-record producer lands, an operator cuts gate-path or
+Gate-Edit ranges by hand.
 
 ## Checking a hand-cut range
 

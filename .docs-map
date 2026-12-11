@@ -61,6 +61,7 @@ rust/plangraph-cli/src/land/accept*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/combine.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/cut*.rs -> docs/landing-train.md
 rust/pg-policy/src/main.rs -> docs/ci-gate.md
+rust/pg-policy/src/line_policy.rs -> docs/ci-gate.md
 rust/pg-policy/tests/language_gate.rs -> docs/ci-gate.md
 rust/plangraph-cli/src/throughput/weekly* -> docs/weekly-five-numbers.md
 rust/plangraph-cli/tests/weekly_numbers.rs -> docs/weekly-five-numbers.md

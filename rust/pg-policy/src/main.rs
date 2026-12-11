@@ -1,4 +1,5 @@
 //! New-code language policy. All authority is read from committed revisions.
+mod line_policy;
 mod part_entry;
 mod plan_items;
 mod test_sources;
@@ -79,14 +80,16 @@ fn matches(path: &str, pattern: &str) -> bool {
     )
 }
 
+/// Return whether this path has a suffix covered by the language policy.
+fn blocked_suffix(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|e| {
+        BLOCKED.contains(&format!(".{}", e.to_string_lossy().to_lowercase()).as_str())
+    })
+}
+
+/// Recognize blocked extensions and extensionless scripts on the committed revision.
 fn blocked(path: &str, revision: &str) -> bool {
-    let suffix = Path::new(path)
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()));
-    if suffix
-        .as_ref()
-        .is_some_and(|s| BLOCKED.contains(&s.as_str()))
-    {
+    if blocked_suffix(path) {
         return true;
     }
     // Bound the read and terminate git rather than materializing large blobs.
@@ -181,6 +184,7 @@ fn run() -> Result<Vec<String>, String> {
         .collect();
     let did = Regex::new(r"\bD-[0-9]+\b").unwrap();
     let mut allowed = Vec::new();
+    let mut operator_patterns = Vec::new();
     let mut errors = Vec::new();
     for (number, entry) in entries(&text) {
         let Some((pattern, reason)) = entry
@@ -190,13 +194,16 @@ fn run() -> Result<Vec<String>, String> {
             errors.push(format!("{ALLOWLIST}:{number}: entry needs a glob | reason"));
             continue;
         };
+        let approved = did
+            .find_iter(reason)
+            .any(|m| operators.contains(&m.as_str()));
+        if approved {
+            operator_patterns.push(pattern.trim());
+        }
         let count = counts.entry(entry).or_default();
         if *count > 0 {
             *count -= 1;
-        } else if !did
-            .find_iter(reason)
-            .any(|m| operators.contains(&m.as_str()))
-        {
+        } else if !approved {
             errors.push(format!("{ALLOWLIST}:{number}: added entry needs an OPERATOR D-id from base {INDEX}; D-5840 and D-5830 do not count"));
         }
         allowed.push(pattern.trim());
@@ -227,6 +234,12 @@ fn run() -> Result<Vec<String>, String> {
             errors.push(format!("FAIL {path}: new code must be Rust (D-4691); blocked suffixes: {}; Python/shell/Node shebangs are also blocked", BLOCKED.join(", ")));
         }
     }
+    errors.extend(line_policy::check(
+        old,
+        head,
+        &operators,
+        &operator_patterns,
+    )?);
     Ok(errors)
 }
 
