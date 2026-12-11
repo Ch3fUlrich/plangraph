@@ -171,7 +171,8 @@ in a virtual environment. Grouped weekly updates run their own
 
 The general Python shards exclude the keeper suite from both affected and full
 runs. The PostgreSQL keeper job and the Dell replay select keeper and contract
-tests without filtering on SQLite source text. Temporary PostgreSQL exceptions
+tests without filtering on SQLite source text. Local affected checks route
+selected keeper test files directly to the disposable PostgreSQL fixture. Temporary PostgreSQL exceptions
 are recorded by exact pytest node ID and reason in
 `tests/keeper-postgres-skips.json`.
 
