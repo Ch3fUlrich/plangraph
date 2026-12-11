@@ -120,3 +120,10 @@ rust/plangraph-cli/src/land/train_pace.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/train_replay_tests.rs -> docs/landing-train.md
 rust/plangraph-cli/src/review_part_report.rs -> docs/REVIEW-METHOD.md
 rust/pg-spawnd/tests/codex_review_cleanup.rs -> docs/native-codex-writer.md
+rust/plangraph-cli/src/throughput.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/src/throughput/database.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/src/throughput/report.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/src/throughput/runs.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/tests/throughput_train* -> docs/throughput-telemetry.md
+rust/plangraph-cli/src/ci_watch/timing/** -> docs/ci-watch.md
+rust/plangraph-cli/tests/ci_timing.rs -> docs/ci-watch.md

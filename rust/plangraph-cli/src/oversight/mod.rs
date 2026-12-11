@@ -172,6 +172,37 @@ pub(crate) fn open_inbox(home: &Path, now: i64) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+/// File an advisory observation from a completed CI run in the overseer inbox.
+pub(crate) fn record_ci_timing(
+    state: &Path,
+    run: u64,
+    attempt: u64,
+    message: &str,
+    evidence: serde_json::Value,
+) -> Result<(), String> {
+    let store = Store::new(&state.join("oversight"));
+    store.edit(|inbox| {
+        let reading = inbox::Reading {
+            host: "ci",
+            check: "ci.test-timing",
+            probe: None,
+            dedup: "<check>:<normalized reason>",
+            to: &["overseer".into()],
+            now: SystemClock.now(),
+            period: 3600,
+            clear_after: 1,
+        };
+        let mut signal = finding::Signal::new(
+            &format!("{run}-{attempt}"),
+            finding::Severity::Info,
+            message,
+        );
+        signal.evidence = evidence;
+        inbox.observe_with_coverage(&reading, vec![signal], false);
+        Ok(())
+    })
+}
+
 /// Render one stored finding exactly as in the textual inbox.
 fn inbox_line(row: &Finding, now: i64) -> String {
     if row.check == checks::ready::ID {

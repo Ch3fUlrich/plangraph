@@ -110,7 +110,11 @@ fn throughput_persists_both_baseline_days_in_landing_database() {
         &quota,
         json!([{
             "provider":"fixture","connection_id":"sample","window_key":"daily",
-            "created_at":"2026-11-21T11:00:00Z","remaining_percentage":70
+            "created_at":"2026-11-21T11:00:00Z","remaining_percentage":70,
+            "next_reset_at":"2026-11-22T00:00:00Z"
+        },{
+            "provider":"fixture:other","window_key":"weekly",
+            "created_at":"2026-11-21T11:30:00Z","remaining_percentage":40
         }])
         .to_string(),
     )
@@ -171,7 +175,16 @@ fn throughput_persists_both_baseline_days_in_landing_database() {
     assert_eq!(days[1]["accept_to_main_seconds"], 900.0);
     assert_eq!(report["writers"][1]["writer_active_share"], 0.5);
     assert_eq!(report["models"][0]["tokens_per_landed_commit"], 1200.0);
-    assert_eq!(report["quota"][0]["quota_headroom_percent"], 70.0);
+    let quota = report["quota"].as_array().unwrap();
+    let row = |account: &str| quota.iter().find(|r| r["account"] == account).unwrap();
+    assert_eq!(row("sample")["quota_headroom_percent"], 70.0);
+    assert_eq!(row("sample")["window"], "daily");
+    assert_eq!(row("sample")["reset_at"], "2026-11-22T00:00:00Z");
+    assert_eq!(row("other")["quota_headroom_percent"], 40.0);
+    assert!(
+        row("other")["reset_at"].is_null(),
+        "an unnamed reset stays unknown"
+    );
     let rows: (i64, i64) = connection
         .query_row(
             "SELECT (SELECT COUNT(*) FROM throughput_hourly), (SELECT COUNT(*) FROM landing)",
@@ -181,6 +194,32 @@ fn throughput_persists_both_baseline_days_in_landing_database() {
         .unwrap();
     assert_eq!(rows, (48, 1));
     assert!(days[0]["accept_to_main_seconds"].is_null());
+    let train = &report["trains"][0];
+    for field in ["attempts", "ci_reruns", "drops", "fix_tasks"] {
+        assert!(
+            train[field].is_null(),
+            "{field} is unknown without its lander column: {train}"
+        );
+    }
+    assert_eq!(train["minutes_per_merged_batch"], 30.0, "{train}");
+    let hours = report["hours"].as_array().unwrap();
+    assert_eq!(hours.len(), 48);
+    let landed = hours
+        .iter()
+        .find(|h| h["hour"] == "2026-11-20T12:00:00Z")
+        .unwrap();
+    assert_eq!(
+        landed["items_landed"], 1,
+        "the item landed in its hour: {report}"
+    );
+    let noon = hours
+        .iter()
+        .find(|h| h["hour"] == "2026-11-21T12:00:00Z")
+        .unwrap();
+    assert_eq!(
+        noon["batches_merged"], 2,
+        "two parts of the fixture train: {report}"
+    );
 }
 
 #[test]

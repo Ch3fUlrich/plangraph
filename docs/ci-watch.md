@@ -58,6 +58,15 @@ recurrence records. Other failures on a mixed run get tasks immediately.
 Unparsed build/job failures get a `<job-failure>` task rather than disappearing.
 Nextest `TIMEOUT` lines keep both the binary and test names in the fix task.
 The excerpt preserves any stack output near the timeout.
+
+Full nextest jobs append a timing advisory to the job summary. A passing test
+appears when its recorded time exceeds 60% of the CI profile's
+`slow-timeout.period × terminate-after`. A missing JUnit file or a profile with
+test-specific limits produces an availability message. A successful run's
+same-attempt advisory also reaches the local overseer findings inbox, with the
+run, attempt and test identities. The advisory carries no gate requirement.
+Pytest's duration artifact sums setup, call and teardown. Those totals cannot
+identify a phase approaching its individual timeout.
 Job logs are streamed with a 1 MiB read cap (plus one sentinel byte); excerpts
 contain at most 40 lines. Provider tokens, JWTs, private key blocks, secret
 assignments, bearer tokens,
