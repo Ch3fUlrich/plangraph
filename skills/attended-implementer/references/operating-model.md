@@ -48,13 +48,13 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
   priority and not from the incident at hand; a writer with fewer than 5 items is only a fix round. Hand the coordinator every ready batch at once,
   not one per pass. Never pause: when batches finish, add the next most important batches for speed, stability
   and cost, until plangraph is stable.
-- Priority chooses what starts, never what lands: a sealed or accepted head goes to review and into side-main
+- Priority chooses what starts, never what lands: a finished head goes into alpha and to review
   whatever the priority of its items. Finished work parked because it lacks a priority-10 or 9 key is a defect.
 - A shared write set is no reason to hold a batch: the later batch stacks on the earlier batch's newest head
   and resolves the overlap at its merge. Hold only on a real dependency, and name it.
-- A head is review-ready when the tests picked for its changed files pass and it contains the current
-  side-main. No extra receipts (exact owned gates, canonical stamps, witness bundles) before the review; the
-  full suite runs once on the train tip.
+- A head is review-ready when the tests picked for its changed files pass and it contains a recent
+  alpha. No extra receipts (exact owned gates, canonical stamps, witness bundles) before the review; the
+  full suite runs once, on beta.
 - Specs do not gate work: an item with testable done criteria runs without a spec. The spec program (specs for
   every open priority-10 and 9 item, by the coordinator's strongest writers, to test the feeder and the spec
   skill) runs beside the batches, never instead of them.
@@ -112,6 +112,21 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 
 ## Integration and landing
 
+The branch names are fixed (owner, 2026-12-11); no other name is made up for a train:
+
+| Branch | Holds | Rule |
+|---|---|---|
+| `codex/batch-<topic>` (or another family's prefix) | one writer's batch | starts from `alpha`, 5 to 20 items |
+| `alpha` | all finished work, reviewed or not | every new writer starts here; never a pull request |
+| `beta` | accepted batches only, 4 to 8 | the next train: one pull request, one full CI run, then main |
+| `beta-2` | the second train while `beta` is in CI | becomes `beta` when that has landed or is given up |
+| `main` | released work | the hosts update themselves from it |
+
+Work moves `batch -> alpha -> beta -> main`. Dated train names (`train-1211a`) and "side-main" are retired: a text
+that still uses them means `beta` and `alpha`. To the owner a train is named by its branch and pull request number.
+After a landing, main is merged into alpha and `beta` is cut anew. While the batches in alpha cannot be separated,
+`beta` is alpha's whole tip, and the report says so and why.
+
 - **`alpha`** gathers all implemented work; **`beta`** is the next train for main (owner, 2026-12-11). Alpha is the top
   of one growing stack: main, then the waiting trains, then everything newer. Nothing in it waits for what is below.
   1. When a writer ends, in success or failure, merge its committed head into alpha in the same pass, reviewed or not.
@@ -130,19 +145,10 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
      that needs an unaccepted one waits for it, by name, and nothing else does.
   8. At the start of a session and of every pass: merge unmerged heads, fill every writer place, then read reviews
      and CI. "Waiting for train X" is never a reason for an empty place, and never stands in a handoff.
-- All work merges into one side-main integration branch, not the production branch: no CI run per merge.
-  Every accepted head merges into side-main at once; dependent batches stack on each other's newest head
-  instead of waiting. Trains never wait for each other: the one full suite runs on the side-main tip on the
-  workstation in the background, and a red result becomes a forward fix on side-main while merging goes on.
-- Every pass, every accepted head and every waiting PR joins the one side-main train of that pass; never one
-  train per PR. The production train follows the landing rhythm of the batch card (R-batch-21).
 - The keeper never stops work: items close when production lands; nothing waits for a keeper state. The close
   is one scripted step after the rollout (GO row, deploy rows, `close-merged`; `references/landing.md`).
 - Exactly one full CI run per production candidate: the pull request into the production branch, opened
-  first; never a manual dispatch on the same commit, and the workstation suite instead of hosted CI for
-  side-main trains.
-- A train closes when 3 to 5 heads are accepted, or after one hour with at least one. When several trains wait
-  for main they are merged into one before the next full run, so a green train never waits for another.
+  first; never a manual dispatch on the same commit.
 - Closing items after a landing is the keeper's own automatic job; no session spends turns on it.
 - A train lands by fast-forward of the production branch to its head as soon as its parts are reviewed and its
   CI is green: this is the owner's standing word, no word per train. Build the next train as soon as one
@@ -223,6 +229,7 @@ single wait can stop the passes.
 ## How this intent survives a handoff
 
 Sessions load the skill from the main checkout, so an order written only on a branch, in a handoff or in
-memory reaches no successor. A new standing order goes into this file in the same turn and into the next train
+memory reaches no successor. The handoff, the card and the successor's brief have one fixed form each, in
+`skills/fleet-handoff/SKILL.md`; they hold state, never rules. A new standing order goes into this file in the same turn and into the next train
 to main; until it lands, every handoff names the branch and commit to read first. Generic fleet lines (send
 routing a BLOCKED line, wait for a router decision id) do not apply to the attended session.
