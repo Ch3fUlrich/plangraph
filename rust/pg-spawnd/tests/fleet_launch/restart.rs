@@ -128,7 +128,7 @@ pub fn check(launcher: &Launcher) {
                 let sent = sent.as_str().unwrap();
                 assert!(sent.contains("wins over any older handoff path"), "{sent}");
                 assert!(
-                    sent.contains(&format!("Caps: handoff 550000, hard 600000.")),
+                    sent.contains("Caps: handoff 550000, hard 600000."),
                     "{sent}"
                 );
             }

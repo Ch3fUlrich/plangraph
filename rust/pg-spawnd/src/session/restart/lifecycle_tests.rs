@@ -17,6 +17,7 @@ struct Fake {
     silent: Vec<&'static str>,
     mute: bool,
     refusals: RefCell<Vec<&'static str>>,
+    attended: Vec<&'static str>,
     handoff_refusal: Option<&'static str>,
     turns: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
@@ -36,6 +37,7 @@ impl Fake {
             silent,
             mute: false,
             refusals: RefCell::default(),
+            attended: Vec::new(),
             handoff_refusal: None,
             turns: RefCell::new(turns),
             calls: RefCell::default(),
@@ -98,6 +100,9 @@ impl Host for Fake {
             }
         }
         Ok((0, String::new()))
+    }
+    fn attended(&self, id: &str, _window_s: u64) -> bool {
+        self.attended.contains(&id)
     }
     fn run_captured(&self, argv: &[String]) -> io::Result<(i32, String, String)> {
         if argv.iter().any(|a| a == "--respawn") && !self.refusals.borrow().is_empty() {
@@ -960,4 +965,71 @@ fn a_proven_start_promotes_the_pending_record_and_a_restart_reads_the_newer_of_t
         serde_json::from_str(&fs::read_to_string(launch.join("routing.json")).unwrap()).unwrap();
     assert_eq!(record["session_id"], NEW1);
     assert_eq!(record["model"], "newer-model");
+}
+
+#[test]
+fn the_newest_live_session_retires_older_ones_except_attended_only_or_unlisted_roles() {
+    use super::retire::retire_older;
+    let dir = tempfile::tempdir().unwrap();
+    let roles = ["routing".to_owned()];
+    let stopped = |host: &Fake| -> Vec<String> {
+        host.calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("claude stop"))
+            .cloned()
+            .collect()
+    };
+    // Older and newest both live with turns: the older one is stopped, the newest never.
+    let mut host = Fake::new(
+        vec![
+            row(OLD, "routing-0001", Some("working"), 1),
+            row(NEW1, "routing-0002", Some("working"), 2),
+        ],
+        vec![],
+        vec![],
+    );
+    let out = retire_older(&host, &ctx(dir.path()), &roles);
+    assert_eq!(out, vec![("routing".to_owned(), vec![OLD.to_owned()])]);
+    assert_eq!(stopped(&host), [format!("claude stop {}", &OLD[..8])]);
+    // The owner typed into the older one: it stays.
+    host = Fake::new(
+        vec![
+            row(OLD, "routing-0001", Some("working"), 1),
+            row(NEW1, "routing-0002", Some("working"), 2),
+        ],
+        vec![],
+        vec![],
+    );
+    host.attended = vec![OLD];
+    assert!(retire_older(&host, &ctx(dir.path()), &roles).is_empty());
+    assert!(stopped(&host).is_empty());
+    // A newer session without an assistant turn retires nothing; a lone session stays.
+    let host = Fake::new(
+        vec![
+            row(OLD, "routing-0001", Some("working"), 1),
+            row(NEW1, "routing-0002", Some("working"), 2),
+        ],
+        vec![],
+        vec![],
+    );
+    host.turns.borrow_mut().retain(|t| t != NEW1);
+    assert!(retire_older(&host, &ctx(dir.path()), &roles).is_empty());
+    let lone = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 1)],
+        vec![],
+        vec![],
+    );
+    assert!(retire_older(&lone, &ctx(dir.path()), &roles).is_empty());
+    // A role outside the required list is never touched.
+    let other = Fake::new(
+        vec![
+            row(OLD, "review-0001", Some("working"), 1),
+            row(NEW1, "review-0002", Some("working"), 2),
+        ],
+        vec![],
+        vec![],
+    );
+    assert!(retire_older(&other, &ctx(dir.path()), &roles).is_empty());
+    assert!(stopped(&other).is_empty());
 }

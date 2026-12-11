@@ -1,7 +1,8 @@
-//! `pg-spawnd session-lifecycle successor <ready marker>|pre-shutdown|boot-resume`.
+//! `pg-spawnd session-lifecycle successor <ready marker>|pre-shutdown|boot-resume|retire`.
 
 use super::{
     lifecycle::{read_json, row_is_live, Ctx, Host, CONFIRM_S},
+    retire,
     shutdown::{boot_resume, pre_shutdown, Resume},
     successor::{self, Outcome},
 };
@@ -16,7 +17,7 @@ use std::{
 };
 
 const USAGE: &str =
-    "usage: session-lifecycle successor <ready-marker.json> | pre-shutdown | boot-resume";
+    "usage: session-lifecycle successor <ready-marker.json> | pre-shutdown | boot-resume | retire";
 
 /// Field 22 of /proc/<pid>/stat, the process start time the daemon roster records.
 fn process_start(pid: i64) -> Option<String> {
@@ -62,6 +63,12 @@ impl Host for Machine {
             String::from_utf8_lossy(&out.stdout).into_owned(),
             String::from_utf8_lossy(&out.stderr).into_owned(),
         ))
+    }
+
+    fn attended(&self, session_id: &str, window_s: u64) -> bool {
+        let home = std::env::home_dir().unwrap_or_default();
+        let marker = super::card::guard_dir(&home).join(format!("{session_id}.attended.json"));
+        crate::session::is_attended(&marker, window_s, self.now())
     }
 
     fn handoff_check(&self) -> Result<(), String> {
@@ -242,6 +249,19 @@ pub fn main(args: &[String], ops: &Path) -> i32 {
                 println!("session-lifecycle: {role}: {outcome:?}");
             }
             i32::from(failed)
+        }
+        Some("retire") if args.len() == 1 => {
+            let roles = match required_roles(ops) {
+                Ok(roles) => roles,
+                Err(error) => {
+                    host.alert(&error);
+                    return 1;
+                }
+            };
+            for (role, stopped) in retire::retire_older(&host, &ctx, &roles) {
+                println!("session-lifecycle: {role}: retired {}", stopped.join(" "));
+            }
+            0
         }
         _ => {
             eprintln!("{USAGE}");

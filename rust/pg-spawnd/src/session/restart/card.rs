@@ -173,13 +173,17 @@ fn ready_marker(spec: &Value, paths: &Paths) -> Value {
     else {
         return Value::Null;
     };
-    let guard = var("AUTOOS_CTX_STATE")
+    policy::load(&guard_dir(&paths.home).join(format!("{session}.ready.json"))).unwrap_or_default()
+}
+
+/// The context guard's state directory: ready markers and attended leases live here.
+pub(super) fn guard_dir(home: &Path) -> PathBuf {
+    var("AUTOOS_CTX_STATE")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             var("XDG_STATE_HOME")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| paths.home.join(".local/state"))
+                .unwrap_or_else(|| home.join(".local/state"))
                 .join("autoos/ctx-guard")
-        });
-    policy::load(&guard.join(format!("{session}.ready.json"))).unwrap_or_default()
+        })
 }

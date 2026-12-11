@@ -3,6 +3,7 @@ pub mod cli;
 pub mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
+pub mod retire;
 pub mod shutdown;
 pub mod successor;
 
