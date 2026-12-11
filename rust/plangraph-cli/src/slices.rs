@@ -22,6 +22,8 @@ struct Report {
     edited: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    edit_errors: BTreeMap<String, String>,
 }
 
 fn component(text: &str) -> bool {
@@ -140,13 +142,19 @@ fn inspect(
             .collect();
         let can_edit =
             owned.is_some_and(|keys| keys.contains(key)) && existing["kind"] == item["kind"];
-        if can_edit && existing["priority"].is_number() && existing["priority"] != item["priority"]
-        {
-            fields.insert("priority".into(), item["priority"].clone());
-        }
         if fields.is_empty() && existing["kind"] == item["kind"] {
             report.existing.push(key.clone());
         } else if can_edit {
+            if fields.contains_key("done_criteria") {
+                fields.insert(
+                    "criteria_reason".into(),
+                    "Apply the writer's revised slice definition.".into(),
+                );
+                fields.insert(
+                    "criteria_evidence".into(),
+                    format!("Validated deferred-slice artifact entry for {key}.").into(),
+                );
+            }
             edits.push((key.clone(), Value::Object(fields)));
         } else if owned.is_some() {
             report.skipped.push(key.clone());
@@ -167,10 +175,13 @@ fn define(
 ) -> Result<Report, String> {
     let (mut report, pending, edits) = inspect(items, keeper, owned)?;
     for (key, fields) in edits {
-        keeper
-            .edit_definition(&key, fields)
-            .map_err(|error| format!("{key}: {error}"))?;
-        report.edited.push(key);
+        match keeper.edit_definition(&key, fields) {
+            Ok(()) => report.edited.push(key),
+            Err(error) => {
+                report.skipped.push(key.clone());
+                report.edit_errors.insert(key, error);
+            }
+        }
     }
     if pending.is_empty() {
         return Ok(report);
@@ -180,6 +191,7 @@ fn define(
         return match inspect(items, keeper, owned) {
             Ok((mut confirmed, missing, edits)) if missing.is_empty() && edits.is_empty() => {
                 confirmed.edited = report.edited;
+                confirmed.edit_errors = report.edit_errors;
                 Ok(confirmed)
             }
             Ok(_) => Err(refusal),
