@@ -68,6 +68,7 @@ with tempfile.TemporaryDirectory() as directory:
     preflight.require_brief_test_files(brief_tests, brief_tests)
 "#;
 
+#[cfg(unix)]
 #[test]
 fn preflight_overrides_private_target_and_holds_shared_lease() {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

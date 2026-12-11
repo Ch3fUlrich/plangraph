@@ -220,16 +220,30 @@ jobs:
     if: *run-suites
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: keeper
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d keeper"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - name: Run README 15-minute path in a clean Python 3.12 container
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          PG_DSN: postgresql://postgres@127.0.0.1:5432/keeper
         run: |
           image=python:3.12
           if ! timeout 90 docker pull "$image"; then
             image=public.ecr.aws/docker/library/python:3.12
             timeout 90 docker pull "$image"
           fi
-          docker run --pull=never --rm -v "${{ github.workspace }}:/src:ro" "$image" bash -c '
+          docker run --pull=never --rm --network "container:$POSTGRES_CONTAINER" -e PG_DSN -v "${{ github.workspace }}:/src:ro" "$image" bash -c '
             set -euo pipefail
             CLONE_CONFIG=$(mktemp)
             printf "[safe]\n\tdirectory = /src\n\tdirectory = /src/.git\n" > "$CLONE_CONFIG"
