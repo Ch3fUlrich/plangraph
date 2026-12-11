@@ -1,13 +1,23 @@
 use super::Driver;
 use serde_json::{json, Value};
 
-/// The slice identities created by the worker, including a legacy registration receipt.
+/// The slice identities created by the worker, including a saved registration receipt.
 pub(crate) fn writer_slice_keys(record: &Value) -> Vec<Value> {
     record["writer_slice_keys"]
         .as_array()
-        .or_else(|| record["writer_slices"]["report"]["created"].as_array())
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_else(|| {
+            registered_keys(&record["writer_slices"]["report"])
+                .cloned()
+                .collect()
+        })
+}
+
+/// Read keys the run submitted and the keeper confirmed, including after a lost reply.
+fn registered_keys(report: &Value) -> impl Iterator<Item = &Value> {
+    ["created", "reconciled"]
+        .into_iter()
+        .flat_map(move |field| report[field].as_array().into_iter().flatten())
 }
 
 /// Persist the interval even when a writer exits with an error. An open
@@ -41,15 +51,13 @@ pub(crate) fn execute_turn(
         if result.is_ok() {
             let receipt = match driver.define_writer_slices(record, &head) {
                 Ok(Some(report)) => {
-                    if let Some(created) = report["created"].as_array() {
-                        let mut owned = writer_slice_keys(record);
-                        for key in created {
-                            if !owned.contains(key) {
-                                owned.push(key.clone());
-                            }
+                    let mut owned = writer_slice_keys(record);
+                    for key in registered_keys(&report) {
+                        if !owned.contains(key) {
+                            owned.push(key.clone());
                         }
-                        record["writer_slice_keys"] = json!(owned);
                     }
+                    record["writer_slice_keys"] = json!(owned);
                     Some(json!({"head": head, "report": report}))
                 }
                 Ok(None) => None,
@@ -72,4 +80,22 @@ pub(crate) fn execute_turn(
         };
         (code, e)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reconciled_create_receipt_owns_only_the_keys_this_run_submitted() {
+        let record = json!({"writer_slices":{"report":{
+            "created":["demo:CREATED"],
+            "reconciled":["demo:RECONCILED"],
+            "existing":["demo:EXISTING", "demo:RECONCILED"],
+        }}});
+        assert_eq!(
+            writer_slice_keys(&record),
+            [json!("demo:CREATED"), json!("demo:RECONCILED")]
+        );
+    }
 }

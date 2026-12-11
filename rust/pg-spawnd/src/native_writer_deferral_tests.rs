@@ -1,5 +1,22 @@
 use super::*;
 
+/// Run a batch that must report a key admitted after its existing commit.
+pub(super) fn typed_steer_batch() -> (Fake, Value) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut driver = Fake {
+        head_script: vec!["base", "final-head"],
+        statuses: vec!["", "", "DONE demo:ADMITTED final-head\n"],
+        scope_addition: true,
+        ..fake()
+    };
+    let record = run(
+        &mut driver,
+        json!({"writer_status_path": temp.path().join("status.txt")}),
+        "Batch writer\n# Run values\n# Items",
+    );
+    (driver, record)
+}
+
 #[test]
 fn native_defers_when_the_host_offers_no_repository_review_seat() {
     let mut driver = Fake {

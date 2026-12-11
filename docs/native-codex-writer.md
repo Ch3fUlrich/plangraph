@@ -163,8 +163,12 @@ When a writer turn reports DONE for its exact HEAD, the native host calls
 `plangraph slices define` with the status artifact, head and keys previously
 created by this run. The command validates the file before opening the keeper.
 It creates missing lanes, revises definitions owned by the run and reports
-conflicting foreign keys as skipped. If a create reply is lost, the command
-checks whether the lanes exist before reporting a refusal.
+conflicting foreign keys as skipped. Criteria revisions carry the reason and
+artifact evidence that the Keeper requires. Revisions preserve stored priority.
+A refused edit is reported by key and the command still submits new lanes.
+If a create reply is lost, the command reads back the definitions it attempted
+to create. Matching read-backs are recorded as `reconciled` and remain owned by
+the writer for later revisions.
 
 The driver saves the writer's head before it registers slices. A malformed file
 gets one correction turn in the same session. The run keeps each registration
@@ -255,6 +259,9 @@ Keeper must show each additional key as claimed by the principal recorded at
 launch. The worker adds verified keys to the run and its `Plan-Item` trailer
 allowlist. Use `--add-item KEY --decision D-ID` on the CLI. The worker checks the
 digest of `native-request.json` at reopen and at the trailer gate.
+If an admission resolves the trailer refusal for an existing commit, the
+worker can resume the same session once to record the new key's disposition
+with HEAD still at that commit.
 
 Native records include each Codex turn's start and end in `writer_turns` and
 the review's `accepted_at` timestamp for the throughput collector.

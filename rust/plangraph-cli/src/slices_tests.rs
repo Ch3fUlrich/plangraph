@@ -15,6 +15,7 @@ struct FakeKeeper {
     rows: BTreeMap<String, Value>,
     writes: usize,
     write_failure: Option<(&'static str, bool)>,
+    edit_failure: Option<&'static str>,
 }
 
 impl SliceKeeper for FakeKeeper {
@@ -22,13 +23,30 @@ impl SliceKeeper for FakeKeeper {
         Ok(self.rows.get(key).cloned())
     }
 
-    fn edit_definition(&mut self, key: &str, fields: Value) -> Result<(), String> {
-        self.rows
-            .get_mut(key)
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
+    fn edit_definition(&mut self, key: &str, mut fields: Value) -> Result<(), String> {
+        let row = self.rows.get_mut(key).unwrap();
+        if fields.get("priority").is_some() {
+            return Err("priority is router-only".into());
+        }
+        let revised_criteria = fields
+            .get("done_criteria")
+            .is_some_and(|value| value != &row["done_criteria"]);
+        let body = fields.as_object_mut().unwrap();
+        for field in ["criteria_reason", "criteria_evidence"] {
+            let audit = body.remove(field);
+            if revised_criteria
+                && !audit
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty() && s.len() <= 600)
+            {
+                return Err(format!("{field} is required when done_criteria changes"));
+            }
+        }
+        if self.edit_failure == Some(key) {
+            return Err("keeper refused edit".into());
+        }
+        row.as_object_mut().unwrap().append(body);
         Ok(())
     }
 
@@ -75,6 +93,8 @@ fn a_writer_may_revise_its_own_slices_and_skips_other_runs_conflicts() {
     let mut keeper = FakeKeeper::default();
     define(&validate(&payload).unwrap(), &mut keeper, None).unwrap();
     payload["items"][0]["title"] = json!("Revised owned slice");
+    payload["items"][0]["done_criteria"] = json!("The revised fixture passes.");
+    payload["items"][0]["priority"] = json!(10);
     payload["items"][1]["title"] = json!("Foreign key collision");
     let owned = BTreeSet::from(["plangraph:EXAMPLE-SLICE".to_owned()]);
     let report = define(&validate(&payload).unwrap(), &mut keeper, Some(&owned)).unwrap();
@@ -89,6 +109,28 @@ fn a_writer_may_revise_its_own_slices_and_skips_other_runs_conflicts() {
         "Foreign key collision"
     );
     assert_eq!(keeper.writes, 1);
+    assert_eq!(
+        keeper.rows["plangraph:EXAMPLE-SLICE"]["done_criteria"],
+        "The revised fixture passes."
+    );
+    assert_eq!(keeper.rows["plangraph:EXAMPLE-SLICE"]["priority"], 5);
+}
+
+#[test]
+fn a_refused_edit_does_not_block_a_new_slice() {
+    let mut payload = example();
+    let mut keeper = FakeKeeper::default();
+    define(&validate(&payload).unwrap(), &mut keeper, None).unwrap();
+    let mut next = payload["items"][0].clone();
+    next["id"] = json!("NEW-SLICE");
+    payload["items"][0]["title"] = json!("Revised slice");
+    payload["items"].as_array_mut().unwrap().push(next);
+    keeper.edit_failure = Some("plangraph:EXAMPLE-SLICE");
+    let owned = BTreeSet::from(["plangraph:EXAMPLE-SLICE".to_owned()]);
+    let report = define(&validate(&payload).unwrap(), &mut keeper, Some(&owned)).unwrap();
+    assert_eq!(report.created, ["plangraph:NEW-SLICE"]);
+    assert_eq!(report.skipped, ["plangraph:EXAMPLE-SLICE"]);
+    assert!(keeper.rows.contains_key("plangraph:NEW-SLICE"));
 }
 
 #[test]
@@ -172,6 +214,10 @@ fn a_lost_create_reply_is_reconciled_without_another_write() {
     let report = define(&items, &mut keeper, None).unwrap();
     assert!(report.created.is_empty());
     assert_eq!(report.existing, ["plangraph:EXAMPLE-SLICE"]);
+    assert_eq!(
+        json!(report)["reconciled"],
+        json!(["plangraph:EXAMPLE-SLICE"])
+    );
     assert_eq!(keeper.writes, 1);
 }
 
