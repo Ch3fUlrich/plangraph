@@ -507,3 +507,40 @@ def test_define_writer_slices_requires_the_sliced_item_key(w, tmp_path):
         assert w.store._item("plangraph:LESSONS-ENFORCE")["depends_on"] == ["plangraph:FOLLOWUP"]
     finally:
         doors.close()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_define_parent_is_atomic(w, tmp_path, capsys, missing):
+    """A file default and an item override feed the same atomic create request."""
+    from types import SimpleNamespace
+    from plangraph.keeper.cli_output_verbs import cmd_define
+    from plangraph.keeper.cli_verbs import RefusedCli
+
+    class Session:
+        json_mode = True
+        calls = 0
+
+        def call(self, method, verb, *, body):
+            assert (method, verb) == ("POST", "create_items")
+            self.calls += 1
+            try:
+                return w.store.create_items(w.p("router"), body["items"])
+            except Refused as exc:
+                raise RefusedCli(exc.code, exc.msg) from exc
+
+    before = _snapshot(w)
+    path = tmp_path / "definitions.json"
+    path.write_text(json.dumps({"parent": "GOAL", "items": [
+        defn("DEFAULT", description="Why: needed\nHow: implement"),
+        defn("OVERRIDE", parent="other:MISSING" if missing else "other:OG",
+             description="Why: needed\nHow: implement")]}))
+    session = Session()
+    assert cmd_define(SimpleNamespace(file=str(path), edit=False), session) == (2 if missing else 0)
+    assert session.calls == 1
+    if missing:
+        assert "other:MISSING" in capsys.readouterr().err
+        assert _snapshot(w) == before
+    else:
+        assert ("demo:GOAL", "demo:DEFAULT", "depends_on") in _edges(w)
+        assert ("other:OG", "demo:OVERRIDE", "depends_on") in _edges(w)
+        assert _problems(w) == []

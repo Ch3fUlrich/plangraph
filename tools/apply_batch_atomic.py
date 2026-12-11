@@ -104,7 +104,8 @@ def send(session, ops, start, source, digest, errors, op_key,
                                    name=batch_label), timeout=session.mutation_timeout)
     except errors as exc:
         if getattr(exc, "code", "") in ("unknown outcome", "unreachable"):
-            return 1, uncertain(identity, submitted)
+            detail = getattr(exc, "msg", "")
+            return 1, uncertain(identity, submitted, f"{detail};" if detail else "")
         first = ops[start - 1]
         return 1, refusal_lines(exc, start - 1,
                                 (first.get("op"), op_key(first)),

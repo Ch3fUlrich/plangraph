@@ -846,5 +846,12 @@ config keys they name, never from absolute paths.
 (`pg grant-apply NAME PROJECT`); the keeper refuses any key outside the granted projects and posts
 one `granted_apply` report line per applied batch to `routing`.
 
+When developing an apply batch, use `--dry-run` to check its shape and run the
+checkout's Keeper definition-text guards without contacting Keeper. Use
+`--dry-run --preview` to check the batch against current Keeper state. Split
+large atomic batches into dependency-closed groups of at most 100 operations.
+If a mutation reports an unknown outcome, reconcile its operation fingerprint
+against Keeper history before retrying. [Batch reference](docs/BATCH.md)
+
 The Bash and context guards have a fail-closed fleet registration and an
 isolated missing-file, crash, and timeout fixture. [Guard hooks](docs/guard-hooks.md)
