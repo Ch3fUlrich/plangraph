@@ -25,7 +25,7 @@ __all__ = ["READ_VERBS", "WRITE_VERBS", "TEXT_DEFAULT", "STATUS",
            "WORKER_VERBS", "worker_write", "JEV_VERBS", "jev_write",
            "SWEEP_READ_VERBS", "check_sweep"]
 
-READ_VERBS = {"ready", "show", "blocked", "waves", "critical_path", "percent",
+READ_VERBS = {"ready", "close_pending", "show", "blocked", "waves", "critical_path", "percent",
               "alerts", "digest", "snapshot", "whoami", "aliases", "needs_you", "review_missing",
               "answers", "progress", "changelog", "audit-meta", "metrics",
               "jev_report", "write_context", "events", "attempts", "spawn_attempt_coverage",

@@ -104,9 +104,14 @@ def test_merge_closes_open_claimed_and_in_review_items_without_a_router(env):
     first = auto(env)
     assert [c["key"] for c in first["closed"]] == ["demo:B", "demo:C"]
     assert [r["key"] for r in first["listed"]] == ["demo:A"]
+    pending, = env.store.close_pending(env.p("reader"), "demo")["items"]
+    assert pending["key"] == "demo:A"
+    assert pending["reason"] == first["listed"][0]["reason"]
+    assert pending["command"] == "pg review-missing --project demo"
     result = auto(env, require_seats=False)
     result["closed"] = first["closed"] + result["closed"]
     assert [c["key"] for c in result["closed"]] == ["demo:B", "demo:C", "demo:A"]
+    assert env.store.close_pending(env.p("reader"), "demo")["items"] == []
     for key in ("demo:A", "demo:B", "demo:C"):
         item = state(env, key)
         assert (item["state"], item["claimed_by"], item["delegate"], item["lease_until"]) == (

@@ -302,3 +302,5 @@ disabled or set `feeder.off`. The host must show positive evidence of one of two
 output, such as `enabled`, `enabled-runtime`, `active` or `activating`, does not count;
 `systemctl --user disable --now pg-feeder.timer` reaches the state), or
 `~/.config/plangraph/feeder.off` exists.
+
+Batch formation excludes Keeper rows marked `merged_on_default`.

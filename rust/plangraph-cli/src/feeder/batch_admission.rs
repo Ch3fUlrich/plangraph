@@ -171,4 +171,14 @@ mod tests {
         let keeper = KeeperFixture(json!({"items":[]}));
         assert!(check(&card, |keys| related_ready(&keeper, repo.path(), keys)).is_ok());
     }
+
+    #[test]
+    fn merged_work_cannot_supply_a_related_ready_item() {
+        let repo = tempfile::tempdir().unwrap();
+        let keeper = KeeperFixture(json!({"items":[
+            {"key":"demo:BATCH-1","merged_on_default":true}
+        ]}));
+        let keys = BTreeSet::from(["demo:BATCH-0".to_owned()]);
+        assert!(!related_ready(&keeper, repo.path(), &keys).unwrap());
+    }
 }

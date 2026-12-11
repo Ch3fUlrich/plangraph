@@ -29,6 +29,7 @@ def _p(sub, name, **kw):
 
 HANDLERS = {
     "ready": cli_verbs.cmd_ready,
+    "close-pending": cli_verbs.cmd_close_pending,
     "attempts": cli_output_verbs.cmd_attempts,
     "show": cli_verbs.cmd_show,
     "claim": cli_verbs.cmd_claim,
@@ -91,6 +92,7 @@ def _add_reads(sub):
     ready.add_argument("--mine", action="store_true", help="only items owned by you (D-953)")
     ready.add_argument("--agent", action="store_true",
                        help="drop operator steps (operator flag or question/decision/operator_task)")
+    _p(sub, "close-pending", help="merged items awaiting closure").add_argument("--project")
 
     show = _p(sub, "show", help="one item, compact")
     show.add_argument("key")

@@ -292,10 +292,21 @@ def test_ready_flags_merged_items_and_sorts_them_last(w, repo):
     text = w.store.ready(w.p("reader"), project="demo")
     lines = text.splitlines()
     assert lines[0].startswith("demo:B |")
-    assert lines[1] == "" and lines[2] == "Needs reconcile:"
-    assert lines[3].startswith("  demo:A |") and "STALE: already merged" in lines[3]
-    assert "NEEDS_RECONCILE: already merged" in lines[3]
-    assert len(lines) == 4   # only the startable item has a top-level key line
+    assert lines[1:] == ["", "Merged awaiting close: 1 (pg close-pending)"]
+    pending = w.store.close_pending(w.p("reader"), project="demo")["items"]
+    assert [row["key"] for row in pending] == [keys[0]]
+    assert pending[0]["reason"]
+    assert pending[0]["command"]
+    snapshot = w.store._snapshot(w.clock.t, fields="merged_on_default", blocks="items")
+    assert {row["key"]: row["merged_on_default"] for row in snapshot["items"] if row["key"] in keys} == {
+        keys[0]: True, keys[1]: False,
+    }
+
+    _git(repo, "revert", "--no-edit", "-m", "1", "HEAD")
+    w.store._work_indexes({"demo"}, fresh=True)
+    ready = w.store.ready_data(w.p("reader"), project="demo")
+    assert {row["key"] for row in ready["items"]} == set(keys)
+    assert w.store.close_pending(w.p("reader"), project="demo")["items"] == []
 
 
 def test_ready_flags_untouched_items_and_superseded_premises(w, decisions):
