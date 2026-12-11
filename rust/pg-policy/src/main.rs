@@ -1,4 +1,5 @@
 //! New-code language policy. All authority is read from committed revisions.
+mod keeper_collection;
 mod line_policy;
 mod part_entry;
 mod plan_items;
@@ -240,6 +241,12 @@ fn run() -> Result<Vec<String>, String> {
         &operators,
         &operator_patterns,
     )?);
+    errors.extend(pg_worker_core::retired::regressions(
+        Path::new("."),
+        old,
+        head,
+    )?);
+    errors.extend(keeper_collection::regressions(Path::new("."), old, head)?);
     Ok(errors)
 }
 
