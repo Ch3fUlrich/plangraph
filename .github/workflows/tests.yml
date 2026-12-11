@@ -1189,9 +1189,6 @@ jobs:
           BASE_SHA: ${{ needs.select.outputs.base }}
         run: |
           set -o pipefail
-          # The tests assert the jail helper path, as the archive path sets it.
-          cargo build --manifest-path rust/Cargo.toml -p pg-jail
-          export PG_JAIL_BIN="${CARGO_TARGET_DIR:-$PWD/rust/target}/debug/pg-jail"
           cargo run --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- fast-checks --rust-test-plan --base "$BASE_SHA" |
             python tools/ci_select.py run-affected-rust --family windows
       - uses: ./.github/actions/cache-save

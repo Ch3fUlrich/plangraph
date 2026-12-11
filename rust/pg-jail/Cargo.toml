@@ -12,7 +12,7 @@ path = "src/lib.rs"
 name = "pg-jail"
 path = "src/main.rs"
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"
 thiserror = "2"
 
