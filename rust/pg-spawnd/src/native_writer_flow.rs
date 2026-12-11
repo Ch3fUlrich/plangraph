@@ -91,19 +91,25 @@ fn run_checked_head(
     driver.save(record).map_err(|e| (6, e))?;
     let started = stage::now();
     let checked = fast_checks_through_infra(driver, record, head);
+    let stamp_failure = (matches!(&checked, Ok(Ok(()))) && !driver.stamped(head))
+        .then(|| format!("fast checks exited successfully without a green stamp for {head}"));
     stage::record(record, "fast_checks", head, started);
     let checked = checked?;
-    record["fast_checks"] = match &checked {
-        Ok(()) => json!({"head":head, "status":"passed"}),
-        Err(failure) => json!({"head":head, "status":"failed", "output":failure}),
+    let failure = checked.as_ref().err().or(stamp_failure.as_ref());
+    record["fast_checks"] = match failure {
+        None => json!({"head":head, "status":"passed"}),
+        Some(failure) => json!({"head":head, "status":"failed", "output":failure}),
     };
-    if checked.is_ok()
+    if failure.is_none()
         && record["review_base"]["head"] == head
         && record["review_base"]["upstream_floor"].is_string()
     {
         record["fast_checks"]["review_base"] = record["review_base"].clone();
     }
     driver.save(record).map_err(|e| (6, e))?;
+    if let Some(failure) = stamp_failure {
+        return Err((7, failure));
+    }
     Ok(checked)
 }
 
@@ -344,12 +350,6 @@ pub(super) fn writer_attempt(
             }
             fixes = 0;
             record.as_object_mut().unwrap().remove("check_fix_from");
-            if !driver.stamped(&head) {
-                return Err((
-                    7,
-                    format!("push requires the green fast-checks stamp for {head}"),
-                ));
-            }
             driver.gates().map_err(|error| (7, error))?;
             if driver.head().map_err(|error| (7, error))? != head {
                 return Err((7, "HEAD changed during publication gates".into()));

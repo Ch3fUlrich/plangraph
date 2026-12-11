@@ -111,7 +111,9 @@ review the full diff and carry forward the previous findings. The HIGH+MED count
 `slow_progress`; `no_session` when Codex
 reported no session ID to resume). ACCEPT starts the affected tests and lints.
 The exact-head receipt at `<git-dir>/fast-checks/<head>` keeps check timings and
-results. Read it with `plangraph fast-checks --stamp-green <head>`. Native receipts
+results. Read it with `plangraph fast-checks --stamp-green <head>`. The worker
+records passing fast checks only after validating the receipt for that head.
+A missing or invalid receipt makes the fast-check result fail. Native receipts
 also enumerate named live checks that the worker skipped.
 
 Native affected checks use the fleet dispatcher to choose the least-loaded
