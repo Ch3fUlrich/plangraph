@@ -58,6 +58,8 @@ pub(super) fn targets<'a>(
                 || tests.join(format!("{target}/main.rs")).is_file()
             {
                 selection.integration.insert(target.to_owned());
+            } else if let Some(source) = included_unit_source(root, owner, path) {
+                selection.unit.extend(unit_test_names(&source));
             }
         } else if relative.starts_with("src/") && relative.ends_with(".rs") {
             let changed = root.join(path);
@@ -72,6 +74,16 @@ pub(super) fn targets<'a>(
         }
     }
     selection
+}
+
+/// Unit modules can include Rust support files from the package's test directory.
+fn included_unit_source(root: &Path, owner: &str, path: &str) -> Option<String> {
+    let file = Path::new(path).file_name()?.to_str()?;
+    let source = std::fs::read_to_string(root.join(path)).ok()?;
+    unit_test_names(&source).next()?;
+    let sources = format!("{owner}/src");
+    pg_worker_core::git::git(root, &["grep", "-q", "-F", "-e", file, "--", &sources]).ok()?;
+    Some(source)
 }
 
 /// Extract test names to pass as libtest filters, including tests in path-named modules.

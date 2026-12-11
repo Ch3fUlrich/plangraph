@@ -822,3 +822,26 @@ esac
         "{lint:?}"
     );
 }
+
+/// A changed test source included by a unit module still selects its Rust tests.
+#[test]
+fn fast_checks_selects_unit_tests_included_from_a_support_file() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .current_dir(root)
+        .args([
+            "fast-checks",
+            "--plan",
+            "--files",
+            "rust/worker/tests/support/harness_server_regressions.rs",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let plan = String::from_utf8(output.stdout).unwrap();
+    let command = plan_line(&plan, "pg-worker/unit/test");
+    assert!(
+        command.contains("cold_start_has_independent_run_budget"),
+        "{command}"
+    );
+}
