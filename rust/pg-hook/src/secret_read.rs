@@ -324,10 +324,7 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
             }
         }
         let words = operands;
-        let command_start = words
-            .iter()
-            .take_while(|w| is_assignment(w))
-            .count();
+        let command_start = words.iter().take_while(|w| is_assignment(w)).count();
         let at = verb_index(&words);
         // `< file` before the verb, as in `< file cat`, or alone as in `$(< file)`.
         for (index, word) in words[..at].iter().enumerate() {
@@ -388,12 +385,10 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
             }
         }
         if verb == "cd"
-            && words[command_start..at]
-                .iter()
-                .all(|wrapper| {
-                    matches!(wrapper.as_str(), "command" | "builtin" | "--")
-                        || RESERVED.contains(&wrapper.as_str())
-                })
+            && words[command_start..at].iter().all(|wrapper| {
+                matches!(wrapper.as_str(), "command" | "builtin" | "--")
+                    || RESERVED.contains(&wrapper.as_str())
+            })
         {
             ctx.chdir(args);
         }

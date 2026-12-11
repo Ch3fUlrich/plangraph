@@ -140,7 +140,8 @@ fn no_build_path_hard_codes_cargo_settings() {
     for file in files {
         // The builder itself, and the fixed four-job scratch jobs of the CI runner (CI never
         // builds incrementally and the jobs run in their own container).
-        if file.ends_with("worker-core/src/rust_build.rs") || file.ends_with("tools/dell_ci_jobs.py")
+        if file.ends_with("worker-core/src/rust_build.rs")
+            || file.ends_with("tools/dell_ci_jobs.py")
         {
             continue;
         }
