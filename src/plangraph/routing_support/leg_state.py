@@ -578,11 +578,16 @@ class LegAdapter:
     def standalone_models():
         """Standalone model ids; a failed discovery is an empty :class:`DiscoveryFailed`."""
         import subprocess
+        from plangraph.spawner.host_ready import harness_path
         from .opencode_render import drop_parent_only_env
+        env = drop_parent_only_env(dict(os.environ))
+        env['PATH'] = harness_path(env)
         try:
             result = subprocess.run(['opencode', 'models', '--standalone'], capture_output=True,
                                     text=True, timeout=8, shell=False, check=True,
-                                    env=drop_parent_only_env(dict(os.environ)))
+                                    env=env)
+        except FileNotFoundError:
+            return DiscoveryFailed('harness_not_found opencode ' + env['PATH'])
         except (OSError, subprocess.SubprocessError) as exc:
             return DiscoveryFailed(type(exc).__name__)
         return result.stdout.splitlines()
@@ -615,6 +620,8 @@ class LegAdapter:
                 states = self.provider.snapshot()
                 listed = self.models() if callable(self.models) else self.models
                 if isinstance(listed, DiscoveryFailed):
+                    if listed.reason.startswith('harness_not_found '):
+                        raise FileNotFoundError(listed.reason)
                     # Not "every model is unlisted": keep the snapshot-error retry and probe.
                     raise RuntimeError(f'model discovery failed: {listed.reason}')
                 served = {self.identity(mid) for mid in listed}
@@ -624,11 +631,16 @@ class LegAdapter:
             except OmniRouteAuthRefused as exc:
                 self._error = str(exc)
                 self._auth_error = exc.evidence
+            except FileNotFoundError as exc:
+                if str(exc).startswith('harness_not_found '):
+                    self._error = f'harness_missing: {exc}'
+                else:
+                    self._error = f'leg_state_snapshot_error: FileNotFoundError: {_redact(str(exc))}'
             except Exception as exc:
                 self._error = f'leg_state_snapshot_error: {type(exc).__name__}: {_redact(str(exc))}'
             self._at = now
         if self._error:
-            return dict(state='down' if self._auth_error else 'unknown', reason=self._error,
+            return dict(state='down' if self._auth_error or self._error.startswith('harness_missing:') else 'unknown', reason=self._error,
                         evidence=dict(self._auth_error) if self._auth_error else None)
         identity = self.identity(leg)
         if identity in self._quarantined and self.store is not None:

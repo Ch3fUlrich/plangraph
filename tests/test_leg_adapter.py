@@ -1,4 +1,6 @@
 """Synthetic boundary regressions, not live acceptance."""
+import os
+import shutil
 import socket
 import subprocess
 from types import SimpleNamespace
@@ -123,6 +125,34 @@ def test_bounded_discovery(monkeypatch):
         return SimpleNamespace(stdout='opencode-go/sample\n')
     monkeypatch.setattr(subprocess, 'run', run)
     assert leg_state.LegAdapter.standalone_models() == ['opencode-go/sample']
+
+
+@pytest.mark.skipif(os.name != "posix", reason="systemd PATH fixture")
+def test_model_discovery_uses_the_spawner_harness_path_and_reports_missing_binary(tmp_path, monkeypatch):
+    """A bare service PATH still reaches the same user installs as spawn and probe."""
+    bindir = tmp_path / ".nvm/versions/node/v24.1.0/bin"
+    bindir.mkdir(parents=True)
+    executable = bindir / "opencode"
+    executable.write_text("#!/bin/sh\nprintf 'opencode-go/sample\\n'\n")
+    executable.chmod(0o755)
+    def run(argv, *, env, **_kwargs):
+        if shutil.which(argv[0], path=env["PATH"]) != str(executable):
+            raise FileNotFoundError(argv[0])
+        return SimpleNamespace(stdout="opencode-go/sample\n")
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("NVM_DIR", raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert leg_state.LegAdapter.standalone_models() == ["opencode-go/sample"]
+
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+    reader, _ = adapter(tmp_path)
+    reader = leg_state.LegAdapter(reader.store, reader.provider, enabled=True)
+    state = reader.leg_status("opencode-go/sample")
+    assert state["state"] == "down"
+    assert state["reason"].startswith("harness_missing: harness_not_found opencode ")
+    assert str(tmp_path / "empty") in state["reason"]
 
 
 def test_discovery_child_never_inherits_parent_only_management_token(monkeypatch):
