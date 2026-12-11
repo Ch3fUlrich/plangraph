@@ -21,3 +21,12 @@ fn lists_wait_reasons_and_alarms_after_the_hour_outside_a_train() {
     let row = Waiting::new("fixture-head".into(), 100, 3700, Status::NoPullRequest);
     assert!(!row.alarm());
 }
+
+#[test]
+fn an_uncounted_acceptance_alarms_as_soon_as_it_is_seen() {
+    let row = Waiting::new("fixture-head".into(), 100, 100, Status::ReviewUncounted);
+    assert!(row.alarm());
+    assert!(row
+        .line()
+        .starts_with("ALARM fixture-head 0 min acceptance no longer counted"));
+}

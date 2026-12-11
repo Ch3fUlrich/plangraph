@@ -40,7 +40,7 @@ clear_after = 1
 
 [[check]]
 id = "pr.ready"
-signal = "an accepted head outside a train has waited over an hour"
+signal = "an ACCEPT stopped counting or an accepted head outside a train has waited over an hour"
 algorithm = "threshold"
 period = 300
 hosts = ["keeper", "worker"]
