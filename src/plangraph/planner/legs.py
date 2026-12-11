@@ -16,7 +16,6 @@ import dataclasses
 import json
 import math
 import os
-import shutil
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -561,10 +560,9 @@ def own_harness_enabled() -> bool:
 
 
 def client_installed(name: str) -> bool:
-    if name == "codex":
-        from plangraph.routing_support.clients import resolve_codex_client
-        return resolve_codex_client()[0] is not None
-    return shutil.which(name) is not None
+    """Check the same host executable that dispatch will use."""
+    from plangraph.routing_support.clients import resolve_harness_client
+    return resolve_harness_client(name)[0] is not None
 
 
 def service_probe(service) -> Callable[[str], bool] | None:

@@ -750,6 +750,10 @@ class SpawnService(SeatSpawnMixin):
                             leg_prompt += ('\n\nThe worker verified the exact-head producer receipt and '
                                            'prebuilt nextest archive at ' + json.dumps(archive_path) +
                                            '. Use the archived tests for this review without rebuilding the candidate.\n')
+                        elif chosen.tool_mode == 'tools':
+                            leg_prompt += '\n\nBuild only as part of a targeted review test allowed by your tools.\n'
+                        else:
+                            leg_prompt += '\n\nThis review seat may not build the candidate.\n'
                     if bounded_seat:
                         watchdog = review_seat_limits(watchdog, time.time())
                     record['launching_leg'] = chosen.id  # the leg in flight, for the stall probe
@@ -767,6 +771,8 @@ class SpawnService(SeatSpawnMixin):
                     bounded_stop = bounded_seat and bounded_review_stop(
                         job.status, job.exit_code, reason, job.events, getattr(job, 'survivors', ()), job.stdout)
                     refused = refusal_record(record, job)
+                    from .exit_outcome import review_auth_required
+                    auth_failed = role == 'review' and not refused and review_auth_required(self, record, chosen, job)
                     dirt = None
                     if (lease is not None and not refused and job.status != 'cancelled'
                             and not getattr(job, 'survivors', ())):
@@ -779,11 +785,11 @@ class SpawnService(SeatSpawnMixin):
                             raise
                         if dirt:
                             record.update(status='failed', exit_code=1, chosen_leg=None,
-                                          reason=REVIEW_CHECKOUT_DIRTY,
+                                          reason='auth_required' if auth_failed else REVIEW_CHECKOUT_DIRTY,
                                           error='review checkout verification failed: ' + dirt,
                                           events=record.get('events', []) + job.events)
                     terminal = refused or dirt or terminal_record(record, job)
-                    if terminal or bounded_stop:
+                    if terminal or (bounded_stop and not auth_failed):
                         if not terminal:
                             record.update(status=job.status, exit_code=job.exit_code, reason=reason,
                                           events=record.get('events', []) + job.events)
@@ -807,7 +813,7 @@ class SpawnService(SeatSpawnMixin):
                                 self._save(record)
                                 continue
                         break
-                    unavailable = fallthrough_reason(self, chosen, job, record, card=card)
+                    unavailable = 'auth_required' if auth_failed else fallthrough_reason(self, chosen, job, record, card=card)
                     # A pin falls through only when its leg is dead; an ordinary failure ends the run on it.
                     pin_ends = chosen.id == pinned_id and not dead_leg(job, stop)
                     if unavailable: job.status, job.exit_code = 'failed', job.exit_code or 1

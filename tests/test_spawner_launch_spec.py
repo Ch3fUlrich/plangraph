@@ -34,6 +34,9 @@ def request_data(tmp_path, monkeypatch):
         return None
     monkeypatch.setattr(spec, 'host_skip_reason_async', available)
     monkeypatch.setattr(spec, 'admitted_by_render', lambda model: True)
+    for harness in ('opencode', 'qodercli'):
+        suffix = '.exe' if os.name == 'nt' else ''
+        (tmp_path / (harness + suffix)).touch(mode=0o755)
     # The real MiMo launch gate requires an existing compatible model entry.
     base = dict(PATH=str(tmp_path), SystemRoot='system', COMSPEC='cmd', TEMP=str(tmp_path),
         OPENCODE_CONFIG_CONTENT=json.dumps({'providers': {'mimo': {
@@ -150,6 +153,13 @@ def test_json(raw):
 def test_unknown(request_data):
     request_data['leg'] = {'id': 'unknown'}
     assert invoke(request_data) == (2, '', 'unknown_leg: unknown leg id\n')
+
+
+def test_native_review_refuses_missing_configured_harness(request_data, tmp_path, monkeypatch):
+    """Native launch reports the search path before handing a command to its supervisor."""
+    missing = tmp_path / 'configured' / 'qodercli'
+    monkeypatch.setenv('PLANGRAPH_QODERCLI_BIN', str(missing))
+    assert invoke(request_data) == (2, '', f'harness_not_found: qodercli {missing}\n')
 
 
 @pytest.mark.parametrize('role', ['implement', 'review'])

@@ -26,7 +26,7 @@ from typing import Any, Mapping
 
 from plangraph.spawner.clients import STDIN_PROMPT_HARNESSES, build_child_env, build_command, build_routing_envelope_headers
 from plangraph.spawner.claude_env import claude_child_env, with_agent_shell
-from plangraph.spawner.claude_stream import final_text, last_stop_reason, render_review_output
+from plangraph.spawner.claude_stream import final_text, last_stop_reason, render_review_output, sandbox_init_failed
 from plangraph.spawner.resolver import detect_model_family
 from plangraph.spawner.gateway_models import record_served_witness
 from plangraph.planner.legs import DEFAULT_LEGS, EXPLICIT_LEGS, mimo_pro_review, role_leg
@@ -440,7 +440,8 @@ class SpawnerRunner:
                 job.events.append({'event': 'render_refused', 'reason': render_reason})
                 return job
 
-            from plangraph.routing_support.clients import CODEX_REVIEW_CLIENT_MISSING, PromptTransportError, codex_review_client, launch_stdin_payload
+            from plangraph.routing_support.clients import (CODEX_REVIEW_CLIENT_MISSING, PromptTransportError,
+                codex_review_client, launch_stdin_payload, resolve_harness_client)
             from .resolver import host_skip_reason_async
             codex, missing_client = codex_review_client(cmd[0], role, job_id, env=child_env)
             unavailable = missing_client or await host_skip_reason_async(dict(model=model_or_combo, harness=cmd[0]), env=child_env)
@@ -452,8 +453,7 @@ class SpawnerRunner:
             if admitted_by_render(model_or_combo):  # trace a later launch failure to D-2869
                 job.events.append({'event': 'admitted_by_render', 'model': model_or_combo})
 
-            import shutil
-            resolved_exe = codex or shutil.which(cmd[0], path=child_env.get("PATH")) or cmd[0]
+            resolved_exe = codex or resolve_harness_client(cmd[0], child_env)[0] or cmd[0]
             try:
                 payload = launch_stdin_payload(cmd, prompt, resolved_exe, is_nt=_is_nt())
             except PromptTransportError as exc:
@@ -725,7 +725,11 @@ class SpawnerRunner:
                 job.events.append(dict(event='model_refusal', stop_reason='refusal',
                                        refusal_text_chars=len(answer[0]) if answer else 0))
                 job.status = 'failed'
-            if job.command and job.command[0] == 'claude' and exit_code == 0:   # D-3605
+            if (job.command and job.command[0] == 'claude' and job.role == 'review'
+                    and job.status in ('completed', 'failed') and sandbox_init_failed(stdout_text)):
+                job.events.append({'event': 'seat_env_failed', 'cause': 'claude_sandbox_init'})
+                job.status, job.exit_code, job.stdout = 'failed', exit_code or 1, ''
+            elif job.command and job.command[0] == 'claude' and exit_code == 0:   # D-3605
                 m = _claude_stream_model(stdout_text)
                 if m is not None and m == requested_model:
                     job.request_side_model = m

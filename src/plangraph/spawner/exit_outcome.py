@@ -15,6 +15,23 @@ from .probe_cleanup import LocalLaunchFault
 
 REVIEW_CHECKOUT_DIRTY = 'review_checkout_dirty'
 
+def review_auth_required(service, record, chosen, job):
+    """Book a failed seat's login diagnostic and surface the login step once."""
+    from plangraph.routing_errors import HARNESS_AUTH_REFUSAL, normalize_output
+    from .leg_probe import key
+    stderr = without_progress(job.stderr) if chosen.harness == 'opencode' else job.stderr
+    if (job.status != 'failed' or getattr(job, 'survivors', ())
+            or not any(HARNESS_AUTH_REFUSAL.match(line) for line in normalize_output(stderr).splitlines())):
+        return False
+    target = _limit_target(service)
+    if not hasattr(target, 'record_auth_required'):
+        from . import leg_state as target
+    if target.record_auth_required(key(chosen)):
+        host = record.get('host', 'the seat host')
+        notify_leg_refused(service, record, chosen, f'auth_required: log in to {chosen.harness} on {host}')
+    job._dead_leg = 'auth_required'
+    return True
+
 #: Verdicts a guard or a cancel owns.  No later fallthrough outcome may stomp
 #: them and terminal_reason never pops them (M9/M15, Q14).
 TERMINAL_REASONS = ('git_config_mutated', 'writer_no_changes', 'cancelled', 'reasoning_output_limit',
@@ -36,7 +53,10 @@ def is_opencode(job):
 
 
 def failure_reason(job, stop=None, *, harness=None):
+    """Report the leg's structured failure before falling back to its output."""
     for event in getattr(job, 'events', ()):
+        if event.get('event') == 'seat_env_failed':
+            return 'seat_env_failed'
         if event.get('event') == 'inline_review_no_verdict':
             return 'no_verdict: ' + event['reason']
     opencode = harness == 'opencode' or is_opencode(job)
@@ -318,6 +338,9 @@ def fallthrough_reason(service, chosen, job, record, *, card=None):
             e.get('event') in TERMINAL_REASONS
             for e in (*record.get('events', ()), *getattr(job, 'events', ()))):
         return None   # terminal verdicts must stop dispatch, not merely keep their name
+    if any(event.get('event') == 'seat_env_failed' for event in getattr(job, 'events', ())):
+        job._dead_leg = 'seat_env_failed'
+        return job._dead_leg
     streams = (job.stdout, job.stderr)
     if record.get('role') == 'review':
         # A diagnostic label alone is not quota evidence; validate its payload.
@@ -431,7 +454,10 @@ def terminal_reason(record, job=None):
             if record.get(field):
                 record[field] = without_progress(record[field])
     reason = record.get('reason')
-    if reason in TERMINAL_REASONS:
+    if reason in TERMINAL_REASONS or reason == 'auth_required':
+        return
+    if last_reason == 'auth_required' and record.get('status') == 'failed':
+        record['reason'] = last_reason
         return
     if record.get('status') in ('failed', 'refused'):
         diagnostic = '\n'.join(record.get(key) or '' for key in ('error', 'stderr', 'stderr_tail'))

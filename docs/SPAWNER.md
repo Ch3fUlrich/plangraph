@@ -591,6 +591,10 @@ Candidates with noticeably inferior core utility ($> \epsilon$ points lower) can
 The catalog query exposes sourced observations, effort, harness and staleness in `benchmark_rows`. See [verified benchmarks](spawner-benchmarks.md). [Snapshot recovery](spawner-leg-state.md#snapshot-read-errors-slice-1) covers bare model reads at launch.
 
 Continue with [review protocol, interfaces, and operations](spawner-operations.md); see [OOM policy](../deploy/oom-policy.md) for repository checks versus live-pressure evidence.
+
+Review login and sandbox initialization failures use the recorded reason from [refused dispatch](spawner-operations.md#refused-dispatch-d-3605-a). A clean checkout lets the dispatcher try the next eligible leg.
+The [host executable resolver](lean-review-harness.md#harness-lookup) is shared by planning, discovery, probes and native launch preparation. Host bootstrap can supply installed tools even when the service starts with an empty PATH.
+Repository review prompts state the build allowance for the seat. A verified test archive supplies the replay without rebuilding.
 The served-model probe cache has a five-minute freshness bound,
 not a five-minute completion or delivery SLA; see the operations guide for details.
 
