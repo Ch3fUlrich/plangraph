@@ -783,11 +783,8 @@ class SpawnService(SeatSpawnMixin):
                                           reason='auth_required' if auth_failed else REVIEW_CHECKOUT_DIRTY,
                                           error='review checkout verification failed: ' + dirt,
                                           events=record.get('events', []) + job.events)
-                    if auth_failed and not dirt:
-                        record.update(status='failed', exit_code=job.exit_code or 1, chosen_leg=None,
-                                      reason='auth_required', events=record.get('events', []) + job.events)
-                    terminal = refused or dirt or auth_failed or terminal_record(record, job)
-                    if terminal or bounded_stop:
+                    terminal = refused or dirt or terminal_record(record, job)
+                    if terminal or (bounded_stop and not auth_failed):
                         if not terminal:
                             record.update(status=job.status, exit_code=job.exit_code, reason=reason,
                                           events=record.get('events', []) + job.events)
@@ -811,7 +808,7 @@ class SpawnService(SeatSpawnMixin):
                                 self._save(record)
                                 continue
                         break
-                    unavailable = fallthrough_reason(self, chosen, job, record, card=card)
+                    unavailable = 'auth_required' if auth_failed else fallthrough_reason(self, chosen, job, record, card=card)
                     # A pin falls through only when its leg is dead; an ordinary failure ends the run on it.
                     pin_ends = chosen.id == pinned_id and not dead_leg(job, stop)
                     if unavailable: job.status, job.exit_code = 'failed', job.exit_code or 1

@@ -76,18 +76,36 @@ def test_leg_down_s_env_is_validated(tmp_path, monkeypatch):
         assert state['evidence']['reset_at'] == 1900
 
 
-def test_probe_writes_through_the_reader_store(tmp_path):
+def test_probe_writes_through_the_reader_store(tmp_path, monkeypatch):
+    """Exercise probe booking with a simulated timeout after dispatch."""
     from plangraph.spawner import leg_probe
-    from plangraph.spawner.runner import SpawnerRunner
+    from plangraph.spawner.host_ready_source import CARGO_BUILD
+    from plangraph.spawner.probe_cleanup import gate_dispatch
 
-    async def factory(*args, **kwargs):
-        return await asyncio.create_subprocess_exec(
-            sys.executable, '-c', 'import time; time.sleep(60)', **kwargs)
+    class Runner:
+        async def spawn(self, **kwargs):
+            gate_dispatch(enter=True)
+            return SimpleNamespace(job_id='fixture', status='running', exit_code=None)
+
+        async def cancel(self, job_id):
+            assert job_id == 'fixture'
+
+    async def timeout_after_dispatch(runner, job, deadline):
+        assert job.job_id == 'fixture'
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(leg_probe, '_await_completion', timeout_after_dispatch)
+    async def probe():
+        token = CARGO_BUILD.set({'primary': str(tmp_path / 'target')})
+        try:
+            return await leg_probe.probe(Runner(), SimpleNamespace(model=model, harness='agy'),
+                                         timeout_s=60, store=store)
+        finally:
+            CARGO_BUILD.reset(token)
 
     store = LegStateStore(tmp_path / 'legs.sqlite')
-    runner = SpawnerRunner(process_factory=factory)
     model = 'gemini-4-hydrogen-medium'
-    result = asyncio.run(leg_probe.probe(runner, SimpleNamespace(model=model, harness='agy'), timeout_s=.3, store=store))
+    result = asyncio.run(probe())
     assert result['ok'] is False
     assert result['reason'] == 'timeout' and not result['infra']
     assert store.leg_status('agy/' + model)['state'] == 'reprobe'
