@@ -67,6 +67,8 @@ After two no-commit resumes the run ends exit 7 `no_commit`.
 Once the batch is written, the worker runs the repository's seconds-fast gates,
 including formatting and Clippy for the changed crates, file size, code and docs
 policy, item trailers and private scrub.
+Pre-review Cargo lints use the writer's reserved target and the shared Rust
+build settings for incremental compilation, debug information and parallel jobs.
 The writer records the exact candidate head and review basis before launching a review.
 The basis records the destination base, the upstream fork, the observed main and
 the selected diff base. The review worker checks the upstream fork against its own
