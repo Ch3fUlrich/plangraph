@@ -647,10 +647,11 @@ class LegAdapter:
         """Standalone model ids; a failed discovery is an empty :class:`DiscoveryFailed`."""
         import subprocess
         from .opencode_render import drop_parent_only_env
+        from plangraph.spawner.host_ready import harness_path
         try:
             result = subprocess.run(['opencode', 'models', '--standalone'], capture_output=True,
                                     text=True, timeout=8, shell=False, check=True,
-                                    env=drop_parent_only_env(dict(os.environ)))
+                                    env=drop_parent_only_env(dict(os.environ, PATH=harness_path(os.environ))))
         except (OSError, subprocess.SubprocessError) as exc:
             return DiscoveryFailed(type(exc).__name__)
         return result.stdout.splitlines()

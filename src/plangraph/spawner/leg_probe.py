@@ -227,7 +227,7 @@ def _local_fault_result(fault, start):
                 local_fault=fault.public(), seconds=time.monotonic() - start, stderr_excerpt='')
 
 
-async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_recovery=None):
+async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_recovery=None, exact_reply=False):
     """One real commit task (or tiny OK prompt for reviews) in a disposable dir; infra failures book no leg state.
 
     D-3465: a moved caller HEAD reports ``ok=False``, "probe leaked into caller
@@ -327,7 +327,7 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rec
                 exhausted = any(e.get('event') == 'opencode_reasoning_exhausted'
                                 for e in (getattr(job, 'events', None) or ()))
                 answer = (getattr(job, 'stdout', None) or '').strip()
-                strict = quota_recovery is not None or getattr(leg, 'id', None) == REVIEW_HYDROGEN
+                strict = exact_reply or quota_recovery is not None or getattr(leg, 'id', None) == REVIEW_HYDROGEN
                 answered = answer == 'OK' if strict else bool(answer)
                 ok = (getattr(job, 'status', None) == 'completed'
                       and not getattr(job, 'exit_code', 0)
@@ -424,6 +424,32 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rec
     if serving:
         result['state'] = 'probe_failed_leg_serving'
     return result
+
+
+async def probe_served_legs():
+    """Check this host's active OpenCode legs with its own listing and a tiny model call."""
+    from plangraph.planner.legs import leg_active, spawnable_legs
+    from .runner import SpawnerRunner
+
+    legs = tuple(leg for leg in spawnable_legs() if leg.harness == 'opencode' and leg_active(leg))
+    listing = await asyncio.to_thread(leg_state.LegAdapter.standalone_models)
+    listed = {leg_state.LegAdapter.identity(model) for model in listing}
+    runner = SpawnerRunner()
+    slots = asyncio.Semaphore(4)
+
+    async def check(leg, scratch):
+        """Probe a listed model without writing into the normal quota or liveness store."""
+        if isinstance(listing, leg_state.DiscoveryFailed):
+            return leg.id, dict(served=False, reason=listing.reason)
+        if leg_state.LegAdapter.identity(leg.model) not in listed:
+            return leg.id, dict(served=False, reason='not_listed')
+        async with slots:
+            store = leg_state.LegStateStore(Path(scratch) / (leg.id + '.sqlite'))
+            result = await probe(runner, leg, timeout_s=8, store=store, role='review', exact_reply=True)
+        return leg.id, dict(served=result['ok'], reason='probe_ok' if result['ok'] else result['reason'])
+
+    with tempfile.TemporaryDirectory(prefix='plangraph-served-legs-') as scratch:
+        return dict(await asyncio.gather(*(check(leg, scratch) for leg in legs)))
 
 _INFLIGHT = {}
 

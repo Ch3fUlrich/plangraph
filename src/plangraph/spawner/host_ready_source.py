@@ -434,6 +434,49 @@ def checkout_floor(worktree, drives, default):
 
 
 HOST_TIMEOUT = 120
+SERVED_LEGS_INTERVAL = 60 * 60
+
+
+def served_leg_rows(output):
+    """Validate and scrub the remote model-status map before publishing it."""
+    rows = json.loads(output)
+    if not isinstance(rows, dict):
+        raise ValueError("invalid served_legs")
+    result = {}
+    for leg, row in rows.items():
+        if (not re.fullmatch(r'[A-Za-z0-9_.-]+', leg) or not isinstance(row, dict)
+                or type(row.get('served')) is not bool or not isinstance(row.get('reason'), str)):
+            raise ValueError("invalid served leg")
+        result[leg] = dict(served=row['served'], reason=clean(row['reason']))
+    return result
+
+
+def recent_served_legs(path, now):
+    """Reuse an hourly host sample across the faster readiness sweeps."""
+    try:
+        saved = json.loads(path.read_text())
+        checked = saved['served_legs_checked_at']
+        if 0 <= now - checked < SERVED_LEGS_INTERVAL:
+            rows = served_leg_rows(json.dumps(saved['served_legs']))
+            return dict(served_legs=rows, served_legs_checked_at=checked)
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return {}
+
+
+def served_digest(records):
+    """Summarize each host's most recent model probe results."""
+    parts = []
+    for record in sorted(records, key=lambda row: row['host']):
+        rows = record.get('served_legs')
+        if rows is None:
+            continue
+        failed = [f"{leg} {row['reason']}" for leg, row in sorted(rows.items()) if not row['served']]
+        summary = f"{record['host']} {len(rows) - len(failed)}/{len(rows)}"
+        if failed:
+            summary += ' (' + '; '.join(failed) + ')'
+        parts.append(summary)
+    return 'legs served per host: ' + '; '.join(parts) if parts else None
 
 
 def python_test_tools(measure, fail, prefix, repo, unit=None, spawner=None):
@@ -457,6 +500,7 @@ def python_test_tools(measure, fail, prefix, repo, unit=None, spawner=None):
 
 
 def probe_host(name, config, state, runner, timeout, *, persist):
+    """Measure and publish readiness using this host's configured command transport."""
     record = dict(host=name, ok=False, checked_at=None, failures=[], reachable=False,
                   mem_available_mb=None, disk_free_gb=None, checkout_sha=None,
                   main_sha=None, doctor_ok=None, keeper_ok=None,
@@ -469,6 +513,8 @@ def probe_host(name, config, state, runner, timeout, *, persist):
     def fail(check, reason):
         if check == 'startup-writability':
             record['startup_writability_error'] = clean(reason)
+        elif check == 'served-legs':
+            record['served_legs_error'] = clean(reason)
         else:
             record['failures'].append(clean(f'{check}: {reason}'))
 
@@ -682,6 +728,13 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                 return sum(row['status'] == 'running' for row in runs)
             record['live_runs'] = measure('runs', prefix + run_probe, count_live_runs,
                                           **spawner(run_probe))
+            if config.get('sample_served_legs'):
+                record.update(recent_served_legs(Path(state) / (name + '.json'), time.time()))
+                if 'served_legs' not in record:
+                    served = 'host_ready --served-legs'
+                    rows = measure('served-legs', prefix + served, served_leg_rows, **spawner(served))
+                    if rows is not None:
+                        record.update(served_legs=rows, served_legs_checked_at=time.time())
             if record['mem_available_mb'] is not None and record['mem_available_mb'] < config['floor_mb']:
                 fail('memory', 'below_floor')
             drives = record.get('work_drives')

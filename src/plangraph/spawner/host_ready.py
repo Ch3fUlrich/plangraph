@@ -26,7 +26,7 @@ from .host_ready_source import (
     pool_slot_roots as _pool_slot_roots,
     record_disk_floor_alarm as _record_disk_floor_alarm,
     _lock_identity, _physical_cargo_target, _try_cargo_lock, prune_stale_private_targets,
-    HOST_TIMEOUT, probe_host, python_test_tools,
+    HOST_TIMEOUT, probe_host, python_test_tools, served_digest,
 )
 
 MAX_AGE = 600
@@ -723,10 +723,12 @@ def check_host(name, config, state, runner=subprocess.run, timeout=HOST_TIMEOUT)
 
 
 def main(argv=None):
+    """Run the readiness sweep or a readout command on the current host."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--test-tools', metavar='REPO')
+    parser.add_argument('--served-legs', action='store_true')
     parser.add_argument('--unit')
     parser.add_argument('--cargo-run', nargs=argparse.REMAINDER, metavar='CARGO_ARG')
     parser.add_argument('--cargo-cache-env', type=Path, metavar='GITHUB_ENV')
@@ -746,6 +748,11 @@ def main(argv=None):
         return subprocess.call(['cargo', *args.cargo_run], env=_cargo_cache_env(os.environ))
     if args.test_tools:
         print(json.dumps(pre_push_report(args.test_tools, args.unit)))
+        return 0
+    if args.served_legs:
+        import asyncio
+        from .leg_probe import probe_served_legs
+        print(json.dumps(asyncio.run(probe_served_legs())))
         return 0
     from .overflow import host_config, placement_config, readiness_dir, registry_caps
     from plangraph.fleet_sync.genconfig import work_mounts
@@ -776,13 +783,16 @@ def main(argv=None):
     except OSError:
         pass  # Each host reports its own guarded write failure below.
     with ThreadPoolExecutor(max_workers=max(1, len(hosts))) as pool:
-        futures = [pool.submit(check_host, name, cfg, state) for name, cfg in hosts.items()]
+        futures = [pool.submit(check_host, name, dict(cfg, sample_served_legs=True), state)
+                   for name, cfg in hosts.items()]
         records = [future.result() for future in futures]
     if args.json:
         print(json.dumps(records))
     else:
         for record in records:
             print(record['host'] + (' ok' if record['ok'] else ' FAIL ' + '; '.join(record['failures'])))
+        if digest := served_digest(records):
+            print(digest)
     for record in records:
         for failure in record['failures']:
             check, _, reason = failure.partition(': ')
