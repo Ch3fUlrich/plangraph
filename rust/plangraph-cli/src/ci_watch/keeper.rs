@@ -123,9 +123,9 @@ fn refusal_message(status: u16, body: &Value) -> String {
         .to_owned()
 }
 
-/// Authentication, permission and request validation refusals require changed input or access.
+/// Permission and request validation refusals need changed input. A refused token (401) is repaired without it.
 fn permanent_refusal(status: u16, body: &Value) -> bool {
-    matches!(status, 401 | 403 | 413 | 422)
+    matches!(status, 403 | 413 | 422)
         || (status == 404 && body["error"] == "not_found")
         || (status == 400
             && body["error"]
