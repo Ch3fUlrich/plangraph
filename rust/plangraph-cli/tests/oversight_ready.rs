@@ -1,10 +1,10 @@
 #![cfg(unix)]
 
 use pg_worker_core::executable_test_support::write_private_executable;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{fs, process::Command};
 
-/// Only a green, reviewed, unfolded exact head generates one READY finding.
+/// Exact accepted heads outside a train alarm once per observation without duplicating inbox rows.
 #[test]
 fn ready_head_waits_an_hour_and_is_reported_once() {
     let home = tempfile::tempdir().unwrap();
@@ -13,11 +13,12 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
     let draft = "c".repeat(40);
     let unreviewed = "d".repeat(40);
     let folded = "e".repeat(40);
-    let now = chrono::Utc::now();
-    let since = now - chrono::Duration::minutes(61);
-    let stamp = since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let train = "f".repeat(40);
+    let main = "1".repeat(40);
+    // Keep the fixture well past the threshold regardless of execution speed.
+    let since = chrono::Utc::now() - chrono::Duration::hours(2);
     let root = home.path().join(".local/state/plangraph");
-    for (i, head) in [&red, &draft, &folded].into_iter().enumerate() {
+    for (i, head) in [&ready, &red, &draft, &folded].into_iter().enumerate() {
         let run = root.join(format!("runs/run-fixture{i}"));
         fs::create_dir_all(&run).unwrap();
         fs::write(
@@ -30,66 +31,105 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
     let receipts = root.join("landing/delta-acceptance");
     fs::create_dir_all(&receipts).unwrap();
     fs::write(
-        receipts.join(format!("{ready}.json")),
-        json!({"head":ready,"run_id":"run-train","accepted_at":since.timestamp()}).to_string(),
+        receipts.join(format!("{train}.json")),
+        json!({"head":train,"run_id":"run-train","accepted_at":since.timestamp()}).to_string(),
     )
     .unwrap();
-    let mut pulls = Vec::new();
-    for (i, head) in [&ready, &red, &draft, &unreviewed, &folded]
+
+    let pulls: Vec<_> = [&ready, &red, &draft, &unreviewed, &folded, &train]
         .into_iter()
         .enumerate()
-    {
-        pulls.push(
+        .map(|(i, head)| {
+            let branch = if head == &train {
+                "land/train-fixture"
+            } else {
+                "lane/fixture"
+            };
             json!({"number":i+1,"draft":head==&draft,"base":{"ref":"main"},
-            "head":{"sha":head,"ref":"land/train-fixture"}}),
-        );
-    }
+                "head":{"sha":head,"ref":branch,"repo":{"full_name":"Team/Repo"}}})
+        })
+        .collect();
+    let detail =
+        |head: &str| json!({"head":{"sha":head},"state":"open","mergeable":true,"draft":false});
     let script = format!(
         "#!/bin/sh\ncase \"$*\" in
            *required_status_checks*) echo '{{\"checks\":[{{\"context\":\"tests\",\"app_id\":42}}]}}';;
-           *pulls*) echo '{}';;
-           *compare*{folded}*) echo '{{\"status\":\"behind\"}}';;
-           *compare*) echo '{{\"status\":\"ahead\"}}';;
+           *branches/main) echo '{{\"commit\":{{\"sha\":\"{main}\"}}}}';;
+           *pulls/1) echo '{}';;
+           *pulls/2) echo '{}';;
+           *pulls[?]*) echo '{}';;
+           *compare/{folded}...{main}) echo '{{\"status\":\"ahead\"}}';;
+           *compare/*) echo '{{\"status\":\"diverged\"}}';;
            *check-runs*)
              case \"$*\" in
                *{ready}*) head={ready}; conclusion=success;;
                *{red}*) head={red}; conclusion=failure;;
                *) exit 1;;
              esac
-             printf '{{\"check_runs\":[{{\"head_sha\":\"%s\",\"name\":\"tests\",\"status\":\"completed\",\"conclusion\":\"%s\",\"app\":{{\"id\":42}},\"completed_at\":\"{stamp}\"}}]}}' \"$head\" \"$conclusion\";;
+             printf '{{\"check_runs\":[{{\"head_sha\":\"%s\",\"name\":\"tests\",\"status\":\"completed\",\"conclusion\":\"%s\",\"app\":{{\"id\":42}}}}]}}' \"$head\" \"$conclusion\";;
            *) exit 1;;
          esac",
+        detail(&ready),
+        detail(&red),
         json!(pulls)
     );
-    let git = home.path().join("git");
-    let gh = home.path().join("gh");
-    write_private_executable(git, "#!/bin/sh\necho https://example.test/team/repo.git");
-    write_private_executable(gh, script);
+    write_private_executable(
+        home.path().join("git"),
+        "#!/bin/sh\ncase \"$*\" in *'remote get-url origin') echo https://example.test/team/repo.git;; *) exit 128;; esac",
+    );
+    write_private_executable(home.path().join("gh"), script);
     let command = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
             .env_clear()
             .env("PATH", home.path())
             .env("HOME", home.path())
             .env("PLANGRAPH_ENV_FILE", home.path().join("empty.env"))
-            .arg("oversight")
             .args(args)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap()
     };
-    let line = format!("READY 1 {ready} since {stamp}: merge?");
+    let expected = [
+        (&ready, "ready #1", json!({"ready":1})),
+        (&red, "gate red #2 \"tests\"", json!({"red":[2,"tests"]})),
+        (&draft, "draft #3", json!({"draft":3})),
+    ];
     for _ in 0..2 {
-        let pass = command(&["run", "--check", "pr.ready"]);
+        let pass = command(&["oversight", "run", "--check", "pr.ready"]);
         assert_eq!(
             pass.lines()
-                .filter(|s| s.starts_with("READY "))
-                .collect::<Vec<_>>(),
-            [line.as_str()]
+                .filter(|line| line.starts_with("ALARM "))
+                .count(),
+            3
         );
+        for (head, suffix, _) in &expected {
+            assert!(
+                pass.lines()
+                    .any(|line| line.starts_with(&format!("ALARM {head} "))
+                        && line.ends_with(&format!("min {suffix}"))),
+                "{pass}"
+            );
+        }
     }
-    let inbox = command(&["inbox", "--open", "--json"]);
-    let rows: Vec<serde_json::Value> = serde_json::from_str(inbox.lines().last().unwrap()).unwrap();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0]["summary"], line);
+    let inbox = command(&["oversight", "inbox", "--open", "--json"]);
+    let rows: Vec<Value> = serde_json::from_str(inbox.lines().last().unwrap()).unwrap();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for (head, _, state) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row["evidence"]["head"] == *head)
+            .unwrap();
+        assert_eq!(row["evidence"]["status"], state);
+        assert!(row["evidence"]["age_seconds"].as_i64().unwrap() > 3600);
+    }
+    let waiting = command(&["land-train", "waiting", "--repo", "."]);
+    assert!(
+        waiting
+            .lines()
+            .any(|line| line.starts_with(&format!("ACCEPTED {train} "))
+                && line.ends_with("in train #6")),
+        "{waiting}"
+    );
+    assert!(!waiting.contains(&unreviewed) && !waiting.contains(&folded));
 }
