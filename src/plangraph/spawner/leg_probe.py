@@ -23,6 +23,7 @@ from .probe_cleanup import LocalLaunchFault, OWNED, ProbeLaunch
 
 PROMPT = 'Create a file ok.txt containing the single word ok, then git add it and git commit -m probe. Do nothing else.'
 REVIEW_PROMPT = 'Reply with the single word OK. Do not create a plan or any other file.'
+REPROBE_LIMITED = 60 * 60
 
 #: The probe repo and its child commit ignore the operator's global/system git
 #: config (M11): a host commit.gpgsign=true or global core.hooksPath must never
@@ -226,7 +227,7 @@ def _local_fault_result(fault, start):
                 local_fault=fault.public(), seconds=time.monotonic() - start, stderr_excerpt='')
 
 
-async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_reprobe=False):
+async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_recovery=None):
     """One real commit task (or tiny OK prompt for reviews) in a disposable dir; infra failures book no leg state.
 
     D-3465: a moved caller HEAD reports ``ok=False``, "probe leaked into caller
@@ -325,7 +326,8 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
                 exhausted = any(e.get('event') == 'opencode_reasoning_exhausted'
                                 for e in (getattr(job, 'events', None) or ()))
                 answer = (getattr(job, 'stdout', None) or '').strip()
-                answered = answer == 'OK' if quota_reprobe or getattr(leg, 'id', None) == REVIEW_HYDROGEN else bool(answer)
+                strict = quota_recovery is not None or getattr(leg, 'id', None) == REVIEW_HYDROGEN
+                answered = answer == 'OK' if strict else bool(answer)
                 ok = (getattr(job, 'status', None) == 'completed'
                       and not getattr(job, 'exit_code', 0)
                       and answered and not exhausted)
@@ -401,7 +403,10 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
     if not infra:
         caller = 'review-probe' if review_mode else 'leg-probe'
         if ok:
-            state.record_probe_pass(key(leg), caller=caller)
+            if quota_recovery:
+                state.record_probe_pass(key(leg), caller=caller, recovered=quota_recovery)
+            else:
+                state.record_probe_pass(key(leg), caller=caller)
         elif quota:
             for model in quota_models(key(leg), leg.harness):
                 state.record_harness_limit(model, quota, caller, harness=leg.harness,
@@ -608,32 +613,32 @@ async def probe_many(runner, legs=(), all_writers=False, timeout=None, *, all_re
     state = _store_for(runner)
     state = state.store if getattr(state, 'enabled', False) else state
     scheduled = all_reviewers and not all_writers and not ids
+    reprobed = set()
     for leg in selected:
         model = key(leg)
+        pool = leg_state.quota_key(model)
         status = (state.agy_probe_status(model)
                   if scheduled and leg.harness == 'agy' else state.leg_status(model))
         evidence = status.get('evidence') or {}
         limited = status.get('state') == 'limited'
-        quota_reprobe = False
-        if (limited and scheduled and leg.harness == 'agy' and evidence.get('status') == 429
+        recovery = None
+        if (limited and scheduled and leg.harness == 'agy' and pool not in reprobed and evidence.get('status') == 429
                 and leg_state.routing_status(status).get('state') == 'limited'):
-            now = time.time()
-            last_attempt = state.last_probe_attempt_ts(model, now=now)
-            if evidence.get('caller') == 'review-probe':
-                last_attempt = max(last_attempt or 0, evidence['ts'])
-            quota_reprobe = last_attempt is None or now - last_attempt >= 3600
-        if limited and not quota_reprobe:
+            recovery = state.reserve_agy_reprobe(model, REPROBE_LIMITED, now=time.time())
+        if recovery is None and (limited or pool in reprobed):
             # Same row shape as a probed result (reason/seconds/infra included):
             # every probe-row reader keeps working on skipped rows.
-            results.append(dict(id=leg.id, ok=False, reason='limited', infra=False, seconds=0.0,
-                                skipped='limited',
+            reason = 'limited' if limited else 'pool_reprobed'
+            results.append(dict(id=leg.id, ok=False, reason=reason, infra=False, seconds=0.0,
+                                skipped=reason,
                                 reset_at=evidence.get('reset_at')))
             continue
         # Honor the recorded review selection for dual-role legs.
-        probe_role = 'review' if quota_reprobe or role == 'review' or leg.id in review_ids else role
+        probe_role = 'review' if recovery is not None or role == 'review' or leg.id in review_ids else role
         probe_kwargs = {'role': probe_role} if probe_role is not None else {}
-        if quota_reprobe:
-            probe_kwargs['quota_reprobe'] = True
+        if recovery is not None:
+            reprobed.add(pool)
+            probe_kwargs['quota_recovery'] = recovery
         results.append(dict(id=leg.id, **await probe(runner, leg, timeout_s=timeout, store=state, **probe_kwargs)))
     reply = dict(ok=all(row['ok'] for row in results if not row.get('skipped')),
                  probes=results,

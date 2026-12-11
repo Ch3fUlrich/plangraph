@@ -240,12 +240,42 @@ class LegStateStore:
         with self._connect() as db:
             db.execute("INSERT INTO leg_events VALUES (NULL,?,?,?,?,?,?,?,?,?,?)", (leg, account, combo, status, _redact(body), None if reset is None else reset - now, reset, now, caller, "provider-response"))
 
-    def record_probe_pass(self, leg, caller, now=None, account=None, combo=None):
+    def record_probe_pass(self, leg, caller, now=None, account=None, combo=None, *, recovered=()):
+        """Record liveness and retire the verified 429 bookings captured before the call."""
         leg = agy_model_key(leg)
         if not caller:
             raise LegStateError("requires successful provider response caller")
         with self._connect() as db:
             db.execute("INSERT INTO leg_events VALUES (NULL,?,?,?,?,?,?,?,?,?,?)", (leg, account, combo, 200, "", None, None, time.time() if now is None else now, caller, "provider-probe"))
+            db.executemany("UPDATE leg_events SET source='recovered-' || source WHERE id=? "
+                           "AND status=429 AND source IN ('harness-stderr','provider-response')",
+                           ((event_id,) for event_id in recovered))
+
+    def reserve_agy_reprobe(self, leg, interval, *, now):
+        """Claim one probe per pool interval and capture only unscoped bookings it can verify."""
+        pool = quota_key(leg)
+        keys = _event_keys(pool, pool.startswith("agy:"))
+        matching = "leg_key IN (" + ",".join("?" for _ in keys) + ") AND ts<=?"
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            recent = db.execute(
+                "SELECT 1 FROM leg_events WHERE " + matching + " AND ts>? AND "
+                "(source IN ('liveness-probe','review-liveness-probe','provider-probe',"
+                "'probe_failed_leg_serving','agy-quota-reprobe') OR "
+                "(status=429 AND caller='review-probe' AND source IN ('harness-stderr','provider-response'))) LIMIT 1",
+                (*keys, now, now - interval),
+            ).fetchone()
+            if recent:
+                return None
+            booked = db.execute(
+                "SELECT id FROM leg_events WHERE " + matching + " AND status=429 "
+                "AND source IN ('harness-stderr','provider-response') AND account IS NULL AND combo IS NULL",
+                (*keys, now),
+            )
+            recovery = tuple(row['id'] for row in booked)
+            db.execute("INSERT INTO leg_events (leg_key,status,ts,caller,source) "
+                       "VALUES (?,0,?,'review-probe','agy-quota-reprobe')", (pool, now))
+            return recovery
 
     def record_probe_fail(self, leg, reason, caller, now=None, down_s=None, account=None, combo=None, *, serving=False, stderr_excerpt=''):
         if not leg or not caller or not reason:
@@ -320,7 +350,8 @@ class LegStateStore:
             with sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True) as db:
                 db.row_factory = sqlite3.Row
                 rows = db.execute(
-                    "SELECT * FROM leg_events WHERE leg_key IN (" + ",".join("?" for _ in keys) + ") AND " + _SCOPE + " AND ts<=? ORDER BY ts DESC,id DESC",
+                    "SELECT * FROM leg_events WHERE leg_key IN (" + ",".join("?" for _ in keys) + ") AND " + _SCOPE
+                    + " AND ts<=? AND source NOT LIKE 'recovered-%' AND source!='agy-quota-reprobe' ORDER BY ts DESC,id DESC",
                     (*keys, account, combo, now))
                 rows = list(rows)
                 if agy and leg == "agy:" + _AGY_GEMINI_POOL[0]:
@@ -466,8 +497,14 @@ def record_provider_response(leg, status, body, headers, caller, now=None, accou
     return _default_store().record_provider_response(leg, status, body, headers, caller, now, account, combo)
 
 
-def record_probe_pass(leg, caller, now=None, account=None, combo=None):
-    return _default_store().record_probe_pass(leg, caller, now, account, combo)
+def record_probe_pass(leg, caller, now=None, account=None, combo=None, *, recovered=()):
+    """Record a probe pass in the default store."""
+    return _default_store().record_probe_pass(leg, caller, now, account, combo, recovered=recovered)
+
+
+def reserve_agy_reprobe(leg, interval, *, now):
+    """Reserve a scheduled Antigravity probe in the default store."""
+    return _default_store().reserve_agy_reprobe(leg, interval, now=now)
 
 
 def record_harness_limit(leg, line, caller, now=None, account=None, combo=None, down_s=None, *, harness=None):
