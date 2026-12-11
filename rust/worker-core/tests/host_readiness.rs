@@ -81,6 +81,39 @@ fn prompts_login_version_and_memory_are_independent_failures() {
 }
 
 #[test]
+fn a_user_hook_is_trusted_only_with_codex_trust_record() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let hooks = home.path().join("hooks.json");
+    std::fs::write(
+        &hooks,
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"a"},{"type":"command","command":"b"}]}]}}"#,
+    )
+    .unwrap();
+    let key = |n: u8| {
+        let key = format!("{}:session_start:0:{n}", hooks.display());
+        format!(
+            "[hooks.state.{}]\ntrusted_hash = 'sha256:x'\n",
+            serde_json::to_string(&key).unwrap()
+        )
+    };
+    for (config, trusted) in [
+        (String::new(), false),
+        (key(0), false),
+        (key(0) + &key(1), true),
+        (key(0) + &key(1) + "[[hooks.Stop]]\n", false),
+    ] {
+        std::fs::write(home.path().join("config.toml"), &config).unwrap();
+        let read = pg_worker_core::host_readiness::settings(
+            home.path(),
+            project.path(),
+            "workspace-write".into(),
+        );
+        assert_eq!(read.unwrap().hooks_trusted, trusted, "{config}");
+    }
+}
+
+#[test]
 fn reads_trust_and_update_settings_without_executing_hooks() {
     let tmp = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
