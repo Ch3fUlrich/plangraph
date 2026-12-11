@@ -967,7 +967,7 @@ def test_standalone_overflow_cli_danger_full_access_refuses_before_resources(tmp
     assert [r['status'] for r in saved if r.get('refusal') == 'SpawnRefused'] == ['refused']
 
 
-@pytest.mark.parametrize('case', ['clean', 'dirty', 'switch-closed', 'worker-refuses'])
+@pytest.mark.parametrize('case', ['clean', 'dirty', 'dirty-local', 'switch-closed', 'worker-refuses'])
 def test_registered_implement_cwd_ships_exact_commit_from_controller(tmp_path, monkeypatch, case):
     from plangraph.routing_errors import SpawnRefused
     from plangraph.spawner import git_guard
@@ -987,7 +987,7 @@ def test_registered_implement_cwd_ships_exact_commit_from_controller(tmp_path, m
                   public_repo_ids={'demo': str(source)})
     monkeypatch.setattr(o, 'registry_caps', lambda: {})
     monkeypatch.setattr(o, 'placement_config', lambda *_: config)
-    monkeypatch.setattr(o, 'placement_policy', lambda *_: ('controller', True))
+    monkeypatch.setattr(o, 'placement_policy', lambda *_: ('controller', case != 'dirty-local'))
     monkeypatch.setattr(o, 'local_limits', lambda *_: (2048, 3000))
     monkeypatch.setattr(o, 'ready_records', lambda *_: {'worker': dict(row)})
     monkeypatch.setattr(o, 'worker_host_refusal', lambda *_: None)
@@ -999,6 +999,11 @@ def test_registered_implement_cwd_ships_exact_commit_from_controller(tmp_path, m
         (work / 'untracked').touch()
         with pytest.raises(SpawnRefused, match='commit.*native-codex'):
             seat_spawn.admit(service, options, card=card)
+        assert not calls
+    elif case == 'dirty-local':
+        # Nothing leaves the controller, so the edits stay where they are and the run starts there.
+        (work / 'untracked').touch()
+        assert seat_spawn.admit(service, options, card=card) is None
         assert not calls
     elif case in ('switch-closed', 'worker-refuses'):
         if case == 'worker-refuses':

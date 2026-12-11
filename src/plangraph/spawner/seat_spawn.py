@@ -291,7 +291,7 @@ def admit(service, options, *, card=None, preview=False):
     local_worker = not orchestration_only and (bool(local_host) or bool(native_writer_review(card)))
     if preview and not (remote_first or compare_local):
         return None
-    checkout_head = overflow.clean_checkout_head(cwd) if placed_cwd else None
+    checkout_head = None  # pinned once a remote host is chosen: only a shipped checkout must be clean
     role_mb, floor = overflow.local_limits(registry, role)
     _, memory = resources(service)
     named = (options.get('cwd') or (card or {}).get('cwd') or
@@ -462,6 +462,8 @@ def admit(service, options, *, card=None, preview=False):
                 break
             name = decision.host
             attempted_remote = True
+            if placed_cwd and checkout_head is None:
+                checkout_head = overflow.clean_checkout_head(cwd)
             try:
                 if pinned_cwd:
                     raise overflow.RemoteRefusal('explicit cwd cannot overflow to another checkout')
