@@ -1,5 +1,7 @@
 //! Hourly throughput collection in the landing database, with UTC daily rollups.
+mod ancestry;
 mod database;
+mod readiness;
 mod report;
 mod runs;
 pub mod weekly;
@@ -44,6 +46,38 @@ fn git(args: &[&str]) -> Result<String, String> {
     )
     .map_err(|e| format!("cannot read main history: {e}"))?;
     String::from_utf8(output).map_err(|_| "non-UTF8 Git response".into())
+}
+
+/// Read the parent graph with a deadline and without the one-megabyte probe output cap.
+fn git_ancestry(reference: &str) -> Result<String, String> {
+    use std::{
+        io,
+        time::{Duration, Instant},
+    };
+    let mut command = Command::new("git");
+    pg_worker_core::host_command::isolate_git(&mut command);
+    command.args([
+        "rev-list",
+        "--parents",
+        "--topo-order",
+        "--reverse",
+        "--end-of-options",
+        reference,
+    ]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    pg_worker_core::host_command::capture_until(
+        &mut command,
+        Some((deadline, deadline)),
+        &mut false,
+        false,
+        |output| {
+            if !output.status.success() {
+                return Err(io::Error::other("git rev-list failed"));
+            }
+            String::from_utf8(output.stdout).map_err(io::Error::other)
+        },
+    )
+    .map_err(|error| format!("cannot read main ancestry: {error}"))
 }
 
 fn arrivals(reference: &str, project: &str, start: i64, end: i64) -> Result<Vec<Arrival>, String> {
@@ -128,26 +162,30 @@ fn train_arrivals(
     start: i64,
     end: i64,
 ) -> Result<Vec<Arrival>, String> {
-    let ancestor =
-        |older: &str, newer: &str| git(&["merge-base", "--is-ancestor", older, newer]).is_ok();
+    let landings = db.landings(repo)?;
+    if !landings
+        .iter()
+        .any(|landing| (start..end).contains(&landing.at))
+    {
+        return Ok(Vec::new());
+    }
     let main = git(&[
         "rev-parse",
         "--verify",
         "--end-of-options",
         &format!("{reference}^{{commit}}"),
     ])?;
-    let main = main.trim();
-    let landings: Vec<database::Landing> = db
-        .landings(repo)?
-        .into_iter()
-        .filter(|landing| ancestor(&landing.sha, main))
-        .collect();
+    let history = git_ancestry(main.trim())?;
+    let locations = ancestry::locations(&history, &landings);
     let mut trains = Vec::new();
     for landing in &landings {
         let (sha, at, parts) = (&landing.sha, &landing.at, &landing.parts);
         if !(start..end).contains(at) {
             continue;
         }
+        let Some(location) = locations.get(sha.as_str()) else {
+            continue;
+        };
         // A merge commit names its own base: the first parent is main as the train met it, so what the merge
         // brought is exactly `first-parent..landed`, whatever else landed before. A fast-forward has no such
         // record: its base is the latest recorded landing in its ancestry (the one no other ancestor landing
@@ -158,24 +196,14 @@ fn train_arrivals(
             landing.mode.as_deref(),
             Some("train-pr-merge" | "single-pr")
         );
-        let merge =
-            merging && git(&["rev-parse", "--verify", "--quiet", &format!("{sha}^2")]).is_ok();
-        let (base, tip) = if merge {
-            (format!("{sha}^1"), format!("{sha}^2"))
-        } else {
-            let earlier: Vec<&String> = landings
-                .iter()
-                .map(|other| &other.sha)
-                .filter(|other| *other != sha && ancestor(other, sha))
-                .collect();
-            let Some(base) = earlier.iter().find(|candidate| {
-                earlier
-                    .iter()
-                    .all(|other| other == *candidate || !ancestor(candidate, other))
-            }) else {
-                continue;
-            };
-            ((*base).clone(), sha.clone())
+        let (base, tip) = match location.parents.as_slice() {
+            [first, second, ..] if merging => (first.as_str(), second.as_str()),
+            _ => {
+                let Some(base) = location.earlier else {
+                    continue;
+                };
+                (base, sha.as_str())
+            }
         };
         let range = format!("{base}..{sha}");
         let Ok(listing) = git(&["rev-list", "--parents", "--reverse", "-n", "20000", &range])
@@ -203,10 +231,7 @@ fn train_arrivals(
             .collect();
         if part_heads.is_empty() {
             // A train of one part with no merge: its tip is the part's head.
-            part_heads.extend(
-                git(&["rev-parse", "--verify", &format!("{tip}^{{commit}}")])
-                    .map(|s| s.trim().to_owned()),
-            );
+            part_heads.push(tip.to_owned());
         }
         trains.push(Arrival {
             sha: sha.clone(),
@@ -324,6 +349,9 @@ fn execute(home: &Path, env: &Env, args: &[String]) -> Result<Value, String> {
             &db, env, repo, project, reference, Path::new(keeper), timestamp(start)?..timestamp(end)?,
         ),
         [verb, repo] if verb == "report" => db.report(repo),
+        [verb, repo, project, keeper] if verb == "observe-ready" => {
+            readiness::observe(&db, env, repo, project, Path::new(keeper))
+        }
         [verb, repo, project, reference, keeper] if verb == "tick" => {
             let end = Utc::now().timestamp().div_euclid(HOUR) * HOUR;
             db.check_landing()?;
@@ -335,7 +363,7 @@ fn execute(home: &Path, env: &Env, args: &[String]) -> Result<Value, String> {
             let end = end.min(start.saturating_add(31 * 24 * HOUR));
             collect(&db, env, repo, project, reference, Path::new(keeper), start..end)
         }
-        _ => Err("usage: plangraph throughput collect FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT FROM_UTC UNTIL_UTC | throughput tick FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT | throughput report FORGE_REPO".into()),
+        _ => Err("usage: plangraph throughput collect FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT FROM_UTC UNTIL_UTC | throughput tick FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT | throughput observe-ready FORGE_REPO KEEPER_PROJECT KEEPER_SNAPSHOT | throughput report FORGE_REPO".into()),
     }
 }
 

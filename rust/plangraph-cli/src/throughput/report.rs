@@ -13,13 +13,12 @@ fn accept_source(connection: &Connection) -> rusqlite::Result<&'static str> {
     })
 }
 
-/// The landings whose parts were joined from verified history; before any collection, every landing counts as the
-/// first collector's equality join did.
-fn joined_source(connection: &Connection) -> rusqlite::Result<&'static str> {
+/// Landings with a proved join, using the legacy equality join before the first collection.
+fn joined_source(connection: &Connection, accept: &str) -> rusqlite::Result<String> {
     Ok(if table_exists(connection, "throughput_train_join")? {
-        "throughput_train_join"
+        "throughput_train_join".into()
     } else {
-        "(SELECT repo,landed_sha FROM landing)"
+        format!("(SELECT repo,sha AS landed_sha FROM {accept})")
     })
 }
 
@@ -43,7 +42,7 @@ impl Db {
         let query = |sql: &str| query(&transaction, sql, repo);
         let accept = accept_source(&transaction).map_err(database_error)?;
         let quota_table = quota_source(&transaction).map_err(database_error)?;
-        let joined = joined_source(&transaction).map_err(database_error)?;
+        let joined = joined_source(&transaction, accept).map_err(database_error)?;
         // Verified samples are always reported; whether the train's parts are all there is told apart.
         let complete = format!(
             "EXISTS(SELECT 1 FROM {joined} j WHERE j.repo=l.repo AND j.landed_sha=l.landed_sha)"
@@ -107,6 +106,7 @@ impl Db {
             optional("left_out")?,
             optional("fix_tasks")?,
         );
+        let red_main = optional("red_main")?;
         let in_window = "EXISTS(SELECT 1 FROM throughput_hourly h WHERE h.repo=l.repo
             AND unixepoch(l.landed_at)>=h.bucket AND unixepoch(l.landed_at)<h.through)";
         let build = "CASE WHEN unixepoch(l.landed_at)>=unixepoch(l.build_started_at)
@@ -114,6 +114,7 @@ impl Db {
         let trains = query(&format!("SELECT l.train,l.landed_sha,l.landed_at,json_array_length(l.parts) AS parts,
             {build} AS build_seconds,
             1+{reruns} AS attempts, {reruns} AS ci_reruns, {left_out} AS drops, {fix_tasks} AS fix_tasks,
+            {red_main} AS red_runs,
             1.0*({build})/60/NULLIF(json_array_length(l.parts),0) AS minutes_per_merged_batch,
             CASE WHEN COUNT(a.head)>0 OR {complete} THEN COUNT(a.head) END AS accepted_parts,
             CASE WHEN COUNT(a.head)>0 THEN AVG(a.seconds) END AS accept_to_main_seconds,
@@ -127,9 +128,10 @@ impl Db {
             (SELECT COALESCE(SUM(json_array_length(l.parts)),0) FROM landing l WHERE l.repo=h.repo
                 AND unixepoch(l.landed_at)>=h.bucket AND unixepoch(l.landed_at)<h.through) AS batches_merged
             FROM throughput_hourly h WHERE h.repo=?1 ORDER BY h.bucket")?;
+        let readiness = super::readiness::report(&transaction, repo)?;
         transaction.commit().map_err(database_error)?;
         Ok(
-            json!({"days":days,"hours":hours,"trains":trains,"writers":writers,"models":models,"quota":quota,"week_over_week":weeks}),
+            json!({"days":days,"hours":hours,"trains":trains,"writers":writers,"models":models,"quota":quota,"week_over_week":weeks,"readiness":readiness}),
         )
     }
 }

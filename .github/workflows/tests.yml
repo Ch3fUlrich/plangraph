@@ -435,14 +435,16 @@ jobs:
           PYTEST_SHARD_SLOWEST_OUT: ${{ runner.temp }}/pytest-slowest.txt
           PYTEST_SHARD_TELEMETRY_OUT: ${{ runner.temp }}/pytest-shard-telemetry.json
           PYTEST_SHARD_DURATIONS_OUT: ${{ runner.temp }}/pytest-durations.json
+          SHARD_DURATIONS_INPUT: ${{ github.workspace }}/deploy/ci-watch/pytest-durations-general.json
         uses: ./.github/actions/bounded-step
         with:
           seconds: 1485
           command: |
             # With a committed durations file the shards are cut by measured time: the same file in every shard, so
             # each test id still runs in exactly one. The artifact below is the next input; without the file the cut is by hash.
-            durations=deploy/ci-watch/pytest-durations-general.json
-            if [ -f "$durations" ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/$durations"; fi
+            if [ -f "$SHARD_DURATIONS_INPUT" ]; then
+              export PYTEST_SHARD_DURATIONS_FILE="$SHARD_DURATIONS_INPUT"
+            fi
             explicit_pg=(tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py)
             mapfile -t keeper_files < <({
               printf '%s\n' "${explicit_pg[@]}" tests/test_keeper_*.py
@@ -746,12 +748,14 @@ jobs:
         env:
           BASE_SHA: ${{ needs.select.outputs.base }}
           PYTEST_SHARD_DURATIONS_OUT: ${{ runner.temp }}/pytest-durations.json
+          SHARD_DURATIONS_INPUT: ${{ github.workspace }}/deploy/ci-watch/pytest-durations-postgres.json
         uses: ./.github/actions/bounded-step
         with:
           seconds: 1785
           command: |
-            durations=deploy/ci-watch/pytest-durations-postgres.json
-            if [ -f "$durations" ]; then export PYTEST_SHARD_DURATIONS_FILE="$PWD/$durations"; fi
+            if [ -f "$SHARD_DURATIONS_INPUT" ]; then
+              export PYTEST_SHARD_DURATIONS_FILE="$SHARD_DURATIONS_INPUT"
+            fi
             mapfile -t FILES < <({
               printf '%s\n' tests/test_keeper_*.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
               grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py

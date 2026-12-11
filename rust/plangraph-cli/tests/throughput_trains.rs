@@ -358,5 +358,7 @@ INSERT INTO throughput_accept VALUES('fixture/repo','oldsha',1763683300,900,'old
 
 #[path = "throughput_trains/ancestry.rs"]
 mod ancestry;
+#[path = "throughput_trains/report_coverage.rs"]
+mod report_coverage;
 #[path = "throughput_trains/upgrade.rs"]
 mod upgrade;

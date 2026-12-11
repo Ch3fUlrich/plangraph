@@ -314,7 +314,8 @@ impl Db {
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
             ON CONFLICT(repo,head) DO UPDATE SET sha=excluded.sha,landed=excluded.landed,
             seconds=excluded.seconds,model=excluded.model,tokens=excluded.tokens,commits=excluded.commits,legacy=0
-            WHERE throughput_accept_part.legacy=1 OR throughput_accept_part.sha=excluded.sha",
+            WHERE throughput_accept_part.legacy=1 OR
+              (throughput_accept_part.sha=excluded.sha AND throughput_accept_part.landed=excluded.landed)",
         )?;
         let mut train_row = connection.prepare(
             "INSERT INTO throughput_accept_part(repo,head,sha,landed,seconds,model,tokens,commits)
