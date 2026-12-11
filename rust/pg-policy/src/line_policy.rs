@@ -1,4 +1,4 @@
-//! Check changed lines per commit, starting when the line policy entered the history.
+//! Check changed lines per commit once the comparison base contains the policy.
 use super::{blocked_suffix, git, matches};
 use regex::Regex;
 use std::path::Path;
@@ -18,24 +18,6 @@ impl Edit<'_> {
             .extension()
             .is_some_and(|suffix| suffix.eq_ignore_ascii_case("py"))
     }
-}
-
-/// Find the introduction of the policy in the proposed history, including through merges.
-fn installation(revision: &str) -> Result<Option<String>, String> {
-    Ok(git(&[
-        "log",
-        "--reverse",
-        "--topo-order",
-        "--full-history",
-        "--diff-filter=A",
-        "--format=%H",
-        revision,
-        "--",
-        INSTALL_PATH,
-    ])?
-    .lines()
-    .next()
-    .map(str::to_owned))
 }
 
 /// Compare ordinary commits to their parent and two-parent merges to Git's automatic merge.
@@ -182,21 +164,12 @@ pub(super) fn check(
     operators: &[&str],
     operator_patterns: &[&str],
 ) -> Result<Vec<String>, String> {
-    // The gate binds from the base that holds it; the train that installs it is not judged by it.
-    let Some(installed) = installation(base)? else {
+    if git(&["ls-tree", "--name-only", base, "--", INSTALL_PATH])?.is_empty() {
         return Ok(Vec::new());
-    };
-    let ancestry = git(&["rev-list", "--parents", "-n", "1", &installed])?;
+    }
     let range = format!("{base}..{head}");
-    let excluded: Vec<_> = ancestry
-        .split_whitespace()
-        .skip(1)
-        .map(|parent| format!("^{parent}"))
-        .collect();
-    let mut args = vec!["rev-list", "--reverse", "--topo-order", "--parents", &range];
-    args.extend(excluded.iter().map(String::as_str));
     let mut errors = Vec::new();
-    for row in git(&args)?.lines() {
+    for row in git(&["rev-list", "--reverse", "--topo-order", "--parents", &range])?.lines() {
         let mut words = row.split_whitespace();
         let commit = words.next().ok_or("missing revision in checked history")?;
         let parents = words.count();
