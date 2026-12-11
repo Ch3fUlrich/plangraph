@@ -1,0 +1,1 @@
+- Host sync installs and verifies the controller fleet ops directory beside the installed launcher.
