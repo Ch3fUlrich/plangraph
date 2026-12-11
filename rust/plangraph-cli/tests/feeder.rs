@@ -292,7 +292,7 @@ fn brief_is_deterministic_and_preserves_every_house_rule_and_item_field() {
     let c = card(&item, "/repo", "/reviews", &Policy::default());
     assert_eq!(
         c,
-        json!({"run_kind":"native-codex","repo":"/repo","base_ref":"refs/heads/main",
+        json!({"run_kind":"native-codex","repo":"/repo","base_ref":"refs/heads/alpha-good",
         "item_key":item.key,"review_dir":"/reviews","estimate_tokens":100000,"files":item.files})
     );
 }

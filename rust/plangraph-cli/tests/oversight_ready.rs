@@ -4,7 +4,7 @@ use pg_worker_core::executable_test_support::write_private_executable;
 use serde_json::json;
 use std::{fs, process::Command};
 
-/// Only a green, reviewed, unfolded exact head generates one READY finding.
+/// Report each overdue accepted head once, with its current landing status.
 #[test]
 fn ready_head_waits_an_hour_and_is_reported_once() {
     let home = tempfile::tempdir().unwrap();
@@ -17,7 +17,7 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
     let since = now - chrono::Duration::minutes(61);
     let stamp = since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let root = home.path().join(".local/state/plangraph");
-    for (i, head) in [&red, &draft, &folded].into_iter().enumerate() {
+    for (i, head) in [&ready, &red, &draft, &folded].into_iter().enumerate() {
         let run = root.join(format!("runs/run-fixture{i}"));
         fs::create_dir_all(&run).unwrap();
         fs::write(
@@ -27,13 +27,6 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
         )
         .unwrap();
     }
-    let receipts = root.join("landing/delta-acceptance");
-    fs::create_dir_all(&receipts).unwrap();
-    fs::write(
-        receipts.join(format!("{ready}.json")),
-        json!({"head":ready,"run_id":"run-train","accepted_at":since.timestamp()}).to_string(),
-    )
-    .unwrap();
     let mut pulls = Vec::new();
     for (i, head) in [&ready, &red, &draft, &unreviewed, &folded]
         .into_iter()
@@ -41,15 +34,18 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
     {
         pulls.push(
             json!({"number":i+1,"draft":head==&draft,"base":{"ref":"main"},
-            "head":{"sha":head,"ref":"land/train-fixture"}}),
+            "state":"open","mergeable":true,"head":{"sha":head,"ref":"lane/fixture"}}),
         );
     }
     let script = format!(
         "#!/bin/sh\ncase \"$*\" in
            *required_status_checks*) echo '{{\"checks\":[{{\"context\":\"tests\",\"app_id\":42}}]}}';;
+           *branches/main*) echo '{{\"commit\":{{\"sha\":\"{}\"}}}}';;
+           *pulls/1*) echo '{}';;
+           *pulls/2*) echo '{}';;
            *pulls*) echo '{}';;
-           *compare*{folded}*) echo '{{\"status\":\"behind\"}}';;
-           *compare*) echo '{{\"status\":\"ahead\"}}';;
+           *compare*{folded}*) echo '{{\"status\":\"ahead\"}}';;
+           *compare*) echo '{{\"status\":\"behind\"}}';;
            *check-runs*)
              case \"$*\" in
                *{ready}*) head={ready}; conclusion=success;;
@@ -59,11 +55,17 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
              printf '{{\"check_runs\":[{{\"head_sha\":\"%s\",\"name\":\"tests\",\"status\":\"completed\",\"conclusion\":\"%s\",\"app\":{{\"id\":42}},\"completed_at\":\"{stamp}\"}}]}}' \"$head\" \"$conclusion\";;
            *) exit 1;;
          esac",
+        "f".repeat(40),
+        pulls[0],
+        pulls[1],
         json!(pulls)
     );
     let git = home.path().join("git");
     let gh = home.path().join("gh");
-    write_private_executable(git, "#!/bin/sh\necho https://example.test/team/repo.git");
+    write_private_executable(
+        git,
+        "#!/bin/sh\ncase \"$*\" in\n*'remote get-url origin'*) echo https://example.test/team/repo.git;;\n*'rev-parse '*) echo .git;;\n*) exit 128;;\nesac",
+    );
     write_private_executable(gh, script);
     let command = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
@@ -79,18 +81,37 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
         String::from_utf8(output.stdout).unwrap()
     };
     // The waiting-head report names the head, its age in minutes and why it has not landed.
-    let line = format!("ALARM {ready} 61 min ready #1");
+    let statuses = [
+        (&ready, "ready #1"),
+        (&red, "gate red #2 \"tests\""),
+        (&draft, "draft #3"),
+    ];
+    let mut last_alarms = Vec::new();
     for _ in 0..2 {
         let pass = command(&["run", "--check", "pr.ready"]);
-        assert_eq!(
-            pass.lines()
-                .filter(|s| s.starts_with("ALARM "))
-                .collect::<Vec<_>>(),
-            [line.as_str()]
-        );
+        let alarms: Vec<_> = pass.lines().filter(|s| s.starts_with("ALARM ")).collect();
+        assert_eq!(alarms.len(), statuses.len(), "{pass}");
+        for (head, status) in statuses {
+            let prefix = format!("ALARM {head} ");
+            let suffix = format!(" min {status}");
+            let alarm = alarms
+                .iter()
+                .find(|line| line.starts_with(&prefix))
+                .unwrap_or_else(|| panic!("missing alarm for {head}: {pass}"));
+            let minutes: u64 = alarm
+                .strip_prefix(&prefix)
+                .and_then(|value| value.strip_suffix(&suffix))
+                .unwrap_or_else(|| panic!("unexpected readiness alarm: {alarm}"))
+                .parse()
+                .unwrap();
+            assert!(minutes >= 61, "{alarm}");
+        }
+        last_alarms = alarms.into_iter().map(str::to_owned).collect();
     }
     let inbox = command(&["inbox", "--open", "--json"]);
     let rows: Vec<serde_json::Value> = serde_json::from_str(inbox.lines().last().unwrap()).unwrap();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0]["summary"], line);
+    assert_eq!(rows.len(), last_alarms.len(), "{rows:?}");
+    for alarm in last_alarms {
+        assert!(rows.iter().any(|row| row["summary"] == alarm), "{rows:?}");
+    }
 }

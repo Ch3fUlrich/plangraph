@@ -241,6 +241,25 @@ fn assert_landing_modes_refuse_overdue_release(
         forge.join("gh"),
         include_str!("../../../tests/merge_batch_gh_stub.py"),
     );
+    let matrix: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
+        toml::from_str(include_str!("../../../deploy/ci-watch/matrix.toml")).unwrap();
+    let jobs: Vec<_> = matrix["hosted"]
+        .iter()
+        .map(|(name, suite)| {
+            let step = match suite.as_str() {
+                "python" => Some("pytest (affected_tests.py run)"),
+                "postgres" => Some(
+                    "pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)",
+                ),
+                _ => None,
+            };
+            let steps: Vec<_> = step
+                .into_iter()
+                .map(|name| json!({"name": name, "status": "completed", "conclusion": "success"}))
+                .collect();
+            json!({"name": name, "status": "completed", "conclusion": "success", "steps": steps})
+        })
+        .collect();
     fs::write(
         forge.join("state.json"),
         json!({
@@ -250,7 +269,8 @@ fn assert_landing_modes_refuse_overdue_release(
                 "headRefName": "batch/fixture", "baseRefName": "main", "isDraft": false,
                 "statusCheckRollup": [{"conclusion": "SUCCESS"}]
             }},
-            "checks": {"100": [{"name": "ci-gate", "bucket": "pass"}]}
+            "checks": {"100": [{"name": "ci-gate", "bucket": "pass"}]},
+            "run_jobs": {"100": jobs}
         })
         .to_string(),
     )

@@ -11,6 +11,7 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
     let primary = fixture.path().join("target");
     git(root, &["init", "-q"]);
     write_fixture_selector(root);
+    fs::write(root.join("README.md"), "Slot checkout fixture\n").unwrap();
     for (dir, name) in [
         ("worker", "pg-worker"),
         ("spikes/temporal-spike", "temporal-spike"),
