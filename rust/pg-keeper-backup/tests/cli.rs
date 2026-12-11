@@ -200,6 +200,25 @@ fn dump_verify_follows_the_live_table_count_and_fails_on_a_different_listing() {
 }
 
 #[test]
+fn restore_verification_detects_changed_decisions_at_the_same_table_and_event_counts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("docker.log");
+    let file = tmp.path().join(names::dump_name(19200, DAY));
+    std::fs::write(&file, "PGDMP seq=19200").unwrap();
+    let args = ["restore-test", "--file", file.to_str().unwrap()];
+    let intact = run(&args, &log, false);
+    assert!(intact.status.success(), "{}", text(&intact));
+
+    for mode in ["changed", "missing", "extra"] {
+        let changed = run_env(&args, &log, false, &[("FAKE_DOCKER_DECISIONS", mode)]);
+        assert!(!changed.status.success(), "{mode}: {}", text(&changed));
+        assert!(text(&changed).contains("scratch decision rows differ from archive"));
+        assert!(!text(&changed).contains("fixture ruling"));
+        assert!(!log.with_extension("log.scratch").exists());
+    }
+}
+
+#[test]
 fn restore_test_defaults_to_the_live_count_and_tables_overrides_it() {
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("docker.log");

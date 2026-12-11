@@ -4,6 +4,17 @@
 
 use std::io::Write;
 
+const FIRST_DECISION: &str = "D-9001\tfixture ruling\\nsecond line\t[\"demo:A\"]";
+const SECOND_DECISION: &str = "D-9002\tanother fixture ruling\t[]";
+
+/// Print a decision table as the plain COPY output of pg_dump or pg_restore.
+fn decision_copy(rows: &[&str]) {
+    print!(
+        "COPY keeper.decisions (id, text, closes) FROM stdin;\n{}\n\\.\n",
+        rows.join("\n")
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Ok(path) = std::env::var("FAKE_DOCKER_LOG") {
@@ -45,6 +56,20 @@ fn main() {
         std::process::exit(1);
     };
     match tool[0].as_str() {
+        "pg_dump"
+            if tool
+                .windows(2)
+                .any(|pair| pair == ["--table", "\"keeper\".decisions"]) =>
+        {
+            match std::env::var("FAKE_DOCKER_DECISIONS").as_deref() {
+                Ok("changed") => decision_copy(&[SECOND_DECISION, "D-9001\tchanged ruling\t[]"]),
+                Ok("missing") => decision_copy(&[FIRST_DECISION]),
+                Ok("extra") => {
+                    decision_copy(&[FIRST_DECISION, SECOND_DECISION, "D-9003\textra\t[]"])
+                }
+                _ => decision_copy(&[SECOND_DECISION, FIRST_DECISION]),
+            }
+        }
         "pg_dump" => print!(
             "PGDMP seq={}",
             std::env::var("FAKE_DOCKER_SEQ").unwrap_or_else(|_| "19200".into())
@@ -57,6 +82,9 @@ fn main() {
                 println!("{}; 1259 {} TABLE keeper t{i} keeper", 200 + i, 16000 + i);
                 println!("{}; 0 {} TABLE DATA keeper t{i} keeper", 300 + i, 16000 + i);
             }
+        }
+        "pg_restore" if tool.windows(2).any(|pair| pair == ["--table", "decisions"]) => {
+            decision_copy(&[FIRST_DECISION, SECOND_DECISION]);
         }
         "pg_restore" => {
             let text = String::from_utf8_lossy(archive.as_deref().unwrap_or_default()).into_owned();

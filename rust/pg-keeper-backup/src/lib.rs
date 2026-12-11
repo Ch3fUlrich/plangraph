@@ -226,7 +226,7 @@ fn check_dump(
     pg.create_scratch(&scratch)?;
     let loaded = pg
         .load_scratch(dump, &scratch)
-        .and_then(|()| pg.scratch_state(&scratch, schema));
+        .and_then(|()| pg.verify_scratch(dump, &scratch, schema));
     let dropped = pg.drop_scratch(&scratch);
     let state = loaded?;
     dropped?;

@@ -104,7 +104,7 @@ impl Pg for Fake {
         self.log("restore");
         Ok(())
     }
-    fn scratch_state(&self, _: &str, _: &str) -> Result<ScratchState, String> {
+    fn verify_scratch(&self, _: &Path, _: &str, _: &str) -> Result<ScratchState, String> {
         Ok(ScratchState {
             tables: self.tables,
             max_seq: self.scratch_seq,
@@ -236,8 +236,8 @@ fn a_failed_dump_leaves_no_file_and_no_ledger_line() {
         fn load_scratch(&self, d: &Path, s: &str) -> Result<(), String> {
             self.0.load_scratch(d, s)
         }
-        fn scratch_state(&self, s: &str, c: &str) -> Result<ScratchState, String> {
-            self.0.scratch_state(s, c)
+        fn verify_scratch(&self, d: &Path, s: &str, c: &str) -> Result<ScratchState, String> {
+            self.0.verify_scratch(d, s, c)
         }
         fn drop_scratch(&self, s: &str) -> Result<(), String> {
             self.0.drop_scratch(s)
