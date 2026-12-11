@@ -250,7 +250,9 @@ of regular `.key` and `.token` files in the supplied Plangraph config
 directory. The scanner includes overlap for a prefix split across scans.
 Each matched file emits one JSON alert with the file basename and session
 identifier. The caller owns the transcript cursor and routing delivery.
-Use zero for the initial scan or after transcript rotation.
+The scanner reports an unreadable credential by basename on stderr and
+continues matching readable files. Use zero for the initial scan or after
+transcript rotation.
 
 ## Session credential read guard
 
