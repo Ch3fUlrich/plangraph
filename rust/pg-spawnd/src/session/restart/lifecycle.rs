@@ -99,12 +99,23 @@ pub fn row_is_live(row: &Value, workers: &Value, start_of: &dyn Fn(i64) -> Optio
 /// Whether `row` belongs to `role`: by its counter name (a resumed or renamed session keeps
 /// the `<role>-NNNN` prefix) or as the session the role's launch record names.
 pub fn in_role(row: &Value, role: &str, record_session: Option<&str>) -> bool {
-    let name = row["name"].as_str().unwrap_or_default();
-    let counted = name
-        .strip_prefix(role)
-        .and_then(|rest| rest.strip_prefix('-'))
-        .is_some_and(|rest| rest.bytes().take_while(u8::is_ascii_digit).count() >= 4);
-    row_role(row) == role || counted || record_session.is_some_and(|sid| sid == session_id(row))
+    row_role(row) == role
+        || counter_of(row, role).is_some()
+        || record_session.is_some_and(|sid| sid == session_id(row))
+}
+
+/// The counter of a row named `<role>-NNNN`: four or more digits that end the name or are
+/// followed by whitespace (`routing-0001-worker-0009` is not a session of `routing`).
+pub fn counter_of(row: &Value, role: &str) -> Option<u64> {
+    let rest = row["name"]
+        .as_str()?
+        .strip_prefix(role)?
+        .strip_prefix('-')?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let after = rest[digits..].chars().next();
+    (digits >= 4 && after.is_none_or(char::is_whitespace))
+        .then(|| rest[..digits].parse().ok())
+        .flatten()
 }
 
 /// A live session of the role other than `except`, which a launch must not start beside.
@@ -287,6 +298,37 @@ pub fn stop(host: &dyn Host, session_id: &str) {
     let _ = host.run(&["claude".to_owned(), "stop".to_owned(), short]);
 }
 
+/// Stops a session and proves it: true only once it is no longer a live roster row within a
+/// short wait. `claude stop` ends daemon background jobs only, so an interactive session
+/// stays and the caller reports it.
+pub fn stop_verified(host: &dyn Host, session_id: &str) -> bool {
+    stop(host, session_id);
+    let deadline = host.now() + STOP_WAIT_S;
+    loop {
+        match host.roster() {
+            Ok(rows) => {
+                if !rows
+                    .iter()
+                    .any(|r| self::session_id(r) == session_id && host.live(r))
+                {
+                    return true;
+                }
+            }
+            Err(_) => return false,
+        }
+        if host.now() >= deadline {
+            return false;
+        }
+        host.wait(1.0);
+    }
+}
+
+/// Longest wait for a stopped session to leave the roster.
+const STOP_WAIT_S: f64 = 5.0;
+/// Looks of the retry guard at the roster after a failed launch, and the wait between them.
+const GUARD_LOOKS: usize = 3;
+const GUARD_WAIT_S: f64 = 2.0;
+
 /// How many trailing stderr lines a failed launch reports.
 const STDERR_LINES: usize = 6;
 
@@ -391,8 +433,21 @@ pub fn start_role(
     handoff: &Path,
 ) -> Result<String, String> {
     let mut last = String::new();
-    // Rows started before this call (the session being replaced) are not this call's.
-    let began_ms = (host.now() - 5.0) * 1000.0;
+    // Sessions of the role live before the first launch; any other id that shows up later
+    // is a start of this call, whatever its timestamp.
+    let record = |ctx: &Ctx| {
+        launch_spec(&ctx.state, role).and_then(|s| s["session_id"].as_str().map(str::to_owned))
+    };
+    let live_ids = |rows: &[Value], record: Option<&str>| -> Vec<String> {
+        rows.iter()
+            .filter(|r| in_role(r, role, record) && host.live(r))
+            .map(|r| session_id(r).to_owned())
+            .collect()
+    };
+    let before = match host.roster() {
+        Ok(rows) => live_ids(&rows, record(ctx).as_deref()),
+        Err(_) => Vec::new(),
+    };
     // A launcher refusal is deterministic: the retry starts from the handoff alone.
     let mut minimal = false;
     for attempt in 0..2 {
@@ -415,24 +470,27 @@ pub fn start_role(
             }
         }
         // A launch that failed may still have started a session (a timed-out launcher, an
-        // output without an id): retry only when the roster shows none of the role live.
+        // output without an id, a row not yet listed): look again for a short while and retry
+        // only when no session of the role beyond those from before appeared.
         if attempt == 0 {
-            let record = launch_spec(&ctx.state, role)
-                .and_then(|s| s["session_id"].as_str().map(str::to_owned));
-            match host.roster() {
-                Ok(rows)
-                    if !rows.iter().any(|r| {
-                        in_role(r, role, record.as_deref())
-                            && started_at(r) >= began_ms
-                            && host.live(r)
-                    }) => {}
-                Ok(_) => {
-                    last = format!("{last}; a session of {role} is still live, no retry");
-                    break;
+            for look in 0..GUARD_LOOKS {
+                match host.roster() {
+                    Ok(rows) => {
+                        let now = live_ids(&rows, record(ctx).as_deref());
+                        if now.iter().any(|id| !before.contains(id)) {
+                            last = format!("{last}; a session of {role} is still live, no retry");
+                            release_stamp(&ctx.state, role);
+                            return Err(last);
+                        }
+                    }
+                    Err(e) => {
+                        last = format!("{last}; roster unreadable ({e}), no retry");
+                        release_stamp(&ctx.state, role);
+                        return Err(last);
+                    }
                 }
-                Err(e) => {
-                    last = format!("{last}; roster unreadable ({e}), no retry");
-                    break;
+                if look + 1 < GUARD_LOOKS {
+                    host.wait(GUARD_WAIT_S);
                 }
             }
         }

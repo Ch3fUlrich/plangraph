@@ -49,9 +49,13 @@ pub(super) fn prepare(
     let mut card = card;
     if let Some(chosen) = chosen_handoff(&supplied, cwd, &paths.home).filter(|c| *c != card.handoff)
     {
-        let sibling = chosen.with_extension("card.md");
-        if sibling.is_file() {
-            card.path = sibling;
+        // The card belongs to the chosen handoff, never to another handoff's pair.
+        card.path = chosen.with_extension("card.md");
+        if !card.path.is_file() {
+            warnings.push(format!(
+                "no card {} for the chosen handoff",
+                card.path.display()
+            ));
         }
         card.handoff = chosen;
     }
@@ -107,13 +111,11 @@ pub(super) fn prepare(
 /// The file a leading "Restart from handoff X" line names, when it is readable.
 fn chosen_handoff(supplied: &str, cwd: &Path, home: &Path) -> Option<PathBuf> {
     let line = supplied
-        .strip_prefix("Restart from handoff ")?
-        .lines()
-        .next()?;
-    let named = line.split(". Run `").next().unwrap_or(line);
-    let named = named.trim().trim_end_matches('.').trim_matches('`');
+        .starts_with("Restart from handoff ")
+        .then(|| supplied.lines().next())??;
+    let named = handoff_paths(line).next()?;
     let path = card::absolute(cwd, home, named);
-    (!named.is_empty() && path.is_file()).then_some(path)
+    path.is_file().then_some(path)
 }
 
 static MD_PATH: LazyLock<Regex> = LazyLock::new(|| {

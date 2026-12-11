@@ -451,4 +451,32 @@ fn check_snapshot_without_marker(launcher: &Launcher) {
         1,
         "{prompt}"
     );
+    // A quoted path is read too, and the card is the chosen handoff's own, not another pair's.
+    fs::write(
+        s.path("prompt"),
+        format!(
+            "Restart from handoff `{}`. Use --ctx-guard 550000,600000.\nbody\n",
+            snapshot.display()
+        ),
+    )
+    .unwrap();
+    fs::remove_file(s.path("child.json")).unwrap();
+    let out = launch(&s).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", s.normalize(&out.stderr));
+    let child = s.json("child.json");
+    let prompt = child["argv"].as_array().unwrap().last().unwrap();
+    assert!(
+        prompt
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("Restart from handoff {}.", snapshot.display())),
+        "{prompt}"
+    );
+    let saved = s.json("state/launch/review.json");
+    assert_eq!(
+        saved["card"],
+        json!(snapshot.with_extension("card.md")),
+        "{saved}"
+    );
+    assert!(s.normalize(&out.stderr).contains("no card"));
 }

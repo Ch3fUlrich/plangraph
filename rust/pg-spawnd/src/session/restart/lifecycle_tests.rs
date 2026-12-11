@@ -18,6 +18,8 @@ struct Fake {
     mute: bool,
     refusals: RefCell<Vec<&'static str>>,
     attended: Vec<&'static str>,
+    unstoppable: Vec<&'static str>,
+    ghost: RefCell<Option<&'static str>>,
     handoff_refusal: Option<&'static str>,
     turns: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
@@ -38,6 +40,8 @@ impl Fake {
             mute: false,
             refusals: RefCell::default(),
             attended: Vec::new(),
+            unstoppable: Vec::new(),
+            ghost: RefCell::default(),
             handoff_refusal: None,
             turns: RefCell::new(turns),
             calls: RefCell::default(),
@@ -95,6 +99,10 @@ impl Host for Fake {
                     .as_str()
                     .unwrap()
                     .starts_with(argv[2].as_str())
+                    && !self
+                        .unstoppable
+                        .iter()
+                        .any(|u| u.starts_with(argv[2].as_str()))
             }) {
                 row["state"] = json!("stopped");
             }
@@ -108,6 +116,12 @@ impl Host for Fake {
         if argv.iter().any(|a| a == "--respawn") && !self.refusals.borrow().is_empty() {
             self.calls.borrow_mut().push(argv.join(" "));
             let stderr = self.refusals.borrow_mut().remove(0);
+            // A launcher that refused may still have started a session: listed live, no start time.
+            if let Some(id) = self.ghost.borrow_mut().take() {
+                self.rows.borrow_mut().push(
+                    json!({"sessionId": id, "name": "routing-0002", "state": "working", "kind": "background"}),
+                );
+            }
             return Ok((2, String::new(), format!("noise\n{stderr}\n")));
         }
         self.run(argv).map(|(code, out)| (code, out, String::new()))
@@ -892,144 +906,4 @@ fn ready_refuses_unacknowledged_friction_before_launching() {
     );
 }
 
-#[test]
-fn a_refused_launch_names_the_launcher_stderr_and_the_retry_starts_from_the_handoff_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let marker = setup(dir.path());
-    let host = Fake::new(
-        vec![row(OLD, "routing-0001", Some("working"), 1)],
-        vec![NEW1],
-        vec![],
-    );
-    host.refusals.borrow_mut().push("PROMPT-STALE caps 1,2");
-    let out = successor::run(&host, &ctx(dir.path()), &marker);
-    assert_eq!(out, Outcome::Started(NEW1.to_owned()));
-    assert_eq!(host.launches(), 2);
-    let restart = fs::read_to_string(dir.path().join("state/launch/routing.restart.md")).unwrap();
-    assert!(restart.starts_with("Restart from handoff "), "{restart}");
-    assert!(!restart.contains("role prompt"), "{restart}");
-    let calls = host.calls.borrow();
-    assert!(calls[0].contains("--handoff ") && calls[0].contains("h.ready-snapshot.md"));
-
-    let dir = tempfile::tempdir().unwrap();
-    let marker = setup(dir.path());
-    let host = Fake::new(
-        vec![row(OLD, "routing-0001", Some("working"), 1)],
-        vec![NEW1],
-        vec![],
-    );
-    host.refusals
-        .borrow_mut()
-        .extend(["PROMPT-STALE one", "PROMPT-STALE two"]);
-    let Outcome::Failed(why) = successor::run(&host, &ctx(dir.path()), &marker) else {
-        panic!("launch must fail");
-    };
-    assert!(
-        why.contains("launcher exit 2: noise | PROMPT-STALE two"),
-        "{why}"
-    );
-}
-
-#[test]
-fn a_proven_start_promotes_the_pending_record_and_a_restart_reads_the_newer_of_the_two() {
-    let dir = tempfile::tempdir().unwrap();
-    let marker = setup(dir.path());
-    let launch = dir.path().join("state/launch");
-    let mut pending: Value =
-        serde_json::from_str(&fs::read_to_string(launch.join("routing.json")).unwrap()).unwrap();
-    pending["model"] = json!("newer-model");
-    pending["session_id"] = json!(NEW1);
-    fs::write(launch.join("routing.pending.json"), pending.to_string()).unwrap();
-    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    fs::File::options()
-        .write(true)
-        .open(launch.join("routing.json"))
-        .unwrap()
-        .set_modified(past)
-        .unwrap();
-    assert_eq!(
-        super::lifecycle::launch_spec(&dir.path().join("state"), "routing").unwrap()["model"],
-        "newer-model"
-    );
-    let host = Fake::new(
-        vec![row(OLD, "routing-0001", Some("working"), 1)],
-        vec![NEW1],
-        vec![],
-    );
-    assert_eq!(
-        successor::run(&host, &ctx(dir.path()), &marker),
-        Outcome::Started(NEW1.to_owned())
-    );
-    assert!(!launch.join("routing.pending.json").exists());
-    let record: Value =
-        serde_json::from_str(&fs::read_to_string(launch.join("routing.json")).unwrap()).unwrap();
-    assert_eq!(record["session_id"], NEW1);
-    assert_eq!(record["model"], "newer-model");
-}
-
-#[test]
-fn the_newest_live_session_retires_older_ones_except_attended_only_or_unlisted_roles() {
-    use super::retire::retire_older;
-    let dir = tempfile::tempdir().unwrap();
-    let roles = ["routing".to_owned()];
-    let stopped = |host: &Fake| -> Vec<String> {
-        host.calls
-            .borrow()
-            .iter()
-            .filter(|c| c.starts_with("claude stop"))
-            .cloned()
-            .collect()
-    };
-    // Older and newest both live with turns: the older one is stopped, the newest never.
-    let mut host = Fake::new(
-        vec![
-            row(OLD, "routing-0001", Some("working"), 1),
-            row(NEW1, "routing-0002", Some("working"), 2),
-        ],
-        vec![],
-        vec![],
-    );
-    let out = retire_older(&host, &ctx(dir.path()), &roles);
-    assert_eq!(out, vec![("routing".to_owned(), vec![OLD.to_owned()])]);
-    assert_eq!(stopped(&host), [format!("claude stop {}", &OLD[..8])]);
-    // The owner typed into the older one: it stays.
-    host = Fake::new(
-        vec![
-            row(OLD, "routing-0001", Some("working"), 1),
-            row(NEW1, "routing-0002", Some("working"), 2),
-        ],
-        vec![],
-        vec![],
-    );
-    host.attended = vec![OLD];
-    assert!(retire_older(&host, &ctx(dir.path()), &roles).is_empty());
-    assert!(stopped(&host).is_empty());
-    // A newer session without an assistant turn retires nothing; a lone session stays.
-    let host = Fake::new(
-        vec![
-            row(OLD, "routing-0001", Some("working"), 1),
-            row(NEW1, "routing-0002", Some("working"), 2),
-        ],
-        vec![],
-        vec![],
-    );
-    host.turns.borrow_mut().retain(|t| t != NEW1);
-    assert!(retire_older(&host, &ctx(dir.path()), &roles).is_empty());
-    let lone = Fake::new(
-        vec![row(OLD, "routing-0001", Some("working"), 1)],
-        vec![],
-        vec![],
-    );
-    assert!(retire_older(&lone, &ctx(dir.path()), &roles).is_empty());
-    // A role outside the required list is never touched.
-    let other = Fake::new(
-        vec![
-            row(OLD, "review-0001", Some("working"), 1),
-            row(NEW1, "review-0002", Some("working"), 2),
-        ],
-        vec![],
-        vec![],
-    );
-    assert!(retire_older(&other, &ctx(dir.path()), &roles).is_empty());
-    assert!(stopped(&other).is_empty());
-}
+mod more;

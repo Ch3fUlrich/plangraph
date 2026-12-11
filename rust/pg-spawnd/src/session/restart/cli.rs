@@ -68,7 +68,7 @@ impl Host for Machine {
     fn attended(&self, session_id: &str, window_s: u64) -> bool {
         let home = std::env::home_dir().unwrap_or_default();
         let marker = super::card::guard_dir(&home).join(format!("{session_id}.attended.json"));
-        crate::session::is_attended(&marker, window_s, self.now())
+        crate::session::is_attended_for_stop(&marker, window_s, self.now())
     }
 
     fn handoff_check(&self) -> Result<(), String> {
@@ -258,10 +258,23 @@ pub fn main(args: &[String], ops: &Path) -> i32 {
                     return 1;
                 }
             };
-            for (role, stopped) in retire::retire_older(&host, &ctx, &roles) {
-                println!("session-lifecycle: {role}: retired {}", stopped.join(" "));
+            let mut failed = false;
+            for r in retire::retire_older(&host, &ctx, &roles) {
+                println!(
+                    "session-lifecycle: {}: retired {}",
+                    r.role,
+                    r.retired.join(" ")
+                );
+                if !r.failed.is_empty() {
+                    failed = true;
+                    host.alert(&format!(
+                        "retire {}: could not stop {}",
+                        r.role,
+                        r.failed.join(" ")
+                    ));
+                }
             }
-            0
+            i32::from(failed)
         }
         _ => {
             eprintln!("{USAGE}");

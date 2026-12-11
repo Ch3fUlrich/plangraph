@@ -64,6 +64,10 @@ pub fn is_attended(marker: &Path, window: u64, now: f64) -> bool {
     policy::is_attended(marker, window, now)
 }
 
+pub fn is_attended_for_stop(marker: &Path, window: u64, now: f64) -> bool {
+    policy::is_attended_for_stop(marker, window, now)
+}
+
 /// Select a host with the legacy helper's local fallback and diagnostics.
 pub fn legacy_host(policy_path: &Path, explicit: Option<&str>) -> Result<String, String> {
     placement::legacy_host(policy_path, explicit)
