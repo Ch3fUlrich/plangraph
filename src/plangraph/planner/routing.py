@@ -24,7 +24,7 @@ from .provider_stop import next_leg_after_provider_stop
 from .readiness import WINDOW_TOKENS, USABLE_FRACTION
 from .review_order import review_key, catalog_tiers
 from .seats import (TWO_FAMILIES_UNAVAILABLE, _check_diff_ref, family_spellings, claude_writer_fence, pick_native_review_seats,
-                    pick_seats, writer_parts, seat_family, smart_review_legs, uses_smart_review)  # noqa: F401
+                    pick_seats, required_review_pair, writer_parts, seat_family, smart_review_legs, uses_smart_review)  # noqa: F401
 
 __all__ = ["RouteError", "Route", "effective_estimate", "pick_window_class",
            "route_card", "next_after_failure", "WINDOW_TOKENS", "USABLE_FRACTION",
@@ -789,14 +789,20 @@ def plan_spawn(card, *, role, writer_families=(), exclude_families=(), leg_reade
         seats, coverage, open_parts = pick_seats(
             sorted(ordered, key=lambda leg: seat_order.get(leg.id, len(seat_order))), writer_set, high=high)
     seat_policy = None
-    if native_review:
+    requires_pair = role == "review" and card.get("required_review_pair") is True
+    if requires_pair:
+        ordered, seats, coverage = required_review_pair(ordered, skipped, writer_set)
+        open_parts = []
+        reasons.append("required_review_pair")
+    elif native_review:
         ordered, seats, coverage, open_parts, seat_policy = pick_native_review_seats(
             ordered, writer_set, high=high, smart_first=smart_first)
         if seat_policy:
             reasons.append(seat_policy)
     error = None
     if role == "review" and len(seats) < (
-            1 if (seat_policy == "smart_review_seat" or (large_context and any(s.family == "subq" for s in seats))) else 2):
+            1 if not requires_pair and (seat_policy == "smart_review_seat"
+                 or (large_context and any(s.family == "subq" for s in seats))) else 2):
         error = TWO_FAMILIES_UNAVAILABLE
     elif open_parts:
         error = "seat coverage unmet for writer parts: " + ", ".join(open_parts)

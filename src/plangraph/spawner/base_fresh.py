@@ -192,7 +192,9 @@ def _native_review_base(service, record, card):
             or writer.get('origin_receipt')):
         return None
     review = writer.get('review_base') or {}
-    checks = writer.get('fast_checks') or {}
+    ready = writer.get('review_ready')
+    checks = (ready if isinstance(ready, dict) and ready.get('head') == diff.get('head')
+              else writer.get('fast_checks') or {})
     previous = writer.get('review') or {}
     witnessed = isinstance(review, dict) and 'upstream_floor' in review
     if not isinstance(checks, dict):

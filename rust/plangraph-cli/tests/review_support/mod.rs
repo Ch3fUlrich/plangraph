@@ -119,13 +119,17 @@ card = json.loads(Path(opts["card"][1:]).read_text()) if opts.get("card", "").st
 
 # The seat family is the first preferred family outside the writer families it was asked to exclude.
 ORDER = ("google", "openai", "deepseek", "xiaomi") if MODE in ("family_order", "fenced_pass") else ("xiaomi",)
-SEAT_FAMILY = next(f for f in ORDER if f not in opts["writer_family"])
+PAIR = MODE.startswith("split_pair")
+SEAT_FAMILY = "muse" if PAIR else next(f for f in ORDER if f not in opts["writer_family"])
+SEAT_LEG = "opencode-go-muse-ember" if PAIR else "mimo-v2.6-pro"
+SECOND_FAMILY = "deepseek" if MODE == "split_pair_capped" else "subq"
+SECOND_LEG = "opencode-go-deepseek-v4-flash" if MODE == "split_pair_capped" else "opencode-go-subq-savant"
 with LOG.open("a", encoding="utf-8") as fh:
     fh.write(json.dumps({{"verb": verb, "writer_families": opts["writer_family"], "seat_family": SEAT_FAMILY, "diff_ref": card.get("diff_ref"), "item": card.get("item"), "item_keys": card.get("item_keys"), "cwd": opts.get("cwd"), "review_workspace": card.get("review_workspace"), "repository_review_required": card.get("repository_review_required"), "seats_requested": opts.get("seats", False)}}) + "\n")
 
 if verb == "route":
     # Budget for the review contract and one small patch while still forcing multiple patches to split.
-    max_tok = 450 if MODE in ("split_pass", "split_fail_beta", "single_too_big") else 200000
+    max_tok = 450 if PAIR or MODE in ("split_pass", "split_fail_beta", "single_too_big") else 200000
     if MODE == "null_leg":
         print(json.dumps({{"first_leg": None, "legs": []}}))
         sys.exit(0)
@@ -139,8 +143,8 @@ if verb == "route":
         print(json.dumps({{"first_leg": leg, "legs": [leg]}}))
         sys.exit(0)
     print(json.dumps({{
-        "first_leg": {{"id": "mimo-v2.6-pro", "family": SEAT_FAMILY, "harness": "opencode", "tool_mode": "inline-only", "max_request_tokens": max_tok}},
-        "legs": [{{"id": "mimo-v2.6-pro", "family": SEAT_FAMILY, "harness": "opencode", "tool_mode": "inline-only", "max_request_tokens": max_tok}}],
+        "first_leg": {{"id": SEAT_LEG, "family": SEAT_FAMILY, "harness": "opencode", "tool_mode": "inline-only", "max_request_tokens": max_tok}},
+        "legs": [{{"id": SEAT_LEG, "family": SEAT_FAMILY, "harness": "opencode", "tool_mode": "inline-only", "max_request_tokens": max_tok}}],
     }}))
     sys.exit(0)
 
@@ -181,7 +185,8 @@ if verb == "spawn":
         terminal = {{"run_id": run_id, "status": "completed", "exit_code": 0, "stdout_tail": reply}}
         input_path.write_text(json.dumps(terminal))
         started = __import__("time").time()
-        record = {{"run_id": run_id, "status": "running", "started": started, "expected_end": started + 120}}
+        record = {{"run_id": run_id, "status": "running", "started": started, "expected_end": started + 120,
+                   "chosen_leg": {{"id": "opencode-go-muse-ember", "family": "muse", "harness": "opencode"}}}}
         (run_dir / "record.json").write_text(json.dumps(record))
         worker = """
 import pathlib, sys, time
@@ -196,10 +201,11 @@ while not (run / "release").exists() and time.monotonic() < deadline:
         assert opts["wait"] == "0", opts
         if MODE == "late_mixed":
             assert opts["seats"], opts
-            failed = {{"run_id": "run-failed", "status": "failed", "exit_code": 7}}
-            print(json.dumps({{"seat_group": "seats-test", "seats": [record, failed]}}))
+            second_run = {{"run_id": "run-failed", "status": "failed", "exit_code": 7}}
         else:
-            print(json.dumps(record))
+            second_run = {{"run_id": "run-completed", "status": "completed", "exit_code": 0, "stdout_tail": reply}}
+        second_run["chosen_leg"] = {{"id": SECOND_LEG, "family": SECOND_FAMILY, "harness": "opencode"}}
+        print(json.dumps({{"seat_group": "seats-test", "seats": [record, second_run]}}))
         sys.exit(0)
 
     if MODE == "retry_wrong_head" and not opts.get("leg"):
@@ -209,14 +215,26 @@ while not (run / "release").exists() and time.monotonic() < deadline:
         "run_id": run_id,
         "status": "completed",
         "exit_code": 0,
-        "chosen_leg": {{"id": opts.get("leg", "mimo-v2.6-pro"), "family": SEAT_FAMILY, "harness": "opencode"}},
+        "chosen_leg": {{"id": opts.get("leg", SEAT_LEG), "family": SEAT_FAMILY, "harness": "opencode"}},
         "live_log": str(live_log),
         "stdout_tail": "" if MODE == "fenced_pass" else reply,
     }}
     if MODE == "retry_auth" and not opts.get("leg"):
         rec.update(status="failed", exit_code=1, reason="auth_required", host="fixture-worker", stdout_tail="")
     (run_dir / "record.json").write_text(json.dumps(rec), encoding="utf-8")
-    if MODE == "seats_envelope":
+    if (PAIR or MODE == "seats_envelope") and opts.get("seats"):
+        seats = [rec]
+        if MODE != "split_pair_missing":
+            second_dir = runs / ("run-" + uuid.uuid4().hex)
+            second_dir.mkdir()
+            second_live_log = second_dir / "live.log"
+            second_live_log.write_text(reply, encoding="utf-8")
+            second = dict(rec, run_id=second_dir.name, live_log=str(second_live_log),
+                          chosen_leg={{"id": SECOND_LEG, "family": SECOND_FAMILY, "harness": "opencode"}})
+            (second_dir / "record.json").write_text(json.dumps(second), encoding="utf-8")
+            seats.append(second)
+        print(json.dumps({{"seat_group": "seats-test", "seats": seats}}))
+    elif MODE == "seats_envelope":
         print(json.dumps({{"seat_group": "seats-test", "seats": [rec]}}))
     else:
         print(json.dumps(rec))

@@ -1,0 +1,1 @@
+- Retry only unchanged failed pytest nodes once in serial on the native writer’s selected check host.

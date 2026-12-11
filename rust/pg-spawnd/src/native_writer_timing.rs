@@ -1,6 +1,15 @@
 use super::Driver;
 use serde_json::{json, Value};
 
+/// The slice identities created by the worker, including a legacy registration receipt.
+pub(crate) fn writer_slice_keys(record: &Value) -> Vec<Value> {
+    record["writer_slice_keys"]
+        .as_array()
+        .or_else(|| record["writer_slices"]["report"]["created"].as_array())
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Persist the interval even when a writer exits with an error. An open
 /// interval identifies the current turn while Codex is executing.
 pub(crate) fn execute_turn(
@@ -23,16 +32,32 @@ pub(crate) fn execute_turn(
     record["writer_turns"][index]["ended"] = json!(chrono::Utc::now().to_rfc3339());
     if let Ok(head) = driver.head() {
         super::stage::record(record, "writing", &head, started);
+        record["final_head"] = json!(head);
+        let owned = writer_slice_keys(record);
+        if !owned.is_empty() {
+            record["writer_slice_keys"] = json!(owned);
+        }
+        driver.save(record).map_err(|e| (6, e))?;
         if result.is_ok() {
-            match driver.define_writer_slices(record, &head) {
+            let receipt = match driver.define_writer_slices(record, &head) {
                 Ok(Some(report)) => {
-                    record["writer_slices"] = json!({"head": head, "report": report});
+                    if let Some(created) = report["created"].as_array() {
+                        let mut owned = writer_slice_keys(record);
+                        for key in created {
+                            if !owned.contains(key) {
+                                owned.push(key.clone());
+                            }
+                        }
+                        record["writer_slice_keys"] = json!(owned);
+                    }
+                    Some(json!({"head": head, "report": report}))
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    eprintln!("writer slices refused: {error}");
-                    record["writer_slices"] = json!({"head": head, "error": error});
-                }
+                Ok(None) => None,
+                Err(error) => Some(json!({"head": head, "error": error})),
+            };
+            if let Some(receipt) = receipt {
+                record["writer_turns"][index]["slices"] = receipt.clone();
+                record["writer_slices"] = receipt;
             }
         }
     }

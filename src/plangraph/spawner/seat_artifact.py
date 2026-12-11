@@ -74,6 +74,15 @@ def reserve_seat_families(plan, writers):
     if seat_families & writers:
         raise SpawnRefused('distinct_family_unavailable: review seat is a writer family')
     owners = {seat_family(seat.family): i for i, seat in enumerate(plan.review_seats)}
+    if "required_review_pair" in plan.reasons:
+        from plangraph.planner.seats import weak_review_slots
+
+        slots = weak_review_slots(plan.legs)
+        spares = [[leg for leg in slot if leg.id != seat.id and seat_family(leg.family) not in writers]
+                  for seat in plan.review_seats for slot in slots if seat in slot]
+        for i, alternatives in enumerate(spares):
+            owners.update((seat_family(leg.family), i) for leg in alternatives)
+        return spares, owners
     if "smart_review_weak_pair" in plan.reasons:
         return [[] for _ in plan.review_seats], owners
     if "smart_review_seat" in plan.reasons:

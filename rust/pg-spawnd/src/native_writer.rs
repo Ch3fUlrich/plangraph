@@ -1,6 +1,9 @@
 //! Native CLI writer lifecycle, independent of placement and transport.
 use crate::writer_control::STOPPED;
 use serde_json::{json, Value};
+#[path = "native_writer_flow.rs"]
+mod flow;
+use flow::writer_attempt;
 #[path = "native_writer_nav.rs"]
 pub(crate) mod nav;
 #[path = "native_writer_prompt.rs"]
@@ -18,8 +21,8 @@ mod stage;
 mod timing;
 #[cfg(target_os = "linux")]
 pub(crate) use timing::execute_turn as batch_turn;
-/// Batch writer driver (R-batch-01..04, 06): one writer session, fast checks per head,
-/// an other-family review run on the exact head, fixes in the same session.
+pub(crate) use timing::writer_slice_keys;
+/// Drive the whole batch through review, affected checks and publication in one session.
 pub(crate) trait Driver {
     fn prepare(&mut self) -> Result<String, String>;
     fn refresh_base(&mut self) -> Result<String, String>;
@@ -61,7 +64,15 @@ pub(crate) trait Driver {
     /// review run record: `verdict` (ACCEPT, REQUEST_CHANGES or no_verdict), `head`,
     /// `run_id`, `text`. `previous` is the last REQUEST_CHANGES review, for a delta review.
     fn review(&mut self, head: &str, previous: Option<&Value>) -> Result<Value, String>;
-    /// Final gates on the accepted head, the commit-trailer gate included.
+    /// Decide whether the accepted review may also cover a check-fix commit.
+    fn small_check_fix(&self, _accepted: &str, _fixed: &str) -> bool {
+        false
+    }
+    /// Run the repository's short gates before opening a review.
+    fn pre_review_gates(&mut self) -> Result<(), String> {
+        self.gates()
+    }
+    /// Publication gates, including profile-specific held-out evidence.
     fn gates(&mut self) -> Result<(), String>;
     /// Push the accepted head; returns the pushed ref, or None when no push is configured.
     fn push(&mut self, _head: &str) -> Result<Option<String>, String> {
@@ -235,9 +246,26 @@ pub(crate) fn run_resume(
     prompt: &str,
 ) -> Value {
     let result = push::retry(driver, &mut record).unwrap_or_else(|| {
-        writer_attempt(driver, &mut record, prompt, Some(session))
+        writer_attempt(driver, &mut record, prompt, Some(session), false)
             .or_else(|failure| quota_stop(driver, &mut record, failure))
     });
+    finish(driver, record, result)
+}
+
+/// Revalidate the saved head through review, checks and publication without executing Codex.
+pub(crate) fn run_recheck(driver: &mut impl Driver, mut record: Value) -> Value {
+    let fields = record.as_object_mut().unwrap();
+    for name in [
+        "review",
+        "fast_checks",
+        "review_ready",
+        "check_fix_from",
+        "accepted_check_fix",
+        "push_pending",
+    ] {
+        fields.remove(name);
+    }
+    let result = writer_attempt(driver, &mut record, "", None, true);
     finish(driver, record, result)
 }
 
@@ -351,7 +379,13 @@ fn lifecycle(
                 None => prompt.clone(),
             },
         };
-        match writer_attempt(driver, record, &launch, saved_session.take().as_deref()) {
+        match writer_attempt(
+            driver,
+            record,
+            &launch,
+            saved_session.take().as_deref(),
+            false,
+        ) {
             Err((_, error)) if error == STOPPED => return Err((10, error)),
             Err((quota::EXIT, error)) => return Err((quota::EXIT, error)),
             Err((6, error)) => {
@@ -484,12 +518,25 @@ fn resume(
     prompt: &str,
 ) -> Result<(), (i32, String)> {
     let messages = driver.pending_steer(record).map_err(|e| (7, e))?;
+    for entry in &messages {
+        if let Some(admission) = &entry.admission {
+            crate::native_writer_scope::record_admission(record, admission);
+        }
+    }
     let prompt = if messages.is_empty() {
         prompt.to_owned()
     } else {
         let steer = messages
             .iter()
-            .map(|entry| entry.message.as_str())
+            .map(|entry| match &entry.admission {
+                Some(grant) => format!(
+                    "{}\nAuthorized by {}: {}.",
+                    entry.message,
+                    grant.decision,
+                    grant.add_items.join(", ")
+                ),
+                None => entry.message.clone(),
+            })
             .collect::<Vec<_>>()
             .join("\n\n");
         format!(
@@ -500,24 +547,18 @@ fn resume(
     record["resumes"] = json!(record["resumes"].as_u64().unwrap_or(0) + 1);
     timing::execute_turn(driver, record, Some(session), &prompt)?;
     if !messages.is_empty() {
+        record.as_object_mut().unwrap().remove("check_fix_from");
         crate::native_steer::delivered(record, &messages);
         driver.save(record).map_err(|e| (6, e))?;
     }
     Ok(())
 }
-/// One review round on `head`: refused without the fast-checks stamp; a run without a
-/// verdict on exactly `head` is retried, then the run ends BLOCKED (exit 4).
+/// Retry a review without a verdict bound to `head`, then end BLOCKED (exit 4).
 fn review_round(
     driver: &mut impl Driver,
     head: &str,
     previous: Option<&Value>,
 ) -> Result<Value, (i32, String)> {
-    if !driver.stamped(head) {
-        return Err((
-            7,
-            format!("review_refused: no fast-checks stamp for {head}"),
-        ));
-    }
     let mut last = String::from("no review run");
     for _ in 0..REVIEW_TRIES {
         match driver.review(head, previous) {
@@ -572,212 +613,13 @@ fn final_gates(
     head: &str,
 ) -> Result<(), (i32, String)> {
     let started = stage::now();
-    let gates = driver.gates();
-    // The stage is booked on failure too; the turn's own `writing` interval encloses
-    // it only when a gate runs inside a writer turn.
+    let gates = driver.pre_review_gates();
     stage::record(record, "final_gates", head, started);
     gates.map_err(|e| (7, e))?;
     if driver.head().map_err(|e| (7, e))? != head {
         return Err((7, "HEAD changed during final gates".into()));
     }
     Ok(())
-}
-fn writer_attempt(
-    driver: &mut impl Driver,
-    record: &mut Value,
-    prompt: &str,
-    saved_session: Option<&str>,
-) -> Result<i32, (i32, String)> {
-    let mut base = match record["base_sha"].as_str() {
-        Some(base) => base.to_owned(),
-        // Older resume receipts can lack the admitted SHA.
-        None => driver.head().map_err(|e| (6, e))?,
-    };
-    // A head whose gate could not run still needs to be checked on resume.
-    let mut checked_head = match record["fast_checks"]["status"].as_str() {
-        Some("busy" | "unavailable") => None,
-        _ => record["fast_checks"]["head"]
-            .as_str()
-            .or_else(|| record["review"]["head"].as_str())
-            .map(str::to_owned),
-    };
-    let session = if let Some(session) = saved_session {
-        resume(driver, record, session, prompt)?;
-        record.as_object_mut().unwrap().remove("landing_resume");
-        session.to_owned()
-    } else {
-        let session = timing::execute_turn(driver, record, None, prompt)?;
-        record["session_id"] = json!(session);
-        record["resumes"] = json!(0);
-        session
-    };
-    let mut fixes = 0;
-    let mut idle = 0;
-    let mut base_retries = 0;
-    loop {
-        let mut head = driver.head().map_err(|e| (6, e))?;
-        // A first check can use commits already on the worktree at the start of the turn.
-        // Fix turns need a different head, unless review admission requested a base retry.
-        let needs_check = base_retries > 0 || checked_head.as_deref() != Some(head.as_str());
-        let mut has_commits = needs_check
-            && driver
-                .has_commits_beyond(&base, &head)
-                .map_err(|e| (7, e))?;
-        if has_commits {
-            let preparation = driver
-                .prepare_review(&head)
-                .map_err(|e| (if e == STOPPED { 10 } else { 7 }, e))?;
-            if let Some(basis) = preparation {
-                let range_changed = base != basis.base || head != basis.head;
-                let already_on_main = basis.already_on_main;
-                base.clone_from(&basis.base);
-                record["base_sha"] = json!(base);
-                record["review_base"] = json!(basis);
-                head = basis.head;
-                if already_on_main {
-                    has_commits = false;
-                } else if range_changed {
-                    has_commits = driver
-                        .has_commits_beyond(&base, &head)
-                        .map_err(|e| (7, e))?;
-                }
-            }
-        }
-        record["final_head"] = json!(head);
-        if !has_commits {
-            idle += 1;
-            if idle > NO_COMMIT_RESUMES || session.is_empty() {
-                return Err((
-                    7,
-                    format!(
-                        "no_commit: the writer ended its turn without a new commit after {head}"
-                    ),
-                ));
-            }
-            base_retries = 0;
-            driver.save(record).map_err(|e| (6, e))?;
-            resume(driver, record, &session, &format!("No commit yet (HEAD is still {head}): continue with the items of your brief and the failures or findings above, commit your work and end your turn; keep this session."))?;
-            continue;
-        }
-        idle = 0;
-        checked_head = Some(head.clone());
-        record["fast_checks"] = json!({"head":head,"status":"running"});
-        driver.save(record).map_err(|e| (6, e))?;
-        let started = stage::now();
-        let checked = fast_checks_through_infra(driver, record, &head);
-        stage::record(record, "fast_checks", &head, started);
-        let checked = checked?;
-        if let Err(failure) = checked {
-            record["fast_checks"] = json!({"head":head, "status":"failed", "output":failure});
-            fixes += 1;
-            if fixes > FAST_CHECK_FIXES || session.is_empty() {
-                return Err((7, format!("fast checks failed on {head}: {failure}")));
-            }
-            base_retries = 0;
-            resume(driver, record, &session, &format!("The fast checks failed on your head {head}:\n{failure}\nFix the cause, commit and end your turn; keep this session."))?;
-            continue;
-        }
-        fixes = 0;
-        record["fast_checks"] = json!({"head":head, "status":"passed"});
-        if record["review_base"]["head"] == head
-            && record["review_base"]["upstream_floor"].is_string()
-        {
-            record["fast_checks"]["review_base"] = record["review_base"].clone();
-        }
-        driver.save(record).map_err(|e| (6, e))?;
-        let previous =
-            (record["review"]["verdict"] == "REQUEST_CHANGES").then(|| record["review"].clone());
-        let started = stage::now();
-        let review = review_round(driver, &head, previous.as_ref());
-        stage::record(record, "review", &head, started);
-        let review = review?;
-        if review["status"] == "base_stale" {
-            base_retries += 1;
-            record["review_base_retry"] = review;
-            if base_retries >= REVIEW_TRIES {
-                return Err((
-                    7,
-                    record["review_base_retry"]["reason"]
-                        .as_str()
-                        .unwrap_or("base_stale")
-                        .to_owned(),
-                ));
-            }
-            continue;
-        }
-        base_retries = 0;
-        if review["status"] == REVIEW_DEFERRED {
-            final_gates(driver, record, &head)?;
-            record["review_status"] = json!(REVIEW_DEFERRED);
-            record["review_causes"] = review["causes"].clone();
-            record["status_line"] = json!("DEFERRED");
-            return Ok(0);
-        }
-        record_review(record, review);
-        if record["review"]["verdict"] == "ACCEPT" {
-            if !driver.pending_steer(record).map_err(|e| (7, e))?.is_empty() {
-                if round_cap(record) || session.is_empty() {
-                    return Err((7, "steer pending after the final review round".into()));
-                }
-                resume(driver, record, &session, "Apply the parent steer to this package, commit any required changes and end your turn.")?;
-                if driver.head().map_err(|e| (7, e))? != head {
-                    continue;
-                }
-            }
-            final_gates(driver, record, &head)?;
-            if record_head_acceptance(record, &head) {
-                driver.save(record).map_err(|error| (7, error))?;
-            }
-            match push::accepted(driver, record, &head) {
-                Ok(()) => return Ok(0),
-                Err(failure) => {
-                    let failures = push_failure(record, &head, &failure);
-                    if push::cargo_refusal(&failure) {
-                        record["push_pending"] = json!(head);
-                        return Err((7, format!("push deferred on {head}: {failure}")));
-                    }
-                    if failures > PUSH_FIXES || round_cap(record) || session.is_empty() {
-                        return Err((7, format!("push failed on {head}: {failure}")));
-                    }
-                    resume(driver, record, &session, &format!(
-                        "The push of your accepted head {head} was refused:\n{failure}\nFix the cause, commit and end your turn; keep this session."
-                    ))?;
-                    if driver.head().map_err(|e| (7, e))? == head {
-                        return Err((
-                            7,
-                            format!("no_commit: push fix left HEAD at {head}: {failure}"),
-                        ));
-                    }
-                    continue;
-                }
-            }
-        }
-        let text = record["review"]["text"].as_str().unwrap_or("").to_owned();
-        if record["round_counts"].as_array().is_none() {
-            record["round_counts"] = json!([]);
-        }
-        record["round_counts"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(high_med(&text)));
-        let counts: Vec<u64> = record["round_counts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_u64)
-            .collect();
-        if let Some(reason) =
-            round_stop(&counts).or_else(|| round_cap(record).then_some("round_cap"))
-        {
-            record["round_stop"] = json!(reason);
-            return Ok(3);
-        }
-        if session.is_empty() {
-            record["round_stop"] = json!("no_session");
-            return Ok(3);
-        }
-        resume(driver, record, &session, &format!("The review of your head {head} requests changes. Fix every confirmed HIGH and MED finding with a test that fails without the fix, or refute it with evidence in your final message; commit and end your turn; keep this session.\n{}", prompt_text::quote("REVIEW", &text)))?;
-    }
 }
 #[cfg(test)]
 #[path = "native_writer_infra_tests.rs"]

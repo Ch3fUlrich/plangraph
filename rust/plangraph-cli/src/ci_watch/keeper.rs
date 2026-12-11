@@ -20,6 +20,7 @@ pub(super) enum Cancellation {
 pub trait SliceKeeper {
     fn show(&mut self, key: &str) -> Result<Option<Value>>;
     fn create_items(&mut self, items: Vec<Value>) -> Result<()>;
+    fn edit_definition(&mut self, key: &str, fields: Value) -> Result<()>;
 }
 pub(super) trait Keeper {
     fn show(&mut self, key: &str) -> Result<Option<Value>>;
@@ -190,6 +191,27 @@ impl Keeper for Http {
     }
 }
 impl SliceKeeper for Http {
+    /// Revise a slice through the keeper's existing editable definition fields.
+    fn edit_definition(&mut self, key: &str, fields: Value) -> Result<()> {
+        let mut response = self
+            .agent
+            .post(format!("{}/v1/edit_definition?fmt=json", self.base))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_json(serde_json::json!({"key": key, "fields": fields}))
+            .map_err(|_| "keeper edit_definition request failed".to_owned())?;
+        if response.status().is_success() {
+            return Ok(());
+        }
+        let status = response.status().as_u16();
+        Err(format!(
+            "keeper edit_definition {}",
+            refusal_message(status, &refusal_body(&mut response))
+        ))
+    }
+
     fn show(&mut self, key: &str) -> Result<Option<Value>> {
         match self
             .agent

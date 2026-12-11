@@ -18,18 +18,40 @@ def smart_review_legs():
     return REVIEW_HYDROGEN, REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_NEON, REVIEW_SONNET
 
 
-def complete_weak_review_pair(legs):
-    """Return both required seats, each from its slot leg or substitute (D-7192), or no pair."""
+def weak_review_slots(legs):
+    """Each required family slot, with its allowed legs in preference order."""
     from .legs import REVIEW_REQUIRED, REVIEW_SEAT_SUBSTITUTES
 
     by_id = {leg.id: leg for leg in legs}
-    pair = []
-    for leg_id in REVIEW_REQUIRED:
-        chosen = next((by_id[i] for i in (leg_id, *REVIEW_SEAT_SUBSTITUTES[leg_id]) if i in by_id), None)
-        if chosen is None:
-            return ()
-        pair.append(chosen)
-    return tuple(pair)
+    return tuple(tuple(by_id[i] for i in (primary, *REVIEW_SEAT_SUBSTITUTES[primary]) if i in by_id)
+                 for primary in REVIEW_REQUIRED)
+
+
+def complete_weak_review_pair(legs):
+    """Return both required seats, each from its slot leg or substitute (D-7192), or no pair."""
+    slots = weak_review_slots(legs)
+    return tuple(slot[0] for slot in slots) if all(slots) else ()
+
+
+def required_review_pair(legs, skipped, writers):
+    """Choose the required pair and keep only the alternates belonging to those two slots."""
+    from .legs import REVIEW_SUBQ
+
+    seats = []
+    slots = weak_review_slots(legs)
+    ordered = [leg for slot in slots for leg in slot]
+    subq_blocked = any(row.get('leg') == REVIEW_SUBQ and
+                       any(marker in str(row.get('reason', '')).lower()
+                           for marker in ('limit', 'quota', 'cap', 'timeout', 'timed out'))
+                       for row in skipped)
+    for slot in slots:
+        if not slot:
+            continue
+        if slot[0].family == 'deepseek' and not subq_blocked:
+            continue
+        seats.append(slot[0])
+    coverage = tuple({'leg': seat.id, 'covers': sorted(writers)} for seat in seats)
+    return ordered, seats, coverage
 
 
 def muse_seat(legs):

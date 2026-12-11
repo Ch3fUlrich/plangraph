@@ -394,7 +394,7 @@ fn spawn_one_seat(
         format!("spawner spawn returned non-JSON ({e}): stderr={stderr} stdout={stdout}")
     })?;
     let records = extract_records(&raw)?;
-    records
+    let outcomes: Vec<SeatOutcome> = records
         .into_iter()
         .map(|rec| {
             let (record, run_dir) = load_authoritative_record(rec, state_dir);
@@ -419,7 +419,19 @@ fn spawn_one_seat(
             }
             Ok(seat)
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    if args.seats
+        && outcomes
+            .iter()
+            .filter(|seat| !seat.family.is_empty() && seat.family != "unknown")
+            .map(|seat| seat.family.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            < 2
+    {
+        return Err(format!("SEAT {slot}/{total} verdict=MISSING second family"));
+    }
+    Ok(outcomes)
 }
 
 pub fn format_approval(
@@ -469,13 +481,16 @@ fn review_group(
     families: &[String],
     group: Option<&WriterGroup>,
 ) -> Result<Vec<SeatOutcome>, String> {
-    let base_card = make_card(
+    let mut base_card = make_card(
         &resolved.repo_root,
         &resolved.base_sha,
         &resolved.head_sha,
         &args.items,
         None,
     );
+    if args.seats {
+        base_card["required_review_pair"] = json!(true);
+    }
     let route_card_path = work.join("route-card.json");
     fs::write(
         &route_card_path,
@@ -537,6 +552,9 @@ fn review_group(
             } else {
                 (base_card.clone(), base_prompt.clone())
             };
+            if args.seats {
+                card["required_review_pair"] = json!(true);
+            }
             if !mandatory_inline {
                 place_on_worker_host(&mut card);
             }

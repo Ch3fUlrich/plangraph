@@ -82,6 +82,8 @@ TOOLS_METADATA = [
                 "run_id": {"type": "string", "description": "Target native run ID"},
                 "host": {"type": "string", "description": "Configured native run host"},
                 "message": {"type": "string", "description": "Steering message or instructions"},
+                "add_items": {"type": "array", "items": {"type": "string"}, "description": "Additional claimed plan-item keys"},
+                "decision": {"type": "string", "description": "Routing decision for added keys"},
             },
             "required": ["message"],
             "anyOf": [{"required": ["job_id"]}, {"required": ["run_id"]}],
@@ -352,8 +354,9 @@ class MCPSpawnerServer:
 
         if name == "plangraph_agent_steer":
             if 'run_id' in arguments:
+                scope = {key: arguments[key] for key in ('add_items', 'decision') if key in arguments}
                 return await asyncio.to_thread(remote_ps.steer_run, self.service, arguments['run_id'],
-                                               arguments['message'], arguments.get('host'))
+                                               arguments['message'], arguments.get('host'), **scope)
             job_id = str(arguments["job_id"])
             message = str(arguments["message"])
             return await self.runner.steer(job_id=job_id, message=message)

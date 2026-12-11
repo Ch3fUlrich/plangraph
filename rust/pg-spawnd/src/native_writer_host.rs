@@ -709,6 +709,16 @@ impl Driver for Host {
         }
         self.review_run(head, previous)
     }
+    fn small_check_fix(&self, accepted: &str, fixed: &str) -> bool {
+        self.check_fix_within_review(accepted, fixed)
+            .unwrap_or(false)
+    }
+
+    fn pre_review_gates(&mut self) -> Result<(), String> {
+        self.gates_with_scrub(review::scrub_words().as_deref())?;
+        self.pre_review_lints()
+    }
+
     fn gates(&mut self) -> Result<(), String> {
         self.gates_with_scrub(review::scrub_words().as_deref())?;
         if self.lab.enabled {
@@ -778,6 +788,9 @@ impl Driver for Host {
     }
     fn save(&mut self, record: &Value) -> Result<(), String> {
         let mut record = record.clone();
+        if let Some(directory) = self.record_path.parent() {
+            crate::native_steer::project_admissions(directory, &mut record)?;
+        }
         record["cwd"] = json!(self.cwd);
         record["review_dir"] = json!(self.reviews);
         let (status, slices) = self.writer_artifact_paths(&record);

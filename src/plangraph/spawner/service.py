@@ -526,7 +526,7 @@ class SpawnService(SeatSpawnMixin):
         from plangraph.settings import admit_review_scope
         admit_review_scope(card, role, review_scope)
         from plangraph.planner.routing import hand_picked, SpawnRefused, SpawnPlan
-        from plangraph.planner.legs import mimo_pro_review, spawnable_legs
+        from plangraph.planner.legs import REVIEW_SUBQ, mimo_pro_review, spawnable_legs
         if not card: raise ParameterRefused('spawn by card; card required')
         if role == 'check':
             return await self._spawn_check(card=card, cwd=cwd, dry_run=dry_run,
@@ -851,6 +851,9 @@ class SpawnService(SeatSpawnMixin):
                         writer_family=chosen.family if job.served_family in (None, '', 'unwitnessed') else job.served_family,
                         stdout_tail=record.get('stdout_tail', '') + job.stdout,
                         stderr_tail=record.get('stderr_tail', '') + job.stderr, events=record.get('events', []) + getattr(job, 'events', []))
+                    if (card.get('required_review_pair') is True and chosen.id == REVIEW_SUBQ
+                            and stop_status not in (402, 429) and down_token not in ('credit_limit', 'usage_limit')):
+                        pin_ends = True  # The alternate is reserved for a cap or the bounded stop above.
                     if role == 'review' and (unavailable or (stop and chosen != plan.legs[-1])) and not (no_fallthrough or dry_run or pin_ends): record.update(status='running', exit_code=None)
                     if lease is None or record['status'] == 'running':
                         self._save(record)

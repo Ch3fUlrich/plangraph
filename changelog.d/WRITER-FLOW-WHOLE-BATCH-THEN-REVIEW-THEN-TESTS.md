@@ -1,0 +1,1 @@
+- Review a complete native writer batch before affected checks and retain acceptance for bounded check fixes.

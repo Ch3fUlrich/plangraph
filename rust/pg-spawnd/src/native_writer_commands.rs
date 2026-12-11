@@ -122,7 +122,8 @@ pub(crate) fn execute(args: Vec<String>) -> Result<(), String> {
     let [request_path] = args.as_slice() else {
         return Err("native-writer requires a private request file".into());
     };
-    let request = read_record(Path::new(request_path))?;
+    let (request, request_digest) =
+        crate::native_writer_scope::read_request(Path::new(request_path))?;
     let record_path = PathBuf::from(
         request["record_path"]
             .as_str()
@@ -132,6 +133,7 @@ pub(crate) fn execute(args: Vec<String>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     super::batch_steps::refuse_legacy(&record_path)?;
     let mut record = request["record"].clone();
+    record["native_request_sha256"] = json!(request_digest);
     let directory = record_path.parent().ok_or("record directory missing")?;
     if let Err(reason) = crate::card_sandbox::refuse(&request["card"]) {
         // No disk is selected for a card that is refused: the terminal record names the sandbox.
@@ -198,7 +200,9 @@ pub(crate) fn resume_saved(args: Vec<String>) -> Result<(), String> {
         .parent()
         .ok_or("writer record directory missing")?
         .join("native-request.json");
-    let request: Value = read_record(&request_path)?;
+    let _supervisor = crate::writer_control::supervisor_guard(record)?;
+    let prior = read_record(record)?;
+    let request = crate::native_writer_scope::read_verified_request(&prior, &request_path)?;
     let requested = request["record_path"]
         .as_str()
         .ok_or("writer request record path missing")?;
@@ -210,10 +214,7 @@ pub(crate) fn resume_saved(args: Vec<String>) -> Result<(), String> {
     {
         return Err("saved writer request names another record".into());
     }
-    let _supervisor = crate::writer_control::supervisor_guard(record)?;
-    // Before `take_resume` persists the landing resume and removes landing-stop.json.
     crate::card_sandbox::refuse(&request["card"])?;
-    let prior = read_record(record)?;
     #[cfg(target_os = "linux")]
     super::batch_steps::check_legacy(&prior)?;
     let placement = cargo_admission(prior.get("cargo_build"), true)?;
@@ -328,7 +329,8 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
         .filter(|s| !s.is_empty())
         .ok_or("run has no Codex session")?
         .to_owned();
-    let request = read_record(&directory.join("native-request.json"))?;
+    let request_path = directory.join("native-request.json");
+    let request = crate::native_writer_scope::read_verified_request(&record, &request_path)?;
     if request["record"]["run_id"] != id {
         return Err("native request belongs to another run".into());
     }
@@ -337,6 +339,9 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
         return Err("native request belongs to another host".into());
     }
     let mut host = Host::from_request(&request, &record, path)?;
+    if !host.cwd.is_dir() {
+        return Err("native writer worktree is gone".into());
+    }
     host.configure(&request)?;
     let head = host.head()?;
     // Cancellation can stop the supervisor before it records the worktree's HEAD.
@@ -351,10 +356,34 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
             native_writer::DISK_FLOOR_GB
         ));
     }
+    let recheck = match &mode {
+        #[cfg(unix)]
+        ResumeMode::Request(request, _) => request.recheck,
+        ResumeMode::PromptFile(_) => false,
+    };
     let prompt = match &mode {
         ResumeMode::PromptFile(path) => read_prompt(path)?,
         #[cfg(unix)]
-        ResumeMode::Request(request, _) => request.prompt.clone(),
+        ResumeMode::Request(request, _) => {
+            match crate::native_writer_scope::admit(
+                state,
+                &record,
+                &request.add_items,
+                request.decision.as_deref(),
+            )? {
+                Some(grant) => {
+                    let prompt = format!(
+                        "{}\nAuthorized by {}: {}.",
+                        request.prompt,
+                        grant.decision,
+                        grant.add_items.join(", ")
+                    );
+                    crate::native_writer_scope::record_admission(&mut record, &grant);
+                    prompt
+                }
+                None => request.prompt.clone(),
+            }
+        }
     };
     let log_offset = fs::metadata(directory.join("native.log"))
         .map_err(|e| format!("native session log unavailable: {e}"))?
@@ -387,9 +416,11 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
     host.save(&record)?;
     #[cfg(unix)]
     mode.acknowledge(&record);
-    Ok(native_writer::run_resume(
-        &mut host, record, &session, &prompt,
-    ))
+    Ok(if recheck {
+        native_writer::run_recheck(&mut host, record)
+    } else {
+        native_writer::run_resume(&mut host, record, &session, &prompt)
+    })
 }
 
 #[cfg(unix)]

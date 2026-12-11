@@ -19,7 +19,8 @@ fn native_writer_stop_during_fast_checks_preserves_the_session_without_another_f
             crate::writer_control::STOPPED
         );
         assert_eq!(driver.calls.len(), fast_failures + 1);
-        assert!(driver.reviews.is_empty());
+        assert_eq!(driver.reviews.len(), fast_failures + 1);
+        assert_eq!(record["review"]["verdict"], "ACCEPT");
         assert!(driver.pushed.is_empty());
     }
 }

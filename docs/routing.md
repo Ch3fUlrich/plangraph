@@ -382,7 +382,10 @@ components). When an inline diff exceeds the leg limit, `pg-spawnd` and
 `plangraph review` split changed files by top-level directory into path-group seats
 over the same `base` and `head`, passing each group in `diff_ref.paths` and
 failing the review if any group returns `REQUEST_CHANGES` or a single file exceeds
-the leg cap.
+the leg cap. With `--seats`, each part gets the configured Muse and SubQ review
+slots. A capped or timed-out SubQ seat can use the configured DeepSeek substitute.
+The review requires two distinct families for every part. Native writer review
+rounds use the same slots. OpenCode seats receive the part's diff in the prompt.
 
 
 A review route also reads the `Writer` trailer of the `diff_ref` head commit

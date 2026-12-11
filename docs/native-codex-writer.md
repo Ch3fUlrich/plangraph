@@ -57,33 +57,20 @@ slot before launching the first turn. It uses the same target and build director
 for each turn and its owned fast checks and push gate. The supervisor reports waits
 and the recorded holder PIDs, records the assigned slot as `cargo_slot`, and releases
 the OS lease when the run ends. The worker drives the batch writer loop itself (R-batch-01..04, 06;
-`rust/pg-spawnd/src/native_writer.rs`). After each writer turn it runs the
-repository's fast gates present in the checkout (file size, new-code language,
-changelog/docs, `ci_commit_gate.py check` against the pinned base, and the private
-scrub when `~/.config/plangraph/scrub-words.txt` exists) and writes the stamp
-`<git-dir>/fast-checks/<head>`. The shared exact-head receipt keeps check timings
-and failed checks for red diagnosis. Over 300 seconds it ends with
-`budget overrun wall_ns=<elapsed> limit_s=300`. Read the verdict with
-`plangraph fast-checks --stamp-green <head>`. The native copy ends with `skips N`
-and one row per named skip. `requires_real_codex_sandbox` marks the live Codex
-probes, and `requires_temporal_deployment_fixture` marks the process-crash acceptance
-covered by the Temporal-backed worker suite. Both streams appear under separate
-headings in the native log. On failure the failed run record and same-session
-follow-up carry both streams in full, at most twice per head. A turn that leaves HEAD at
-the base is resumed with the items of its brief and runs no gate; after two such
-resumes the run ends exit 7 `no_commit`. `codex-host-readiness` reports a placeholder
-git identity (`example.invalid`, `localhost`, unset) as not ready. A review is refused without the stamp of exactly
-that head. Before stamping it, the worker fetches main and rebases a stale
-package onto it. A rebase conflict restores the writer's head and uses its
-previously admitted main for that review. The owning writer's private record
-binds the exact checked head to the base used for admission. The writer and review
-records log the exact destination base, the upstream fork witnessed with the
-observed main tip, and the selected diff base in `review_base`. A passing
-fast-check record pins that basis to the checked head. The review worker checks
-the witnessed upstream floor against its local upstream ref and the destination
-SHA against the writer's Git pin independently. If main advances between preparation and review admission and
-the gate reports a stale head, the worker prepares and checks the head again.
-The worker then starts one review run through the spawner CLI (role
+`rust/pg-spawnd/src/native_writer.rs`). The worker reads the writer's status file for each batch item. A turn that commits
+and leaves items open continues in the same session with the remaining keys, with
+up to six continuation turns. A turn with no commit beyond the base runs no gate.
+After two no-commit resumes the run ends exit 7 `no_commit`.
+
+Once the batch is written, the worker runs the repository's seconds-fast gates,
+including formatting and Clippy for the changed crates, file size, code and docs
+policy, item trailers and private scrub.
+The writer records the exact candidate head and review basis before launching a review.
+The basis records the destination base, the upstream fork, the observed main and
+the selected diff base. The review worker checks the upstream fork against its own
+upstream ref and checks the destination SHA against the writer's Git pin. If main
+advances during admission, the worker prepares the basis again.
+The worker requests the Muse and SubQ seats through the spawner CLI (role
 `review`, one `--writer-family` per family in the Writer trailers of base..head plus the
 served writer model's family, read by `pg_worker_core::writer_families`, the reader
 `plangraph review` shares). Admission can run the review on the writer's host
@@ -94,8 +81,8 @@ The writer keeps its inherited target for preflight. The worker releases the
 directory at review teardown. `PLANGRAPH_NATIVE_REVIEW_CLI`, a JSON argv array, replaces
 `python3 -m plangraph.spawner.cli`. The review prompt uses the versioned review
 brief and includes the writer's done criteria and invariants, both SHAs, changed
-public symbols and their first callers, and the exact-head fast-check log
-(`<git-dir>/fast-checks/<head>.log`) and writer session log. The completed run's
+public symbols and their first callers, the writer session log and any test evidence
+already available for the exact head. The completed run's
 receipt binds the worker host and head and carries the item key when one is
 available. The local verdict drives the writer before CI evidence exists.
 The review's `verdict.json` records the host, head and item key alongside the
@@ -122,14 +109,26 @@ review the full diff and carry forward the previous findings. The HIGH+MED count
 `round_progress.rs` to the round just finished and caps the run at that file's
 `MAX_ROUNDS` (exit 3 with `round_stop` `round_cap`, `no_progress` or
 `slow_progress`; `no_session` when Codex
-reported no session ID to resume). ACCEPT runs the same
-gates on the clean final head, then pushes to the card's optional
-`push_ref` (`refs/heads/...`, no force). A refused push records the head and
-gate output in `push_failures` and gives the same session up to two fix turns
-within the overall review cap. A fix must commit a new head and pass fast
-checks and review before the next push. An unchanged head ends the run with
-the original gate output. A successful push records
-`status_line: DONE`. Exhaustion keeps the gate output in the failed run record.
+reported no session ID to resume). ACCEPT starts the affected tests and lints.
+The exact-head receipt at `<git-dir>/fast-checks/<head>` keeps check timings and
+results. Read it with `plangraph fast-checks --stamp-green <head>`. Native receipts
+also enumerate named live checks that the worker skipped.
+
+Native affected checks use the fleet dispatcher to choose the least-loaded
+eligible host. Before that host returns a red pytest check, it retries failed
+nodes in files outside the writer diff once with parallel workers disabled.
+An unchanged failure that passes this retry clears the initial failure when
+every red node recovered and the original run completed collection and execution.
+
+A red check sends the whole output to the same session, up to two fix turns. The
+accepted review covers a check fix that changes at most 50 lines since the reviewed head
+and touches no gate path. A larger fix or a gate-path change calls for a delta
+review. Each fix needs a passing stamp on its own head. The worker pushes with
+both acceptance and that stamp to the optional `push_ref` (`refs/heads/...`).
+A refused push records its head and gate output in `push_failures` and gives the
+same session up to two fix turns within the overall review cap. An unchanged
+head ends the run with the original gate output. A successful push records
+`status_line: DONE`.
 The review seat follows the current spawner route. A card can pin a seat with
 `review_leg` and an audited `review_override_reason` of at least ten characters.
 The review record includes the selected leg and its harness. Before each
@@ -147,13 +146,17 @@ Review prompts quote both files as writer evidence and mark absent artifacts as
 missing.
 
 When a writer turn reports DONE for its exact HEAD, the native host calls
-`plangraph slices define FILE --status STATUS --head HEAD` before starting the seat.
-The command validates the whole file and submits missing lanes in one keeper
-request. If the create reply fails, the command checks whether the requested
-lanes exist before treating the handoff as failed. The run record's
-`writer_slices` field contains the head and the created and existing keys or
-the refusal that stopped the handoff. After correcting a refusal, retry a
-deferred file with `plangraph slices define FILE`.
+`plangraph slices define` with the status artifact, head and keys previously
+created by this run. The command validates the file before opening the keeper.
+It creates missing lanes, revises definitions owned by the run and reports
+conflicting foreign keys as skipped. If a create reply is lost, the command
+checks whether the lanes exist before reporting a refusal.
+
+The driver saves the writer's head before it registers slices. A malformed file
+gets one correction turn in the same session. The run keeps each registration
+result in `writer_slices` and continues to review and check the head when
+registration is refused. Operators can retry a corrected artifact with
+`plangraph slices define FILE`.
 
 Live acceptance requires seven days across all writer hosts with no slice artifact
 older than its writer's DONE line without matching Keeper keys.
@@ -204,6 +207,12 @@ external fix round. Use `--state PATH` when the run has a custom state root.
 The run must have ended, and its worktree must still match any saved final head.
 A cancelled run with a saved session and no final head resumes from the current
 HEAD of its recorded worktree. A run with surviving processes cannot resume.
+The cancel response includes `resume_cmd` when the native run has a saved
+session. Replace `PROMPT_FILE` with the file of instructions for that session.
+
+Use `plangraph-spawn recheck RUN_ID` to review, check and publish the saved
+head again without a Codex turn. The owning worker requires the recorded
+worktree and exact HEAD before it acknowledges the new round.
 The command reuses the recorded Codex session, tool PATH, worktree and review
 directory. It runs the same gates and exact-head review before publishing the
 new result. The record keeps the previous outcome in `resume_from` and the
@@ -226,6 +235,12 @@ Queue a scope change with `plangraph_agent_steer` using `run_id` and
 explicit configured host when the parent lacks a local receipt. The worker
 prepends queued messages to its next Codex resume and records their delivery
 times in `steer_messages`. The receipt reports queue acceptance immediately.
+
+A typed steer or resume can include `add_items` and a routing `decision`.
+Keeper must show each additional key as claimed by the principal recorded at
+launch. The worker adds verified keys to the run and its `Plan-Item` trailer
+allowlist. Use `--add-item KEY --decision D-ID` on the CLI. The worker checks the
+digest of `native-request.json` at reopen and at the trailer gate.
 
 Native records include each Codex turn's start and end in `writer_turns` and
 the review's `accepted_at` timestamp for the throughput collector.

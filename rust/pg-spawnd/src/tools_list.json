@@ -208,6 +208,15 @@
      "description": "Configured native run host",
      "type": "string"
     },
+    "add_items": {
+     "description": "Additional claimed plan-item keys",
+     "type": "array",
+     "items": {"type": "string"}
+    },
+    "decision": {
+     "description": "Routing decision for added keys",
+     "type": "string"
+    },
     "message": {
      "description": "Steering message or instructions",
      "type": "string"
