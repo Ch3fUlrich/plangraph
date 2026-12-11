@@ -20,6 +20,10 @@ pub(crate) struct Waiting {
     pub accepted_at: i64,
     pub age_seconds: i64,
     pub status: Status,
+    #[serde(skip)]
+    pub recheck: Option<super::reseat::Owner>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recheck_state: Option<String>,
 }
 
 impl Waiting {
@@ -30,6 +34,8 @@ impl Waiting {
             accepted_at,
             age_seconds: now.saturating_sub(accepted_at).max(0),
             status,
+            recheck: None,
+            recheck_state: None,
         }
     }
 
@@ -40,7 +46,7 @@ impl Waiting {
 
     /// Render the reason and elapsed acceptance time for the landing owner.
     pub(crate) fn line(&self) -> String {
-        let reason = match &self.status {
+        let mut reason = match &self.status {
             Status::InTrain(pr) => format!("in train #{pr}"),
             Status::Draft(pr) => format!("draft #{pr}"),
             Status::Red(pr, check) => format!("gate red #{pr} {check:?}"),
@@ -55,6 +61,10 @@ impl Waiting {
             Status::Pending(pr) => format!("gate or mergeability pending #{pr}"),
             Status::Ready(pr) => format!("ready #{pr}"),
         };
+        if let Some(recheck) = &self.recheck_state {
+            reason.push_str(", ");
+            reason.push_str(recheck);
+        }
         let level = if self.alarm() { "ALARM" } else { "ACCEPTED" };
         format!(
             "{level} {} {} min {reason}",

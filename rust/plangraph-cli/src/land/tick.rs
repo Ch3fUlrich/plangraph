@@ -191,6 +191,7 @@ fn run_mode(
     let main = main_gh::answer_for(repo_id, "main", ledger, &matrix);
     let mut forge = Forge {
         gh: Gh { repo: slug },
+        check_home: home.into(),
     };
     let bases = super::own_replay::native_bases(home, repo)?;
     tick_mode(
@@ -376,9 +377,10 @@ fn tick_mode(
                 .to_string(),
         ]);
     }
+    forge.require_main(&plan.base)?;
+    forge.require_joined(repo, &manifest)?;
     pg_worker_core::run::record_io::atomic_write_private(journal, &bytes)
         .map_err(|e| format!("tick: save pending publication: {e}"))?;
-    forge.require_main(&plan.base)?;
     let replacement = forge.publish(repo, &b.branch, &manifest.train_sha)?;
     for source in &plan.sources {
         forge.supersede(source, &replacement)?;

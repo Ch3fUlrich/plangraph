@@ -2,7 +2,7 @@ use super::{Context, Observation};
 use crate::ci_watch::github::{repository, Gh, Github};
 use crate::land::{
     accept::{self, AcceptGate},
-    git,
+    git, reseat,
     waiting::{Status, Waiting},
 };
 use crate::oversight::{
@@ -21,13 +21,33 @@ pub(in crate::oversight) const ID: &str = "pr.ready";
 struct Receipt {
     at: i64,
     runs: BTreeSet<String>,
+    recheck: Option<reseat::Owner>,
 }
 
 /// Surface overdue accepted heads in the same inbox used by the landing owner.
 pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
     let accept_dir = ctx.env.get("PG_LAND_ACCEPT_DIR").map(Path::new);
     let single = ctx.env.get("PG_LAND_SINGLE_SEAT").map(String::as_str);
-    let rows = observe(ctx.home, Path::new("."), ctx.now, accept_dir, single)?;
+    let mut rows = observe(ctx.home, Path::new("."), ctx.now, accept_dir, single)?;
+    if let Some(dir) = accept_dir {
+        let gate = AcceptGate::new(
+            dir.to_owned(),
+            single.unwrap_or(accept::DEFAULT_SINGLE_SEAT),
+        );
+        let state = ctx.home.join(".local/state/plangraph");
+        for row in &mut rows {
+            if !matches!(row.status, Status::ReviewUncounted) {
+                continue;
+            }
+            row.recheck_state = Some(match row.recheck.as_ref() {
+                Some(owner) => match reseat::queue(&state, owner, &gate.policy_key(), ctx.now) {
+                    Ok(()) => "seat requeued".into(),
+                    Err(error) => format!("seat queue pending: {error}"),
+                },
+                None => "seat queue pending on the owning writer host".into(),
+            });
+        }
+    }
     let signals = rows
         .iter()
         .filter(|row| row.alarm())
@@ -81,7 +101,25 @@ pub(crate) fn observe(
         })
         .transpose()?
         .unwrap_or_default();
-    project(repo, &slug, &mut gh, pulls, receipts, &uncounted, now)
+    let frozen = crate::land::delivery::heads(repo)?;
+    project(
+        repo,
+        &slug,
+        &mut gh,
+        pulls,
+        Projection {
+            receipts,
+            uncounted: &uncounted,
+            frozen: &frozen,
+        },
+        now,
+    )
+}
+
+struct Projection<'a> {
+    receipts: BTreeMap<String, Receipt>,
+    uncounted: &'a BTreeSet<String>,
+    frozen: &'a BTreeMap<String, Vec<String>>,
 }
 
 /// Find open PRs and trains at pinned heads, including heads with a receipt but no PR.
@@ -90,26 +128,46 @@ fn project(
     slug: &str,
     gh: &mut impl Github,
     pulls: Vec<Value>,
-    receipts: BTreeMap<String, Receipt>,
-    uncounted: &BTreeSet<String>,
+    inputs: Projection<'_>,
     now: i64,
 ) -> Result<Vec<Waiting>, String> {
+    let Projection {
+        receipts,
+        uncounted,
+        frozen,
+    } = inputs;
     if receipts.is_empty() {
         return Ok(Vec::new());
     }
     let main = gh.value("branches/main")?;
     let main = sha(&main["commit"]["sha"]).ok_or("main's head is unavailable")?;
     let trains: Vec<_> = pulls.iter().filter(|pr| train_pr(pr, slug)).collect();
+    let mut delivered = BTreeSet::new();
+    for (train, heads) in frozen {
+        if heads.iter().any(|head| receipts.contains_key(head))
+            && contains(repo, gh, train, main, true)? == Some(true)
+        {
+            delivered.extend(heads.iter().map(String::as_str));
+        }
+    }
     let mut required = None;
     let mut rows = Vec::new();
     for (head, receipt) in receipts {
+        if delivered.contains(head.as_str()) {
+            continue;
+        }
         let pull = pulls.iter().find(|pr| pr["head"]["sha"] == head.as_str());
         if contains(repo, gh, &head, main, pull.is_some())? == Some(true) {
             continue;
         }
         let mut in_train = None;
         for train in &trains {
-            if contains(repo, gh, &head, pull_head(train)?, pull.is_some())? == Some(true) {
+            let train_head = pull_head(train)?;
+            if frozen
+                .get(train_head)
+                .is_some_and(|heads| heads.contains(&head))
+                || contains(repo, gh, &head, train_head, pull.is_some())? == Some(true)
+            {
                 in_train = Some(number(train)?);
                 break;
             }
@@ -123,7 +181,9 @@ fn project(
         } else {
             Status::NoPullRequest
         };
-        rows.push(Waiting::new(head, receipt.at, now, status));
+        let mut waiting = Waiting::new(head, receipt.at, now, status);
+        waiting.recheck = receipt.recheck;
+        rows.push(waiting);
     }
     rows.sort_by(|left, right| {
         right
@@ -298,6 +358,9 @@ fn receipts(root: &Path, slug: &str, pulls: &[Value]) -> Result<BTreeMap<String,
                 .as_f64()
                 .ok_or("acceptance receipt missing timestamp")? as i64;
             add_receipt(&mut accepted, head, at, runs);
+            if let Some(owner) = reseat::Owner::from_record(&row, head) {
+                accepted.get_mut(head).expect("receipt inserted").recheck = Some(owner);
+            }
         }
     }
     Ok(accepted)
