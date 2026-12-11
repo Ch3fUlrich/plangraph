@@ -226,9 +226,24 @@ pub(super) fn simple_commands(text: &str) -> Vec<Vec<String>> {
                 in_word = false;
             }
             flush!();
-            commands.last_mut().unwrap().push(">".into());
-            if matches!(next, Some('&' | '>')) {
-                index += 1;
+            // `>>` is one redirect; `>&N` and `>&-` duplicate or close a descriptor and name no
+            // file, so they must neither start a new command nor take the next word as target.
+            let mut at = index;
+            if chars.get(at) == Some(&'>') {
+                at += 1;
+            }
+            let duplicate = chars.get(at) == Some(&'&')
+                && chars.get(at + 1).is_some_and(|d| d.is_ascii_digit() || *d == '-');
+            if chars.get(at) == Some(&'&') {
+                at += 1;
+            }
+            index = at;
+            if duplicate {
+                while chars.get(index).is_some_and(|d| d.is_ascii_digit() || *d == '-') {
+                    index += 1;
+                }
+            } else {
+                commands.last_mut().unwrap().push(">".into());
             }
         } else if c.is_whitespace() {
             flush!();

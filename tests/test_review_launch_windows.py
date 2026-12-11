@@ -229,3 +229,12 @@ def test_packaging_passes_remaining_budget_to_git(tmp_path, monkeypatch):
 
     asyncio.run(run())
     assert 0 < seen['timeout'] <= 2
+
+
+def test_standalone_agy_review_legs_without_plan_mode_keep_the_read_allow_list():
+    from plangraph.routing_support.clients import AGY_REVIEW_SETTINGS, build_standalone_fallback_command
+    review = build_standalone_fallback_command('agy', 'review', 'claude-opus-5-5-high', role='review')
+    assert review[:3] == ['agy', '--settings', AGY_REVIEW_SETTINGS]
+    assert '--mode' not in review and '--dangerously-skip-permissions' not in review
+    writer = build_standalone_fallback_command('agy', 'work', 'claude-opus-5-5-high', role='implement')
+    assert writer[0] == 'agy' and '--settings' not in writer

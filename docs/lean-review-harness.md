@@ -125,4 +125,7 @@ the review checkout. The review environment drops `PYTHONHOME`,
 ### Standalone agy permissions
 
 Standalone agy uses the client's normal permissions. Models with an explicit
-review profile still use plan mode and its configured tool permissions.
+review profile still use plan mode and its configured tool permissions. Every other
+standalone review leg passes the same session-only read allow list (`--settings`)
+without plan mode, because headless agy denies a tool without an allow rule and answers
+nothing. Standalone writer legs carry no allow list.

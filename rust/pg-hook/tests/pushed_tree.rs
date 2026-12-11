@@ -253,7 +253,7 @@ fn push_refuses_a_trailing_blank_line_in_inherited_history() {
     let head = commit(root);
     git(root, &["switch", "main"]);
 
-    fs::write(root.join(".gitattributes"), "*.txt -whitespace\n").unwrap();
+    fs::write(fixture_path(root, ".gitattributes"), "*.txt -whitespace\n").unwrap();
     commit(root);
 
     let refused = hook(root, &[&head], false);

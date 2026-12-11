@@ -413,6 +413,10 @@ def build_standalone_fallback_command(
         cmd = ["agy"]
         if plan:
             cmd.extend(["--mode", "plan", "--settings", AGY_REVIEW_SETTINGS])
+        elif role == "review":
+            # Headless agy denies a tool without an allow rule and answers nothing, so every
+            # standalone review leg carries the read allow list, not only the plan-mode ones.
+            cmd.extend(["--settings", AGY_REVIEW_SETTINGS])
         if model:
             cmd.extend(["--model", model])
         cmd.extend(["-p", "", "--input-format", "stream-json", "--output-format", "stream-json"])

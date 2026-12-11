@@ -109,6 +109,52 @@ fn every_print_shape_of_a_key_file_is_refused() {
 }
 
 #[test]
+fn a_wrapper_with_option_values_still_runs_the_printing_verb() {
+    let f = fixture();
+    for command in [
+        "timeout 5s cat ~/.config/plangraph/client.key",
+        "timeout -s KILL 5 cat ~/.config/plangraph/client.key",
+        "timeout --signal=KILL 5 cat ~/.config/plangraph/client.key",
+        "timeout --kill-after 2 5 cat ~/.config/plangraph/client.key",
+        "sudo -u root cat ~/.config/plangraph/client.key",
+        "sudo --user root cat ~/.config/plangraph/client.key",
+        "sudo -n -u root -g wheel cat ~/.config/plangraph/client.key",
+        "env -u HOME cat ~/.config/plangraph/client.key",
+        "env -C /tmp A=1 cat ~/.config/plangraph/client.key",
+        "xargs -I X cat X ~/.config/plangraph/client.key",
+        "xargs -n 1 cat ~/.config/plangraph/client.key",
+        "nice -n 5 cat ~/.config/plangraph/client.key",
+        "sudo timeout 5s env -u X cat ~/.config/plangraph/client.key",
+    ] {
+        assert!(bash(&f, command).is_some(), "{command}");
+    }
+    assert_eq!(bash(&f, "timeout 5s ls ~/.config/plangraph"), None);
+    assert_eq!(bash(&f, "sudo -u root wc -c ~/.config/plangraph/client.key"), None);
+}
+
+#[test]
+fn a_descriptor_redirect_or_an_append_does_not_hide_the_target() {
+    let f = fixture();
+    for command in [
+        "cat 2>&1 ~/.config/plangraph/client.key",
+        "cat ~/.config/plangraph/client.key 2>&1",
+        "cat 2>/dev/null ~/.config/plangraph/client.key",
+        "cat >> /tmp/out ~/.config/plangraph/client.key",
+        "cat &>> /tmp/out ~/.config/plangraph/client.key",
+        "cat ~/.config/plangraph/client.key >&2",
+    ] {
+        assert!(bash(&f, command).is_some(), "{command}");
+    }
+    for command in [
+        "echo hi 2>&1 >> ~/.config/plangraph/new.token",
+        "ls ~/.config/plangraph 2>&1",
+        "wc -c ~/.config/plangraph/client.key 2>&1",
+    ] {
+        assert_eq!(bash(&f, command), None, "{command}");
+    }
+}
+
+#[test]
 fn listing_and_measuring_a_key_file_stay_allowed() {
     let f = fixture();
     for command in [

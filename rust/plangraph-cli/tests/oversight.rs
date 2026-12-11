@@ -244,7 +244,7 @@ fn friction_handoff_refuses_an_unacknowledged_signature() {
 #[cfg(unix)]
 #[test]
 fn friction_groups_run_records_and_honors_open_keeper_links() {
-    use std::os::unix::fs::PermissionsExt;
+    use pg_worker_core::executable_test_support::write_private_executable;
 
     let home = tempfile::tempdir().unwrap();
     let state = home.path().join(".local/state/plangraph");
@@ -310,9 +310,7 @@ fn friction_groups_run_records_and_honors_open_keeper_links() {
             "#!/bin/sh\nprintf '%s\\n200\\n' '{\"items\":[{\"key\":\"plangraph:FIX-A\",\"description\":\"Friction-Signature: docs map rejected\"}]}'",
         ),
     ] {
-        let cmd = bin.join(name);
-        fs::write(&cmd, script).unwrap();
-        fs::set_permissions(cmd, fs::Permissions::from_mode(0o700)).unwrap();
+        write_private_executable(bin.join(name), script);
     }
     let token_file = home.path().join("fixture-token");
     fs::write(&token_file, "fixture").unwrap();

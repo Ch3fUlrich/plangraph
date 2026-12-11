@@ -3,3 +3,4 @@
 # new allowlist lines. Index additions take effect after merging independently.
 # D-5840 and superseded D-5830 are explicitly ineligible.
 D-5912 | OPERATOR
+D-7201 | OPERATOR
