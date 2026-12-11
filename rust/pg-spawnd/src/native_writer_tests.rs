@@ -25,6 +25,7 @@ struct Fake {
     fast_failures: usize,
     check_fix_lines: usize,
     statuses: Vec<&'static str>,
+    malformed_slices: std::cell::Cell<usize>,
     stop_on_fast_checks: bool,
     /// HEAD seen at each call count (indexed by calls so far, the last entry repeats); overrides the default.
     head_script: Vec<&'static str>,
@@ -204,6 +205,19 @@ impl Driver for Fake {
         self.quota_booked.push(limit.clone());
         Ok(())
     }
+    fn define_writer_slices(&self, record: &Value, head: &str) -> Result<Option<Value>, String> {
+        let remaining = self.malformed_slices.get();
+        if remaining == 0 {
+            return Ok(None);
+        }
+        assert_eq!(
+            record["final_head"], head,
+            "record the writer head before reading slices"
+        );
+        self.malformed_slices.set(remaining - 1);
+        Err("malformed writer slices: missing description How:".into())
+    }
+
     fn save(&mut self, record: &serde_json::Value) -> Result<(), String> {
         self.last_saved = record.clone();
         Ok(())
@@ -740,6 +754,23 @@ fn batch_driver_continues_incomplete_batch_before_any_gate() {
     assert_eq!(record["stage_timings"][1]["stage"], "writing");
     assert_eq!(driver.stamped, ["final-head-2"]);
     assert_eq!(driver.reviews.len(), 1);
+}
+
+#[test]
+fn malformed_writer_slices_get_one_repair_turn_and_never_hold_the_head() {
+    for malformed in [1, 2] {
+        let mut driver = Fake {
+            malformed_slices: std::cell::Cell::new(malformed),
+            head_script: vec!["base", "final-head"],
+            ..fake()
+        };
+        let record = run(&mut driver, json!({}), "brief");
+        assert_eq!(record["exit_code"], 0, "{record}");
+        assert_eq!(driver.calls, [None, Some("same-session".into())]);
+        assert!(driver.prompts[1].contains("missing description How:"));
+        assert_eq!(driver.pushed, ["final-head"]);
+        assert_eq!(driver.stamped, ["final-head"]);
+    }
 }
 
 #[test]

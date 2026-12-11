@@ -126,13 +126,17 @@ Review prompts quote both files as writer evidence and mark absent artifacts as
 missing.
 
 When a writer turn reports DONE for its exact HEAD, the native host calls
-`plangraph slices define FILE --status STATUS --head HEAD` before starting the seat.
-The command validates the whole file and submits missing lanes in one keeper
-request. If the create reply fails, the command checks whether the requested
-lanes exist before treating the handoff as failed. The run record's
-`writer_slices` field contains the head and the created and existing keys or
-the refusal that stopped the handoff. After correcting a refusal, retry a
-deferred file with `plangraph slices define FILE`.
+`plangraph slices define` with the status artifact, head and keys previously
+created by this run. The command validates the file before opening the keeper.
+It creates missing lanes, revises definitions owned by the run and reports
+conflicting foreign keys as skipped. If a create reply is lost, the command
+checks whether the lanes exist before reporting a refusal.
+
+The driver saves the writer's head before it registers slices. A malformed file
+gets one correction turn in the same session. The run keeps each registration
+result in `writer_slices` and continues to review and check the head when
+registration is refused. Operators can retry a corrected artifact with
+`plangraph slices define FILE`.
 
 Live acceptance requires seven days across all writer hosts with no slice artifact
 older than its writer's DONE line without matching Keeper keys.

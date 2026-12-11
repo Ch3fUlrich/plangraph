@@ -21,6 +21,7 @@ mod stage;
 mod timing;
 #[cfg(target_os = "linux")]
 pub(crate) use timing::execute_turn as batch_turn;
+pub(crate) use timing::writer_slice_keys;
 /// Drive the whole batch through review, affected checks and publication in one session.
 pub(crate) trait Driver {
     fn prepare(&mut self) -> Result<String, String>;

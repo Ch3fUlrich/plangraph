@@ -85,6 +85,15 @@ impl FileKeeper {
         Self { root, rows }
     }
 
+    /// Retain mutations across fixture CLI invocations.
+    fn persist(&self) {
+        fs::write(
+            self.root.join("slice-items.json"),
+            serde_json::to_vec(&self.rows).unwrap(),
+        )
+        .unwrap();
+    }
+
     fn trace(&self, operation: &str) {
         let mut file = fs::OpenOptions::new()
             .create(true)
@@ -104,11 +113,19 @@ impl SliceKeeper for FileKeeper {
     fn create_items(&mut self, items: Vec<Value>) -> Result<(), String> {
         self.trace("create_items");
         insert_items(&items, &mut self.rows);
-        fs::write(
-            self.root.join("slice-items.json"),
-            serde_json::to_vec(&self.rows).unwrap(),
-        )
-        .unwrap();
+        self.persist();
+        Ok(())
+    }
+
+    fn edit_definition(&mut self, key: &str, fields: Value) -> Result<(), String> {
+        self.trace("edit_definition");
+        self.rows
+            .get_mut(key)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        self.persist();
         Ok(())
     }
 }

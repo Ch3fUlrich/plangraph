@@ -1,0 +1,1 @@
+- Keep native writer heads eligible for review when deferred-slice registration is refused and let a run revise slices it created.

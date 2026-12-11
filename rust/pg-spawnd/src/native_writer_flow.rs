@@ -149,6 +149,19 @@ pub(super) fn writer_attempt(
     let mut idle = 0;
     let mut base_retries = 0;
     loop {
+        let repair = record["writer_slices"]["error"]
+            .as_str()
+            .filter(|why| why.starts_with("malformed writer slices:"));
+        if let Some(repair) = repair
+            .filter(|_| record["writer_slice_repair_attempted"] != true && !session.is_empty())
+        {
+            let prompt = format!(
+                "Correct the deferred-slice artifact and end your turn. Keep the committed head when repairing the file.\n{}",
+                prompt_text::quote("SLICES", repair));
+            record["writer_slice_repair_attempted"] = json!(true);
+            resume(driver, record, &session, &prompt)?;
+            continue;
+        }
         let mut head = driver.head().map_err(|e| (6, e))?;
         record["final_head"] = json!(head);
         let committed = last_turn_head != head;

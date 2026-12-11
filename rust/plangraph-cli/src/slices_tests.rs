@@ -22,6 +22,16 @@ impl SliceKeeper for FakeKeeper {
         Ok(self.rows.get(key).cloned())
     }
 
+    fn edit_definition(&mut self, key: &str, fields: Value) -> Result<(), String> {
+        self.rows
+            .get_mut(key)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        Ok(())
+    }
+
     fn create_items(&mut self, items: Vec<Value>) -> Result<(), String> {
         self.writes += 1;
         let failure = self.write_failure.take();
@@ -47,12 +57,37 @@ fn documented_slices_define_exactly_once() {
     second["id"] = json!("SECOND-SLICE");
     payload["items"].as_array_mut().unwrap().push(second);
     let mut keeper = FakeKeeper::default();
-    let first = define(&validate(&payload).unwrap(), &mut keeper).unwrap();
+    let first = define(&validate(&payload).unwrap(), &mut keeper, None).unwrap();
     assert_eq!(first.created.len(), 2);
     assert!(first.existing.is_empty());
-    let second = define(&validate(&payload).unwrap(), &mut keeper).unwrap();
+    let second = define(&validate(&payload).unwrap(), &mut keeper, None).unwrap();
     assert_eq!(second.existing, first.created);
     assert!(second.created.is_empty());
+    assert_eq!(keeper.writes, 1);
+}
+
+#[test]
+fn a_writer_may_revise_its_own_slices_and_skips_other_runs_conflicts() {
+    let mut payload = example();
+    let mut other = payload["items"][0].clone();
+    other["id"] = json!("OTHER-SLICE");
+    payload["items"].as_array_mut().unwrap().push(other);
+    let mut keeper = FakeKeeper::default();
+    define(&validate(&payload).unwrap(), &mut keeper, None).unwrap();
+    payload["items"][0]["title"] = json!("Revised owned slice");
+    payload["items"][1]["title"] = json!("Foreign key collision");
+    let owned = BTreeSet::from(["plangraph:EXAMPLE-SLICE".to_owned()]);
+    let report = define(&validate(&payload).unwrap(), &mut keeper, Some(&owned)).unwrap();
+    assert_eq!(report.edited, ["plangraph:EXAMPLE-SLICE"]);
+    assert_eq!(report.skipped, ["plangraph:OTHER-SLICE"]);
+    assert_eq!(
+        keeper.rows["plangraph:EXAMPLE-SLICE"]["title"],
+        "Revised owned slice"
+    );
+    assert_ne!(
+        keeper.rows["plangraph:OTHER-SLICE"]["title"],
+        "Foreign key collision"
+    );
     assert_eq!(keeper.writes, 1);
 }
 
@@ -134,7 +169,7 @@ fn a_lost_create_reply_is_reconciled_without_another_write() {
         write_failure: Some(("keeper reply lost", true)),
         ..FakeKeeper::default()
     };
-    let report = define(&items, &mut keeper).unwrap();
+    let report = define(&items, &mut keeper, None).unwrap();
     assert!(report.created.is_empty());
     assert_eq!(report.existing, ["plangraph:EXAMPLE-SLICE"]);
     assert_eq!(keeper.writes, 1);
@@ -147,7 +182,7 @@ fn a_refused_create_stays_a_failure_if_the_slice_is_absent() {
         write_failure: Some(("keeper refused parent", false)),
         ..FakeKeeper::default()
     };
-    let error = define(&items, &mut keeper).unwrap_err();
+    let error = define(&items, &mut keeper, None).unwrap_err();
     assert!(
         error.contains("plangraph:EXAMPLE-SLICE: keeper refused parent"),
         "{error}"

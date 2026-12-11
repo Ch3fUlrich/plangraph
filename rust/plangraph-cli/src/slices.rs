@@ -18,6 +18,10 @@ pub use keeper::SliceKeeper;
 struct Report {
     created: Vec<String>,
     existing: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    edited: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<String>,
 }
 
 fn component(text: &str) -> bool {
@@ -109,49 +113,75 @@ fn validate(payload: &Value) -> Result<Vec<(String, Value)>, String> {
     Ok(validated)
 }
 
+type Definition = (String, Value);
+
+/// Resolve existing keys and partition new definitions and revisions owned by this run.
 fn inspect(
-    items: &[(String, Value)],
+    items: &[Definition],
     keeper: &mut impl SliceKeeper,
-) -> Result<(Report, Vec<Value>), String> {
+    owned: Option<&BTreeSet<String>>,
+) -> Result<(Report, Vec<Value>, Vec<Definition>), String> {
     let mut report = Report::default();
     let mut pending = Vec::new();
+    let mut edits = Vec::new();
     for (key, item) in items {
-        match keeper
+        let existing = keeper
             .show(key)
-            .map_err(|error| format!("{key}: {error}"))?
+            .map_err(|error| format!("{key}: {error}"))?;
+        let Some(existing) = existing else {
+            report.created.push(key.clone());
+            pending.push(item.clone());
+            continue;
+        };
+        let mut fields: serde_json::Map<String, Value> = ["title", "description", "done_criteria"]
+            .into_iter()
+            .filter(|field| existing[field] != item[field])
+            .map(|field| (field.to_owned(), item[field].clone()))
+            .collect();
+        let can_edit =
+            owned.is_some_and(|keys| keys.contains(key)) && existing["kind"] == item["kind"];
+        if can_edit && existing["priority"].is_number() && existing["priority"] != item["priority"]
         {
-            Some(existing)
-                if ["title", "description", "done_criteria", "kind"]
-                    .into_iter()
-                    .all(|field| existing[field] == item[field]) =>
-            {
-                report.existing.push(key.clone())
-            }
-            Some(_) => {
-                return Err(format!(
-                    "{key}: existing keeper item has a different definition"
-                ))
-            }
-            None => {
-                report.created.push(key.clone());
-                pending.push(item.clone());
-            }
+            fields.insert("priority".into(), item["priority"].clone());
+        }
+        if fields.is_empty() && existing["kind"] == item["kind"] {
+            report.existing.push(key.clone());
+        } else if can_edit {
+            edits.push((key.clone(), Value::Object(fields)));
+        } else if owned.is_some() {
+            report.skipped.push(key.clone());
+        } else {
+            return Err(format!(
+                "{key}: existing keeper item has a different definition"
+            ));
         }
     }
-    Ok((report, pending))
+    Ok((report, pending, edits))
 }
 
-fn define(items: &[(String, Value)], keeper: &mut impl SliceKeeper) -> Result<Report, String> {
-    let (report, pending) = inspect(items, keeper)?;
+/// Reconcile this run's known revisions and publish new slices without overwriting foreign keys.
+fn define(
+    items: &[Definition],
+    keeper: &mut impl SliceKeeper,
+    owned: Option<&BTreeSet<String>>,
+) -> Result<Report, String> {
+    let (mut report, pending, edits) = inspect(items, keeper, owned)?;
+    for (key, fields) in edits {
+        keeper
+            .edit_definition(&key, fields)
+            .map_err(|error| format!("{key}: {error}"))?;
+        report.edited.push(key);
+    }
     if pending.is_empty() {
         return Ok(report);
     }
     if let Err(error) = keeper.create_items(pending) {
         let refusal = format!("{}: {error}", report.created.join(", "));
-        // The write may have committed before its reply was lost, or a second
-        // caller may have defined the same lanes between lookup and create.
-        return match inspect(items, keeper) {
-            Ok((confirmed, missing)) if missing.is_empty() => Ok(confirmed),
+        return match inspect(items, keeper, owned) {
+            Ok((mut confirmed, missing, edits)) if missing.is_empty() && edits.is_empty() => {
+                confirmed.edited = report.edited;
+                Ok(confirmed)
+            }
             Ok(_) => Err(refusal),
             Err(read_back) => Err(format!("{refusal}. Keeper read-back failed: {read_back}")),
         };
@@ -202,9 +232,9 @@ pub fn run_with_keeper<K: SliceKeeper>(
     open: impl FnOnce() -> Result<K, String>,
 ) -> i32 {
     let result = (|| {
-        let path = match args {
-            [verb, file] if verb == "define" => file,
-            [verb, file, flag, status, head_flag, head]
+        let (path, owned) = match args {
+            [verb, file] if verb == "define" => (file, None),
+            [verb, file, flag, status, head_flag, head, tail @ ..]
                 if verb == "define" && flag == "--status" && head_flag == "--head" =>
             {
                 match read(Path::new(status)) {
@@ -212,17 +242,28 @@ pub fn run_with_keeper<K: SliceKeeper>(
                     Ok(_) => return Ok(Report::default()),
                     Err(error) => return Err(error),
                 }
-                file
+                let owned = match tail {
+                    [] => None,
+                    [flag, keys] if flag == "--owned-slices" => Some(
+                        serde_json::from_str::<BTreeSet<String>>(keys)
+                            .map_err(|error| format!("invalid owned slice keys: {error}"))?,
+                    ),
+                    _ => return Err("expected --owned-slices followed by a JSON key list".into()),
+                };
+                (file, owned)
             }
             _ => return Err("usage: plangraph slices define FILE".into()),
         };
-        let payload = serde_json::from_str(&read(Path::new(path))?)
-            .map_err(|error| format!("{path}: {error}"))?;
-        let items = validate(&payload)?;
+        let items = (|| {
+            let payload = serde_json::from_str(&read(Path::new(path))?)
+                .map_err(|error| format!("{path}: {error}"))?;
+            validate(&payload)
+        })()
+        .map_err(|error| format!("invalid writer slice: {error}"))?;
         if items.is_empty() {
             return Ok(Report::default());
         }
-        define(&items, &mut open()?)
+        define(&items, &mut open()?, owned.as_ref())
     })();
     match result {
         Ok(report) => {
