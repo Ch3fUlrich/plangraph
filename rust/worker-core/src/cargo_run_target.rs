@@ -119,8 +119,9 @@ pub fn touch_run_target(dir: &Path) {
 }
 
 /// Cargo's own build locks of `target`, all taken without waiting; `None` when one is held.
-fn hold_cargo_locks(target: &Path) -> Option<Vec<fs::File>> {
-    use std::os::fd::AsRawFd;
+#[cfg(unix)]
+fn hold_cargo_locks(target: &Path) -> Option<Vec<crate::cargo_cache::ExclusiveLease>> {
+    use crate::cargo_cache::CacheLease;
     let mut held = Vec::new();
     for profile in ["debug", "release"] {
         let Ok(entries) = fs::read_dir(target.join(profile)) else {
@@ -133,14 +134,16 @@ fn hold_cargo_locks(target: &Path) -> Option<Vec<fs::File>> {
                 continue;
             }
             let file = fs::File::open(entry.path()).ok()?;
-            // SAFETY: flock on a descriptor this function owns.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-                return None;
-            }
-            held.push(file);
+            held.push(CacheLease::try_exclusive_file(file).ok()??);
         }
     }
     Some(held)
+}
+
+/// Refuse operations requiring Cargo's locks where the target pool has no lease support.
+#[cfg(not(unix))]
+fn hold_cargo_locks(_: &Path) -> Option<Vec<crate::cargo_cache::ExclusiveLease>> {
+    None
 }
 
 /// Copy the compiled dependencies of an idle slot to `dir` and publish them by one rename.

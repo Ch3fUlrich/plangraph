@@ -1,8 +1,10 @@
 //! Shared cache paths and the host_ready.py cargo_lease contract.
+#[cfg(unix)]
+use std::fs::OpenOptions;
 use std::{
     env,
     ffi::OsStr,
-    fs::{File, OpenOptions},
+    fs::File,
     io,
     path::{Path, PathBuf},
 };
@@ -235,13 +237,14 @@ fn user_home(_: &str) -> io::Result<PathBuf> {
 #[cfg(unix)]
 #[derive(Debug)]
 pub struct CacheLease(File);
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl CacheLease {
-    /// Lock a validated lease file until the caller has finished reclaiming.
+    /// Lock an already opened file without waiting.
     pub(crate) fn try_exclusive_file(file: File) -> io::Result<Option<Self>> {
         try_lock_file(file, libc::LOCK_EX)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn file(&self) -> &File {
         &self.0
     }

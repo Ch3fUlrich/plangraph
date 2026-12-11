@@ -11,6 +11,7 @@ const DOWNSTREAM_TESTS: &str = include_str!("join-regressions.toml");
 struct Config {
     tests: BTreeSet<String>,
     rust: Vec<RustTest>,
+    windows: CrossCheck,
 }
 
 #[derive(Deserialize)]
@@ -19,7 +20,23 @@ struct RustTest {
     test: String,
 }
 
-/// Run the fixed inventory and recurring train failures with a single bounded pytest process.
+#[derive(Deserialize)]
+struct CrossCheck {
+    target: String,
+    packages: Vec<String>,
+}
+
+impl CrossCheck {
+    /// Build the Windows check for libraries, binaries and test targets.
+    fn command(&self) -> Command {
+        let mut cargo = Command::new("cargo");
+        cargo.args(["check", "--target", &self.target, "--all-targets"]);
+        cargo.args(self.packages.iter().flat_map(|package| ["-p", package]));
+        cargo
+    }
+}
+
+/// Run the fixed inventory and recurring train failures within the joined check budget.
 pub(super) fn run(
     checkout: &Path,
     recurring: BTreeSet<String>,
@@ -74,27 +91,73 @@ pub(super) fn run(
             failures.keys().cloned().collect::<Vec<_>>().join(", "),
         ));
     }
+    run_cargo(
+        checkout,
+        config.windows.command(),
+        &format!("Windows cross-check ({})", config.windows.target),
+        budget.saturating_sub(started.elapsed()),
+    )?;
     for test in config.rust {
-        let remaining = budget.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Err("joined regressions: deadline exhausted".into());
-        }
         let mut cargo = Command::new("cargo");
-        cargo.current_dir(checkout.join("rust")).args([
-            "test",
-            "-p",
-            &test.package,
-            "--test",
-            &test.test,
-        ]);
-        let output = pg_worker_core::host_command::capture(&mut cargo, remaining)
-            .map_err(|error| error.to_string())?;
-        super::join_check::check_output(output).map_err(|failure| {
-            format!(
-                "joined regressions: {} {} failed: {failure}",
-                test.package, test.test
-            )
-        })?;
+        cargo.args(["test", "-p", &test.package, "--test", &test.test]);
+        run_cargo(
+            checkout,
+            cargo,
+            &format!("{} {}", test.package, test.test),
+            budget.saturating_sub(started.elapsed()),
+        )?;
     }
     Ok(())
+}
+
+/// Run one inventory check in the joined Rust workspace and preserve attributable diagnostics.
+fn run_cargo(
+    checkout: &Path,
+    mut cargo: Command,
+    label: &str,
+    remaining: Duration,
+) -> Result<(), String> {
+    if remaining.is_zero() {
+        return Err(format!(
+            "joined regressions: deadline exhausted before {label}"
+        ));
+    }
+    cargo.current_dir(checkout.join("rust"));
+    let output = pg_worker_core::host_command::capture(&mut cargo, remaining)
+        .map_err(|error| format!("joined regressions: {label}: {error}"))?;
+    super::join_check::check_output(output)
+        .map_err(|failure| format!("joined regressions: {label} failed: {failure}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflight_inventory_covers_windows_and_ci_setup() {
+        let config: Config = toml::from_str(DOWNSTREAM_TESTS).unwrap();
+        let command = config.windows.command();
+        assert_eq!(
+            command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "check",
+                "--target",
+                "x86_64-pc-windows-gnu",
+                "--all-targets",
+                "-p",
+                "pg-worker-core",
+                "-p",
+                "pg-spawnd",
+                "-p",
+                "pg-jail",
+            ]
+        );
+        assert!(config.tests.contains("tests/test_ci_rust_toolchain.py"));
+        assert!(config
+            .tests
+            .contains("tests/test_workflow_download_retry.py"));
+    }
 }

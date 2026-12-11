@@ -611,11 +611,14 @@ fn all_busy(count: usize) -> io::Error {
     )
 }
 
+#[cfg(target_os = "linux")]
 fn anchored_slot(parent: Option<&fs::File>, slot: &Path) -> Option<PathBuf> {
-    #[cfg(target_os = "linux")]
-    return crate::disk_runtime::anchored_slot(parent, slot);
-    #[cfg(not(target_os = "linux"))]
-    return None;
+    crate::disk_runtime::anchored_slot(parent, slot)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn anchored_slot(_: Option<&fs::File>, _: &Path) -> Option<PathBuf> {
+    None
 }
 
 fn try_slot_lease(

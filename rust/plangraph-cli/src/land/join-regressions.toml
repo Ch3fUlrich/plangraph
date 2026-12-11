@@ -8,5 +8,11 @@ tests = [
     "tests/test_route_agy_reset.py",
     "tests/test_prompt_transport_contract.py",
     "tests/test_spawner_memory_pin.py",
+    "tests/test_ci_rust_toolchain.py",
+    "tests/test_workflow_download_retry.py",
 ]
 rust = [{ package = "pg-spawnd", test = "agy_quota" }]
+
+[windows]
+target = "x86_64-pc-windows-gnu"
+packages = ["pg-worker-core", "pg-spawnd", "pg-jail"]

@@ -1,16 +1,30 @@
+#[cfg(target_os = "linux")]
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
 use pg_jail::{JailError, JailSpec};
 
+#[cfg(target_os = "linux")]
 fn main() {
     if let Err(code) = run() {
         std::process::exit(code);
     }
 }
 
+/// Refuse to run commands on hosts that cannot enforce Landlock.
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("pg-jail: landlock unsupported");
+    std::process::exit(78);
+}
+
+#[cfg(target_os = "linux")]
 fn run() -> Result<(), i32> {
     let mut spec = JailSpec::default();
     let mut args = std::env::args_os().skip(1);
@@ -52,6 +66,7 @@ fn run() -> Result<(), i32> {
     Err(127)
 }
 
+#[cfg(target_os = "linux")]
 fn next_path<I>(args: &mut I) -> Result<PathBuf, i32>
 where
     I: Iterator<Item = OsString>,
@@ -61,6 +76,7 @@ where
         .ok_or_else(|| usage("missing path after option"))
 }
 
+#[cfg(target_os = "linux")]
 fn usage(msg: &str) -> i32 {
     eprintln!("pg-jail: {msg}");
     64

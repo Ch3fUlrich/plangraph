@@ -2,8 +2,9 @@ name: Set up pinned Rust
 description: Install the same Rust release as local builds from the repository root and rust/
 inputs:
   components:
-    description: Additional rustup components
+    description: Rustup components, defaulting to those required by rust-toolchain.toml
     required: false
+    default: rustfmt, clippy
   targets:
     description: Additional rustup targets
     required: false

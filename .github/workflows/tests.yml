@@ -213,7 +213,7 @@ jobs:
           CHANGELOG_BASE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event_name == 'pull_request' && 'origin/main' || 'HEAD~1' }}
         run: python3 tools/check_changelog_docs.py
 
-  # Not a required job: it needs Docker Hub and PyPI, so the gate and the landing do not wait for it.
+  # The gate and landing do not wait for this external container and PyPI smoke test.
   readme-clean:
     name: 'Clean container: README 15-minute path'
     continue-on-error: true
@@ -224,7 +224,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run README 15-minute path in a clean Python 3.12 container
         run: |
-          docker run --rm -v "${{ github.workspace }}:/src:ro" python:3.12 bash -c '
+          image=python:3.12
+          if ! timeout 90 docker pull "$image"; then
+            image=public.ecr.aws/docker/library/python:3.12
+            timeout 90 docker pull "$image"
+          fi
+          docker run --pull=never --rm -v "${{ github.workspace }}:/src:ro" "$image" bash -c '
             set -euo pipefail
             CLONE_CONFIG=$(mktemp)
             printf "[safe]\n\tdirectory = /src\n\tdirectory = /src/.git\n" > "$CLONE_CONFIG"
@@ -791,6 +796,9 @@ jobs:
       CI_CARGO_TARGET_CAP_GB: ${{ vars.CI_CARGO_TARGET_CAP_GB || '40' }}
     steps:
       - uses: actions/checkout@v4
+        # The affected planner computes a merge base with the exact selection base.
+        with: &rust-affected-checkout
+          fetch-depth: ${{ fromJSON(needs.select.outputs.affected == 'true' && '0' || '1') }}
       - uses: ./.github/actions/setup-rust
       - &rust-hosted-settings
         name: Hosted cargo build settings
@@ -1166,6 +1174,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with: *rust-affected-checkout
       - uses: ./.github/actions/setup-rust
       # Restore only; the end of the job saves it on a push to the default branch alone.
       - uses: actions/cache/restore@v4
@@ -1193,9 +1202,6 @@ jobs:
           BASE_SHA: ${{ needs.select.outputs.base }}
         run: |
           set -o pipefail
-          # The tests assert the jail helper path, as the archive path sets it.
-          cargo build --manifest-path rust/Cargo.toml -p pg-jail
-          export PG_JAIL_BIN="${CARGO_TARGET_DIR:-$PWD/rust/target}/debug/pg-jail"
           cargo run --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- fast-checks --rust-test-plan --base "$BASE_SHA" |
             python tools/ci_select.py run-affected-rust --family windows
       - uses: ./.github/actions/cache-save
@@ -1259,6 +1265,7 @@ jobs:
         working-directory: rust/worker
     steps:
       - uses: actions/checkout@v4
+        with: *rust-affected-checkout
       - name: Install protobuf compiler
         run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
       - uses: ./.github/actions/setup-rust
@@ -1400,6 +1407,7 @@ jobs:
       CI_CARGO_TARGET_CAP_GB: ${{ vars.CI_CARGO_TARGET_CAP_GB || '40' }}
     steps:
       - uses: actions/checkout@v4
+        with: *rust-affected-checkout
       - name: Install protobuf compiler
         run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
       - uses: ./.github/actions/setup-rust
