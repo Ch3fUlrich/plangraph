@@ -1,5 +1,5 @@
-//! Lands a batch (a train) on one GO row for its head: merge, MERGED line, close-merged dry run. No other
-//! trigger lands.
+//! Lands a batch (a train) on one GO row for its head and posts the MERGED line.
+//! The land step runs the automatic Keeper close pass for the merged trailers.
 //!
 //! A row is one line with the tokens `GO`, the approval (a router decision `D-<id>` or an approver
 //! `by:<name>`, such as the operator or his attended session), a batch pull request (`#<n>` or `<n>`),
@@ -61,7 +61,7 @@ pub(crate) fn parse_row(line: &str) -> Option<GoRow> {
     })
 }
 
-/// Every effect of a land; the shell implementation runs `gh`, `merge_batch.py land` and keeper.
+/// Every effect of a land; the shell implementation runs `gh`, `merge_batch.py land` and the post command.
 pub(crate) trait Landing {
     /// The head GitHub shows for the batch pull request now.
     fn pr_head(&self, pr: u64) -> Result<String, String>;
@@ -73,8 +73,6 @@ pub(crate) trait Landing {
     fn land(&self, row: &GoRow) -> Result<String, String>;
     /// One line to routing.
     fn post(&self, line: &str) -> Result<(), String>;
-    /// The proposed transition from `close-merged KEY D-ID`.
-    fn close_merged_dry_run(&self, key: &str, decision: &str) -> Result<String, String>;
 }
 
 /// The reason nothing lands, or `None` when the head is fit to land.
@@ -116,22 +114,8 @@ pub(crate) fn handle(row: &GoRow, landing: &dyn Landing) -> (String, Vec<String>
         "MERGED {merge} #{} {} {}",
         row.pr, row.head, row.decision
     )];
-    if row.keys.is_empty() {
-        lines.push(format!(
-            "close-merged dry run skipped {}: the row names no plangraph: key",
-            row.decision
-        ));
-    } else if !row.decision.starts_with("D-") {
-        lines.push(format!(
-            "close-merged dry run skipped {}: no router decision; merge-close closes the parts",
-            row.decision
-        ));
-    }
-    for key in row.keys.iter().filter(|_| row.decision.starts_with("D-")) {
-        lines.push(match landing.close_merged_dry_run(key, &row.decision) {
-            Ok(result) => format!("close-merged dry run {key} {}: {result}", row.decision),
-            Err(e) => format!("close-merged dry run {key} {} refused: {e}", row.decision),
-        });
+    if !row.keys.is_empty() {
+        lines.push("Keeper merge-close closes the parts named by the landed trailers".into());
     }
     for line in &lines {
         let _ = landing.post(line);

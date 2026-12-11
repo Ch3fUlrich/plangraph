@@ -5,7 +5,12 @@ use crate::{
 };
 use pg_worker_core::host_command;
 use serde_json::Value;
-use std::{path::Path, process::Command, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 /// Reserve the request before calling GitHub so a lost response cannot cause another mutation.
 pub(super) fn request_once(gh: &mut Gh, sha: &str, requested: &Path) -> Result<(), String> {
@@ -40,14 +45,30 @@ pub(super) fn request_once(gh: &mut Gh, sha: &str, requested: &Path) -> Result<(
     atomic::write(requested, b"requested; response pending").map_err(|e| e.to_string())?;
     let body =
         format!("Automatic host rollout failed for {sha}. A host restored the previous release.");
-    let output = host_command::capture(
-        Command::new("gh").args([
+    let mut command = Command::new("gh");
+    command.args([
             "api", "graphql",
             "-f", "query=mutation($id: ID!, $body: String!) { revertPullRequest(input: { pullRequestId: $id, body: $body }) { revertPullRequest { number } } }",
             "-f", &format!("id={node}"), "-f", &format!("body={body}"),
-        ]),
-        Duration::from_secs(30),
-    ).map_err(|_| "cannot confirm the revert request")?;
+    ]);
+    host_command::isolate_git(&mut command);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut started = false;
+    let output = match host_command::capture_until(
+        &mut command,
+        Some((deadline, deadline)),
+        &mut started,
+        false,
+        Ok,
+    ) {
+        Ok(output) => output,
+        Err(_) if !started => {
+            fs::remove_file(requested)
+                .map_err(|error| format!("clear unsubmitted revert: {error}"))?;
+            return Err("could not start the revert request; retry on the next cycle".into());
+        }
+        Err(_) => return Err("cannot confirm the submitted revert request".into()),
+    };
     let value: Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| "revert request returned an unreadable response")?;
     let number = value["data"]["revertPullRequest"]["revertPullRequest"]["number"]

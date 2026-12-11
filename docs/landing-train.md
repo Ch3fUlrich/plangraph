@@ -186,8 +186,10 @@ a stuck-work alert for a failed child or empty review.
    worktree of the data repository, opens the pull request (REST), waits for its checks
    (`--data-workflow`, default `router-tests.yml`) and merges it at the pushed commit. A data PR
    whose checks are not green stays open and nothing is closed.
-4. Per key it writes one deploy evidence row per `--deploy` (l1 role) and runs
-   `close-merged <key> D-<n> --apply` (router role). A failed key is reported and the others go on.
+4. It writes one deploy evidence row per key and `--deploy` (l1 role). It then runs
+   `plangraph merge-close --project <project>` once with the system Keeper credentials.
+   The pass reports closed and outstanding items using the standing merge-close decision.
+   A failed evidence write is reported and the other writes go on.
 
 Run it again after any failure: it resumes and never writes a second row or decision id. A GO row
 for the same PR and head already on the data main is reused (its cell is checked again); a pushed
@@ -198,7 +200,8 @@ skipped.
 
 Without `--apply` it does every read and the `go-row check` and prints the row and what it would
 write. The keeper commands come from `--keeper-router` / `--keeper-l1` or `PG_LAND_KEEPER_ROUTER` /
-`PG_LAND_KEEPER_L1` (a command line split on spaces); the repositories come from their `origin`.
+`PG_LAND_KEEPER_L1` (a command line split on spaces). Set `PG_URL` and the system
+`PG_TOKEN_FILE` for the automatic close pass. The repositories come from their `origin`.
 
 `merge_batch.py push` labels a new train PR into main `ci-full` through the REST labels endpoint
 when it opens it (`gh pr edit --add-label` fails on repositories with classic project cards).
@@ -312,6 +315,13 @@ After settlement, bind the rollout to the verified landed revision. The verify
 step checks the actual merge parents or the fast-forward ancestry and compares
 `origin/main` with that revision. Post-merge authorization names the landed
 revision while the journal continues to use the train head.
+Set `PG_LAND_ROLLOUT_HANDOFF` or pass `--rollout-handoff FILE` to
+`land-train deploy-train` to run B6 merge verification before deployment.
+The JSON handoff names the absolute `journal` path and the three `hosts` in
+controller, builder, and workstation order. Apply also needs a protected
+`token` for the landed revision. Dry run previews the step without writing
+the journal.
+
 
 
 Each `plangraph land-train` rollout command (`deploy-plan`, `deploy-apply`, `deploy-host`,

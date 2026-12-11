@@ -5,7 +5,7 @@
 //! previous main). It writes the GO row (decisions log and changelog line of the router data
 //! repository, next free `D-<n>`), checks the cell with the keeper's `go-row check`, opens the data
 //! PR from a temporary worktree, waits for its checks and merges it, then writes one deploy
-//! evidence row per `--deploy` and runs `close-merged <key> D-<n> --apply` for every key.
+//! evidence row per `--deploy` and runs the project's automatic merge-close pass.
 //! A rerun resumes: a row already on the data main is reused, a pushed row branch is merged, and a
 //! key the keeper shows done is skipped, so a train never gets a second row or decision id.
 //! A dry run (the default) does every read and the `go-row check`, and prints what `--apply` writes.
@@ -217,6 +217,7 @@ fn read_landed(f: &Finish, host: &mut dyn Host) -> Result<Landed, String> {
     })
 }
 
+/// Finish a merged train by recording its GO and deploy evidence and asking Keeper to close it.
 pub fn finish(f: &Finish, host: &mut dyn Host) -> Result<Vec<String>, String> {
     let landed = read_landed(f, host)?;
     let project = match &f.project {
@@ -325,10 +326,8 @@ pub fn finish(f: &Finish, host: &mut dyn Host) -> Result<Vec<String>, String> {
                 landed.data_slug, f.data_workflow
             ));
         }
-        for key in &landed.keys {
-            lines.push(format!(
-                "would close {key} with D-{decision} unless it is done"
-            ));
+        if !landed.keys.is_empty() {
+            lines.push(format!("would run merge-close for {project}"));
         }
         return Ok(lines);
     }
@@ -366,45 +365,11 @@ pub fn finish(f: &Finish, host: &mut dyn Host) -> Result<Vec<String>, String> {
             landed.data_slug
         ));
     }
-    let mut failed = false;
-    for key in &landed.keys {
-        let done = match resume::key_done(f, host, key) {
-            Ok(true) => Ok(format!("already done {key}")),
-            Ok(false) => close_key(f, host, key, decision),
-            Err(error) => Err(error),
-        };
-        failed |= done.is_err();
-        lines.push(done.unwrap_or_else(|e| format!("FAIL {key}: {e}")));
-    }
-    if failed {
-        return Err(lines.join("\n"));
-    }
-    Ok(lines)
+    close::record_and_close(f, host, &project, &landed.keys, lines)
 }
 
-/// Deploy evidence rows (l1 role), then `close-merged` (router role) for one key.
-fn close_key(f: &Finish, host: &mut dyn Host, key: &str, decision: u64) -> Result<String, String> {
-    for deploy in &f.deploys {
-        let reference = deploy.to_string();
-        host.run(keeper(
-            &f.keeper_l1,
-            &["evidence", key, "--kind", "deploy", "--ref", &reference],
-        ))
-        .map_err(|e| format!("deploy evidence: {e}"))?;
-    }
-    let id = format!("D-{decision}");
-    let out = host
-        .run(keeper(
-            &f.keeper_router,
-            &["close-merged", key, &id, "--apply"],
-        ))
-        .map_err(|e| format!("close-merged: {e}"))?;
-    Ok(format!(
-        "closed {key}: {}",
-        out.lines().next().unwrap_or("").trim()
-    ))
-}
-
+#[path = "finish_close.rs"]
+mod close;
 #[path = "finish_data.rs"]
 mod data;
 #[path = "finish_resume.rs"]

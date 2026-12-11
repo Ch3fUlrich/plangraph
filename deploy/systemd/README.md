@@ -182,28 +182,25 @@ flag includes the Keeper backup binary. Set PATH and the pinned Cargo target
 in `host-sync.env`.
 
 Only the exact main tip with green required checks can roll out. The canary
-publishes a shared receipt after health passes. A failed activation restores
-the prior checkout, binaries, stamps and managed unit files, marks the SHA bad
-and requests one revert pull request. A Keeper schema change holds the release
+publishes a shared receipt after health passes. Local activation errors restore
+the previous files and checkout for retry. A failed health probe also marks the
+SHA bad and requests a revert pull request. A Keeper schema change holds the release
 before activation. Read each host’s failures with
 `plangraph oversight inbox --role attended-impl`.
 
 
-The `plangraph-host-sync.timer` runs `plangraph host-sync run` from the installed
-binary. Install the tracked service and timer after configuring the host; this
-replaces the hand-placed timer service command. For an explicit checkout update,
-`host-sync --refresh-main REPO` performs a main-checkout fast-forward
-and release install. It retries an unsuccessful fetch up to three times and
-uses a ref advanced by a concurrent fetch after a ref-lock race. It fast-forwards
-only, checks the installed artifacts and prints `at <main> installed <rust-tree>`
-after verifying the tracked tip. A checkout or release that falls behind makes
-the step fail.
+The tracked `plangraph-host-sync.timer` runs `plangraph host-sync run`. Replace
+the hand-placed service and timer together so all scheduled cycles take the CI
+and canary gates. Pending checks, a missing canary receipt, and an occupied
+rollout lock defer the cycle. A successful activation clears prior findings.
+The cycle prints the installed SHA even if main advances during the build.
+
 
 After fast-forwarding the main checkout, run `host-sync --install-release REPO`
 with the host's shared `CARGO_TARGET_DIR` in the environment. On the first
 rollout, build the entry point with
 `cargo build --manifest-path REPO/rust/Cargo.toml --release -p plangraph-cli --bin host-sync`.
-Use that entry point as the release step in the host-sync schedule. It installs
+The manual installer publishes
 every binary a workspace crate marks in `[package.metadata.plangraph]`
 (`host-binaries`; `optional-host-binaries` for the keeper backup): today
 `pg-spawnd`, `pg-disk-hygiene`, `plangraph`, `turn-budget-hook`, `pg-telemetry` and `pg-ctx`,
@@ -295,3 +292,23 @@ reads the keeper reader's default published snapshot at
 `~/.local/share/plangraph/plan.snapshot.json`. The checkout's
 `refs/remotes/origin/main`, the lander's SQLite database and the snapshot
 must be available before the first throughput tick.
+
+### Keeper deploy smoke
+
+Train deployment uses this same switch for `plangraph-keeper.service`. Set
+`PG_KEEPER_DEPLOY_CONFIG` or install `keeper-deploy.json` in the host’s
+Plangraph configuration directory. The candidate checkout must match the
+train’s landed revision.
+
+Use `plangraph keeper-restart --deploy CONFIG` for a same-schema Keeper and
+spawner drop-in switch. The JSON config names absolute `previous_checkout`,
+`checkout`, `drop_in`, `candidate_drop_in` and `client` paths, plus the
+`spawner_service`, `claim_role`, dedicated `probe_item`, `close_role`,
+`close_item` and `decision`. Set `decisions_path` relative to the optional
+absolute `decisions_repo`. Otherwise it is read from the candidate’s origin.
+
+After restarting both services, the smoke step claims and releases the probe
+item, reads the origin decisions document, and asks Keeper to preview
+`close-merged --from-open`. The probes share a 60-second deadline. A failed
+step restores the previous drop-in, reloads the manager, and restarts the
+previous checkout. A schema change requires the protected migration command.

@@ -56,6 +56,7 @@ rust/pg-repo-sync/src/preserve.rs -> docs/host-tools.md
 rust/worker-core/src/cargo_pool_command.rs -> docs/operations/spawner-disk-admission.md
 rust/plangraph-cli/src/host_sync_release/refresh_main.rs -> deploy/systemd/README.md
 rust/plangraph-cli/tests/host_sync_release/refresh_main.rs -> deploy/systemd/README.md
+rust/plangraph-cli/src/land/finish_close.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/finish_trailer_tests.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/accept*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/combine.rs -> docs/landing-train.md
@@ -144,3 +145,8 @@ rust/pg-policy/tests/retired_patterns.rs -> docs/ci-gate.md
 configuration/retired.toml -> docs/ci-gate.md
 rust/worker-core/src/retired_orders.rs -> docs/host-tools.md
 rust/worker-core/tests/retirement_orders.rs -> docs/host-tools.md
+rust/plangraph-cli/src/keeper_deploy.rs -> deploy/systemd/README.md
+rust/plangraph-cli/tests/keeper_deploy_smoke.rs -> deploy/systemd/README.md
+rust/plangraph-cli/tests/host_sync_rollout/** -> deploy/systemd/README.md
+rust/plangraph-cli/src/land/deploy_train_handoff.rs -> docs/landing-train.md
+rust/plangraph-cli/tests/land_deploy_handoff.rs -> docs/landing-train.md

@@ -42,6 +42,28 @@ pub(crate) fn release_failure(
     step: &str,
     error: &str,
 ) -> Result<(), String> {
+    let subject = format!("{sha}:{step}");
+    let mut signal = finding::Signal::new(
+        &subject,
+        finding::Severity::Warn,
+        &format!("{sha} {step}: {error}"),
+    );
+    signal.evidence = serde_json::json!({"host": host, "sha": sha, "step": step, "error": error});
+    release_observation(home, host, vec![signal], false)
+}
+
+/// Close the active findings once a host verifies a complete activation.
+pub(crate) fn release_recovered(home: &Path, host: &str) -> Result<(), String> {
+    release_observation(home, host, Vec::new(), true)
+}
+
+/// Apply a release observation through the shared finding lifecycle.
+fn release_observation(
+    home: &Path,
+    host: &str,
+    signals: Vec<finding::Signal>,
+    complete: bool,
+) -> Result<(), String> {
     let store = Store::new(&home.join(".local/state/plangraph/oversight"));
     let reading = inbox::Reading {
         host,
@@ -53,15 +75,8 @@ pub(crate) fn release_failure(
         period: 0,
         clear_after: 1,
     };
-    let subject = format!("{sha}:{step}");
-    let mut signal = finding::Signal::new(
-        &subject,
-        finding::Severity::Warn,
-        &format!("{sha} {step}: {error}"),
-    );
-    signal.evidence = serde_json::json!({"host": host, "sha": sha, "step": step, "error": error});
     store.edit(|inbox| {
-        inbox.observe_with_coverage(&reading, vec![signal], false);
+        inbox.observe_with_coverage(&reading, signals, complete);
         Ok(())
     })
 }
