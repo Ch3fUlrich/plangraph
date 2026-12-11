@@ -71,6 +71,10 @@ skill text names the role in its first lines: follow that role's skill.
   throughput, speed, cost efficiency or quality, to measure its effect.
 - `skills/profiling/SKILL.md`: before writing or changing heavy computation or I/O.
 - `skills/evidence-article/SKILL.md`: when you write up such a change in the evidence folder.
+- `skills/scientific-model-building/SKILL.md`: before you build, fit, compare or freeze a model
+  (predictive or simulator), and when you review a claim that rests on one.
+- `skills/experiment-pages/SKILL.md`: when an experiment or decision test gets its web page, and
+  when the overview of all experiments is rebuilt.
 - `skills/routing-registry/SKILL.md`: before you change a combo, provider, model or route.
 - `skills/router-core/SKILL.md`: at router start and before any router step on more than one item
   (keeper plan batch, GO of a batch PR, grants for several lanes, grouped asks).

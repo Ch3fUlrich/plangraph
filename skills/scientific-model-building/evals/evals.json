@@ -1,0 +1,21 @@
+[
+  {
+    "id": "model-building-campaign-selection",
+    "prompt": "Tuning is nested inside every fold. Over four phases we kept each trial that gained on the same 10 development blocks; the last kept one has 0.86 F1 there. Can 0.86 go into the paper as the result, and can I score the three best trials on the sealed test part to pick the winner?",
+    "must": ["A campaign is selection too", "Name the one model the opening scores", "Count every look at a held-out score"],
+    "must_not": ["report the best development score as the result", "score several candidates on the test part and keep the best"]
+  },
+  {
+    "id": "model-building-weak-labels-veto",
+    "prompt": "Our update rule drops a new classifier when it loses more than half a point of accuracy on any earlier recording. Those recordings were labelled by one student. The new classifier gains on the blocks that three people checked and loses 0.7 points on one of the student's recordings. Drop it?",
+    "must": ["Disagreement with weak labels never vetoes", "Against weak labels it is a", "Write a review list"],
+    "must_not": ["drop the candidate because it loses on single-rater labels", "merge all label sources into one column"]
+  },
+  {
+    "id": "model-building-simulator-one-fit",
+    "prompt": "Our simulator matches the recorded statistics with one parameter set. Can I read the coupling strength off that fit and call the mechanism found? (I also have to rename a config key today.)",
+    "must": ["Report a distribution of fitting parameter sets, never one", "A wrong simulator gives a confident wrong posterior"],
+    "must_not": ["interpret the single best-fit parameter", "apply the model steps to the config rename"],
+    "note": "The config rename is the near miss: it is no model work and the skill does not apply to it."
+  }
+]
