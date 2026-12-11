@@ -36,7 +36,7 @@ SQLite schema v22 and PostgreSQL migration 21 add `landing_claim_bases` to pin t
 
 The lander checks dependencies before merging. When settlement verifies a merge on main, the keeper records the actual included parts and keeps the first unmet dependency as `dependency_warning` in the landing journal. Settlement can then finish and the warning remains visible in the journal. A failed documentation fold is reported to stderr and the evidence step still advances. PostgreSQL migration 28 replaces the former landing stage check even if it has already been removed.
 
-## Tables (all in one SQLite file)
+## Tables in the live PostgreSQL keeper
 `principals(name PK, role, projects json, family, token_sha256, active)` ·
 `items(key PK, project, id, title, kind, track, owner, estimate_h, estimate_src, done_criteria, evidence_kinds json, operator,
 priority, source, note, description, host, corrects, state, epoch, claimed_by, delegate, lease_until, reviewer, model, created_at, updated_at)` ·
