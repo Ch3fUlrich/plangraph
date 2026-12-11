@@ -59,7 +59,7 @@ fn setup_ci_dependencies_uses_the_embedded_hashed_lock() {
     fs::create_dir_all(venv.join("bin")).unwrap();
     fs::write(venv.join("pyvenv.cfg"), "").unwrap();
     pg_worker_core::executable_test_support::write_executable(
-        &venv.join("bin/python"),
+        venv.join("bin/python"),
         r#"#!/bin/sh
 test "$*" = "-I -m pip --isolated install --require-hashes --only-binary=:all: -r ${9}" &&
     /bin/cat "${9}" > "$HOME/installed-lock"
