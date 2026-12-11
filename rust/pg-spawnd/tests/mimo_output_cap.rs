@@ -424,7 +424,7 @@ print(json.dumps(redact(json.load(sys.stdin))))
 fn seat_launch_spec_receives_the_same_cap_and_denied_tool_evidence() {
     let result = python(
         r#"
-import json, os, sys
+import json, os, socket, sys
 from plangraph.spawner.launch_spec import build
 from pathlib import Path
 request = json.load(sys.stdin)
@@ -432,11 +432,13 @@ root = Path(os.environ['HOME'])
 providers = root / 'providers.json'
 providers.write_text('{"providers": {}}')
 os.environ['PLANGRAPH_PROVIDERS_FILE'] = str(providers)
-os.environ['OMNIROUTE_BASE_URL'] = 'https://gateway.invalid/v1'
 os.environ['OPENCODE_CONFIG_CONTENT'] = json.dumps(request['config'])
-result = build(dict(run_id='run-' + 'a' * 32, job_id='fixture', role='review', dry_run=True, writer_families=['gpt'],
-    leg=dict(id='mimo-v2.6-flash', explicit=True), prompt='Review', card={},
-    cwd=str(root), state=str(root / 'state')))
+# Keep the launch listener alive through admission without contacting a provider.
+with socket.create_server(('127.0.0.1', 0)) as listener:
+    os.environ['OMNIROUTE_BASE_URL'] = f'http://127.0.0.1:{listener.getsockname()[1]}/v1'
+    result = build(dict(run_id='run-' + 'a' * 32, job_id='fixture', role='review', dry_run=True, writer_families=['gpt'],
+        leg=dict(id='mimo-v2.6-flash', explicit=True), prompt='Review', card={},
+        cwd=str(root), state=str(root / 'state')))
 print(json.dumps(result))
 "#,
         json!({"config": config()}),
