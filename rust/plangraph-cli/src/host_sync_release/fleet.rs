@@ -86,9 +86,12 @@ fn collect(registry: &HostRegistry, deadline: Instant) -> BTreeMap<&str, Option<
                 )
                 .ok()?;
                 let result: Value = serde_json::from_slice(&bytes).ok()?;
-                // The checkout can have advanced without rebuilding. The activated installation
-                // only proves the revision in the release receipt.
-                let revision = result["build_head"].as_str().filter(|sha| object_id(sha))?;
+                let build = result["build_head"].as_str().filter(|sha| object_id(sha))?;
+                // Older hosts only attest the build. A bare checkout advance never attests a new revision.
+                let revision = match result.get("activated_head") {
+                    Some(head) => head.as_str().filter(|sha| object_id(sha))?,
+                    None => build,
+                };
                 let binaries = result["binaries"]
                     .as_object()
                     .filter(|binaries| !binaries.is_empty())?;

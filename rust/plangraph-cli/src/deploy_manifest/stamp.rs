@@ -30,16 +30,33 @@ pub struct ArtifactRecord {
 pub(crate) struct ReleaseReceipt {
     pub schema: u8,
     pub build_head: String,
+    #[serde(default)]
+    pub activated_head: Option<String>,
     pub rust_tree: String,
     pub binaries: BTreeMap<String, ArtifactRecord>,
 }
 
 impl ReleaseReceipt {
+    /// The last host-sync activation, or the installed build for receipts predating activation tracking.
+    pub(crate) fn activated_head(&self) -> &str {
+        self.activated_head.as_deref().unwrap_or(&self.build_head)
+    }
+
+    /// Atomically record the verified installation or an activation using its existing binaries.
+    pub(crate) fn save(&self, stamp: &Path) -> io::Result<()> {
+        pg_worker_core::run::record_io::atomic_write_private(
+            &stamp.with_extension("json"),
+            &serde_json::to_vec(self)?,
+        )
+    }
+
+    /// Load a receipt whose artifacts match the expected release inputs.
     pub(crate) fn load(path: &Path, release: &ReleaseStamp) -> io::Result<Self> {
         let bytes = std::fs::read(path.with_extension("json"))?;
         let receipt: Self = serde_json::from_slice(&bytes)?;
         if receipt.schema != 2
             || !object_id(&receipt.build_head)
+            || !object_id(receipt.activated_head())
             || receipt.rust_tree != release.rust_tree
             || receipt.binaries.is_empty()
             || receipt.binaries.iter().any(|(name, artifact)| {

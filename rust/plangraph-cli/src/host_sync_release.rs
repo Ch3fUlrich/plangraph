@@ -136,21 +136,33 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
         .unwrap_or_else(|| home.join(".cargo/bin").join(executable("cargo")));
     let metadata = plan::workspace_metadata(&repo, &cargo)?;
     let (binaries, build_args) = prepare(&metadata, keeper, planner).map_err(io::Error::other)?;
-    if fs::read_to_string(&stamp).is_ok_and(|saved| saved.trim() == tree)
-        && ReleaseReceipt::load(&stamp, &release).is_ok_and(|receipt| {
+    let reusable = fs::read_to_string(&stamp)
+        .ok()
+        .filter(|saved| saved.trim() == tree)
+        .and_then(|_| ReleaseReceipt::load(&stamp, &release).ok())
+        .filter(|receipt| {
             receipt.binaries.len() == binaries.len()
                 && binaries
                     .iter()
                     .all(|(_, name)| receipt.binaries.contains_key(&executable(name)))
-                && verify_installed(&bin, &receipt).is_ok()
-        })
-    {
+                && verify_installed(&bin, receipt).is_ok()
+        });
+    if let Some(mut receipt) = reusable {
         if ReleaseStamp::from_repo(&repo)? != release {
             return Err(io::Error::other(
                 "checkout changed during release verification",
             ));
         }
         projections::refresh(&repo, home)?;
+        if receipt.activated_head() != release.head {
+            if ReleaseStamp::from_repo(&repo)? != release {
+                return Err(io::Error::other(
+                    "checkout changed during release activation",
+                ));
+            }
+            receipt.activated_head = Some(release.head.clone());
+            receipt.save(&stamp)?;
+        }
         println!("SAME release {tree}");
         return Ok(());
     }
@@ -224,13 +236,11 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
     let receipt = ReleaseReceipt {
         schema: 2,
         build_head: release.head.clone(),
+        activated_head: Some(release.head.clone()),
         rust_tree: tree.clone(),
         binaries: digests,
     };
-    pg_worker_core::run::record_io::atomic_write_private(
-        &stamp.with_extension("json"),
-        &serde_json::to_vec(&receipt)?,
-    )?;
+    receipt.save(&stamp)?;
     let mut staged = tempfile::NamedTempFile::new_in(&state)?;
     writeln!(staged, "{tree}")?;
     staged.as_file().sync_all()?;
@@ -344,6 +354,7 @@ fn readback(
         "schema": 1,
         "head": head,
         "build_head": receipt.build_head,
+        "activated_head": receipt.activated_head(),
         "rust_tree": tree,
         "installed_at_ms": restart_plan::modified_ms(&stamp_file)?,
         "binaries": receipt.binaries.into_iter().map(|(name, artifact)| (name, artifact.sha256)).collect::<BTreeMap<_, _>>(),

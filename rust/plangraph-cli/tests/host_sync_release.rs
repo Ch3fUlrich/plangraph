@@ -228,16 +228,7 @@ done
         .to_string(),
     )
     .unwrap();
-    let fleet = Command::new(env!("CARGO_BIN_EXE_plangraph"))
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .args(["host-sync", "--release-receipts"])
-        .arg(&roster)
-        .output()
-        .unwrap();
-    assert!(fleet.status.success(), "{fleet:?}");
-    let fleet: serde_json::Value = serde_json::from_slice(&fleet.stdout).unwrap();
+    let fleet = refresh_main::read_fleet(home, &roster);
     assert_eq!(fleet["fixture-current"]["revision"], head);
     assert_eq!(fleet["fixture-current"]["binaries"], receipt["binaries"]);
     assert!(fleet.as_object().unwrap().contains_key("fixture-missing"));
@@ -366,6 +357,12 @@ done
     let receipt: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(receipt["head"], current);
     assert_eq!(receipt["build_head"], head);
+    refresh_main::verify_activation(home, &roster, &stamp, &run, &head, &current);
+    let checked = check_release(&current, &[]);
+    assert!(checked.status.success(), "{checked:?}");
+    let updated: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(updated["build_head"], head);
+    assert_eq!(updated["installed_at_ms"], receipt["installed_at_ms"]);
     assert_eq!(check_release(&head, &[]).status.code(), Some(1));
     refresh_main::verify(home, &tools, &git, &run_mode, &head, &current, &receipt);
 }

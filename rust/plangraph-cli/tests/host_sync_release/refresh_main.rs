@@ -1,4 +1,54 @@
-use std::{fs, path::Path, process::Output};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+/// Read the production fleet result from the fixture registry.
+pub(super) fn read_fleet(home: &Path, roster: &Path) -> serde_json::Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .args(["host-sync", "--release-receipts"])
+        .arg(roster)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// A bare checkout advance and a failed projection keep the earlier activation.
+/// A successful sync covers the new revision even when the original build was reused.
+pub(super) fn verify_activation(
+    home: &Path,
+    roster: &Path,
+    stamp: &Path,
+    install: &impl Fn(&[&str]) -> Output,
+    build: &str,
+    current: &str,
+) {
+    let receipt = stamp.with_extension("json");
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("activated_head");
+    fs::write(&receipt, legacy.to_string()).unwrap();
+    let read_revision = || read_fleet(home, roster)["fixture-current"]["revision"].clone();
+    assert_eq!(read_revision(), build);
+
+    let registry = home.join(".config/plangraph/hosts.json");
+    let valid = fs::read(&registry).unwrap();
+    fs::write(&registry, "invalid registry").unwrap();
+    let failed = install(&[]);
+    assert!(!failed.status.success(), "{failed:?}");
+    assert_eq!(read_revision(), build);
+    fs::write(&registry, valid).unwrap();
+
+    let activated = install(&[]);
+    assert!(activated.status.success(), "{activated:?}");
+    assert!(String::from_utf8_lossy(&activated.stdout).contains("SAME"));
+    assert_eq!(read_revision(), current);
+}
 
 /// Exercise a concurrent ref advance and a persistent fetch refusal through the CLI.
 pub(super) fn verify(
