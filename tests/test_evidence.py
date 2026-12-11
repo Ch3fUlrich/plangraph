@@ -27,7 +27,7 @@ from plangraph.keeper.evidence_types import Context, Result, as_epoch
 
 def test_registry_has_exactly_the_six_kinds():
     """Pin the full set of currently supported evidence kinds."""
-    assert set(ev.VERIFIERS) == {"commit+ci", "commit", "run-record",
+    assert set(ev.VERIFIERS) == {"commit+ci", "commit", "local", "run-record",
                                  "semaphore-task", "decision", "error", "claude-seat", "deploy"}
 
 

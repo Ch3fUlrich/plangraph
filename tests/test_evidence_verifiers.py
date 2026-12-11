@@ -387,6 +387,8 @@ def test_local_evidence_requires_commit_command_and_zero_exit(tmp_path):
         {"commit": "abc123", "command": "pytest -q", "exit_code": 0},
         {"commit": "0" * 40, "command": "pytest -q", "exit_code": 0},
         {"commit": sha, "command": "   ", "exit_code": 0},
+        {"commit": sha, "command": "pytest -q"},
+        {"commit": sha, "command": "pytest -q", "exit_code": "0"},
         {"commit": sha, "command": "pytest -q", "exit_code": 1},
         {"commit": sha, "command": "pytest -q", "exit_code": False},
     ):
