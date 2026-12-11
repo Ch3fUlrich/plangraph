@@ -78,12 +78,13 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap()
     };
-    let line = format!("READY 1 {ready} since {stamp}: merge?");
+    // The waiting-head report names the head, its age in minutes and why it has not landed.
+    let line = format!("ALARM {ready} 61 min ready #1");
     for _ in 0..2 {
         let pass = command(&["run", "--check", "pr.ready"]);
         assert_eq!(
             pass.lines()
-                .filter(|s| s.starts_with("READY "))
+                .filter(|s| s.starts_with("ALARM "))
                 .collect::<Vec<_>>(),
             [line.as_str()]
         );
