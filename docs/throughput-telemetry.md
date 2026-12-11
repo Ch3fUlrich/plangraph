@@ -71,7 +71,8 @@ Each landing in a collected window is joined from the landed history, at the lan
 commit reachable from its landed SHA and not from its base: in the merging modes (`train-pr-merge`, `single-pr`)
 the first parent of the merge commit, in `tested-ff` the latest recorded landing in the landed SHA's ancestry (the
 one no other ancestor landing descends from; the landed SHA must lie on the selected main ref; none means no
-verified base). The parts it held are the second parents of the merges on the first-parent chain from that base to
+verified base). One topological walk of the selected main ref identifies the candidate bases. The parts it held
+are the second parents of the merges on the first-parent chain from that base to
 its tip (the lander builds a train by merging each part's head, so a head that reached main on its own is no such
 parent), and their number must equal the number the lander recorded, else nothing is attributed. Only a part head
 with an accepted review gets a row; `parts_complete` is 1 when every part head has one (never with zero reviews).
