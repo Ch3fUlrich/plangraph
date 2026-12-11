@@ -171,32 +171,6 @@ fn collect_with_writer(
     Ok(output.stdout)
 }
 
-#[cfg(test)]
-mod input_tests {
-    use super::*;
-
-    #[test]
-    fn cut_reports_a_broken_pipe_and_a_panicked_input_writer() {
-        let child = || {
-            Command::new("git")
-                .arg("--version")
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap()
-        };
-        let broken = collect_with_writer(
-            child(),
-            || Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
-            "fixture input",
-        )
-        .unwrap_err();
-        assert!(broken.starts_with("cut: fixture input:"), "{broken}");
-        let panic = collect_with_writer(child(), || panic!("fixture failure"), "fixture input")
-            .unwrap_err();
-        assert_eq!(panic, "cut: fixture input: input writer panicked");
-    }
-}
-
 /// Dispatch the plain cut command from land-train.
 pub(super) fn run_cli(
     flags: &BTreeMap<String, String>,
@@ -222,4 +196,30 @@ pub(super) fn run_cli(
         need("commits")?,
         python,
     )
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn cut_reports_a_broken_pipe_and_a_panicked_input_writer() {
+        let child = || {
+            Command::new("git")
+                .arg("--version")
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let broken = collect_with_writer(
+            child(),
+            || Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+            "fixture input",
+        )
+        .unwrap_err();
+        assert!(broken.starts_with("cut: fixture input:"), "{broken}");
+        let panic = collect_with_writer(child(), || panic!("fixture failure"), "fixture input")
+            .unwrap_err();
+        assert_eq!(panic, "cut: fixture input: input writer panicked");
+    }
 }
