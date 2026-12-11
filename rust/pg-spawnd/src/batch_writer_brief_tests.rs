@@ -1,0 +1,260 @@
+use super::{render, render_in, typed_keys, Cow, PREFIX};
+use serde_json::{json, Value};
+
+const FIXTURE: &str = include_str!("../tests/fixtures/batch-writer-input.txt");
+
+fn parse_fixture(text: &str) -> Value {
+    let text = text.replace("\r\n", "\n");
+    serde_json::from_str(text.strip_prefix(PREFIX).unwrap()).unwrap()
+}
+
+fn fixture() -> Value {
+    parse_fixture(FIXTURE)
+}
+
+#[test]
+fn a_feeder_batch_renders_as_a_batch_for_the_batch_writer_skill() {
+    // The golden brief the plangraph-cli feeder emits for a two-item batch.
+    let text = include_str!("../tests/fixtures/feeder-batch-input.txt");
+    let rendered = render(text).unwrap();
+    assert!(crate::role_header::is_batch(&rendered), "{rendered}");
+    assert_eq!(crate::role_header::skill_name(&rendered), "batch-writer");
+    for part in [
+        "### plangraph:ALPHA-1 | ALPHA-1",
+        "### plangraph:ALPHA-2 | ALPHA-2",
+        "# Run values",
+        "Plan-Item: plangraph:ALPHA-2",
+    ] {
+        assert!(rendered.contains(part), "{part}");
+    }
+}
+
+#[test]
+fn parses_fixture_with_either_line_ending() {
+    let lf = FIXTURE.replace("\r\n", "\n");
+    let crlf = lf.replace('\n', "\r\n");
+    assert_eq!(parse_fixture(&crlf), parse_fixture(&lf));
+}
+
+fn assert_rejected(input: Value, error: &str) {
+    let result = render(&format!("{PREFIX}{input}")).unwrap_err();
+    assert!(result.starts_with(error), "{input}: {result}");
+}
+
+#[test]
+fn rejects_invalid_run_values() {
+    for (field, value) in [
+        ("round_cap", json!(0)),
+        ("round_cap", json!(9)),
+        ("review_wait_seconds", json!(0)),
+        ("trailers", json!([])),
+        ("name", json!(" ")),
+        ("worktree", json!("first\nsecond")),
+        ("review_cmd", json!("review\tcommand")),
+        ("trailers", json!(["Writer: fixture\u{0000}"])),
+    ] {
+        let mut input = fixture();
+        input["run"][field] = value;
+        assert_rejected(input, "invalid batch writer Run values");
+    }
+}
+
+#[test]
+fn a_brief_lists_every_gate_path_of_the_checked_out_tree() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut input = fixture();
+    input["run"]["worktree"] = json!(root.to_str().unwrap());
+    let text = format!("{PREFIX}{input}");
+    let rendered = render(&text).unwrap();
+    let line = rendered
+        .lines()
+        .find(|line| line.starts_with("GATE_PATHS "))
+        .unwrap();
+    let live = crate::brief_gate_paths::read(root.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(live.len() >= 7, "{live:?}");
+    for path in &live {
+        assert!(line.contains(path.as_str()), "{path} missing from {line}");
+    }
+    // A worktree that is not a checkout has no list to print and the brief stays valid.
+    assert!(!render(FIXTURE).unwrap().contains("GATE_PATHS"));
+}
+
+#[test]
+fn a_brief_names_the_one_stamp_command_and_pushes_the_lane_by_default() {
+    let mut input = fixture();
+    input["run"]["fast_checks"] = json!(["git diff --check", "cargo fmt --check"]);
+    let text = format!("{PREFIX}{input}");
+    let rendered = render(&text).unwrap();
+    assert!(
+        rendered.contains("\nFAST_CHECKS: plangraph fast-checks --owned-worktree\n"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("cargo fmt --check"), "{rendered}");
+    let name = input["run"]["name"].as_str().unwrap();
+    assert!(
+        rendered.contains(&format!(
+            "\nPUSH: plangraph fast-checks --push-lane \"$(git rev-parse HEAD)\" 'refs/heads/lane/{name}'\n"
+        )),
+        "{rendered}"
+    );
+    // A producer whose host pushes the accepted head itself opts out.
+    input["run"]["push"] = json!(false);
+    let text = format!("{PREFIX}{input}");
+    assert!(!render(&text).unwrap().contains("\nPUSH:"));
+}
+
+#[test]
+fn the_feeder_brief_lists_the_gate_paths_of_the_real_checkout_not_its_display_worktree() {
+    // The feeder's WORKTREE is a sentence, not a path: the caller's checkout supplies the list.
+    let text = include_str!("../tests/fixtures/feeder-batch-input.txt");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let rendered = render_in(text, &root).unwrap();
+    let line = rendered
+        .lines()
+        .find(|line| line.starts_with("GATE_PATHS "))
+        .unwrap_or_else(|| panic!("no GATE_PATHS line in {rendered}"));
+    let live = crate::brief_gate_paths::read(root.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    for path in &live {
+        assert!(line.contains(path.as_str()), "{path} missing from {line}");
+    }
+    assert!(
+        !rendered.contains("\nPUSH:"),
+        "the feeder's host pushes the head itself"
+    );
+}
+
+#[test]
+fn accepts_round_cap_boundaries() {
+    for cap in [1, 8] {
+        let mut input = fixture();
+        input["run"]["round_cap"] = json!(cap);
+        let text = format!("{PREFIX}{input}");
+        assert!(render(&text)
+            .unwrap()
+            .contains(&format!("ROUND_CAP: {cap}\n")));
+    }
+}
+
+#[test]
+fn rejects_missing_or_invalid_items() {
+    let mut input = fixture();
+    input["items"] = json!([]);
+    assert_rejected(input, "batch writer input requires at least one item");
+
+    for (field, value) in [("key", " "), ("title", "one\ntwo"), ("brief", " \n")] {
+        let mut input = fixture();
+        input["items"][0][field] = json!(value);
+        assert_rejected(
+            input,
+            "batch writer input requires an item key, title and brief",
+        );
+    }
+}
+
+#[test]
+fn rejects_an_item_key_the_writer_would_read_as_another_key() {
+    for key in [
+        "demo:HELD ",
+        " demo:HELD",
+        "demo:HELD|x",
+        "nokey",
+        "demo:",
+        "a b:c",
+    ] {
+        let mut input = fixture();
+        input["items"][0]["key"] = json!(key);
+        let text = format!("{PREFIX}{input}");
+        let error = render(&text).unwrap_err();
+        assert!(error.contains("not a valid item key"), "{key:?}: {error}");
+        assert_eq!(typed_keys(&text), Some(Err(error)));
+    }
+    assert_eq!(typed_keys("plain brief"), None);
+}
+
+#[test]
+fn rejects_bad_json_and_unknown_fields() {
+    let text = format!("{PREFIX}{{");
+    assert!(render(&text)
+        .unwrap_err()
+        .starts_with("invalid batch writer input:"));
+
+    for location in ["", "/items/0", "/run"] {
+        let mut input = fixture();
+        input.pointer_mut(location).unwrap()["extra"] = json!(true);
+        assert_rejected(input, "invalid batch writer input: unknown field `extra`");
+    }
+}
+
+#[test]
+fn renders_crlf_prefix_like_lf_prefix() {
+    let lf = FIXTURE.replace("\r\n", "\n");
+    let crlf = lf.replacen('\n', "\r\n", 1);
+    let rendered = render(&crlf).unwrap();
+    assert!(matches!(rendered, Cow::Owned(_)));
+    assert_eq!(rendered, render(&lf).unwrap());
+}
+
+#[test]
+fn borrows_plain_text_unchanged() {
+    let text = "Plain brief\r\nPLANGRAPH-BATCH-INPUT-V1\n  keep whitespace  \n";
+    assert!(matches!(render(text).unwrap(), Cow::Borrowed(brief) if brief == text));
+}
+
+#[test]
+fn run_values_count_includes_trailers_and_refuses_over_budget() {
+    let checkout = tempfile::tempdir().unwrap();
+    let mut input = fixture();
+    let text = format!("{PREFIX}{input}");
+    let rendered = render_in(&text, checkout.path()).unwrap();
+    let (items, run) = rendered.split_once("# Run values\n").unwrap();
+    assert!(items.contains("### demo:FIXTURE"));
+    let words = run.split_whitespace().count();
+    let trailer = input["run"]["trailers"][1].as_str().unwrap().to_owned();
+    for max in [150, 151] {
+        input["run"]["trailers"][1] = json!(format!("{trailer}{}", " word".repeat(max - words)));
+        let text = format!("{PREFIX}{input}");
+        let result = render_in(&text, checkout.path());
+        if max == 150 {
+            assert!(result.is_ok(), "{result:?}");
+        } else {
+            assert!(result.unwrap_err().contains("at most 150 words"));
+        }
+    }
+}
+
+#[test]
+fn a_cut_or_empty_item_section_refuses_the_item_by_key() {
+    for (body, problem) in [
+        (
+            "Why: reason …[+53 chars]\nHow: implementation",
+            "truncated text",
+        ),
+        (
+            "## Design\n\n## Tests\nRun a regression test.",
+            "empty heading",
+        ),
+        ("Why: reason\n## Tests", "empty heading"),
+        ("##\nA paragraph follows.", "empty heading"),
+    ] {
+        let mut input = fixture();
+        input["items"][0]["brief"] = json!(body);
+        let text = format!("{PREFIX}{input}");
+        let error = render(&text).unwrap_err();
+        assert!(error.contains("demo:FIXTURE"), "{error}");
+        assert!(error.contains(problem), "{error}");
+        assert_eq!(typed_keys(&text), Some(Err(error)));
+    }
+}
+
+#[test]
+fn markdown_subsections_and_code_examples_are_preserved() {
+    let body = "## Design\n### Storage\nUse the repository.\n\n~~~text\nExample …[+53 chars]\n## Sample\n~~~\n";
+    let mut input = fixture();
+    input["items"][0]["brief"] = json!(body);
+    let text = format!("{PREFIX}{input}");
+    assert!(render(&text).unwrap().contains(body.trim_end()));
+}
