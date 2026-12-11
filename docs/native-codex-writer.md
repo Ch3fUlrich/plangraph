@@ -58,7 +58,9 @@ and ledger row record the effort used. The worker queues for an exclusive Cargo 
 slot before launching the first turn. It uses the same target and build directory
 for each turn and its owned fast checks and push gate. The supervisor reports waits
 and the recorded holder PIDs, records the assigned slot as `cargo_slot`, and releases
-the OS lease when the run ends. The worker drives the batch writer loop itself (R-batch-01..04, 06;
+the OS lease when the run ends. At terminal exit, the supervisor removes the
+private Cargo target while it still holds the lease. A live Cargo lock defers
+removal to the idle-target sweep. The worker drives the batch writer loop itself (R-batch-01..04, 06;
 `rust/pg-spawnd/src/native_writer.rs`). The worker reads the writer's status file for each batch item. A turn that commits
 and leaves items open continues in the same session with the remaining keys, with
 up to six continuation turns. A turn with no commit beyond the base runs no gate.

@@ -239,10 +239,27 @@ pub(crate) fn slot_size(slot: &Path) -> io::Result<u64> {
     }
 }
 
+/// Top-level private targets are owned by their runs, even under a legacy primary.
+pub(crate) fn slot_entry(entry: &fs::DirEntry) -> io::Result<bool> {
+    Ok(
+        !crate::cargo_run_target::is_run_target_name(&entry.file_name())
+            || !entry.file_type()?.is_dir(),
+    )
+}
+
+/// Measure only the artifacts that belong to this shared slot.
+pub(crate) fn pool_slot_size(slot: &Path) -> io::Result<u64> {
+    match crate::disk_hygiene::scan_children_until(slot, &mut |_| true, slot_entry) {
+        Ok((bytes, _)) => Ok(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
 /// Bytes `slot` holds that no dry run has projected away yet; `None` once the incompleteness
 /// is reported.
 fn retained(slot: &Path, report: &mut Report) -> Option<u64> {
-    match slot_size(slot) {
+    match pool_slot_size(slot) {
         Ok(bytes) => Some(bytes.saturating_sub(report.projected.under(slot))),
         Err(e) => {
             note_incomplete(report, slot, &e);
@@ -371,8 +388,11 @@ fn trim_slot_to(
     match fs::read_dir(slot) {
         Ok(read_dir) => {
             for entry in read_dir {
-                let path = match entry {
-                    Ok(entry) => entry.path(),
+                let path = match entry
+                    .and_then(|entry| slot_entry(&entry).map(|keep| keep.then(|| entry.path())))
+                {
+                    Ok(Some(path)) => path,
+                    Ok(None) => continue,
                     Err(e) => {
                         note_incomplete(report, slot, &e);
                         continue;

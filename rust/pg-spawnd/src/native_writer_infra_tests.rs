@@ -15,6 +15,7 @@ struct Fake {
     saved_busy: Vec<Value>,
     placements: usize,
     selected_hosts: Vec<String>,
+    reclaims: Vec<bool>,
 }
 fn fake(checks: Vec<&'static str>) -> Fake {
     Fake {
@@ -28,9 +29,14 @@ fn fake(checks: Vec<&'static str>) -> Fake {
         saved_busy: vec![],
         placements: 0,
         selected_hosts: vec![],
+        reclaims: vec![],
     }
 }
 impl Driver for Fake {
+    fn end_cargo_target(&mut self, reclaim: bool) {
+        self.reclaims.push(reclaim);
+    }
+
     fn prepare(&mut self) -> Result<String, String> {
         Ok("base".into())
     }
@@ -91,6 +97,17 @@ impl Driver for Fake {
         }
         Ok(())
     }
+}
+
+#[test]
+fn terminal_failure_reclaims_the_writer_target() {
+    let mut driver = Fake {
+        commit_turns: 0,
+        ..fake(vec![])
+    };
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(record["status"], "failed");
+    assert_eq!(driver.reclaims, [true]);
 }
 
 const SLOT: &str = "fast checks: all 2 cargo pool slots are busy; timed out after 30s";
@@ -216,4 +233,16 @@ fn a_remote_pool_without_check_slots_retries_the_same_head_on_the_writer() {
     assert_eq!(placement["host"], "writer");
     assert!(placement["remote"].is_null());
     assert_eq!(placement["fallback_from"], "idle");
+}
+
+#[test]
+fn remote_check_exhausting_its_slot_wait_uses_the_writers_lease() {
+    let timed_out = "fast_checks_busy: cargo pool busy: nothing checked; no receipt for head-1\nfast-checks: slot 1 held by another-run pid=42 for 900 s";
+    let mut driver = fake(vec![timed_out]);
+    // The local check has a private lease and succeeds on the same head.
+    let result = run(&mut driver, json!({"host":"writer"}), "brief");
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(driver.selected_hosts, ["idle", "writer"]);
+    assert_eq!(driver.stamped, ["head-1"]);
+    assert!(driver.waits.is_empty());
 }

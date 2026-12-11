@@ -66,6 +66,7 @@ pub(crate) fn debug_artifacts(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut candidates = vec![];
     let triples = directories(root)?.into_iter().filter(|path| {
         path.file_name()
+            .filter(|name| !crate::cargo_run_target::is_run_target_name(name))
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.split('-').count() >= 3)
     });
@@ -140,6 +141,11 @@ pub(crate) fn candidates_until(
 ) -> io::Result<Vec<(PathBuf, u64)>> {
     let scan = |path: &Path| crate::disk_hygiene::scan_until(path, &mut |_| room());
     let mut profiles = directories(root)?;
+    profiles.retain(|path| {
+        !path
+            .file_name()
+            .is_some_and(crate::cargo_run_target::is_run_target_name)
+    });
     for child in profiles.clone() {
         profiles.extend(directories(&child)?.into_iter().filter(|p| {
             matches!(
