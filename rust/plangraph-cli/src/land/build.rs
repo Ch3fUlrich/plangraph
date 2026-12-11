@@ -321,6 +321,8 @@ fn build_selected(input: &BuildInput, complete: bool) -> Result<Outcome, String>
             result,
         });
     }
+    // Read the fallible Git version before the hold ref exists, so a failure leaves no ref behind.
+    let git_version = git::git_version()?;
     // Keep the train's objects in the repository under a hold ref until the branch is published.
     let hold = format!("refs/land/hold/{}", input.build);
     if complete {
@@ -342,7 +344,7 @@ fn build_selected(input: &BuildInput, complete: bool) -> Result<Outcome, String>
         build: input.build.clone(),
         policy: Policy {
             version: POLICY_VERSION.into(),
-            git: git::git_version()?,
+            git: git_version,
             attributes: input.attributes.clone(),
         },
         base: input.base.clone(),

@@ -39,7 +39,7 @@ const REQUIRED_SEATS: usize = 2;
 /// `plangraph.planner.legs`, D-7192): a part is covered by one seat of family muse (Go leg or its
 /// Meta fallback) plus one seat of family subq or deepseek. A slot is waived only when the writer
 /// family is every family it accepts (a writer never reviews its own work).
-const REQUIRED_LEGS: [(&[&str], &[&str]); 2] = [
+pub(crate) const REQUIRED_LEGS: [(&[&str], &[&str]); 2] = [
     (
         &["opencode-go-muse-ember", "opencode-meta-muse-ember"],
         &["muse"],

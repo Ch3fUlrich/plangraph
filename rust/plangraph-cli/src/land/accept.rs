@@ -5,8 +5,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub(super) const DEFAULT_SINGLE_SEAT: &str = "agy-gemini-4-hydrogen-high";
-pub(super) const REQUIRED_PAIR: [&str; 2] =
-    ["opencode-go-deepseek-v4-flash", "opencode-go-glm-5.3-flash"];
+use crate::router_batch::REQUIRED_LEGS;
+
+/// The first leg of each required review slot (Muse Ember, then SubQ Savant).
+#[cfg(test)]
+pub(super) const REQUIRED_PAIR: [&str; 2] = [REQUIRED_LEGS[0].0[0], REQUIRED_LEGS[1].0[0]];
 const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -152,11 +155,17 @@ pub(super) fn require(gate: &AcceptGate, parts: &[PartIn]) -> Result<Vec<String>
             .get(part.receipt.run_id.as_str())
             .filter(|(_, answer)| answer.head == part.head);
         if let Some((path, answer)) = found {
-            let pair = REQUIRED_PAIR.contains(&answer.leg.as_str())
-                && REQUIRED_PAIR.iter().all(|leg| {
+            // Each required slot (a muse seat; a subq seat or its deepseek substitute) holds exactly
+            // one ACCEPT of this head, and this answer belongs to one of them.
+            let pair = REQUIRED_LEGS
+                .iter()
+                .any(|(legs, _)| legs.contains(&answer.leg.as_str()))
+                && REQUIRED_LEGS.iter().all(|(legs, _)| {
                     accepted
                         .values()
-                        .filter(|(_, review)| review.head == part.head && review.leg == *leg)
+                        .filter(|(_, review)| {
+                            review.head == part.head && legs.contains(&review.leg.as_str())
+                        })
                         .count()
                         == 1
                 });
