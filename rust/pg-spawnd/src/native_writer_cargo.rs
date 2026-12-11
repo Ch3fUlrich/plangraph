@@ -75,22 +75,22 @@ impl Host {
         Ok(self.cargo_slot.get_or_init(|| lease))
     }
 
-    /// End of the run: a completed run's target goes with it, any other run keeps its target
-    /// for a resume until the sweep finds it dead.
-    pub(super) fn end_cargo_target(&mut self, completed: bool) {
+    /// Release a run's lease and reclaim its target at terminal exit.
+    pub(super) fn end_cargo_target(&mut self, terminal: bool) {
         let Some(lease) = self.cargo_slot.take() else {
             return;
         };
-        if !completed {
+        if !terminal {
             cargo_run_target::touch_run_target(&lease.path);
+            return;
         }
-        if completed {
-            if let Err(error) = cargo_run_target::reclaim_run_target(lease) {
-                eprintln!(
-                    "native writer {} could not remove its Cargo target: {error}",
-                    self.run_id
-                );
-            }
+        match cargo_run_target::reclaim_run_target(lease) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("native writer {} Cargo target still in use", self.run_id),
+            Err(error) => eprintln!(
+                "native writer {} could not remove its Cargo target: {error}",
+                self.run_id
+            ),
         }
     }
     /// Apply the writer's target and shared build settings to a direct Cargo command.

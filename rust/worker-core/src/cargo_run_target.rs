@@ -6,10 +6,11 @@
 use crate::{
     cargo_cache::try_exclusive_lease,
     cargo_pool::{self, SlotLease},
-    cargo_pool_trim::{remove_guarded_if, slot_size},
+    cargo_pool_trim::{pool_slot_size, remove_guarded_if, slot_entry, slot_size},
     disk_hygiene::Report,
 };
 use std::{
+    ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
     process::Command,
@@ -18,6 +19,12 @@ use std::{
 
 /// Directory-name prefix of a run's target in the pool root.
 pub const RUN_PREFIX: &str = "run-";
+
+/// Whether this directory name identifies a writer target instead of a pool slot.
+pub(crate) fn is_run_target_name(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with(RUN_PREFIX) && !name.contains('.'))
+}
 /// Stamp file, touched when a run takes its target; its age is the age of the target.
 const STAMP: &str = ".pg-run-used";
 /// A target whose run record is gone is swept after this idle time.
@@ -62,11 +69,7 @@ pub fn run_targets(primary: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = entries
         .flatten()
         .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with(RUN_PREFIX) && !n.contains('.'))
-                && entry.file_type().is_ok_and(|t| t.is_dir())
+            is_run_target_name(&entry.file_name()) && entry.file_type().is_ok_and(|t| t.is_dir())
         })
         .map(|entry| entry.path())
         .collect();
@@ -162,27 +165,29 @@ fn seed(primary: &Path, dir: &Path, budget: u64) -> bool {
         let Some(_cargo_locks) = hold_cargo_locks(&source) else {
             continue;
         };
-        if slot_size(&source).map_or(true, |bytes| bytes > budget) {
+        if pool_slot_size(&source).map_or(true, |bytes| bytes > budget) {
             continue;
         }
+        let Ok(entries) = seed_entries(&source) else {
+            continue;
+        };
         let scratch = root.join(format!(".seed-{}.tmp", std::process::id()));
         let _ = fs::remove_dir_all(&scratch);
         if fs::create_dir(&scratch).is_err() {
             continue;
         }
-        let copied = ["--reflink=auto", "--sparse=auto"].iter().any(|flag| {
-            Command::new("cp")
-                .args(["-a", flag])
-                .arg(source.join("."))
-                .arg(&scratch)
-                .status()
-                .is_ok_and(|s| s.success())
-        }) || Command::new("cp")
-            .arg("-a")
-            .arg(source.join("."))
-            .arg(&scratch)
-            .status()
-            .is_ok_and(|s| s.success());
+        let copied = [Some("--reflink=auto"), Some("--sparse=auto"), None]
+            .into_iter()
+            .any(|flag| {
+                Command::new("cp")
+                    .arg("-a")
+                    .args(flag)
+                    .arg("--")
+                    .args(&entries)
+                    .arg(&scratch)
+                    .status()
+                    .is_ok_and(|s| s.success())
+            });
         if copied && fs::rename(&scratch, dir).is_ok() {
             return true;
         }
@@ -191,17 +196,29 @@ fn seed(primary: &Path, dir: &Path, budget: u64) -> bool {
     false
 }
 
-/// Release a run's target and remove it with the run. `false` when someone took the lock first.
+/// List the reusable contents of the slot while its lease is held.
+fn seed_entries(source: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        if slot_entry(&entry)? {
+            paths.push(entry.path());
+        }
+    }
+    Ok(paths)
+}
+
+/// Remove a private run target while its lease still excludes a concurrent resume.
 pub fn reclaim_run_target(lease: SlotLease) -> io::Result<bool> {
-    let path = lease.path.clone();
-    drop(lease);
-    let root = path
-        .parent()
-        .ok_or_else(|| io::Error::other("no pool root"))?;
-    let Some(_lock) = try_exclusive_lease(&path)? else {
+    let root = cargo_pool::pool_root(&lease.primary)?;
+    let path = &lease.path;
+    if path.parent() != Some(&root) || !path.file_name().is_some_and(is_run_target_name) {
+        return Err(io::Error::other("lease is not for a private run target"));
+    }
+    let Some(_cargo_locks) = hold_cargo_locks(path) else {
         return Ok(false);
     };
-    remove_guarded_if(root, &path, true, |_| true)
+    remove_guarded_if(&root, path, true, |_| true)
 }
 
 fn run_ended(state: Option<&Path>, name: &str) -> Option<Duration> {

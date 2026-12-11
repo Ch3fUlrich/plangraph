@@ -48,7 +48,7 @@ pub(crate) trait Driver {
     }
     /// Run the fast checks on `head`; success writes that head's stamp.
     fn fast_checks(&mut self, head: &str) -> Result<(), String>;
-    /// The run is over: release its cargo target, removing it when the run `completed`.
+    /// Release the build target and reclaim it after a terminal run.
     fn end_cargo_target(&mut self, _completed: bool) {}
     /// Collect the admission record for this run, including wait duration and holder identity.
     fn cargo_check_waits(&self) -> Option<Value> {
@@ -187,16 +187,19 @@ fn fast_checks_through_infra(
             return Err((10, STOPPED.into()));
         }
         if failure.starts_with(FAST_CHECKS_BUSY) {
-            // A remote one-slot pool cannot admit this check by waiting. The writer
-            // already holds a private target that its owned check can borrow.
-            if let Some(remote) = placement["remote"]
-                .as_str()
-                .filter(|_| failure.contains("none is reserved for checks; nothing to wait for"))
-            {
+            // Once remote admission refuses or runs out of time, the writer can
+            // still check this head with the private target it already holds.
+            let no_slot = failure.contains("none is reserved for checks; nothing to wait for");
+            let waited = failure.contains(&format!("nothing checked; no receipt for {head}"));
+            if let Some(remote) = placement["remote"].as_str().filter(|_| no_slot || waited) {
                 placement = json!({
                     "host": record["host"].as_str().unwrap_or("local"),
                     "remote": null,
-                    "reason": "remote pool has no dedicated check slot",
+                    "reason": if no_slot {
+                        "remote pool has no dedicated check slot"
+                    } else {
+                        "remote check slot wait expired"
+                    },
                     "fallback_from": remote,
                 });
                 record["fast_check_placements"][head] = placement.clone();
@@ -343,7 +346,7 @@ fn finish(
     if let Err(error) = driver.save(&record) {
         eprintln!("native writer record save failed: {error}");
     }
-    driver.end_cargo_target(record["status"] == "completed");
+    driver.end_cargo_target(record["ended"].is_number());
     record
 }
 
