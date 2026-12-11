@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 #[cfg(test)]
 #[path = "../../test_support/python.rs"]
 mod test_python;
