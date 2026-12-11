@@ -25,7 +25,7 @@ Q&A page connects each decision/question to task, phase and project and lets you
 | `src/plangraph/render.py` | snapshot JSON → one self-contained HTML page (`python -m plangraph.render`) |
 | `src/plangraph/web/` | the page's own CSS/JS (graph, table, sidebar, filters) |
 | `src/plangraph/views*.py` | pure views over a snapshot: ready, blocked, critical path, slack, brief |
-| `src/plangraph/keeper/` | the plan-keeper service (SQLite, auth, evidence verifiers; POSIX only — uses `fcntl`) |
+| `src/plangraph/keeper/` | the plan-keeper service (PostgreSQL, auth, evidence verifiers) |
 | `src/plangraph/spawner/` | agent spawner & model routing catalog (SQLite WAL, OmniRoute ACP-first, cross-family review, MCP server) |
 | `tools/` | batch apply, markdown sync, plan check, importer |
 | `examples/` | fictional plans, a batch, `snapshot.json` |
@@ -38,15 +38,33 @@ Requirements: Python 3.11+ (`pyyaml`, `cryptography`, and `jsonschema` are insta
 ```bash
 git clone https://github.com/<owner>/plangraph.git
 cd plangraph
-pip install -e .
+pip install -e '.[postgres]'
 PYTHONPATH=src python -m plangraph.render --snapshot examples/snapshot.json --out plan.html --cdn
 ```
 
 Open `plan.html` in a browser (or serve it: `python -m http.server --directory .`).
 
-To run a local keeper from a clean clone to one `done` item with `local` evidence:
+The keeper walkthrough needs Docker. It starts a disposable PostgreSQL 16 database on
+a dynamically allocated loopback port and passes `PG_DSN` to the keeper. The clean-container
+CI job runs the render and keeper commands in Python 3.12 with the pinned dependencies from
+`requirements-ci.txt`. The Python container shares the PostgreSQL service's network and
+connects to `127.0.0.1:5432/keeper`. The job verifies that the rendered page is nonempty and
+that `demo:LOCAL-1` reaches `done`.
 
 ```bash
+(
+set -euo pipefail
+POSTGRES_ID=$(docker run --rm -d -p 127.0.0.1::5432 \
+  -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=keeper postgres:16)
+trap 'docker stop "$POSTGRES_ID" >/dev/null' EXIT
+for _ in $(seq 1 30); do
+  docker exec "$POSTGRES_ID" pg_isready -h 127.0.0.1 -U postgres -d keeper && break
+  sleep 2
+done
+docker exec "$POSTGRES_ID" pg_isready -h 127.0.0.1 -U postgres -d keeper
+POSTGRES_ADDRESS=$(docker port "$POSTGRES_ID" 5432/tcp)
+export PG_DSN="postgresql://postgres@$POSTGRES_ADDRESS/keeper"
+
 mkdir -p .keeper-demo && chmod 700 .keeper-demo
 git init --quiet .keeper-demo/repo
 ROOT=$(git rev-parse --show-toplevel)
@@ -63,6 +81,7 @@ chmod 600 .keeper-demo/worker.token .keeper-demo/reviewer.token
 
 python -m plangraph.keeper.daemon --config "$PG_CONFIG" --host 127.0.0.1 --port 8765 --ready-file .keeper-demo/ready.json &
 DAEMON_PID=$!
+trap 'kill "$DAEMON_PID" 2>/dev/null || true; docker stop "$POSTGRES_ID" >/dev/null' EXIT
 for _ in $(seq 1 50); do [ -f .keeper-demo/ready.json ] && break; sleep 0.2; done
 test -f .keeper-demo/ready.json
 export PG_URL=http://127.0.0.1:8765
@@ -83,7 +102,7 @@ PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli evidence 
 PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli submit demo:LOCAL-1
 PG_TOKEN_FILE=.keeper-demo/reviewer.token python -m plangraph.keeper.cli verdict demo:LOCAL-1 --pass
 PG_TOKEN_FILE=.keeper-demo/worker.token python -m plangraph.keeper.cli show demo:LOCAL-1
-kill "$DAEMON_PID"
+)
 ```
 
 Run the tests (the keeper tests need Linux/macOS or WSL):
@@ -103,7 +122,7 @@ We looked at Beads (and a keeper in front of it), YAML-in-git, graph databases w
 Town, project tools (Vikunja, Plane, OpenProject, Jira, OneDev, Forgejo), workflow engines and small
 agent-task tools; the comparison is in `docs/PROPOSAL.md`. For now we build our own, for two reasons:
 
-1. **Development speed.** A small SQLite keeper plus a static page is something we can change in
+1. **Development speed.** A small PostgreSQL-backed keeper plus a static page is something we can change in
    an afternoon. The plan model (ready/blocked, locked done items, evidence, per-field ownership)
    is the product; we do not want to wait on, or fork, someone else's schema to change it.
 2. **Churn in the alternatives' APIs and MCP surfaces.** The agent-task tools we evaluated change
