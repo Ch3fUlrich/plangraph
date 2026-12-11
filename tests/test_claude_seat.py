@@ -121,6 +121,63 @@ def test_package_resource():
     assert "config/*.json" in packaging["tool"]["setuptools"]["package-data"]["plangraph"]
 
 
+@pytest.mark.parametrize("shape", ["direct", "binary_symlink", "directory_alias",
+                                   "relative", "external_bin", "config_symlink", "config_home"])
+def test_sonnet_refuses_checkout_interpreter_before_use(tmp_path, monkeypatch, shape):
+    """A reviewed checkout cannot supply the interpreter or the venv startup config."""
+    from plangraph.planner.legs import EXPLICIT_LEGS, REVIEW_SONNET
+
+    checkout = tmp_path / "review"
+    outside = tmp_path / "trusted"
+    checkout.mkdir()
+    outside.mkdir()
+    local_bin = checkout / "venv/bin"
+    local_bin.mkdir(parents=True)
+    (local_bin / "python3").touch()
+    external_bin = outside / "bin"
+    external_bin.mkdir()
+    (external_bin / "python3").touch()
+    (external_bin / "pytest").touch()
+    prefix = outside
+    if shape == "direct":
+        prefix = local_bin.parent
+        (local_bin / "pytest").touch()
+    elif shape == "binary_symlink":
+        (external_bin / "python3").unlink()
+        (external_bin / "python3").symlink_to(local_bin / "python3")
+    elif shape == "directory_alias":
+        prefix = outside / "alias"
+        prefix.symlink_to(local_bin.parent, target_is_directory=True)
+        (local_bin / "pytest").touch()
+    elif shape == "relative":
+        monkeypatch.chdir(checkout)
+        prefix = Path("venv")
+        (local_bin / "pytest").touch()
+    elif shape == "external_bin":
+        prefix = outside / "alias"
+        local_bin.joinpath("python3").unlink()
+        local_bin.rmdir()
+        local_bin.symlink_to(external_bin, target_is_directory=True)
+        (local_bin.parent / "pyvenv.cfg").write_text("home = fixture\n")
+        prefix.symlink_to(local_bin.parent, target_is_directory=True)
+    elif shape == "config_symlink":
+        (checkout / "pyvenv.cfg").touch()
+        (outside / "pyvenv.cfg").symlink_to(checkout / "pyvenv.cfg")
+    elif shape == "config_home":
+        (outside / "pyvenv.cfg").write_text(f"home = {local_bin}\n")
+
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    monkeypatch.setattr(claude_seat, "sandbox_available", lambda _: pytest.fail("probed the interpreter"))
+    leg = next(leg for leg in EXPLICIT_LEGS if leg.id == REVIEW_SONNET)
+    argv = claude_access_args("review")
+    captures = {}
+    event = claude_seat.configure_review_tests(argv, {}, leg, "review", captures, "fixture",
+                                               worktree=checkout)
+    assert event["event"] == "checkout_interpreter_refused"
+    assert argv[argv.index("--tools") + 1] == "Read,Grep,Glob"
+    assert captures == {}
+
+
 def test_sonnet_keeps_worker_cargo_target(tmp_path, monkeypatch):
     from plangraph.planner.legs import EXPLICIT_LEGS, REVIEW_SONNET
     from plangraph.routing_support import claude_seat
@@ -129,11 +186,13 @@ def test_sonnet_keeps_worker_cargo_target(tmp_path, monkeypatch):
     leg = next(leg for leg in EXPLICIT_LEGS if leg.id == REVIEW_SONNET)
     argv = claude_access_args("review")
     target = tmp_path / "target"
-    env, run_dirs = {"CARGO_TARGET_DIR": str(target)}, {}
+    startup = {"PYTHONHOME": "fixture", "PYTHONPATH": "fixture", "PYTHONSTARTUP": "fixture"}
+    env, run_dirs = {"CARGO_TARGET_DIR": str(target), **startup}, {}
     claude_seat.configure_review_tests(argv, env, leg, "review", run_dirs, "fixture",
                            review_target=str(target))
 
     sandbox = json.loads(argv[argv.index("--settings") + 1])["sandbox"]
+    assert not startup.keys() & env.keys()
     assert Path(env["CARGO_TARGET_DIR"]) == target
     assert Path(env["CARGO_BUILD_BUILD_DIR"]) == target
     assert Path(env["TMPDIR"]) == run_dirs["fixture"]

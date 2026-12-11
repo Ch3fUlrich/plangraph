@@ -175,6 +175,47 @@ def claude_access_args(role: str, tool_mode: str = "tools") -> list[str]:
             "--disable-slash-commands"]
 
 
+def _checkout_interpreter(paths, checkout):
+    """Check executable, bin, venv and pyvenv.cfg paths without starting Python."""
+    try:
+        for path in paths:
+            path = Path(path).absolute()
+            binary = path.resolve()
+            bins = (path.parent, binary.parent)
+            roots = (*bins, *(directory.parent for directory in bins))
+            if path.is_relative_to(checkout) or any(
+                    candidate.resolve().is_relative_to(checkout) for candidate in (binary, *roots)):
+                return True
+            for root in roots:
+                config = root / "pyvenv.cfg"
+                if config.resolve().is_relative_to(checkout):
+                    return True
+                if not config.is_file():
+                    continue
+                with config.open(encoding="utf-8") as stream:
+                    for line in stream:
+                        key, _, value = line.partition("=")
+                        if key.strip().lower() in {"home", "prefix"}:
+                            if (root / value.strip()).resolve().is_relative_to(checkout):
+                                return True
+    except (OSError, UnicodeError, RuntimeError, ValueError):
+        return True
+    return False
+
+
+def _read_only_review(argv, job_id, event, note):
+    """Remove the shell from a Sonnet seat that cannot safely run scoped tests."""
+    for flag, value in [
+        ("--allowedTools", READ_TOOLS), ("--disallowedTools", "Write,Edit,Bash,mcp__*"),
+        ("--tools", READ_TOOLS),
+    ]:
+        argv[argv.index(flag) + 1] = value
+    argv.extend(["--restricted", "--append-system-prompt",
+                 "Review with Read, Grep and Glob. Skip requests to run commands or tests. "
+                 f"Write this exact standalone line: TESTS: none: {note}"])
+    return {"event": event, "host": socket.gethostname(), "python_job_id": job_id}
+
+
 def configure_review_tests(argv, env, leg, role, run_dirs, job_id, *,
                            worktree=None, review_target=None):
     """Apply Sonnet's review profile and return the read-only fallback event, if any."""
@@ -184,17 +225,26 @@ def configure_review_tests(argv, env, leg, role, run_dirs, job_id, *,
         return
     argv[argv.index("--permission-mode") + 1] = "dontAsk"
     argv[argv.index("--setting-sources") + 1] = ""
-    if not sandbox_available(env):
-        host = socket.gethostname()
-        for flag, value in [
-            ("--allowedTools", READ_TOOLS), ("--disallowedTools", "Write,Edit,Bash,mcp__*"),
-            ("--tools", READ_TOOLS),
-        ]:
-            argv[argv.index(flag) + 1] = value
-        argv.extend(["--restricted", "--append-system-prompt",
-                     "Review with Read, Grep and Glob. Skip requests to run commands or tests. "
-                     f"Write this exact standalone line: TESTS: none: sandbox unavailable on {host}"])
-        return {"event": "sandbox_unavailable", "host": host, "python_job_id": job_id}
+    checkout = Path(worktree or Path.cwd()).resolve()
+    for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP"):
+        env.pop(name, None)
+    search = [part for part in env.get("PATH", os.defpath).split(os.pathsep) if os.path.isabs(part)]
+    bins = (Path(sys.prefix) / "bin", Path(__file__).resolve().parents[3] / ".venv/bin")
+    service_bin = next((directory for directory in bins if (directory / "pytest").is_file()), None)
+    if service_bin:
+        search.insert(0, str(service_bin.absolute()))
+    path = os.pathsep.join(search)
+    interpreters = [sys.executable, *(candidate for command in ("python3", "pytest")
+                                      if (candidate := shutil.which(command, path=path)))]
+    if service_bin:
+        interpreters.extend((service_bin / "python3", service_bin / "pytest"))
+    if _checkout_interpreter(interpreters, checkout):
+        return _read_only_review(argv, job_id, "checkout_interpreter_refused",
+                                 "Python startup resolves into the review checkout")
+    if not sandbox_available({**env, "PATH": path}):
+        return _read_only_review(argv, job_id, "sandbox_unavailable",
+                                 f"sandbox unavailable on {socket.gethostname()}")
+    env["PATH"] = path
     target = Path(review_target).resolve() if review_target else None
     scratch = Path(mkdtemp(prefix="plangraph-claude-review-",
                            dir=target.parent if target else None)).resolve()
@@ -206,12 +256,6 @@ def configure_review_tests(argv, env, leg, role, run_dirs, job_id, *,
                TMPDIR=str(scratch), PYTHONDONTWRITEBYTECODE="1",
                PYTEST_ADDOPTS="-p no:cacheprovider", CARGO_NET_OFFLINE="true",
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-    # The installed service's venv is outside the disposable review clone.
-    for bin_dir in (Path(sys.prefix) / "bin", Path(__file__).resolve().parents[3] / ".venv/bin"):
-        if (bin_dir / "pytest").is_file():
-            env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", os.defpath)
-            break
-    checkout = Path(worktree or Path.cwd()).resolve()
     hook = shlex.join([sys.executable, "-I", str(Path(__file__).resolve()),
                        "--review-bash", str(checkout)])
     credentials = ["~/.aws", "~/.ssh", "~/.gnupg", "~/.config", "~/.claude",
