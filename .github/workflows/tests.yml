@@ -443,6 +443,9 @@ jobs:
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
               python tools/affected_tests.py --base "$BASE_SHA" --local --files-only --keep-local-bound --skip-postgres --run -n auto --maxfail 10
             else
+              # The Postgres job runs these files; the live keeper is Postgres, so they do not run on SQLite again.
+              PYTEST_ADDOPTS="--ignore=tests/contract $(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py | xargs grep -L sqlite3 | sed 's/^/--ignore=/' | tr '\n' ' ')"
+              export PYTEST_ADDOPTS
               python tools/affected_tests.py --base "$BASE_SHA" --full --run -n auto --maxfail 10
             fi
       - name: Upload SQLite shard telemetry
