@@ -452,24 +452,6 @@ jobs:
             fi
             mkdir -p ~/.local/bin
             install -m 0755 "$dir/gitleaks" ~/.local/bin/gitleaks
-      # The helper comes from the job helper (one build per full run) when it is there after the setup above, which takes
-      # about as long as that build; otherwise it is built here, as before.
-      - name: Fleet projection helper
-        timeout-minutes: 12
-        id: fleet
-        uses: ./.github/actions/fleet-helper
-        with:
-          shared: ${{ needs.select.outputs.full == 'true' }}
-      - uses: ./.github/actions/cache-save
-        timeout-minutes: 3
-        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
-          prune: ${{ github.workspace }}/rust/target/debug/incremental
       - name: Workflow archive policy
         timeout-minutes: 3
         if: github.event_name == 'pull_request'
@@ -496,6 +478,23 @@ jobs:
         with:
           name: ${{ needs.select.outputs.pytest-durations }}
           path: ${{ runner.temp }}/pytest-durations-pin
+      # Give the shared build the entire setup and policy-check window to finish.
+      - name: Fleet projection helper
+        timeout-minutes: 12
+        id: fleet
+        uses: ./.github/actions/fleet-helper
+        with:
+          shared: ${{ needs.select.outputs.full == 'true' }}
+      - uses: ./.github/actions/cache-save
+        timeout-minutes: 3
+        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
       - name: pytest (affected_tests.py run)
         timeout-minutes: 25
         env:
@@ -754,24 +753,6 @@ jobs:
           git config --global user.name "plangraph-ci"
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
-      # The helper comes from the job helper (one build per full run) when it is there after the setup above, which takes
-      # about as long as that build; otherwise it is built here, as before.
-      - name: Fleet projection helper
-        timeout-minutes: 12
-        id: fleet
-        uses: ./.github/actions/fleet-helper
-        with:
-          shared: ${{ needs.select.outputs.full == 'true' }}
-      - uses: ./.github/actions/cache-save
-        timeout-minutes: 3
-        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
-          prune: ${{ github.workspace }}/rust/target/debug/incremental
       # The pg-telemetry keeper queries against this job's Postgres: schema or parity drift fails here.
       - name: pg-telemetry Postgres parity
         if: matrix.shard == 0
@@ -819,6 +800,23 @@ jobs:
         with:
           name: ${{ needs.select.outputs.pytest-durations }}
           path: ${{ runner.temp }}/pytest-durations-pin
+      # The parity tests use Cargo's own binaries, so they can run during the shared release build.
+      - name: Fleet projection helper
+        timeout-minutes: 12
+        id: fleet
+        uses: ./.github/actions/fleet-helper
+        with:
+          shared: ${{ needs.select.outputs.full == 'true' }}
+      - uses: ./.github/actions/cache-save
+        timeout-minutes: 3
+        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
       - name: pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)
         timeout-minutes: 30
         env:
