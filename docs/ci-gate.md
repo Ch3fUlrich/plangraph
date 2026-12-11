@@ -133,6 +133,15 @@ The gate reads operator grants from the merge base of the selected range. This
 keeps the native writer's language and Class-Search checks on the same admitted
 range even when the train has moved ahead of public main.
 
+The changed-line check starts with the commit that installs it. It inspects
+each later commit in the range, using the automatic-merge comparison for
+two-parent merges. Deletions pass. Adding Python lines requires either a
+`Python-Edit: D-id reason` trailer with an operator decision from the base, or
+`Python-Edit: port capability` on a commit that removes more Python lines than
+it adds and adds only one literal `subprocess.run(["plangraph", "capability", ...])`
+call. Other blocked source extensions require net deletions or a matching
+allowlist entry backed by an operator decision from the base.
+
 ## Changed-test replay for the Python batch builder
 
 `python3 tools/merge_batch.py build` requires five consistent observations of each applicable changed test in addition
