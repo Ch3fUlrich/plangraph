@@ -431,3 +431,36 @@ def test_date_field_refused(world,srv,token_file,tmp_path):
 def test_symlink_batch_resolves_beside_real(world,srv,token_file,tmp_path):
     r=tmp_path/"plan"/"real";r.mkdir(parents=True,exist_ok=True);(r/"s.md").write_text("recorded plan batch\n");d=hashlib.sha256((r/"s.md").read_bytes()).hexdigest();(r/"b.yaml").write_text(yaml.safe_dump({"batch":"X","principal":"router","source":"s.md","source_sha256":d,"ops":ops_for()}));L=tmp_path/"link.yaml";L.exists() or L.symlink_to(r/"b.yaml")
     rc,out,err=run(str(L),srv.base_url,token_file);assert rc==0,out+err;assert "applied 6 of 6" in out
+
+
+def test_criteria_amendments_report_all_invalid_fields_during_apply_and_dry_run(
+        world, srv, token_file, tmp_path):
+    """The stateful preview and the atomic apply use the same keeper validation."""
+    world.store.create_items(world.p("router"), [dict(LANE_B), dict(GOAL)])
+    changed = {"done_criteria": "By test: the retry succeeds after a transient failure."}
+    ops = [
+        {"op": "edit", "key": "demo:B", "fields": changed},
+        {"op": "edit", "key": "demo:B", "fields": {"unknown_edit_field": "value"}},
+    ]
+    rejected = write_batch(tmp_path, name="criteria-invalid", ops=ops)
+
+    def criteria():
+        return world.conn.execute("SELECT done_criteria FROM items WHERE key='demo:B'").fetchone()[0]
+
+    for extra in ((), ("--dry-run",)):
+        rc, out, err = run(rejected, srv.base_url, token_file, extra=extra)
+        assert rc == 1, out + err
+        line = next(line for line in out.splitlines() if line.startswith("op 1 edit demo:B:"))
+        assert all(field in line for field in ("criteria_reason", "criteria_evidence")), out
+        assert any(line.startswith("op 2 edit demo:B:") and "unknown_edit_field" in line
+                   for line in out.splitlines()), out
+        assert criteria() == LANE_B["done_criteria"]
+
+    changed.update(criteria_reason="Cover retries", criteria_evidence="D-123")
+    accepted = write_batch(tmp_path, name="criteria-valid", ops=ops[:1])
+    rc, out, err = run(accepted, srv.base_url, token_file, extra=("--dry-run",))
+    assert rc == 0 and "nothing applied" in out, out + err
+    assert criteria() == LANE_B["done_criteria"]
+    rc, out, err = run(accepted, srv.base_url, token_file)
+    assert rc == 0, out + err
+    assert criteria() == changed["done_criteria"]

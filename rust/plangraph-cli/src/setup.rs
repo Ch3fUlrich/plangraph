@@ -1,6 +1,10 @@
 use crate::atomic;
 use serde::Deserialize;
-use std::path::{Component, Path};
+use std::{
+    io::Write,
+    path::{Component, Path, PathBuf},
+    process::Command,
+};
 
 #[path = "setup_artifact.rs"]
 mod artifact;
@@ -44,6 +48,9 @@ pub fn run_selected(
     mode: Mode,
     component: Option<&str>,
 ) -> (i32, Vec<String>) {
+    if component == Some("ci-dependencies") {
+        return ci_dependencies(mode);
+    }
     let manifest: Manifest = match toml::from_str(manifest) {
         Ok(m) => m,
         Err(_) => return (2, vec!["setup manifest refused invalid manifest".into()]),
@@ -119,6 +126,61 @@ pub fn run_selected(
         0
     };
     (code, rows)
+}
+
+/// Install the embedded CI dependency lock into the caller's active virtual environment.
+fn ci_dependencies(mode: Mode) -> (i32, Vec<String>) {
+    const LOCK: &[u8] = include_bytes!("../../../requirements-ci.txt");
+    let Some(venv) = std::env::var_os("VIRTUAL_ENV").filter(|value| !value.is_empty()) else {
+        return (
+            2,
+            vec!["ci-dependencies requires an active virtual environment".into()],
+        );
+    };
+    let venv = PathBuf::from(venv);
+    let python = if cfg!(windows) {
+        venv.join("Scripts/python.exe")
+    } else {
+        venv.join("bin/python")
+    };
+    if !venv.join("pyvenv.cfg").is_file() || !python.is_file() {
+        return (
+            2,
+            vec!["ci-dependencies virtual environment is unavailable".into()],
+        );
+    }
+    if mode == Mode::DryRun {
+        return (
+            0,
+            vec!["ci-dependencies would install requirements-ci.txt".into()],
+        );
+    }
+    let result = (|| {
+        let mut lock = tempfile::NamedTempFile::new()?;
+        lock.write_all(LOCK)?;
+        let mut command = Command::new(python);
+        command.args([
+            "-I",
+            "-m",
+            "pip",
+            "--isolated",
+            "install",
+            "--require-hashes",
+            "--only-binary=:all:",
+        ]);
+        if mode == Mode::Check {
+            command.args(["--dry-run", "--no-index"]);
+        }
+        command.arg("-r").arg(lock.path()).status()
+    })();
+    match result {
+        Ok(status) if status.success() => (0, vec!["ci-dependencies lock satisfied".into()]),
+        Ok(status) => (
+            if mode == Mode::Check { 1 } else { 2 },
+            vec![format!("ci-dependencies pip exited with {status}")],
+        ),
+        Err(error) => (2, vec![format!("ci-dependencies setup failed: {error}")]),
+    }
 }
 
 fn apply(home: &Path, path: &Path, entry: &Entry, mode: Mode) -> Result<&'static str, String> {

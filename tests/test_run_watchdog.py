@@ -575,3 +575,34 @@ def test_inline_review_stop_allows_another_leg(tmp_path, monkeypatch, trigger, r
         assert fallthrough_reason(service, leg, job, record) == 'no_verdict: ' + reason
 
     asyncio.run(run())
+
+
+def test_review_finalize_steer_at_eighty_percent(tmp_path, monkeypatch):
+    """A live review can publish a verdict when the watchdog requests it."""
+    from types import SimpleNamespace
+    from plangraph.spawner import run_watchdog as monitor
+
+    async def run():
+        runner, job = _job(tmp_path, {'max_min': 10})
+        job.role = 'review'
+        clock = SimpleNamespace(time=lambda: job.start_time + 480)
+        monkeypatch.setattr(monitor, 'time', clock)
+        proc = SimpleNamespace(stdout=asyncio.StreamReader(), stderr=asyncio.StreamReader(),
+                               pid=None, returncode=None)
+        messages = []
+
+        async def steer(job_id, message):
+            assert job_id == 'j'
+            messages.append(message)
+            proc.stdout.feed_data(b'VERDICT: ACCEPT\n')
+            proc.returncode = 0
+            proc.stdout.feed_eof()
+            proc.stderr.feed_eof()
+            return {'steered': True}
+
+        monkeypatch.setattr(runner, 'steer', steer)
+        stdout, _ = await asyncio.wait_for(monitor.collect(runner, 'j', proc), 10)
+        assert stdout == b'VERDICT: ACCEPT\n'
+        assert len(messages) == 1 and 'stop using tools' in messages[0]
+
+    asyncio.run(run())

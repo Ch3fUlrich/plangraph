@@ -11,6 +11,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Print the authoritative status, placement and failure cause for an individual seat.
+pub(super) fn print_seat(seat: &SeatOutcome) {
+    let verdict = seat.verdict.map(SeatVerdict::as_str).unwrap_or("MISSING");
+    println!(
+        "SEAT {}/{} run={} status={} leg={} family={} verdict={} test_gaming={} harness={} files_read={:?} host={:?} reason={:?} paths={}",
+        seat.index, seat.total, seat.run_id, seat.status, seat.leg, seat.family, verdict,
+        seat.test_gaming.as_str(), seat.harness, seat.files_read.as_deref().unwrap_or("none"),
+        seat.host.as_deref().unwrap_or("none"), seat.reason.as_deref().unwrap_or("none"),
+        seat.paths_summary
+    );
+}
+
 fn extract_seat_text(record: &Value, run_dir: Option<&Path>) -> String {
     if let Some(dir) = run_dir {
         let review_txt = dir.join("seat").join("review.txt");
@@ -51,9 +63,13 @@ pub(super) fn evaluate_seat_record(
     let run_id = record["run_id"].as_str().unwrap_or("?").to_owned();
     let status = record["status"].as_str().unwrap_or("unknown").to_owned();
     let exit_code = record["exit_code"].as_i64().unwrap_or(-1);
+    let last_attempt = record["attempts"]
+        .as_array()
+        .and_then(|rows| rows.iter().rev().find(|row| row["status"] != "skipped"));
     let leg_val = record
         .get("chosen_leg")
         .filter(|v| !v.is_null())
+        .or_else(|| last_attempt.and_then(|attempt| attempt.get("leg")))
         .or_else(|| record.pointer("/plan/first_leg").filter(|v| !v.is_null()));
     let leg = leg_val
         .and_then(|v| v.get("id").and_then(Value::as_str).or_else(|| v.as_str()))
@@ -70,13 +86,41 @@ pub(super) fn evaluate_seat_record(
         .to_owned();
     let text = extract_seat_text(record, run_dir);
     let files_read = pg_worker_core::review_split::files_read_text(&text);
+    let reported_head = parse_head_line_text(&text);
+    let head_ok = reported_head
+        .as_ref()
+        .is_some_and(|seen| seen.eq_ignore_ascii_case(expected_head));
+    let parsed = parse_verdict_text(&text);
     let verdict = if review_completion::live(&status) {
         Some(SeatVerdict::Pending)
-    } else {
-        parse_verdict_text(&text).filter(|verdict| {
-            *verdict != SeatVerdict::Pass || pg_worker_core::review_split::has_files_read(&text)
+    } else if status == "completed" && exit_code == 0 {
+        parsed.filter(|verdict| {
+            match verdict {
+                SeatVerdict::Pass => head_ok && pg_worker_core::review_split::has_files_read(&text),
+                // A negative answer with no claimed head still blocks approval. An
+                // answer that explicitly reviewed a different head needs a fresh seat.
+                SeatVerdict::RequestChanges | SeatVerdict::Fail => {
+                    head_ok || reported_head.is_none()
+                }
+                SeatVerdict::Pending => false,
+            }
         })
+    } else {
+        None
     };
+    let reason = record["reason"]
+        .as_str()
+        .or_else(|| last_attempt.and_then(|attempt| attempt["skip_reason"].as_str()))
+        .or_else(|| record["error"].as_str())
+        .or_else(|| match verdict {
+            None if status == "completed" && parsed.is_some() && !head_ok => {
+                Some("review_head_mismatch")
+            }
+            None if status == "completed" => Some("no_verdict"),
+            None => Some(status.as_str()),
+            _ => None,
+        })
+        .map(str::to_owned);
     let mut test_gaming = parse_test_gaming_text(&text);
     if test_gaming == TestGaming::Missing {
         if record["test_gaming"] == json!(false) || record["test_gaming"] == json!("no") {
@@ -85,15 +129,7 @@ pub(super) fn evaluate_seat_record(
             test_gaming = TestGaming::Yes;
         }
     }
-    // The seat must echo the full head; a missing or redacted HEAD line is no evidence.
-    let head_ok =
-        parse_head_line_text(&text).is_some_and(|seen| seen.eq_ignore_ascii_case(expected_head));
-
-    let passed = status == "completed"
-        && exit_code == 0
-        && verdict == Some(SeatVerdict::Pass)
-        && test_gaming == TestGaming::No
-        && head_ok;
+    let passed = verdict == Some(SeatVerdict::Pass) && test_gaming == TestGaming::No;
     let paths_summary = if paths.is_empty() {
         "all".to_owned()
     } else if paths.len() <= 3 {
@@ -107,6 +143,8 @@ pub(super) fn evaluate_seat_record(
         total,
         run_id,
         status,
+        host: record["host"].as_str().map(str::to_owned),
+        reason,
         exit_code,
         leg,
         family,

@@ -404,11 +404,12 @@ def main(argv=None):
                 return 3
             return 0 if result['ok'] else 1
         from .bench_entry import benchmark_options
+        preview_flags = {"dry_run": True} if getattr(args, "dry_run", False) else {}
         try:
             options = benchmark_options(args.require_bench, args.bench_db) if args.verb in ('route', 'spawn') else {}
         except Exception as exc:
             if args.verb in ('route', 'spawn'):
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
             raise
         if args.verb == 'route':
             from .prompt_input import workspace_review
@@ -449,18 +450,18 @@ def main(argv=None):
             try:
                 refuse_card_sandbox(args.card)   # before model resolution or any supervisor start
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                 raise
             if args.model is not None:
                 from plangraph.planner.routing import validate_model
                 try:
                     validate_model(args.model)
                 except Exception as exc:
-                    service.save_refusal(exc, args.role, card=args.card)
+                    service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                     raise
             if not args.card:
                 exc = SpawnRefused('spawn by card; card required')
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                 raise exc
             from .prompt_input import resolve_prompt, review_source_cwd, workspace_review
             from .target import strict_pin
@@ -473,7 +474,7 @@ def main(argv=None):
                 from .prompt_guard import admit_prompt
                 if args.role == 'implement': admit_prompt(prompt, SpawnRefused)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                 raise
             payload = dict(card=args.card, prompt=prompt, role=args.role, writer_families=args.writer_family,
                 review_of=args.review_of, model=args.model, review_scope=args.review_scope,
@@ -483,13 +484,13 @@ def main(argv=None):
             try:
                 admit_review_scope(args.card, args.role, args.review_scope)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                 raise
             from .inline_diff import refuse_empty_diff
             try:
                 refuse_empty_diff(args.card, args.role, dry_run=args.dry_run)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                 raise
             # Explicit model/leg overrides intentionally bypass routing, not admission.
             # Reviews that can move must route on the admitted worker, where legs may differ.
@@ -498,7 +499,7 @@ def main(argv=None):
             if (not args.model and not args.leg and not movable_review and args.role != 'check'
                     and (args.card or {}).get('run_kind') != 'native-codex'):
                 # service.route saves the refusal record itself (one record per route error).
-                service.route(args.card, args.role, args.writer_family, args.review_of, **options)
+                service.route(args.card, args.role, args.writer_family, args.review_of, **options, **preview_flags)
             if args.dry_run:
                 result = asyncio.run(service.spawn(**payload, wait_seconds=None))
             elif (live_runner(getattr(service, 'runner', None)) and _start_supervisor is subprocess.Popen

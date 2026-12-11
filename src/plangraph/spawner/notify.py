@@ -202,17 +202,39 @@ class KeeperSink:
             ['git', 'rev-parse', '--verify', '--end-of-options', target + '^{commit}'],
             cwd=cwd, env=checkout_env(), timeout=10, text=True,
             encoding="utf-8", errors="replace").strip()
-        item = self.item(key)
-        binding = dict(key=key, epoch=item['epoch'], round=item['round'],
-                       head=head, seat_run=record['run_id'])
         token = Path(self.token_file).read_text(encoding='utf-8').strip()
-        message = urllib.request.Request(self.url.rstrip('/') + '/v1/admit_seat_verdict',
-            data=json.dumps(binding).encode(), method='POST',
-            headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-        with urllib.request.build_opener(_NoRedirectHandler()).open(message, timeout=10) as response:
-            if json.load(response) != binding:
-                raise ValueError('keeper did not acknowledge seat admission')
+        try:
+            item = self.item(key)
+            binding = dict(key=key, epoch=item['epoch'], round=item['round'],
+                           head=head, seat_run=record['run_id'])
+            message = urllib.request.Request(self.url.rstrip('/') + '/v1/admit_seat_verdict',
+                data=json.dumps(binding).encode(), method='POST',
+                headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+            with urllib.request.build_opener(_NoRedirectHandler()).open(message, timeout=10) as response:
+                if json.load(response) != binding:
+                    raise ValueError('keeper did not acknowledge seat admission')
+        except urllib.error.HTTPError as exc:
+            raise KeeperRefused(exc.code, seat_refusal_detail(exc, token)) from None
         request['verdict_binding'] = binding
+
+
+def seat_refusal_detail(response, token):
+    """Read the bounded Keeper error document and mask credentials before reporting it."""
+    from .env_redact import redact_output
+
+    try:
+        body = json.loads(response.read(8192))
+    except (OSError, ValueError):
+        return ''
+    finally:
+        response.close()
+    if not isinstance(body, dict):
+        return ''
+    detail = ' '.join(body[key] for key in ('error', 'msg') if isinstance(body.get(key), str))
+    if token:
+        detail = detail.replace(token, '[REDACTED]')
+    detail = ''.join(char if char.isprintable() else ' ' for char in redact_output(detail))
+    return ' '.join(detail.split())[:400]
 
 
 def _attempt_pending(marker):
@@ -234,7 +256,7 @@ def retry_spawn_attempts(state, runs, *, keeper=None, limit=25):
     for run in runs:
         run_id = run.get("run_id", "")
         # The terminal() function in attempt_outcome.rs owns the non-terminal status list.
-        if (type(run.get("ended")) not in (int, float)
+        if (run.get("dry_run") or type(run.get("ended")) not in (int, float)
                 or run.get("status") in (None, "queued", "running", "queue_claimed", "dry_run")
                 or not isinstance(run_id, str) or not re.fullmatch(r"run-[A-Za-z0-9-]+", run_id)):
             continue
@@ -564,6 +586,12 @@ def reviewed_head(record):
     return None
 
 
+def completion_ready(record):
+    """Whether a real run ended and can publish completion."""
+    return (record.get('ended') is not None and not record.get('dry_run')
+            and record.get('status') not in ('running', 'stalled_no_leg', 'dry_run'))
+
+
 def completion_event(record, cwd, spawner_checkout=False):
     """The completion of a terminal record; ``spawner_checkout``: ``cwd`` is the spawner's default, not the run's own."""
     from .runner import redact
@@ -588,7 +616,7 @@ def completion_event(record, cwd, spawner_checkout=False):
     rc = record.get('exit_code')
     if refused:
         rc = rc or 2
-    reason = record.get('reason') or (record.get('error') if native else None)
+    reason = record.get('reason') or (record.get('error') if native or record.get('status') == 'refused' else None)
     tried = [a for a in record.get('attempts') or () if isinstance(a, dict) and a.get('status') != 'skipped']
     leg = record.get('chosen_leg') or (tried[-1].get('leg') if tried else None)
     detail = record.get('error') or (tried[-1].get('skip_reason') if tried else None)

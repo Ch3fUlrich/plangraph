@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::{
     collections::BTreeSet,
     ffi::OsStr,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     time::{Duration, Instant},
 };
 
@@ -49,7 +49,7 @@ pub(super) fn resolve_hygiene(
                 )
             })?;
             rows.degraded = Some(format!(
-                "process reader incompatible: {fault}; inventory may omit foreign processes"
+                "process reader incompatible: {fault}; inventory may omit unreadable process references"
             ));
             Ok(rows)
         })
@@ -248,11 +248,23 @@ pub(super) fn scan_hygiene_processes(
     Ok(rows)
 }
 
-/// Whether a process can bypass an owner-only directory or adopt the hygiene UID.
-fn process_may_bypass_privacy(pid: &Path, uid: u32) -> io::Result<Option<bool>> {
+enum ProcessAccess {
+    OwnUser,
+    Privileged,
+    ForeignUser,
+}
+
+/// Determine how missing evidence from this process affects cleanup protections.
+fn process_access(pid: &Path, uid: u32) -> io::Result<Option<ProcessAccess>> {
     let status = match fs::read_to_string(pid.join("status")) {
         Ok(status) => status,
         Err(error) if vanished(&error) => return Ok(None),
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && fs::metadata(pid).is_ok_and(|meta| meta.uid() == uid) =>
+        {
+            return Ok(Some(ProcessAccess::OwnUser));
+        }
         Err(error) => return Err(error),
     };
     let uids = status
@@ -263,6 +275,9 @@ fn process_may_bypass_privacy(pid: &Path, uid: u32) -> io::Result<Option<bool>> 
     let uids = uids
         .filter(|uids| uids.len() == 4)
         .ok_or_else(invalid_inventory)?;
+    if uids.contains(&uid) {
+        return Ok(Some(ProcessAccess::OwnUser));
+    }
     let permitted = status
         .lines()
         .find_map(|line| line.strip_prefix("CapPrm:"))
@@ -271,12 +286,16 @@ fn process_may_bypass_privacy(pid: &Path, uid: u32) -> io::Result<Option<bool>> 
     let override_access = (1 << 1) | (1 << 2); // CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH.
     let setuid = 1 << 7; // CAP_SETUID.
     Ok(Some(
-        uids.contains(&uid) || uids.contains(&0) || permitted & (override_access | setuid) != 0,
+        if uids.contains(&0) || permitted & (override_access | setuid) != 0 {
+            ProcessAccess::Privileged
+        } else {
+            ProcessAccess::ForeignUser
+        },
     ))
 }
 
 /// Retain readable foreign references, even when a later read of that PID is denied.
-/// Missing evidence from a process that can bypass directory privacy invalidates the inventory.
+/// Count denied own-user rows so even owner-private paths retain their protection.
 pub(super) fn scan_degraded_processes(
     root: &Path,
     deadline: Instant,
@@ -300,10 +319,12 @@ fn scan_pid(
     deadline: Instant,
     degraded_uid: Option<u32>,
 ) -> io::Result<Option<HygieneInventory>> {
-    let Some(start) = start_time(pid)? else {
-        return Ok(None);
-    };
     let mut row = HygieneInventory::default();
+    let start = match start_time(pid) {
+        Ok(Some(start)) => start,
+        Ok(None) => return Ok(None),
+        Err(error) => return partial_process(pid, degraded_uid, row, error),
+    };
     let scanned = (|| {
         let foreign = foreign_mounts(pid)?;
         let foreign = foreign.as_ref();
@@ -335,18 +356,30 @@ fn scan_pid(
         }
         Ok(())
     })();
-    let scanned = match (scanned, degraded_uid) {
-        (Err(error), Some(uid)) if error.kind() == io::ErrorKind::PermissionDenied => {
-            match process_may_bypass_privacy(pid, uid)? {
-                Some(false) => Ok(()),
-                Some(true) => Err(error),
-                None => return Ok(None),
-            }
-        }
-        (scanned, _) => scanned,
-    };
-    if start_time(pid)? != Some(start) {
-        return Ok(None);
+    match (start_time(pid), scanned) {
+        (Ok(time), _) if time != Some(start) => Ok(None),
+        (_, Err(error)) | (Err(error), _) => partial_process(pid, degraded_uid, row, error),
+        (Ok(_), Ok(())) => Ok(Some(row)),
     }
-    scanned.map(|()| Some(row))
+}
+
+/// Keep any readable references when the fallback cannot inspect the whole process.
+fn partial_process(
+    pid: &Path,
+    degraded_uid: Option<u32>,
+    mut row: HygieneInventory,
+    error: io::Error,
+) -> io::Result<Option<HygieneInventory>> {
+    let Some(uid) = degraded_uid.filter(|_| error.kind() == io::ErrorKind::PermissionDenied) else {
+        return Err(error);
+    };
+    match process_access(pid, uid)? {
+        Some(ProcessAccess::OwnUser) => {
+            row.unreadable_own_processes = 1;
+            Ok(Some(row))
+        }
+        Some(ProcessAccess::ForeignUser) => Ok(Some(row)),
+        Some(ProcessAccess::Privileged) => Err(error),
+        None => Ok(None),
+    }
 }

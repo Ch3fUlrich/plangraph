@@ -95,7 +95,9 @@ before deploying the delivery bridge and per-path hygiene binary. The helper
 serves as the fallback after denied direct access and is authoritative in
 reader mode. If direct access and the reader fail, hygiene can still use readable
 process evidence for owner-private paths when all unreadable processes lack
-the ability to bypass that privacy. An incomplete inventory that cannot prove
+the ability to bypass that privacy. The fallback counts unreadable processes
+owned by the hygiene user in `skipped` and keeps every candidate while their
+references remain unknown. An incomplete inventory that cannot prove
 a path idle keeps the path. Apply reports a reader fault as a failed invocation
 and includes the named cause in the report and any associated pressure alert.
 Inspect the dry run after installing the bridge and binary, then enable apply.
@@ -105,6 +107,9 @@ Every invocation with a usable state destination replaces
 Collection failures write `alarm:true` and `error` and exit nonzero, replacing
 stale healthy reports. `--state DIR` overrides the destination. An unwritable
 state directory is a hard error. `--apply --dry-run` is refused.
+The report lists active remote receipts and local runs with no checkout in
+`skipped`. A pathless local run still protects its own run directory.
+An unreadable or malformed local record stops cleanup.
 
 Install the service and 30-minute timer under `~/.config/systemd/user/` and the
 binary under `~/.local/bin`. Set `PG_REPO`, `PG_WORKTREES`, `PG_PINS` in

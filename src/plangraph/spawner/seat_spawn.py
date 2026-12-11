@@ -617,6 +617,7 @@ class SeatSpawnMixin:
         except Exception as exc:
             self.save_refusal(exc, options.get('role', kwargs.get('role', args[2] if len(args) > 2 else 'implement')),
                               card=options.get('card', kwargs.get('card', args[0] if args else None)),
+                              dry_run=options.get('dry_run', kwargs.get('dry_run', False)),
                               **({'placement': options['_placement']} if options.get('_placement') else {}))
             raise
         finally:
@@ -660,12 +661,15 @@ class SeatSpawnMixin:
                 raise SpawnRefused(str(exc)) from None
             if record.get('item_key') and not (options.get('dry_run') or record.get('native_writer_run')):
                 from subprocess import SubprocessError
-                from .notify import KeeperSink
+                from .notify import KeeperRefused, KeeperSink
                 sink = KeeperSink()
                 if sink.url and sink.token_file and not record.get('request', {}).get('verdict_binding'):
                     cwd = options.get('cwd') or record.get('cwd') or getattr(self.runner, 'default_cwd', None)
                     try:
                         await asyncio.to_thread(sink.admit_seat_verdict, record, cwd)
+                    except KeeperRefused as exc:
+                        hint = '; omit --item when reviewing a train' if exc.status == 409 else ''
+                        raise SpawnRefused(f'seat admission failed: {exc}{hint}') from None
                     except (OSError, ValueError, SubprocessError) as exc:
                         raise SpawnRefused(f'seat admission failed: {type(exc).__name__}') from exc
                     self._save(record)

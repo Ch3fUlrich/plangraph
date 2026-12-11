@@ -383,3 +383,38 @@ assert len(calls) == 1, calls
 "#,
     );
 }
+
+#[test]
+fn ci_uses_a_single_hashed_dependency_lock() {
+    python(
+        r#"
+import pathlib, re, sys
+sys.path.insert(0, 'tools')
+from dell_ci_jobs import validate_requirements
+
+lock = pathlib.Path('requirements-ci.txt').read_text()
+flattened = validate_requirements(lock)
+assert all('--hash=sha256:' in line for line in flattened.splitlines())
+for untrusted in [
+    'pytest>=9',
+    'pytest==9.1.1',
+    '--extra-index-url https://example.invalid/wheels',
+    'pytest @ https://example.invalid/wheel.whl',
+    'pytest==9.1.1 --hash=sha256:' + '1' * 64 + ' --index-url https://example.invalid',
+]:
+    try:
+        validate_requirements(untrusted)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(untrusted)
+for transitive in ('iniconfig', 'pluggy', 'greenlet', 'jsonschema-specifications', 'psycopg-binary'):
+    assert re.search(rf'(?m)^{transitive}==', lock), transitive
+
+workflow = re.sub(r'\\\n\s*', ' ', pathlib.Path('.github/workflows/tests.yml').read_text())
+installs = re.findall(r'(?m)\bpip3?\s+install\s+(.+)$', workflow)
+assert len(installs) == 4, installs
+assert all(line.rstrip("'") == '--quiet --require-hashes --only-binary=:all: -r requirements-ci.txt' for line in installs), installs
+"#,
+    );
+}

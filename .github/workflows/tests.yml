@@ -184,8 +184,9 @@ jobs:
             GIT_CONFIG_GLOBAL="$CLONE_CONFIG" git clone --no-local /src /work
             rm "$CLONE_CONFIG"
             cd /work
-            python -m pip install --quiet -e .
-            PYTHONPATH=src python -m plangraph.render --snapshot examples/snapshot.json --out plan.html --cdn
+            python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt
+            export PYTHONPATH=src
+            python -m plangraph.render --snapshot examples/snapshot.json --out plan.html --cdn
             test -s plan.html
             mkdir -p .keeper-demo && chmod 700 .keeper-demo
             git init --quiet .keeper-demo/repo
@@ -270,7 +271,7 @@ jobs:
         uses: ./.github/actions/bounded-step
         with:
           seconds: 285
-          command: python -m pip install --quiet -r requirements-ci.txt
+          command: 'python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt'
       - uses: ./.github/actions/setup-temporal
         timeout-minutes: 3
       - name: Git identity for tests that commit
@@ -386,7 +387,7 @@ jobs:
         uses: ./.github/actions/bounded-step
         with:
           seconds: 285
-          command: python -m pip install --quiet -r requirements-ci.txt
+          command: 'python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt'
       # The Chromium download gets its own cache, restored here and saved right after a good install
       # (also when the tests then fail), so the timed test step never downloads a browser.
       - name: Restore Playwright browser cache
@@ -572,7 +573,7 @@ jobs:
         uses: ./.github/actions/bounded-step
         with:
           seconds: 285
-          command: python -m pip install --quiet -r requirements-ci.txt "psycopg[binary]"
+          command: 'python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt'
       - uses: ./.github/actions/setup-temporal
         timeout-minutes: 3
       - name: Git identity for tests that commit

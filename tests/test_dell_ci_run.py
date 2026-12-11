@@ -65,7 +65,7 @@ def test_python_jobs_private_venv(tmp_path, name):
     invoke(tmp_path, fake, jobs=name)
     command = next(c for c in fake.calls if c.startswith("timeout "))
     assert "python3 -m venv" in command
-    assert "/venv/bin/python -m pip install --no-index --find-links /scratch/wheels -r requirements-ci.txt" in command
+    assert "/venv/bin/python -m pip install --no-index --find-links /scratch/wheels --require-hashes --only-binary=:all: -r requirements-ci.txt" in command
     assert "export PATH=" in command
     assert f"{name}: venv setup or job failed" in command
 @pytest.mark.parametrize("name", ["pytest", "rust", "rust-worker", "rust-spike"])
@@ -83,7 +83,8 @@ def test_trusted_fetch_precedes_offline_sandbox(tmp_path, name):
     assert all(x not in program for x in ('shell=True', 'exec(', 'eval(', 'setup.py', 'build.rs'))
     if name == 'pytest':
         assert '"--only-binary=:all:"' in program
-        assert '"download"' in program and 'unsupported CI requirement' in program
+        assert '"download"' in program and '"--require-hashes"' in program
+        assert 'CI requirements must be exact versions with SHA-256 hashes' in program
         assert '--no-index --find-links /scratch/wheels' in inner
     else:
         assert '"fetch"' in program and 'unsupported Cargo source' in program

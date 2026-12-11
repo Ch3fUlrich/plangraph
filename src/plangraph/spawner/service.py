@@ -277,7 +277,7 @@ class SpawnService(SeatSpawnMixin):
         return {'runs': sorted(runs, key=lambda r: r.get('started', 0), reverse=True)}
 
     def route(self, card, role='implement', writer_families=(), review_of=None, *,
-              benchmark=None, require_bench=False, repository_preview=False):
+              benchmark=None, require_bench=False, repository_preview=False, dry_run=False):
         try:
             plan = self._route(card, role, writer_families, review_of,
                                benchmark=benchmark, require_bench=require_bench)
@@ -290,7 +290,7 @@ class SpawnService(SeatSpawnMixin):
                 raise refused
             return replace(plan, skipped=type(plan.skipped)((*plan.skipped, *explicit_only_skips(role))), reasons=self._seat_reasons([s.family for s in plan.review_seats], plan.reasons))
         except Exception as exc:
-            self.save_refusal(exc, role, card=card)
+            self.save_refusal(exc, role, card=card, dry_run=dry_run)
             raise
     def _route(self, card, role='implement', writer_families=(), review_of=None, *, benchmark=None, require_bench=False):
         from plangraph.routing_support.leg_state_flag import service_plan, SpawnRefused
@@ -379,7 +379,7 @@ class SpawnService(SeatSpawnMixin):
             child['ended'] = time.time()
             self._save(child)
 
-    def save_refusal(self, exc, role='implement', *, card=None, placement=None, **extra):
+    def save_refusal(self, exc, role='implement', *, card=None, placement=None, dry_run=False, **extra):
         """Persist pre-service refusals using the same record contract (``extra``: seat fields)."""
         from plangraph.planner.routing import SpawnRefused, BenchmarkError, BenchRequired
         record = dict(run_id='run-' + uuid.uuid4().hex, role=role,
@@ -390,6 +390,8 @@ class SpawnService(SeatSpawnMixin):
                       **({'skipped': exc.skipped} if getattr(exc, 'skipped', None) else {}),
                       legs=list(exc.legs) if isinstance(exc, BenchRequired) else [],
                       evidence=list(exc.gaps) if isinstance(exc, BenchRequired) else [], **extra)
+        if dry_run:
+            record['dry_run'] = True
         if placement is not None: record.update(placement=placement, host=placement['host'])
         from .item_key import annotate_card_identity
         annotate_card_identity(record, card)
@@ -433,7 +435,7 @@ class SpawnService(SeatSpawnMixin):
         annotate_native(record, card)
         self._save(record)
         if dry_run:
-            record.update(status='dry_run', ended=time.time())
+            record.update(status='dry_run', dry_run=True, ended=time.time())
             self._save(record)
             return record
 
@@ -672,6 +674,8 @@ class SpawnService(SeatSpawnMixin):
              started=time.time(), ended=None, attempts=[], stdout_tail='', exit_code=None, override_reason=override_reason,
             cwd=cwd or getattr(self.runner, 'default_cwd', os.getcwd()), **({'placement': _placement} if _placement else {}),
             **({'route_reason': CODEX_LIMITED} if CODEX_LIMITED in plan.reasons else {}))   # D-6652: a Sonnet writer served while Codex is limited
+        if dry_run:
+            record['dry_run'] = True
         if pin_down:
             record['attempts'].append(dict(leg=asdict(chosen), status='skipped', skip_reason=pin_down))
         if not (run_worktree and not dry_run) and not await admit_base(self, record, card): return self.result(record['run_id'])

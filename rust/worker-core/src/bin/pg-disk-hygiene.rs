@@ -137,7 +137,12 @@ fn execute_with(
             report.keep_boundary(root, "root_unavailable");
         }
     }
-    Guards::load(&pins, state)?;
+    Guards::load_reporting(&pins, state, |run, reason| {
+        report
+            .summary
+            .skipped
+            .push(format!("{}: {reason}", run.to_string_lossy()));
+    })?;
     let fast_checks =
         pg_worker_core::worktree::fast_check_state_dir(&repo).map_err(io::Error::other)?;
     roots.extend(
@@ -181,9 +186,15 @@ fn execute_with(
     };
     // Report incomplete process evidence once per run.
     let reader_fault = std::cell::RefCell::new(None);
+    let unreadable_own_processes = std::cell::Cell::new(0);
     let inventory = |end| {
         inventory(end)
             .inspect(|rows| {
+                unreadable_own_processes.set(
+                    unreadable_own_processes
+                        .get()
+                        .max(rows.unreadable_own_processes),
+                );
                 if let Some(fault) = &rows.degraded {
                     reader_fault
                         .borrow_mut()
@@ -319,6 +330,12 @@ fn execute_with(
         }
     }
     report.sync_timing(budget);
+    let unreadable_own_processes = unreadable_own_processes.get();
+    if unreadable_own_processes != 0 {
+        report.summary.skipped.push(format!(
+            "{unreadable_own_processes} unreadable processes owned by the hygiene user"
+        ));
+    }
     if let Some(fault) = reader_fault.take() {
         report.summary.alarm = true;
         if apply {

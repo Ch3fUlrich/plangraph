@@ -834,6 +834,7 @@ class SpawnerRunner:
 
 def spawn_service(*args, **kwargs):
     """Shared hardened dispatch for the public CLI and MCP entry points."""
+    from .notify import completion_ready
     from .service import SpawnService
     from dataclasses import asdict
     from pathlib import Path
@@ -868,7 +869,7 @@ def spawn_service(*args, **kwargs):
                     if attempt.get('status') in ('failed', 'skipped') and not attempt.get('skip_reason'):
                         meta = attempt.get('leg')
                         attempt['skip_reason'] = redact(failure_reason(job, harness=meta.get('harness') if isinstance(meta, dict) else None))
-            terminal = record.get('ended') is not None and record.get('status') not in ('running', 'stalled_no_leg')
+            terminal = completion_ready(record)
             record.setdefault('wait_cmd', spawn_command('wait', record['run_id']))
             if not retry and not self._path(record['run_id']).exists(): annotate_parent(record)   # the creating caller only
             if terminal and record.get('placed_checkout') and not record.get('overflow_remote') and 'completion' not in record:
@@ -922,7 +923,7 @@ def spawn_service(*args, **kwargs):
                 if os.environ.get('PLANGRAPH_SPAWN_NOTIFY_CMD'):
                     markers += [r + '.hook.delivered' for r in ('parent', 'keeper')]
                 pending = any(not (self._path(record['run_id']).parent / m).exists() for m in markers)
-                if pending and record.get('ended') is not None and record.get('status') not in ('running', 'stalled_no_leg') and not origin_refusal(record):
+                if pending and completion_ready(record) and not origin_refusal(record):
                     try:
                         self._save(record, retry=True)
                     except Exception:
@@ -968,7 +969,7 @@ def spawn_service(*args, **kwargs):
                 plan = await plan_for_launch_async(replace(plan, placement=_placement or plan.placement), dry_run=dry_run)
             run_id = 'run-' + uuid.uuid4().hex
             record = dict(run_id=run_id, card_hash=hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest(),
-                role=role, plan=plan.to_dict(), chosen_leg=None, served_model=None,
+                role=role, plan=plan.to_dict(), chosen_leg=None, served_model=None, **({'dry_run': True} if dry_run else {}),
                 served_family=None, request_side_model=None, witness_kind=None,
                 writer_family=None, status='running', started=time.time(),
                 given_writer_families=self._given_writers(card, role, writer_families, review_of),

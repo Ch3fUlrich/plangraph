@@ -473,6 +473,15 @@ fn review_with_mode(
     mode: &str,
     files: &[(&str, &[u8])],
 ) -> (std::process::Output, PathBuf, PathBuf, TempDir) {
+    review_with_options(mode, files, &[])
+}
+
+/// Run the review CLI against a fixture diff with any extra review options.
+fn review_with_options(
+    mode: &str,
+    files: &[(&str, &[u8])],
+    options: &[&str],
+) -> (std::process::Output, PathBuf, PathBuf, TempDir) {
     let (tmp, work, _bare, base_sha) = init_repo_with_origin();
     git(&work, &["checkout", "-b", "feat"]);
     for (name, body) in files {
@@ -504,9 +513,30 @@ fn review_with_mode(
         ])
         .env("PLANGRAPH_SPAWNER_CMD", &mock)
         .env("PYTHONPATH", repo_root().join("src"))
+        .args(options)
         .output()
         .unwrap();
     (out, approval, log, tmp)
+}
+
+/// A split diff still delegates family selection for every part to spawner seats.
+#[test]
+fn split_review_requests_distinct_seats_for_every_part() {
+    let body = format!("// {}\n", "a".repeat(260));
+    let files = [("a.rs", body.as_bytes()), ("b.rs", body.as_bytes())];
+    let (out, _, log, _tmp) = review_with_options("split_pass", &files, &["--seats"]);
+    assert!(out.status.success(), "{out:?}");
+    let rows: Vec<Value> = fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &Value| row["verb"] == "spawn")
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows.iter().all(|row| row["seats_requested"] == true),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -717,3 +747,47 @@ fn check_late_verdict(status: &str, code: i32, answer: &str, expected: &str) {
 
 #[path = "review_cmd/late.rs"]
 mod late;
+
+#[test]
+fn missing_bound_verdict_retries_once_and_reports_the_first_cause() {
+    for (mode, reason) in [
+        ("retry_wrong_head", "review_head_mismatch"),
+        ("retry_auth", "auth_required"),
+    ] {
+        let (tmp, work, _, base) = init_repo_with_origin();
+        fs::write(work.join("change.rs"), "pub fn change() {}\n").unwrap();
+        git(&work, &["add", "change.rs"]);
+        git(&work, &["commit", "-m", "change\n\nWriter: gemini run-1"]);
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        let state = tmp.path().join("state");
+        let log = tmp.path().join("spawner.jsonl");
+        let mock = write_mock_spawner(tmp.path(), &state, &log, mode);
+        let out = Command::new(plangraph_bin())
+            .args(["review", "--repo"])
+            .arg(&work)
+            .args(["--base", &base, "--head", &head, "--no-fetch", "--state"])
+            .arg(&state)
+            .env("PLANGRAPH_SPAWNER_CMD", mock)
+            .env("PYTHONPATH", repo_root().join("src"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(stdout.contains(reason), "{stdout}");
+        if mode == "retry_auth" {
+            assert!(stdout.contains("fixture-worker"), "{stdout}");
+        }
+        assert!(stdout.contains("leg=alternate"), "{stdout}");
+        assert_eq!(
+            fs::read_to_string(log)
+                .unwrap()
+                .matches("\"verb\": \"spawn\"")
+                .count(),
+            2
+        );
+    }
+}
