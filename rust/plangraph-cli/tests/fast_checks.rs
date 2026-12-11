@@ -111,8 +111,17 @@ fn fast_checks_matches_ci_for_three_fixture_diffs() {
             assert!(actual.contains("rust/worker/Cargo.toml"));
         }
         if path == "README.md" {
-            // A text-only change runs no cargo step and no test.
-            assert!(!actual.contains("cargo "), "{actual}");
+            // A text-only change runs the language gate and no Cargo test or lint.
+            assert_eq!(
+                actual
+                    .lines()
+                    .filter(|line| line.contains(": cargo "))
+                    .collect::<Vec<_>>(),
+                [format!(
+                    "new-code-lang: {}",
+                    plan_line(&actual, "new-code-lang")
+                )]
+            );
             assert!(!actual.contains("affected-tests"), "{actual}");
         }
     }
@@ -238,6 +247,9 @@ fn worker_fast_checks_execute_with_fixture_mode_and_visible_output() {
     let selector = "#!/bin/sh\ncase \"$1\" in tools/ci_select.py) echo rust-worker=true;; esac\n";
     let cargo = r#"#!/bin/sh
 [ "$1" = run ] || exit 0
+case "$(printf '[%s]' "$@")" in
+    '[run][--quiet][--locked][--manifest-path][rust/Cargo.toml][-p][pg-policy][--][--fast-check][--base]'*) exit 0;;
+esac
 test "${PG_FAST_CHECK_FIXTURES_ONLY-}|${PG_RECORD_DIR+x}|${PG_TEMPORAL_CLI+x}" = '1||' || exit 7
 prefix='[run][--manifest-path][rust/Cargo.toml][-p][pg-spawnd][--bin][ci-temporal][--]'
 test "$(printf '[%s]' "$@")" = "$prefix"'[cargo][test][--manifest-path][rust/worker/Cargo.toml][-p][pg-worker][--no-fail-fast][--test][fixture][--][--show-output]' || exit 8
@@ -367,6 +379,10 @@ fn fast_checks_with_fixture_target(target: &Path) -> Command {
     command
         .env_remove(PIN_ENV)
         .env_remove(BUILD_MOUNTS)
+        .env(
+            "FIXTURE_POLICY_PYTHON",
+            test_python::command().get_program(),
+        )
         .env("PLANGRAPH_CARGO_TARGET_DIR", target);
     command
 }
@@ -377,6 +393,7 @@ fn owned_fast_checks_removes_checkout_and_keeps_exact_head_stamp() {
     let root = repo.path();
     let cache = tempfile::tempdir().unwrap();
     git(root, &["init", "-q"]);
+    replay::install_policy_fixture(root);
     let tools = root.join("tools");
     fs::create_dir_all(tools.join("split")).unwrap();
     for name in [

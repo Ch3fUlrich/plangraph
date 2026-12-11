@@ -2,6 +2,42 @@ use super::*;
 use serde_json::json;
 use std::fs;
 
+/// Consult Keeper for the same keys the local guard found free, and report its refusal.
+#[test]
+fn keeper_checks_free_keys_only_after_local_admission() {
+    let state = tempfile::tempdir().unwrap();
+    let args = json!({"prompt":"### demo:FREE | fixture\n", "card":{}});
+    let args = args.as_object().unwrap();
+    let result = admit_with(
+        state.path(),
+        args,
+        Some("demo:EXTRA".into()),
+        |keys, _, _| {
+            assert_eq!(keys, ["demo:FREE", "demo:EXTRA"]);
+            Err(pg_spawnd::lane_guard::Refusal {
+                code: "keeper_lanes_unknown",
+                message: "keeper_lanes_unknown: fixture unavailable".into(),
+            })
+        },
+    );
+    let error = result.unwrap_err().into_error_data();
+    assert_eq!(error.data.unwrap()["reason"], "keeper_lanes_unknown");
+
+    let run = state.path().join("runs/run-held");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(
+        run.join("record.json"),
+        json!({"run_id":"run-held","status":"running","role":"implement","item_key":"demo:FREE"})
+            .to_string(),
+    )
+    .unwrap();
+    let result = admit_with(state.path(), args, None, |_, _, _| {
+        panic!("local collision must stop before consulting Keeper")
+    });
+    let error = result.unwrap_err().into_error_data();
+    assert_eq!(error.data.unwrap()["reason"], "lane_collision");
+}
+
 #[test]
 fn matching_push_destination_does_not_authorize_a_legacy_held_lane() {
     let state = tempfile::tempdir().unwrap();
@@ -24,7 +60,7 @@ fn matching_push_destination_does_not_authorize_a_legacy_held_lane() {
     let admit = |prompt| {
         let request = json!({"prompt":prompt, "card":card}).to_string();
         let mut out = Vec::new();
-        execute(&cli, request.as_bytes(), &mut out)?;
+        execute_with(&cli, request.as_bytes(), &mut out, admit_fixture)?;
         Ok::<Value, String>(serde_json::from_slice(&out).unwrap())
     };
     let error = admit(prompt).unwrap_err();
