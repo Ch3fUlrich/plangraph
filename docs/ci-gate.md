@@ -149,3 +149,12 @@ needs no replay. The ordinary `entry-set --run` and hosted CI checks remain requ
 
 This is the documented Python entry point. Train 68 used manual readiness. Active-train adoption and a live
 receipt with the ordinary required CI result are still pending.
+
+## Python dependencies
+
+GitHub Actions and the Dell jobs install wheels from `requirements-ci.txt`
+with hash checking enabled. The lock includes platform-specific and indirect
+dependencies. Dependabot groups weekly lock updates into one pull request so
+that pytest and pytest-xdist are tested together. Use `plangraph setup apply
+--component ci-dependencies` to install the lock in an active local virtual
+environment.

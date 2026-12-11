@@ -3,11 +3,15 @@
 Build with `cd rust && cargo build -p plangraph-cli`, then put the resulting
 `plangraph` binary on your PATH. This core provides `--version`, `env check`,
 `setup apply [--dry-run]`, and `setup check`. Other commands are refused.
-MCP transport, hooks, services, cost gates, namespace moves and package installation
-belong to later slices. Setup performs no live service activation.
+Setup performs no live service activation.
 
 `setup apply --dry-run` previews the embedded `setup/manifest.toml`.
 `setup apply` installs missing environment defaults; `setup check` reports drift.
+Activate a Python virtual environment and run
+`plangraph setup apply --component ci-dependencies` to install the same hashed
+wheel lock that CI uses. `setup check --component ci-dependencies` checks the
+environment offline. Adding `--dry-run` to apply previews the install.
+
 The selected user home is HOME, with USERPROFILE as a fallback. The env-file path
 is PLANGRAPH_ENV_FILE or `<home>/.config/plangraph/plangraph.env`.
 Environment loading uses process values, then env-file values, then built-in
