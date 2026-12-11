@@ -4,7 +4,7 @@ decision = "D-7159"
 date = "2026-12-03"
 patterns = ["sqlite3"]
 paths = ["src/plangraph/keeper", ".github/workflows/tests.yml", "tools/dell_ci_jobs.py", "tools/merge_batch_plan.py"]
-allowed = { ".github/workflows/tests.yml" = 4, "tools/dell_ci_jobs.py" = 1, "tools/merge_batch_plan.py" = 1, "src/plangraph/keeper/copy_to_pg.py" = 5, "src/plangraph/keeper/db.py" = 18, "src/plangraph/keeper/db_errors.py" = 7, "src/plangraph/keeper/db_pg.py" = 4, "src/plangraph/keeper/quota_alarms.py" = 3, "src/plangraph/keeper/snapshot_io.py" = 2 }
+allowed = { ".github/workflows/tests.yml" = 4, "tools/dell_ci_jobs.py" = 1, "tools/merge_batch_plan.py" = 1, "src/plangraph/keeper/db.py" = 18, "src/plangraph/keeper/db_errors.py" = 7, "src/plangraph/keeper/db_pg.py" = 4, "src/plangraph/keeper/quota_alarms.py" = 3, "src/plangraph/keeper/snapshot_io.py" = 2 }
 
 [[retired]]
 name = "OpenCode Go glm-5.3-flash"
