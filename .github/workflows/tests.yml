@@ -392,11 +392,13 @@ jobs:
       # The helper comes from the job helper (one build per full run) when it is there after the setup above, which takes
       # about as long as that build; otherwise it is built here, as before.
       - name: Fleet projection helper
+        timeout-minutes: 12
         id: fleet
         uses: ./.github/actions/fleet-helper
         with:
           shared: ${{ needs.select.outputs.full == 'true' && !(vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) }}
       - uses: ./.github/actions/cache-save
+        timeout-minutes: 3
         if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
         with:
           path: |
@@ -672,11 +674,13 @@ jobs:
       # The helper comes from the job helper (one build per full run) when it is there after the setup above, which takes
       # about as long as that build; otherwise it is built here, as before.
       - name: Fleet projection helper
+        timeout-minutes: 12
         id: fleet
         uses: ./.github/actions/fleet-helper
         with:
           shared: ${{ needs.select.outputs.full == 'true' }}
       - uses: ./.github/actions/cache-save
+        timeout-minutes: 3
         if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
         with:
           path: |
