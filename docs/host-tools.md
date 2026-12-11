@@ -29,6 +29,11 @@ The main checkout, locked trees, pinned paths, `plangraph-md-sync`, keeper
 The mandatory pins file is a JSON array of absolute paths exported by md-sync;
 missing or malformed protection data fails closed. Unknown run state fails closed.
 
+An apply pass also resets failed transient user units with generated run-scope or
+watcher-service names after they have stayed failed for over a day. It verifies
+the unit identity and transient property before resetting it. The report lists
+confirmed resets and any reason the cleanup stopped.
+
 The shared cache roots are `PLANGRAPH_CARGO_TARGET_DIR` (default
 `$HOME/.cache/plangraph/cargo-target`, with home expansion and absolute-path
 resolution) and `$HOME/.cache/pg-target-po`. They can be reclaimed only with no

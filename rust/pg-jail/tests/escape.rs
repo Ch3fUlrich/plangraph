@@ -115,6 +115,7 @@ test "$value" = 67108864 || {
                 "--user",
                 "--scope",
                 "--quiet",
+                "--collect",
                 "-p",
                 "MemoryMax=64M",
                 "-p",
