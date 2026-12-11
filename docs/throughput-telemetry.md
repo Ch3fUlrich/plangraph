@@ -50,6 +50,30 @@ values from `PLANGRAPH_THROUGHPUT_REPO`, `PLANGRAPH_THROUGHPUT_PROJECT` and
 `PLANGRAPH_THROUGHPUT_SNAPSHOT`. The main ref and published keeper snapshot
 need to be refreshed by their owners.
 
+## Observed readiness waits
+
+The separate `pg-throughput-ready.timer` runs
+`plangraph throughput observe-ready FORGE_REPO KEEPER_PROJECT KEEPER_SNAPSHOT`
+every minute. It reads the complete live agent-ready groups from Keeper using
+`PG_URL` and `PG_TOKEN_FILE` from `plangraph.env`, then records the observation
+in the landing database. The published snapshot supplies only the initial
+Keeper event cursor. The live ready predicate supplies the readiness decision,
+including accepted train parents and the freshness of the work inventory.
+
+Both blocked-to-ready and ready-to-blocked transitions carry the previous
+observation time and current observation time. The possible transition starts
+at the beginning of the previous read and ends at the completion of the
+current read. Missing or stale evidence, an event cursor moving during a read,
+multiple events between polls, and delays over three minutes leave coverage gaps.
+Train and inventory changes can show up on a later poll even when the Keeper
+event cursor is stable. Transitions entirely between polls are unobserved.
+
+The readiness report shows observation and transition counts. It pairs the
+first bracketed ready episode with each recorded item's first landing, then
+reports eligible, covered and unknown landings and separate medians for the
+lower and upper wait bounds. Old landings without live observations remain
+in the coverage denominator.
+
 ## Parts, landing rows and quota windows
 
 A train joins one acceptance per verified included head. The database stores
@@ -57,7 +81,11 @@ its landing, acceptance wait and the commits first brought in by that part.
 The report's `trains` rows give `accepted_parts`, the mean wait, `attempts`
 (1 + `ci_reruns`), `drops` (`left_out`), `fix_tasks` and `minutes_per_merged_batch`; `hours` gives commits, closed
 items, items landed and batches merged per UTC hour. A landing database without one of those lander columns
-reports it null, and `attempts` is null when `ci_reruns` is. Red-run counts, batch histories and fix-round causes require separate evidence.
+reports it null, and `attempts` is null when `ci_reruns` is. The train's `red_runs` field
+uses the lander's `red_main` observation. It is 0 when completed runs on the landed head
+showed no red, 1 when at least one failed or timed out, and null without a completed
+observation. Exact counts beyond one, batch histories and fix-round causes require
+separate evidence.
 Quota rows (`throughput_quota_window`) hold provider, account, window, the percent and the reset the snapshot
 names; a missing reset or a stale snapshot is null. Rows an earlier collector wrote to `throughput_quota_hourly`
 and `throughput_accept` are carried into the new tables by the next collection (`INSERT OR IGNORE`, once; the old
@@ -67,7 +95,8 @@ Each landing in a collected window is joined from the landed history, at the lan
 commit reachable from its landed SHA and not from its base: in the merging modes (`train-pr-merge`, `single-pr`)
 the first parent of the merge commit, in `tested-ff` the latest recorded landing in the landed SHA's ancestry (the
 one no other ancestor landing descends from; the landed SHA must lie on the selected main ref; none means no
-verified base). The parts it held are the second parents of the merges on the first-parent chain from that base to
+verified base). One topological walk of the selected main ref identifies the candidate bases. The parts it held
+are the second parents of the merges on the first-parent chain from that base to
 its tip (the lander builds a train by merging each part's head, so a head that reached main on its own is no such
 parent), and their number must equal the number the lander recorded, else nothing is attributed. Only a part head
 with an accepted review gets a row; `parts_complete` is 1 when every part head has one (never with zero reviews).

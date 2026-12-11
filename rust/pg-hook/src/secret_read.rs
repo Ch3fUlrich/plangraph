@@ -220,8 +220,9 @@ const RESERVED: &[&str] = &["if", "then", "do", "elif", "else", "while", "until"
 /// The index of the verb: past assignments, redirections with their targets, reserved words and
 /// wrappers with their options. A bare digits word is the descriptor of `2>&1`, whose operator
 /// the splitter drops.
-fn verb_index(words: &[String]) -> usize {
+fn verb_index(words: &[String]) -> (usize, bool) {
     let mut at = 0;
+    let mut local_command = true;
     while let Some(word) = words.get(at) {
         if is_assignment(word)
             || RESERVED.contains(&word.as_str())
@@ -231,12 +232,13 @@ fn verb_index(words: &[String]) -> usize {
         } else if word == ">" || word == "<" {
             at += 2;
         } else if let Some(wrapper) = Some(base(word)).filter(|w| WRAPPERS.contains(w)) {
+            local_command &= matches!(wrapper, "command" | "builtin");
             at = skip_wrapper_options(words, at + 1, wrapper);
         } else {
             break;
         }
     }
-    at.min(words.len())
+    (at.min(words.len()), local_command)
 }
 
 /// Candidate scripts of a shell's arguments, read as a shell reads them: a `c` anywhere in a
@@ -324,19 +326,13 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
             }
         }
         let words = operands;
-        let command_start = words.iter().take_while(|w| is_assignment(w)).count();
-        let at = verb_index(&words);
+        let (at, local_command) = verb_index(&words);
         // `< file` before the verb, as in `< file cat`, or alone as in `$(< file)`.
         for (index, word) in words[..at].iter().enumerate() {
             if word == "<" {
                 if let Some(file) = words.get(index + 1).and_then(|t| ctx.secret_in(t)) {
                     return Some(refusal("redirect", &file, &ctx));
                 }
-            }
-        }
-        if words.first().is_some_and(|w| w == "<") {
-            if let Some(file) = words.get(1).and_then(|t| ctx.secret_in(t)) {
-                return Some(refusal("redirect", &file, &ctx));
             }
         }
         let Some(verb) = words.get(at).map(|w| base(w)) else {
@@ -384,12 +380,7 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
                 }
             }
         }
-        if verb == "cd"
-            && words[command_start..at].iter().all(|wrapper| {
-                matches!(wrapper.as_str(), "command" | "builtin" | "--")
-                    || RESERVED.contains(&wrapper.as_str())
-            })
-        {
+        if verb == "cd" && local_command {
             ctx.chdir(args);
         }
     }

@@ -156,3 +156,7 @@ rust/plangraph-cli/tests/host_sync_rollout/** -> deploy/systemd/README.md
 rust/plangraph-cli/src/land/deploy_train_handoff.rs -> docs/landing-train.md
 rust/plangraph-cli/tests/land_deploy_handoff.rs -> docs/landing-train.md
 rust/test_support/keeper_postgres.rs -> docs/TESTING.md
+rust/plangraph-cli/src/throughput/ancestry.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/src/throughput/readiness*.rs -> docs/throughput-telemetry.md
+rust/plangraph-cli/src/land/review_retry.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/review_retry_tests.rs -> docs/landing-train.md
