@@ -1,5 +1,7 @@
 """Snapshot read failures retain the production reader's declared-state fallback."""
 import asyncio
+import json
+import socket
 import time
 from types import SimpleNamespace
 
@@ -10,6 +12,60 @@ from plangraph.routing_support.leg_state_flag import default_reader as productio
 from plangraph.routing_support.liveness import require_available
 from plangraph.routing_errors import SpawnRefused
 from plangraph.spawner import leg_probe
+
+
+@pytest.mark.parametrize('snapshot_works,launch_port,open_port,expected', [
+    (False, 8000, None, 'gateway_unreachable'),
+    (True, 8001, 8000, 'gateway_unreachable'),
+    (True, 8001, 8001, 'ok'),
+    (True, 8000, None, 'ok'),
+])
+def test_launch_listener_checked_before_snapshot_recovery(
+        tmp_path, monkeypatch, snapshot_works, launch_port, open_port, expected):
+    """The management snapshot vouches only for its own listener."""
+    from plangraph.spawner import gateway_witness
+
+    checks, probes = [], []
+    model = 'mimo/mimo-v2.6-flash'
+    leg = SimpleNamespace(id='mimo-v2.6-flash', model=model, harness='opencode')
+
+    def snapshot():
+        if not snapshot_works:
+            raise OSError('management unavailable')
+        return {'xiaomi-mimo': SimpleNamespace(available=True, stale=False)}
+
+    def connect(address, timeout):
+        checks.append(address[1])
+        if open_port != address[1]:
+            raise ConnectionRefusedError()
+        return SimpleNamespace(close=lambda: None)
+
+    async def probe(*args, **kwargs):
+        probes.append(args)
+        return dict(ok=True)
+
+    monkeypatch.setattr(gateway_witness, 'review_child_env', lambda model: {
+        'OPENCODE_CONFIG_CONTENT': json.dumps({'providers': {'mimo': {'settings': {
+            'baseURL': f'http://127.0.0.1:{launch_port}/v1'}}}}),
+    })
+    monkeypatch.setattr(socket, 'create_connection', connect)
+    monkeypatch.setattr(leg_probe, 'probe', probe)
+    monkeypatch.setattr(quota_snapshots, 'from_env', lambda: SimpleNamespace(
+        snapshot=snapshot, base_url='http://127.0.0.1:8000'))
+    monkeypatch.setattr(leg_state, '_default_store', lambda: leg_state.LegStateStore(tmp_path / 'legs'))
+    monkeypatch.setattr(leg_state.LegAdapter, 'standalone_models', staticmethod(lambda: [model]))
+    monkeypatch.delenv('PLANGRAPH_OMNIROUTE_LEG_STATE', raising=False)
+    production_reader.cache_clear()
+    try:
+        reader = production_reader()
+        assert reader(model)['reason'] == expected
+        refused = asyncio.run(leg_probe.before_launch(
+            SimpleNamespace(leg_reader=reader), leg, 'review', False))
+        assert refused == (None if expected == 'ok' else expected)
+        assert probes == []
+        assert checks == ([] if snapshot_works and launch_port == 8000 else [launch_port])
+    finally:
+        production_reader.cache_clear()
 
 
 @pytest.mark.parametrize(('listed', 'reason'), [

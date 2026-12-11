@@ -467,6 +467,7 @@ def route_probe_scope(plan, leg):
 
 
 async def before_launch(runner, leg, role, dry_run, budget=None, *, route_state_reason=None):
+    """Read live admission evidence before spending a model probe."""
     from plangraph.routing_support.liveness import read_leg_model
     from .target import quota_paused
     from .env_redact import redact_output, redact_env_values
@@ -511,8 +512,8 @@ async def before_launch(runner, leg, role, dry_run, budget=None, *, route_state_
     if booked := limit():
         return booked
     skip = admission()
-    if (skip or '').startswith('auth_refused:') or skip == 'not_listed':
-        return skip  # An unlisted model has nothing to run; a probe cannot admit it.
+    if (skip or '').startswith('auth_refused:') or skip in ('not_listed', 'gateway_unreachable'):
+        return skip  # A model call cannot restore the catalog entry or listener.
     snapshot_error = (skip or '').startswith('leg_state_snapshot_error:')
     if not snapshot_error and (not ttl or role not in ('implement', 'fix')):
         return skip

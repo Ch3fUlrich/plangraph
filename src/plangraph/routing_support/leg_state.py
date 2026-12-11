@@ -574,6 +574,55 @@ def routing_status(status):
     return status
 
 
+def gateway_address(url):
+    """Read a validated gateway URL's TCP address without retaining credentials."""
+    from urllib.parse import urlsplit
+    from .opencode_render import _is_valid_url
+    if not _is_valid_url(url):
+        return None
+    try:
+        parts = urlsplit(url)
+        if parts.hostname:
+            return parts.hostname, parts.port or (443 if parts.scheme == 'https' else 80)
+    except ValueError:
+        pass
+    return None
+
+
+def gateway_launch_address(model):
+    """Resolve the listener from the same rendered config a gateway review launches with."""
+    import json
+    from plangraph.routing_errors import SpawnRefused
+    from plangraph.spawner.gateway_witness import review_child_env
+    provider = model.split('/', 1)[0]
+    if provider not in ('mimo', 'omniroute') or '/' not in model:
+        return None
+    try:
+        config = json.loads(review_child_env(model).get('OPENCODE_CONFIG_CONTENT', '{}'))
+    except (ValueError, SpawnRefused):
+        return None
+    for name in ('providers', 'provider'):
+        block = config.get(name) if isinstance(config, dict) else None
+        block = block.get(provider) if isinstance(block, dict) else None
+        if not isinstance(block, dict):
+            continue
+        for section in ('settings', 'options'):
+            values = block.get(section)
+            if isinstance(values, dict) and (address := gateway_address(values.get('baseURL'))):
+                return address
+    return None
+
+
+def tcp_gateway_probe(address):
+    """Check the launch listener without sending a request or credentials."""
+    import socket
+    try:
+        socket.create_connection(address, timeout=1).close()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 class LegAdapter:
     """Explicit opt-in reader; one cached boundary shared by routing and probes.
 
@@ -582,10 +631,13 @@ class LegAdapter:
     """
 
     def __init__(self, store, provider, models=None, *, enabled=False,
-                 clock=time.monotonic, ttl_s=60):
+                 clock=time.monotonic, ttl_s=60, gateway_probe=None):
+        """Cache management evidence and optional launch listener checks for one TTL."""
         self.store, self.provider = store, provider
         self.models = self.standalone_models if models is None else models
         self.enabled, self.clock, self.ttl_s = enabled, clock, ttl_s
+        self.gateway_probe = gateway_probe
+        self._launch_addresses, self._listeners = {}, {}
         self._at, self._states, self._served = None, {}, set()
         self._quarantined = set()
     def __getattr__(self, name):
@@ -613,7 +665,25 @@ class LegAdapter:
         if self.enabled:
             self.leg_status(leg)
             self._quarantined.add(self.identity(leg))
+
+    def _gateway_unreachable(self, leg):
+        """Check each resolved launch address once per snapshot refresh."""
+        if self.gateway_probe is None:
+            return False
+        if leg not in self._launch_addresses:
+            self._launch_addresses[leg] = gateway_launch_address(leg)
+        address = self._launch_addresses[leg]
+        if address is None:
+            return False
+        management = gateway_address(getattr(self.provider, 'base_url', None))
+        if not self._error and address == management:
+            return False
+        if address not in self._listeners:
+            self._listeners[address] = self.gateway_probe(address)
+        return not self._listeners[address]
+
     def leg_status(self, leg, **kwargs):
+        """Read the selected leg's availability, including its own launch listener."""
         if (not self.enabled or kwargs.get('harness') == 'codex' or leg.startswith((
                 "agy:", "agy/", "gemini-4-hydrogen-", "gemini-4-argon-", "gemini-4-neon-", "claude-sonnet-5-5"))):
             return self.store.leg_status(leg, **kwargs)
@@ -624,6 +694,8 @@ class LegAdapter:
         if self._at is None or now - self._at >= self.ttl_s:
             from .quota_snapshots import OmniRouteAuthRefused
             self._auth_error = None
+            self._listeners.clear()
+            self._launch_addresses.clear()
             try:
                 states = self.provider.snapshot()
                 listed = self.models() if callable(self.models) else self.models
@@ -640,6 +712,8 @@ class LegAdapter:
             except Exception as exc:
                 self._error = f'leg_state_snapshot_error: {type(exc).__name__}: {_redact(str(exc))}'
             self._at = now
+        if not self._auth_error and self._gateway_unreachable(leg):
+            return dict(state='down', reason='gateway_unreachable', evidence=None)
         if self._error:
             return dict(state='down' if self._auth_error else 'unknown', reason=self._error,
                         evidence=dict(self._auth_error) if self._auth_error else None)

@@ -154,6 +154,11 @@ harness-aware quota key as dispatch. The helper lives in routing support;
 
 Scheduled review probes (`--all-reviewers`, `caller='review-probe'`, source `review-liveness-probe`) probe every active leg the review route can offer (`planner.legs.routed_review_legs`, in `REVIEW_ORDER`) with a tiny `OK` prompt under `role='review'`; one failed review probe immediately books the leg `down` for `PLANGRAPH_LEG_DOWN_S` in the shared SQLite store, and `LegAdapter.leg_status` lets a stored booking beat a healthy gateway snapshot only when it is a `down` booking whose `evidence.caller` is `review-probe`, so failed review legs are not offered by the route until a passing probe restores them; `limited`/`expired` bookings and `down` bookings by other callers do not override the snapshot. While the leg is serving, `record_probe_fail` books `probe_failed_leg_serving` with no down window, so a failed probe then books nothing down. `pg-spawnd check-manage-key` checks key presence (`len > 0` without reading key bytes) and records one `missing_manage_key` alert under `state/alerts/manage-key.json` at probe time.
 
+Routing checks the listener of the rendered MiMo or OmniRoute launch endpoint
+when the provider snapshot is unavailable or came from another host or port.
+A closed listener reports `gateway_unreachable` and blocks the fallback
+model probe. Listener evidence expires with the snapshot cache.
+
 ## AGY quota scope
 
 An Antigravity 429, including `Individual quota reached`, applies to the quota
