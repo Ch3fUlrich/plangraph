@@ -42,7 +42,8 @@ Use LSP for symbol navigation or `pg-ctx nav <symbol|path|key>` in Codex and agy
    (or `plangraph fast-checks`) before you commit a Rust test and read every pytest batch
    summary line it prints, not only the last. Leave out `--head`: with it the selector
    sees only commits, so staged, unstaged and new files are not checked.
-   For a fails-at-base note, quote the replay command, full base SHA, failing
+   Write a fails-at-base note only when the test fails at your head and at the base.
+   Quote the replay command, full base SHA, failing
    pytest node IDs and output from the scrubbed fast-check environment. Add a
    `Fails-at-Base: <base-sha> <pytest-node-id>` trailer for each claimed failure.
 5. One commit per item. All trailers in one final paragraph, exactly as the Run values
