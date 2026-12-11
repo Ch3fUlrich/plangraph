@@ -129,13 +129,9 @@ commit to remain reachable from a Git ref.
 
 ### Fast-checks Cargo pool admission
 
-`plangraph fast-checks` first tries to lease an idle secondary slot exclusively.
-If every secondary slot is leased, it takes a shared lease on the primary
-target (slot 0). That lease lets writers share the primary and prevents
-reclamation while the check uses it. Cargo's own build-directory lock
-serializes builds against the primary. A check waits for a slot when the
-secondary slots are all busy and an exclusive lease prevents shared access to
-the primary.
+`plangraph fast-checks` leases an idle secondary slot exclusively. It waits
+when the secondary slots are all busy. A pool with only a primary slot reports
+busy immediately.
 
 Native Codex runs reserve one slot exclusively before the first turn. Their
 owned fast checks borrow the reservation and update that slot's persistent
@@ -148,10 +144,11 @@ age, or report an unreadable lease. The check also reports elapsed slot wait
 time. On timeout it exits 75 before running checks and publishes no receipt.
 See [Fast-checks Cargo pool waits](../contributing/LE-FAST-CHECKS-POOL-SLOT-WAIT-REFUSES-THE-STAMP.md).
 
-The native writer records the busy result and retries the same head with
-backoff, without a writer turn in between. Three busy attempts leave the
-writer with `result=BLOCKED`. An actual check failure follows the existing
-fix path.
+If the selected remote pool has no check slot, the native writer records the
+placement change and checks the same head in its already leased private target.
+Other busy outcomes retry the same placement with backoff. Three busy attempts
+leave the writer with `result=BLOCKED`. An actual check failure follows the
+existing fix path.
 
 ### Historical slot 0 incident and wall time (2026-11-27/28)
 

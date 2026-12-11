@@ -1,0 +1,1 @@
+- Apply the shared Rust build settings to native pre-review Cargo lints in the writer’s reserved target.

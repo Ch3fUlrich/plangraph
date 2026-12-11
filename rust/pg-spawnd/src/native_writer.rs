@@ -172,7 +172,7 @@ fn fast_checks_through_infra(
             driver.save(record).map_err(|error| (6, error))?;
         }
     }
-    let placement = record["fast_check_placements"][head].clone();
+    let mut placement = record["fast_check_placements"][head].clone();
     let mut attempt = 0;
     let mut busy_runs = 0;
     loop {
@@ -187,6 +187,22 @@ fn fast_checks_through_infra(
             return Err((10, STOPPED.into()));
         }
         if failure.starts_with(FAST_CHECKS_BUSY) {
+            // A remote one-slot pool cannot admit this check by waiting. The writer
+            // already holds a private target that its owned check can borrow.
+            if let Some(remote) = placement["remote"]
+                .as_str()
+                .filter(|_| failure.contains("none is reserved for checks; nothing to wait for"))
+            {
+                placement = json!({
+                    "host": record["host"].as_str().unwrap_or("local"),
+                    "remote": null,
+                    "reason": "remote pool has no dedicated check slot",
+                    "fallback_from": remote,
+                });
+                record["fast_check_placements"][head] = placement.clone();
+                driver.save(record).map_err(|error| (6, error))?;
+                continue;
+            }
             busy_runs += 1;
             record["fast_checks"] = json!({"head":head, "status":"busy", "output":failure});
             driver.save(record).map_err(|e| (6, e))?;

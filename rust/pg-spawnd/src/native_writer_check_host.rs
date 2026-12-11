@@ -36,7 +36,7 @@ impl Host {
             .args(["--repo", repo, "--writer-state"])
             .arg(&self.state)
             .current_dir(&self.cwd);
-        self.apply_cargo_build(&mut command)?;
+        self.apply_cargo_target(&mut command)?;
         let decision = output(&mut command)?;
         let decision: Value = serde_json::from_str(&decision).map_err(|error| error.to_string())?;
         let host = decision["host"]

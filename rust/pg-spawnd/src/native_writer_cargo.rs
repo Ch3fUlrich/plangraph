@@ -93,11 +93,19 @@ impl Host {
             }
         }
     }
-    /// Propagate the reserved target and its pool admission.
+    /// Apply the writer's target and shared build settings to a direct Cargo command.
     pub(super) fn apply_cargo_build(&self, command: &mut Command) -> Result<(), String> {
+        let pin = self.apply_cargo_target(command)?;
+        cargo_pool::configure_build_command(command, &pin.primary, cargo_pool::host_cores(), None)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Propagate the reservation so child drivers can configure their own Cargo commands.
+    pub(super) fn apply_cargo_target(&self, command: &mut Command) -> Result<Placement, String> {
         let pin = self.cargo_build()?;
         let slot = &self.cargo_slot(&pin)?.path;
-        configure_build(command, &pin, slot)
+        configure_build(command, &pin, slot)?;
+        Ok(pin)
     }
 
     /// Run the format and lint steps from the shared affected plan in the writer's reserved slot.
@@ -160,7 +168,7 @@ impl Host {
             .env("PG_FAST_CHECK_RUN_ID", &self.run_id)
             // A busy pool is a queue, not a failed check: the longest wait the checks accept.
             .env("PG_FAST_CHECK_SLOT_WAIT_S", "7200");
-        self.apply_cargo_build(&mut command)?;
+        self.apply_cargo_target(&mut command)?;
         Ok(command)
     }
 }
@@ -186,6 +194,32 @@ mod tests {
     fn pinned(host: &Host, pin: &Placement) {
         fs::create_dir_all(host.record_path.parent().unwrap()).unwrap();
         fs::write(&host.record_path, json!({"cargo_build":pin}).to_string()).unwrap();
+    }
+
+    #[test]
+    fn pre_review_cargo_uses_the_shared_build_settings() {
+        let run = tempfile::tempdir().unwrap();
+        let (host, _, _) = fixture_host(&run);
+        let settings = pg_worker_core::rust_build::RustBuild::current();
+        let expected = settings.incremental_flag();
+        let stale = if expected == "1" { "0" } else { "1" };
+        let mut lint = Command::new("cargo");
+        lint.env("CARGO_INCREMENTAL", stale)
+            .env_remove("CARGO_BUILD_JOBS")
+            .env_remove("RUST_TEST_THREADS");
+
+        host.apply_cargo_build(&mut lint).unwrap();
+
+        let setting = |name| {
+            lint.get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value)
+                .and_then(|value| value.to_str())
+        };
+        assert_eq!(setting("CARGO_INCREMENTAL"), Some(expected));
+        let jobs = settings.jobs(cargo_pool::host_cores(), 1).to_string();
+        assert_eq!(setting("CARGO_BUILD_JOBS"), Some(jobs.as_str()));
+        assert_eq!(setting("RUST_TEST_THREADS"), Some(jobs.as_str()));
     }
 
     #[test]
