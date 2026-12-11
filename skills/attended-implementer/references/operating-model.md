@@ -13,13 +13,19 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 
 ## Role
 
+- Implementation is done by writers on gpt-6.2-sol (Codex), through the spawner (owner, 2026-12-11). The attended
+  session plans, dispatches, merges and reports; by hand it makes small corrections only. A conflict, a red test or
+  a finding that takes more than one small edit goes to a writer, the repair of alpha included.
+- No Claude subagents. Delegated work runs on gpt-6.2-sol, Muse Ember, SubQ or deepseek through the spawner. Where a
+  Claude model is really needed, it is a Claude model of the `agy` subscription, until that is rate-limited. The
+  owner's own Claude quota pays only for the attended session's turns, so it takes few turns with many calls each.
 - The attended session plans, orchestrates and oversees. Others write the code; the attended session writes
   only small unblocking edits on a landing branch.
 - One coordinator session of another agent family (today a Codex session on its strongest model at high
   effort) receives the batches and delegates them to its own workers. Each writer session runs its own review loop
   (section "Writer sessions"); the attended session neither seats a head nor relays findings.
 - The coordinator's quota is used to its real rate limit. Then the same batches continue with the other
-  families the spawner route offers (Claude for production-critical code, the cheap OpenCode legs for simple
+  families the spawner route offers (the cheap OpenCode legs for simple
   well-specified items, Gemini only as a reviewer while its serving model is unwitnessed).
 - Replace a coordinator that does not coordinate as wanted; keep its sealed heads, bundles and board so no
   work is lost.
@@ -48,13 +54,13 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
   priority and not from the incident at hand; a writer with fewer than 5 items is only a fix round. Hand the coordinator every ready batch at once,
   not one per pass. Never pause: when batches finish, add the next most important batches for speed, stability
   and cost, until plangraph is stable.
-- Priority chooses what starts, never what lands: a sealed or accepted head goes to review and into side-main
+- Priority chooses what starts, never what lands: a finished head goes into alpha and to review
   whatever the priority of its items. Finished work parked because it lacks a priority-10 or 9 key is a defect.
 - A shared write set is no reason to hold a batch: the later batch stacks on the earlier batch's newest head
   and resolves the overlap at its merge. Hold only on a real dependency, and name it.
-- A head is review-ready when the tests picked for its changed files pass and it contains the current
-  side-main. No extra receipts (exact owned gates, canonical stamps, witness bundles) before the review; the
-  full suite runs once on the train tip.
+- A head is review-ready when the tests picked for its changed files pass and it contains a recent
+  alpha. No extra receipts (exact owned gates, canonical stamps, witness bundles) before the review; the
+  full suite runs once, on beta.
 - Specs do not gate work: an item with testable done criteria runs without a spec. The spec program (specs for
   every open priority-10 and 9 item, by the coordinator's strongest writers, to test the feeder and the spec
   skill) runs beside the batches, never instead of them.
@@ -112,19 +118,43 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 
 ## Integration and landing
 
-- All work merges into one side-main integration branch, not the production branch: no CI run per merge.
-  Every accepted head merges into side-main at once; dependent batches stack on each other's newest head
-  instead of waiting. Trains never wait for each other: the one full suite runs on the side-main tip on the
-  workstation in the background, and a red result becomes a forward fix on side-main while merging goes on.
-- Every pass, every accepted head and every waiting PR joins the one side-main train of that pass; never one
-  train per PR. The production train follows the landing rhythm of the batch card (R-batch-21).
+The branch names are fixed (owner, 2026-12-11); no other name is made up for a train:
+
+| Branch | Holds | Rule |
+|---|---|---|
+| `codex/batch-<topic>` (or another family's prefix) | one writer's batch | starts from `alpha`, 5 to 20 items |
+| `alpha` | all finished work, reviewed or not | every new writer starts here; never a pull request |
+| `beta` | accepted batches only, 4 to 8 | the next train: one pull request, one full CI run, then main |
+| `beta-2` | the second train while `beta` is in CI | becomes `beta` when that has landed or is given up |
+| `main` | released work | the hosts update themselves from it |
+
+Work moves `batch -> alpha -> beta -> main`. Dated train names (`train-1211a`) and "side-main" are retired: a text
+that still uses them means `beta` and `alpha`. To the owner a train is named by its branch and pull request number.
+After a landing, main is merged into alpha and `beta` is cut anew. While the batches in alpha cannot be separated,
+`beta` is alpha's whole tip, and the report says so and why.
+
+- **`alpha`** gathers all implemented work; **`beta`** is the next train for main (owner, 2026-12-11). Alpha is the top
+  of one growing stack: main, then the waiting trains, then everything newer. Nothing in it waits for what is below.
+  1. When a writer ends, in success or failure, merge its committed head into alpha in the same pass, reviewed or not.
+     A merge conflict you cannot solve at once is skipped and given to one fixer; the next head goes on.
+  2. Every writer starts from alpha's newest commit that passed the small check (format, compile, affected tests);
+     never from main, a train or another batch. While alpha is red, one fixer repairs it and merging goes on.
+  3. A finding or a red is repaired once, on the batch it belongs to, and the repair is merged into alpha at once, so
+     the writers above it get it.
+  4. A red that alpha shows without the batch is alpha's, not the writer's: the batch still goes to review.
+  5. A batch that still fails after two fix rounds or 30 minutes is taken out by a revert on alpha; its items reopen
+     and the batches after it stay. A later repair restores the change explicitly: git remembers the reverted merge.
+  6. Reviews and small tests run on the batch's own change; the full test run only on beta.
+  7. Beta holds accepted batches only and leaves a stuck one behind: four batches, one more after a green train, half
+     after a red one, never over eight. Alpha has no limit. At most two trains are in the full run; the review of a
+     train runs beside its CI; the first that is green and accepted lands, the other is put on the new main. A batch
+     that needs an unaccepted one waits for it, by name, and nothing else does.
+  8. At the start of a session and of every pass: merge unmerged heads, fill every writer place, then read reviews
+     and CI. "Waiting for train X" is never a reason for an empty place, and never stands in a handoff.
 - The keeper never stops work: items close when production lands; nothing waits for a keeper state. The close
   is one scripted step after the rollout (GO row, deploy rows, `close-merged`; `references/landing.md`).
 - Exactly one full CI run per production candidate: the pull request into the production branch, opened
-  first; never a manual dispatch on the same commit, and the workstation suite instead of hosted CI for
-  side-main trains.
-- A train closes when 3 to 5 heads are accepted, or after one hour with at least one. When several trains wait
-  for main they are merged into one before the next full run, so a green train never waits for another.
+  first; never a manual dispatch on the same commit.
 - Closing items after a landing is the keeper's own automatic job; no session spends turns on it.
 - A train lands by fast-forward of the production branch to its head as soon as its parts are reviewed and its
   CI is green: this is the owner's standing word, no word per train. Build the next train as soon as one
@@ -137,9 +167,9 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 
 ## Rhythm and cost
 
-- Work in 15-minute passes: read inboxes, agent results and CI only at the pass and handle them together;
+- Work in 30-minute passes: read inboxes, agent results and CI only at the pass and handle them together;
   between passes wait on one background command. Immediate action for production breaking and for
-  a writer that ends BLOCKED on review: seat its head at once, so no review round waits for a quarter hour.
+  a writer that ends BLOCKED on review: seat its head at once, so no review round waits for the next pass.
 - Cost efficiency: delegate reading and writing; parse large replies with scripts instead of reading them;
   no review rounds, questions or relays the owner did not ask for.
 - Hand off at 500k tokens of context (sessions and successors alike); an intense planning session does not
@@ -162,6 +192,12 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
   The same standard holds for old items: fill in what is missing before they go into a batch.
 - Review seats are Muse Ember and SubQ Savant, both at max effort, the cheapest fast pair of two families (owner,
   2026-12-11, D-7206). SubQ trains on what it reads: never give it private code.
+- A session that ends without its result (time, quota, crash) is continued, never thrown away: resume it, or give its
+  chat to another model that goes on from there (owner, 2026-12-11). A new start only where no chat was kept. A chat is
+  deleted only when its purpose is fulfilled: the review has its verdict and the successor has used the chat.
+- A large head is reviewed in small parts side by side, one seat per part, never by one seat over the whole diff
+  (owner, 2026-12-11): a review of 167 files took over an hour, parts of it run at the same time. The split, the
+  seats and the joined verdict are code of `plangraph review` and the writer worker, not a hand step.
 - A session start never fails, and a working successor retires its predecessor (owner, 2026-12-11, D-7205); test the
   start with a dry run before the ready step. The successor runs on Opus at medium effort.
 - The basic-analysis project has its own writer limit and does not count in the fleet's (D-7205). A small fix such as a
@@ -193,12 +229,13 @@ A question never stops work. The owner answers when he has time: the question wa
 everything else continues, work stacked on a train that waits for its merge word included. Open no question
 dialog, and make no tool call that can open a permission prompt; a session once stood still for six hours on
 one. Every launch and every resume passes the launch record's permission mode, model, effort, context caps and
-MCP configuration. Set a recurring 15-minute wake-up at the start of a session and after every resume, so no
+MCP configuration. Set a recurring 30-minute wake-up at the start of a session and after every resume, so no
 single wait can stop the passes.
 
 ## How this intent survives a handoff
 
 Sessions load the skill from the main checkout, so an order written only on a branch, in a handoff or in
-memory reaches no successor. A new standing order goes into this file in the same turn and into the next train
+memory reaches no successor. The handoff, the card and the successor's brief have one fixed form each, in
+`skills/fleet-handoff/SKILL.md`; they hold state, never rules. A new standing order goes into this file in the same turn and into the next train
 to main; until it lands, every handoff names the branch and commit to read first. Generic fleet lines (send
 routing a BLOCKED line, wait for a router decision id) do not apply to the attended session.

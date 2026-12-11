@@ -39,6 +39,17 @@ an orchestrator may run both side by side.
 Reviewers and researchers work the same way in both modes. A brief that starts with no
 skill text names the role in its first lines: follow that role's skill.
 
+## Branches and trains
+
+One set of names for every agent (owner, 2026-12-11). Work moves
+`codex/batch-<topic> -> alpha -> beta -> main`.
+
+- `alpha` holds all finished work, reviewed or not. Every writer starts from it.
+- `beta` (and `beta-2` while `beta` is in CI) is the next train to main: accepted batches only,
+  one pull request, one full CI run. Only the attended session cuts and lands it.
+- No other train or integration branch name is used. The rules are in
+  `skills/attended-implementer/references/operating-model.md`, "Integration and landing".
+
 ## Every role
 
 - Do your brief and nothing else. If it is unclear, contradicts a rule in this file or
@@ -83,7 +94,8 @@ for placement, ownership and other site inputs.
 - `skills/router-handoff/SKILL.md`: router card, handoff and changelog before a restart.
 - `skills/router-accept-record/SKILL.md`: seat record acceptance and the GO-REQ plan block.
 - `skills/route-question/SKILL.md`: research, default and operator question routing.
-- `skills/fleet-handoff/SKILL.md`: L1/L2 handoff file and card.
+- `skills/fleet-handoff/SKILL.md`: before any long-lived session hands over or stops: the fixed forms
+  of the handoff file, the card and the successor's brief.
 
 Instructions for reaching hosts are not a plangraph skill: they live in the repository
 that owns those hosts.
