@@ -39,9 +39,13 @@ impl Waiting {
         }
     }
 
-    /// Accepted heads outside trains are overdue after an hour.
+    /// Flag invalidated reviews immediately and still-counted heads after an hour outside a train.
     pub(crate) fn alarm(&self) -> bool {
-        self.age_seconds > 3600 && !matches!(self.status, Status::InTrain(_))
+        match self.status {
+            Status::ReviewUncounted => true,
+            Status::InTrain(_) => false,
+            _ => self.age_seconds > 3600,
+        }
     }
 
     /// Render the reason and elapsed acceptance time for the landing owner.
