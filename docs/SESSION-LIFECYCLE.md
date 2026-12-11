@@ -132,3 +132,7 @@ After a planned daemon restart, collect the unit journal and compare the
 required roles in `claude agents --json` before and after the restart. A failed
 recovery pass exits nonzero and records role failures through the lifecycle
 alert path.
+
+A failed launcher call includes its argument vector as a JSON array and the
+last six nonblank stderr lines in the lifecycle alert. The argument boundaries
+are preserved when paths contain spaces.
