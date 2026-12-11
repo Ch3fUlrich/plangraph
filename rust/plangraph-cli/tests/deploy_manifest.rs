@@ -59,6 +59,26 @@ fn deploy_manifest_scan_sees_the_known_targets() {
     }
 }
 
+/// Start recovery after the daemon and capture handoffs before it stops.
+#[test]
+fn fleet_lifecycle_unit_tracks_the_daemon() {
+    let repo = repo();
+    let unit =
+        std::fs::read_to_string(repo.join("deploy/systemd/pg-fleet-lifecycle.service")).unwrap();
+    let directives: BTreeSet<_> = unit.lines().collect();
+    for directive in [
+        "After=network-online.target claude-daemon.service",
+        "PartOf=claude-daemon.service",
+        "Type=oneshot",
+        "RemainAfterExit=yes",
+        "ExecStart=%h/.local/bin/pg-spawnd session-lifecycle boot-resume",
+        "ExecStop=%h/.local/bin/pg-spawnd session-lifecycle pre-shutdown",
+        "WantedBy=claude-daemon.service",
+    ] {
+        assert!(directives.contains(directive), "missing {directive}");
+    }
+}
+
 fn roles(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|r| (*r).to_owned()).collect()
 }

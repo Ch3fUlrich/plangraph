@@ -311,6 +311,11 @@ name = "claude-daemon"
 files = ["claude-daemon.service"]
 not_deployed = "no fleet host is assigned the per-user Claude daemon yet; assign a role before enabling"
 
+[[unit]]
+name = "pg-fleet-lifecycle"
+files = ["pg-fleet-lifecycle.service"]
+not_deployed = "enable with claude-daemon on the controller after configuring fleet ops as documented in docs/SESSION-LIFECYCLE.md"
+
 # --- binaries (package = the Cargo package that builds it) -------------------------------------
 
 [[binary]]
