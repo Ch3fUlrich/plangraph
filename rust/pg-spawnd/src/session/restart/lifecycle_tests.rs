@@ -16,6 +16,10 @@ struct Fake {
     starts: RefCell<Vec<&'static str>>,
     silent: Vec<&'static str>,
     mute: bool,
+    refusals: RefCell<Vec<&'static str>>,
+    attended: Vec<&'static str>,
+    unstoppable: Vec<&'static str>,
+    ghost: RefCell<Option<&'static str>>,
     handoff_refusal: Option<&'static str>,
     turns: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
@@ -34,6 +38,10 @@ impl Fake {
             starts: RefCell::new(starts),
             silent,
             mute: false,
+            refusals: RefCell::default(),
+            attended: Vec::new(),
+            unstoppable: Vec::new(),
+            ghost: RefCell::default(),
             handoff_refusal: None,
             turns: RefCell::new(turns),
             calls: RefCell::default(),
@@ -91,11 +99,32 @@ impl Host for Fake {
                     .as_str()
                     .unwrap()
                     .starts_with(argv[2].as_str())
+                    && !self
+                        .unstoppable
+                        .iter()
+                        .any(|u| u.starts_with(argv[2].as_str()))
             }) {
                 row["state"] = json!("stopped");
             }
         }
         Ok((0, String::new()))
+    }
+    fn attended(&self, id: &str, _window_s: u64) -> bool {
+        self.attended.contains(&id)
+    }
+    fn run_captured(&self, argv: &[String]) -> io::Result<(i32, String, String)> {
+        if argv.iter().any(|a| a == "--respawn") && !self.refusals.borrow().is_empty() {
+            self.calls.borrow_mut().push(argv.join(" "));
+            let stderr = self.refusals.borrow_mut().remove(0);
+            // A launcher that refused may still have started a session: listed live, no start time.
+            if let Some(id) = self.ghost.borrow_mut().take() {
+                self.rows.borrow_mut().push(
+                    json!({"sessionId": id, "name": "routing-0002", "state": "working", "kind": "background"}),
+                );
+            }
+            return Ok((2, String::new(), format!("noise\n{stderr}\n")));
+        }
+        self.run(argv).map(|(code, out)| (code, out, String::new()))
     }
     fn handoff_check(&self) -> Result<(), String> {
         self.handoff_refusal.map_or(Ok(()), |why| Err(why.into()))
@@ -876,3 +905,5 @@ fn ready_refuses_unacknowledged_friction_before_launching() {
         Outcome::Started(NEW1.into())
     );
 }
+
+mod more;

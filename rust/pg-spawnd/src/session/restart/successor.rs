@@ -4,7 +4,7 @@
 
 use super::lifecycle::{
     claim_stamp, launch_spec, lock_role, other_live, own_role, read_json, role_stopped, session_id,
-    sha256_of, start_role, stop, Ctx, Host, LockError,
+    sha256_of, start_role, stop_verified, Ctx, Host, LockError,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -119,9 +119,13 @@ pub fn run(host: &dyn Host, ctx: &Ctx, marker_path: &Path) -> Outcome {
     }
     match start_role(host, ctx, &role, &spec, &handoff) {
         Ok(id) => {
-            // The ready session has handed the role over; the watchdog stops it too, so a
-            // failed stop here is not an error.
-            stop(host, sid);
+            // The ready session has handed the role over; the watchdog stops it too, but a
+            // session that stays live (an interactive one) is reported.
+            if !stop_verified(host, sid) {
+                host.alert(&format!(
+                    "ready successor {role}: session {sid} is still live after the stop"
+                ));
+            }
             Outcome::Started(id)
         }
         Err(reason) => fail(

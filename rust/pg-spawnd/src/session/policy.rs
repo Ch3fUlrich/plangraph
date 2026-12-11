@@ -21,6 +21,27 @@ pub(super) fn load(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+/// A role's launch record, or its `.pending.json` twin when that is the later launch: ordered
+/// by the record's own `seq`, then `ts` (the pending one wins a tie); by file time only when
+/// either record carries neither. A start that no one promoted yet is still the newest launch.
+pub(super) fn load_newest(record: &Path) -> Option<Value> {
+    let pending_path = record.with_extension("pending.json");
+    let pending = load(&pending_path).filter(Value::is_object);
+    let saved = load(record);
+    let (Some(pending), Some(saved)) = (pending.clone(), saved.clone()) else {
+        return pending.or(saved);
+    };
+    let order = |doc: &Value| Some((doc["seq"].as_u64()?, doc["ts"].as_u64().unwrap_or(0)));
+    let pending_wins = match (order(&pending), order(&saved)) {
+        (Some(p), Some(r)) => p >= r,
+        _ => {
+            let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+            modified(&pending_path) > modified(record)
+        }
+    };
+    Some(if pending_wins { pending } else { saved })
+}
+
 pub(super) fn refused_role<'a>(policy: Option<&'a Value>, role: &str) -> Option<&'a str> {
     policy?
         .get("refuse_roles")?
@@ -94,6 +115,16 @@ pub(super) fn attended_window(value: Option<&Value>) -> u64 {
 }
 
 pub(crate) fn is_attended(marker: &Path, window: u64, now: f64) -> bool {
+    attended(marker, window, now, false)
+}
+
+/// Attendance as a stop decision reads it: a marker dated in the future counts as attended
+/// and stays, so a clock step never lets the owner's session be stopped.
+pub(crate) fn is_attended_for_stop(marker: &Path, window: u64, now: f64) -> bool {
+    attended(marker, window, now, true)
+}
+
+fn attended(marker: &Path, window: u64, now: f64, future_counts: bool) -> bool {
     use std::time::UNIX_EPOCH;
     let issued = (|| {
         let modified = fs::metadata(marker).ok()?.modified().ok()?;
@@ -106,6 +137,9 @@ pub(crate) fn is_attended(marker: &Path, window: u64, now: f64) -> bool {
         return false;
     };
     if issued > now {
+        if future_counts {
+            return true;
+        }
         let _ = fs::remove_file(marker);
         return false;
     }
