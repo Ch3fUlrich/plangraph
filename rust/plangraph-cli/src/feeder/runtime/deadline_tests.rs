@@ -73,7 +73,7 @@ impl Launch for DeadlineFixture<'_> {
         claims: &BTreeMap<String, u64>,
     ) -> Result<Value, (String, bool)> {
         let work = match self.scenario {
-            "launch" => Some(self.arm(4, 8)),
+            "launch" | "lookup" => Some(self.arm(4, 8)),
             "between" => Some(self.arm(12, 16)),
             _ => None,
         };
@@ -269,6 +269,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
             phase: None,
         };
         let repo = d.path().to_string_lossy();
+        let started_at = Instant::now();
         let row = tick(
             &json!({"items":items}),
             &[],
@@ -294,9 +295,9 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
             "{row}"
         );
         if scenario == "lookup" {
-            assert!(Instant::now() >= now + Duration::from_secs(2));
+            assert!(Instant::now() >= started_at + Duration::from_secs(2));
             assert!(
-                Instant::now() < hard,
+                Instant::now() < started_at + Duration::from_secs(8),
                 "lookup exceeded the shared launch window"
             );
         }

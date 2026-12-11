@@ -4,8 +4,8 @@ use super::deploy_apply::run_cli;
 use super::deploy_approval::verify_bound_go;
 use super::deploy_train::step_flags;
 use super::go_verify::{
-    verify, Approval, Ci, DeltaAcceptance, Evidence, GoJob, Observed, Pins, Replay, EVENT,
-    WORKFLOW_PATH,
+    verify, Approval, Ci, DeltaAcceptance, Evidence, GoJob, KeeperSchema, Observed, Pins, Replay,
+    EVENT, WORKFLOW_PATH,
 };
 use super::main_state::State;
 use serde_json::json;
@@ -59,6 +59,7 @@ fn valid_evidence(head: &str, tree: &str) -> Evidence {
             repo: "fleet/plangraph".into(),
             pr: 42,
             head: head.to_owned(),
+            migration: None,
         }],
         delta: Some(DeltaAcceptance {
             run_id: format!("run-{}", "ab".repeat(16)),
@@ -69,6 +70,7 @@ fn valid_evidence(head: &str, tree: &str) -> Evidence {
         changed_paths: vec!["rust/plangraph-cli/src/lib.rs".into()],
         grants: vec![],
         main: State::Green,
+        keeper_schema: KeeperSchema { base: 27, head: 27 },
     };
     assert_eq!(verify(&e, &pins), Vec::new());
     e
