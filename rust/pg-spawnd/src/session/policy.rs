@@ -21,6 +21,22 @@ pub(super) fn load(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+/// A role's launch record, or its `.pending.json` twin when that was written later: a start
+/// that no one promoted yet is still the newest launch of the role.
+pub(super) fn load_newest(record: &Path) -> Option<Value> {
+    let pending = record.with_extension("pending.json");
+    let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    let newer = match (modified(&pending), modified(record)) {
+        (Some(p), Some(r)) => p > r,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    newer
+        .then(|| load(&pending).filter(Value::is_object))
+        .flatten()
+        .or_else(|| load(record))
+}
+
 pub(super) fn refused_role<'a>(policy: Option<&'a Value>, role: &str) -> Option<&'a str> {
     policy?
         .get("refuse_roles")?

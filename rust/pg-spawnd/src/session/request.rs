@@ -58,7 +58,7 @@ impl Request {
             let source = self.source();
             let by_role = source == self.args.role;
             let saved = if by_role {
-                policy::load(&self.spec_path)
+                policy::load_newest(&self.spec_path)
             } else {
                 policy::load(&paths.session_spec(source))
             };

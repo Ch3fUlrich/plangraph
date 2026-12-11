@@ -43,6 +43,10 @@ impl Host for Machine {
     }
 
     fn run(&self, argv: &[String]) -> io::Result<(i32, String)> {
+        self.run_captured(argv).map(|(code, out, _)| (code, out))
+    }
+
+    fn run_captured(&self, argv: &[String]) -> io::Result<(i32, String, String)> {
         let (program, rest) = argv
             .split_first()
             .ok_or_else(|| io::Error::other("empty command"))?;
@@ -56,6 +60,7 @@ impl Host for Machine {
         Ok((
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
         ))
     }
 

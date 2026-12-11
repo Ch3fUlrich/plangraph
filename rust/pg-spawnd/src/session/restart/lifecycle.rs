@@ -19,6 +19,10 @@ pub trait Host {
     fn live(&self, row: &Value) -> bool;
     /// Run a command; (exit code, stdout).
     fn run(&self, argv: &[String]) -> io::Result<(i32, String)>;
+    /// Run a command; (exit code, stdout, stderr). Defaults to `run` with no stderr.
+    fn run_captured(&self, argv: &[String]) -> io::Result<(i32, String, String)> {
+        self.run(argv).map(|(code, out)| (code, out, String::new()))
+    }
     /// Whether the session's transcript holds an assistant turn.
     fn assistant_turn(&self, session_id: &str) -> bool;
     /// Admit a handoff against the current oversight inbox.
@@ -172,7 +176,8 @@ pub fn write_json(path: &Path, doc: &Value) -> io::Result<()> {
 
 /// The launch spec of a role when it names a model, an effort and a prompt file.
 pub fn launch_spec(state: &Path, role: &str) -> Option<Value> {
-    let spec = read_json(&state.join("launch").join(format!("{role}.json")))?;
+    let spec =
+        crate::session::policy::load_newest(&state.join("launch").join(format!("{role}.json")))?;
     ["model", "effort", "prompt_file"]
         .iter()
         .all(|key| spec[key].as_str().is_some_and(|s| !s.is_empty()))
@@ -253,9 +258,10 @@ pub fn release_stamp(state: &Path, role: &str) {
 
 /// The prompt a restart starts from: the launch spec's prompt file without an earlier
 /// restart line, behind a fresh one naming `handoff`.
-fn restart_prompt(role: &str, spec: &Value, handoff: &Path) -> String {
+fn restart_prompt(role: &str, spec: &Value, handoff: &Path, minimal: bool) -> String {
     let original = spec["prompt_file"]
         .as_str()
+        .filter(|_| !minimal)
         .and_then(|p| fs::read_to_string(p).ok())
         .unwrap_or_default();
     let body = if original.starts_with("Restart from handoff ") {
@@ -277,17 +283,29 @@ pub fn stop(host: &dyn Host, session_id: &str) {
     let _ = host.run(&["claude".to_owned(), "stop".to_owned(), short]);
 }
 
+/// How many trailing stderr lines a failed launch reports.
+const STDERR_LINES: usize = 6;
+
+/// The last lines of a launcher's stderr, joined on one line.
+fn stderr_tail(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(STDERR_LINES)..].join(" | ")
+}
+
 /// Starts the role from `handoff` through the session launcher and returns the new session id.
+/// The launcher gets the handoff by `--handoff`, so its snapshot pair is found whatever session
+/// the launch record names. A `minimal` launch drops the record's prompt body.
 pub fn launch(
     host: &dyn Host,
     ctx: &Ctx,
     role: &str,
     spec: &Value,
     handoff: &Path,
+    minimal: bool,
 ) -> Result<String, String> {
     let restart = ctx.state.join("launch").join(format!("{role}.restart.md"));
     let write = fs::create_dir_all(restart.parent().unwrap())
-        .and_then(|()| fs::write(&restart, restart_prompt(role, spec, handoff)));
+        .and_then(|()| fs::write(&restart, restart_prompt(role, spec, handoff, minimal)));
     write.map_err(|e| format!("restart record unwritable: {e}"))?;
     let cwd = spec["cwd"].as_str().unwrap_or("/");
     let mut argv = ctx.launcher.clone();
@@ -298,13 +316,17 @@ pub fn launch(
         spec["effort"].as_str().unwrap_or_default().to_owned(),
         restart.display().to_string(),
         "--respawn".to_owned(),
+        "--handoff".to_owned(),
+        handoff.display().to_string(),
     ]);
     for (flag, key) in [("--host", "host"), ("--mcp", "mcp")] {
         if let Some(value) = spec[key].as_str().filter(|v| !v.is_empty()) {
             argv.extend([flag.to_owned(), value.to_owned()]);
         }
     }
-    let (code, stdout) = host.run(&argv).map_err(|e| format!("launch failed: {e}"))?;
+    let (code, stdout, stderr) = host
+        .run_captured(&argv)
+        .map_err(|e| format!("launch failed: {e}"))?;
     let id = STARTED
         .captures_iter(&stdout)
         .last()
@@ -312,7 +334,10 @@ pub fn launch(
     match (code, id) {
         (0, Some(id)) => Ok(id),
         (0, None) => Err("launch output has no started session id".to_owned()),
-        (code, _) => Err(format!("launcher exit {code}")),
+        (code, _) => Err(match stderr_tail(&stderr) {
+            tail if tail.is_empty() => format!("launcher exit {code}"),
+            tail => format!("launcher exit {code}: {tail}"),
+        }),
     }
 }
 
@@ -333,6 +358,25 @@ pub fn confirm(host: &dyn Host, ctx: &Ctx, id: &str) -> bool {
     }
 }
 
+/// Promotes the role's `.pending.json` (written by a deferred launch) to its launch record once
+/// the start is proven, naming the proven session; the record is then what the next restart reads.
+fn promote_pending(state: &Path, role: &str, id: &str) {
+    let launch = state.join("launch");
+    let pending = launch.join(format!("{role}.pending.json"));
+    let Some(mut doc) = read_json(&pending).filter(Value::is_object) else {
+        return;
+    };
+    if doc["session_id"]
+        .as_str()
+        .is_none_or(|s| s.is_empty() || s == id)
+    {
+        doc["session_id"] = json!(id);
+        if write_json(&launch.join(format!("{role}.json")), &doc).is_ok() {
+            let _ = fs::remove_file(&pending);
+        }
+    }
+}
+
 /// Starts the role and proves it ran; a start that is not proven in time is stopped
 /// and retried once. Returns the proven session id, or why none was.
 pub fn start_role(
@@ -345,9 +389,14 @@ pub fn start_role(
     let mut last = String::new();
     // Rows started before this call (the session being replaced) are not this call's.
     let began_ms = (host.now() - 5.0) * 1000.0;
+    // A launcher refusal is deterministic: the retry starts from the handoff alone.
+    let mut minimal = false;
     for attempt in 0..2 {
-        match launch(host, ctx, role, spec, handoff) {
-            Ok(id) if confirm(host, ctx, &id) => return Ok(id),
+        match launch(host, ctx, role, spec, handoff, minimal) {
+            Ok(id) if confirm(host, ctx, &id) => {
+                promote_pending(&ctx.state, role, &id);
+                return Ok(id);
+            }
             Ok(id) => {
                 last = format!(
                     "session {id} showed no assistant turn and live row in {} s",
@@ -356,7 +405,10 @@ pub fn start_role(
                 // An unproven start must not stay beside its retry: one live session per role.
                 stop(host, &id);
             }
-            Err(error) => last = error,
+            Err(error) => {
+                minimal = error.starts_with("launcher exit");
+                last = error;
+            }
         }
         // A launch that failed may still have started a session (a timed-out launcher, an
         // output without an id): retry only when the roster shows none of the role live.
