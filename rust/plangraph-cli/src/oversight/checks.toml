@@ -34,7 +34,7 @@ signal = "untracked failures in the last day and currently failed user units"
 algorithm = "threshold"
 period = 1800
 hosts = ["keeper"]
-dedup = "<check>:<host>:<normalized reason>"
+dedup = "friction.untracked:<host>:<normalized reason>"
 to = ["orchestrator", "overseer"]
 clear_after = 1
 
@@ -44,7 +44,7 @@ signal = "an unfolded, accepted main-bound head has required checks green for an
 algorithm = "threshold"
 period = 300
 hosts = ["keeper"]
-dedup = "<check>:<host>:<normalized reason>"
+dedup = "pr.ready:<host>:<normalized reason>"
 to = ["orchestrator", "overseer"]
 clear_after = 1
 
@@ -54,6 +54,6 @@ signal = "fast-check slot waits over ten minutes or over the last hour's build t
 algorithm = "threshold"
 period = 120
 hosts = ["worker", "keeper"]
-dedup = "<check>:<host>:<normalized reason>"
+dedup = "cargo.queue:<host>:<normalized reason>"
 to = ["orchestrator", "overseer"]
 clear_after = 1

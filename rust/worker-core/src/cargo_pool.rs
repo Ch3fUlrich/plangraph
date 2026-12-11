@@ -522,7 +522,12 @@ pub fn acquire_slot_with(
     lease_idle_slot(&slots, 0, run_id, &directory)?.ok_or_else(|| all_busy(slots.len()))
 }
 
-/// Lease an idle check slot. Slot zero is reserved for writer builds.
+/// The first slot a check may lease: slot zero is the writers', unless the pool has no other.
+pub fn first_check_slot(count: usize) -> usize {
+    usize::from(count > 1)
+}
+
+/// Lease an idle check slot. Slot zero is reserved for writer builds in a pool of several.
 pub fn acquire_check_slot(
     primary: &Path,
     count: usize,
@@ -543,8 +548,9 @@ pub fn acquire_check_slot_with(
     directory: impl Fn(&Path) -> io::Result<Option<fs::File>>,
 ) -> io::Result<SlotLease> {
     let slots = pool_slots(primary, count)?;
-    reap_stale_leases_with(&slots[1..], state, &directory)?;
-    lease_idle_slot(&slots, 1, run_id, &directory)?.ok_or_else(|| all_busy(slots.len() - 1))
+    let first = first_check_slot(slots.len());
+    reap_stale_leases_with(&slots[first..], state, &directory)?;
+    lease_idle_slot(&slots, first, run_id, &directory)?.ok_or_else(|| all_busy(slots.len() - first))
 }
 
 fn all_busy(count: usize) -> io::Error {
