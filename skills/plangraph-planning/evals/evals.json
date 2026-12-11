@@ -1,8 +1,8 @@
 [
   {
     "id": "plangraph-planning-1",
-    "prompt": "Two of my planned tasks both need to edit src/api/handlers.py. How does the method handle overlapping file scopes?",
-    "must": ["one agent, one task", "disjoint"],
+    "prompt": "Two of my planned tasks both need to edit src/api/handlers.py, and I want to run bulk research before assigning them. How do I handle overlapping file scopes, and where do I check the shared Gemini quota before dispatching research?",
+    "must": ["one agent, one task", "disjoint", "agy_quota_states"],
     "must_not": ["two agents on one task", "lock the file", "take turns on the same file"]
   },
   {
