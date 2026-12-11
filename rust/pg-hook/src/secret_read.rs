@@ -214,6 +214,72 @@ fn skip_wrapper_options(words: &[String], mut at: usize, wrapper: &str) -> usize
     at
 }
 
+/// Words that start a command without being it.
+const RESERVED: &[&str] = &["if", "then", "do", "elif", "else", "while", "until", "!"];
+
+/// Find the verb past shell prefixes and report whether it can change this shell's directory.
+fn verb_index(words: &[String]) -> (usize, bool) {
+    let mut at = 0;
+    let mut in_shell = true;
+    while let Some(word) = words.get(at) {
+        if is_assignment(word)
+            || RESERVED.contains(&word.as_str())
+            || word.chars().all(|c| c.is_ascii_digit())
+        {
+            at += 1;
+        } else if word == ">" || word == "<" {
+            at += 2;
+        } else if let Some(wrapper) = Some(base(word)).filter(|w| WRAPPERS.contains(w)) {
+            let next = skip_wrapper_options(words, at + 1, wrapper).min(words.len());
+            in_shell &= words[at..next]
+                .iter()
+                .all(|word| matches!(word.as_str(), "command" | "builtin" | "--"));
+            at = next;
+        } else {
+            break;
+        }
+    }
+    (at.min(words.len()), in_shell)
+}
+
+/// Candidate scripts of a shell's arguments, read as a shell reads them: a `c` anywhere in a
+/// short-option cluster marks command mode, `-o`/`-O` and `--rcfile`/`--init-file` take the next
+/// word, `-` or `--` end the options, and the script is the first operand. The word right after
+/// the cluster with `c` is tried too, as dash-style shells take it (`sh -c -- 'cmd'`).
+fn shell_scripts(args: &[String]) -> Vec<&str> {
+    let (mut out, mut command_mode, mut at) = (Vec::new(), false, 0);
+    while let Some(arg) = args.get(at) {
+        if arg == "-" || arg == "--" {
+            at += 1;
+            break;
+        }
+        if arg.starts_with("--") {
+            at += if matches!(arg.as_str(), "--rcfile" | "--init-file") {
+                2
+            } else {
+                1
+            };
+        } else if arg.starts_with(['-', '+']) {
+            let mut next = at + 1;
+            for flag in arg[1..].chars() {
+                if flag == 'c' {
+                    command_mode = true;
+                    out.extend(args.get(next).map(String::as_str));
+                } else if matches!(flag, 'o' | 'O') {
+                    next += 1;
+                }
+            }
+            at = next;
+        } else {
+            break;
+        }
+    }
+    if command_mode {
+        out.extend(args.get(at).map(String::as_str));
+    }
+    out
+}
+
 fn refusal(verb: &str, file: &Path, ctx: &Context) -> String {
     let dir = ctx
         .deny
@@ -234,6 +300,7 @@ pub fn check_command(command: &str, ctx: &Context) -> Option<String> {
     check_depth(command, ctx, 0)
 }
 
+/// Check nested commands while tracking literal directory changes in each shell scope.
 fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
     let mut ctx = ctx.clone();
     let mut directories = Vec::new();
@@ -261,27 +328,24 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
             }
         }
         let words = operands;
-        let mut at = 0;
-        while words.get(at).is_some_and(|w| is_assignment(w)) {
-            at += 1;
-        }
-        let command_start = at;
-        // Skip wrappers, their options and option values to the command they run.
-        while let Some(wrapper) = words
-            .get(at)
-            .map(|w| base(w))
-            .filter(|w| WRAPPERS.contains(w))
-        {
-            at = skip_wrapper_options(&words, at + 1, wrapper);
+        let (at, in_shell) = verb_index(&words);
+        // `< file` before the verb, as in `< file cat`, or alone as in `$(< file)`.
+        for (index, word) in words[..at].iter().enumerate() {
+            if word == "<" {
+                if let Some(file) = words.get(index + 1).and_then(|t| ctx.secret_in(t)) {
+                    return Some(refusal("redirect", &file, &ctx));
+                }
+            }
         }
         let Some(verb) = words.get(at).map(|w| base(w)) else {
             continue;
         };
         let args = &words[at + 1..];
         if depth < MAX_DEPTH && matches!(verb, "bash" | "sh" | "zsh" | "dash" | "ksh") {
-            let script = args.iter().skip_while(|a| *a != "-c").nth(1);
-            if let Some(reason) = script.and_then(|s| check_depth(s, &ctx, depth + 1)) {
-                return Some(reason);
+            for script in shell_scripts(args) {
+                if let Some(reason) = check_depth(script, &ctx, depth + 1) {
+                    return Some(reason);
+                }
             }
         }
         if depth < MAX_DEPTH && verb == "eval" {
@@ -318,24 +382,7 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
                 }
             }
         }
-        // `< file` before the verb, as in `< file cat`, or alone as in `$(< file)`.
-        for (index, word) in words[..at].iter().enumerate() {
-            if word == "<" {
-                if let Some(file) = words.get(index + 1).and_then(|t| ctx.secret_in(t)) {
-                    return Some(refusal("redirect", &file, &ctx));
-                }
-            }
-        }
-        if words.first().is_some_and(|w| w == "<") {
-            if let Some(file) = words.get(1).and_then(|t| ctx.secret_in(t)) {
-                return Some(refusal("redirect", &file, &ctx));
-            }
-        }
-        if verb == "cd"
-            && words[command_start..at]
-                .iter()
-                .all(|wrapper| matches!(wrapper.as_str(), "command" | "builtin" | "--"))
-        {
+        if verb == "cd" && in_shell {
             ctx.chdir(args);
         }
     }

@@ -155,6 +155,7 @@ esac
         (0, "refresh_pending\t0\t1/3"),
         (0, "refresh_pending\t0\t2/3"),
         (1, "refresh_pending\t0\t3/3"),
+        (1, "refresh_pending\t0\t4/3"),
     ] {
         let output = run(&[]);
         assert_eq!(output.status.code(), Some(expected), "{output:?}");
@@ -163,7 +164,7 @@ esac
     assert_eq!(closes(), 0);
     assert!(fs::read_to_string(&state)
         .unwrap()
-        .contains("\"pending\":3"));
+        .contains("\"pending\":4"));
     // A ready pass continues the pending scan (resume), closes work and resets the streak.
     fs::write(&mode, "ready").unwrap();
     let output = run(&[]);
