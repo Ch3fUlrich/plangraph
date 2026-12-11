@@ -87,7 +87,31 @@ fn native_resume_cap_and_final_gates_fail_closed() {
 #[test]
 fn native_placement_uses_existing_ram_overflow_and_disk_floor() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command()
+    let mut command = test_python::command();
+    // The dispatch adapter calls this checkout's policy binary. Cargo and nextest
+    // leave it beside the profile's test binaries, outside the inherited PATH.
+    let test_exe = std::env::current_exe().unwrap();
+    let binary_name = format!("pg-spawnd{}", std::env::consts::EXE_SUFFIX);
+    let staged = std::env::var_os("NEXTEST_BIN_EXE_pg-spawnd").map(std::path::PathBuf::from);
+    let binary = staged.filter(|path| path.is_file()).or_else(|| {
+        test_exe
+            .ancestors()
+            .map(|directory| directory.join(&binary_name))
+            .find(|path| path.is_file() && path != &test_exe)
+    });
+    if let Some(binary) = binary {
+        let path = command
+            .get_envs()
+            .find_map(|(name, value)| (name == "PATH").then_some(value).flatten())
+            .unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(binary.parent().unwrap().to_path_buf())
+                .chain(std::env::split_paths(path)),
+        )
+        .unwrap();
+        command.env("PATH", path);
+    }
+    let output = command
         .current_dir(&root)
         .env("PYTHONPATH", root.join("src"))
         // Preview a new placement even when the parent writer was already placed.

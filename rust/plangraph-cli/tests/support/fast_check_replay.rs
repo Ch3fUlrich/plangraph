@@ -4,6 +4,40 @@ use tempfile::TempDir;
 
 const NODE: &str = "test_example.py::test_example";
 
+/// Install a Cargo fixture at the policy command's production entry point.
+pub(super) fn install_policy_fixture(root: &Path) {
+    let rust = root.join("rust");
+    fs::create_dir_all(rust.join("src")).unwrap();
+    fs::write(
+        rust.join("Cargo.toml"),
+        "[package]\nname = 'pg-policy'\nversion = '0.1.0'\nedition = '2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        rust.join("Cargo.lock"),
+        "version = 3\n[[package]]\nname = 'pg-policy'\nversion = '0.1.0'\n",
+    )
+    .unwrap();
+    fs::write(
+        rust.join("src/main.rs"),
+        r#"fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let [mode, flag, base] = args.as_slice() else { panic!("unexpected policy args: {args:?}") };
+    assert_eq!(mode, "--fast-check");
+    assert_eq!(flag, "--base");
+    let interpreter = std::env::var_os("FIXTURE_POLICY_PYTHON").expect("fixture interpreter");
+    let status = std::process::Command::new(interpreter)
+        .arg("tools/check_new_code_lang.py")
+        .env("CLASS_SEARCH_BASE", base)
+        .status()
+        .unwrap();
+    std::process::exit(status.code().unwrap_or(1));
+}
+"#,
+    )
+    .unwrap();
+}
+
 pub(super) struct Fixture {
     dir: TempDir,
     cargo_cache: TempDir,
@@ -15,6 +49,7 @@ impl Fixture {
         let cargo_cache = tempfile::tempdir().unwrap();
         let root = dir.path();
         git(root, &["init", "-q"]);
+        install_policy_fixture(root);
         let tools = root.join("tools");
         fs::create_dir_all(tools.join("split")).unwrap();
         for path in [

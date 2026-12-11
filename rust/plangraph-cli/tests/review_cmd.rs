@@ -593,7 +593,7 @@ fn review_with_options(
 fn split_review_requests_distinct_seats_for_every_part() {
     let body = format!("// {}\n", "a".repeat(260));
     let files = [("a.rs", body.as_bytes()), ("b.rs", body.as_bytes())];
-    let (out, _, log, _tmp) = review_with_options("split_pass", &files, &["--seats"]);
+    let (out, _, log, _tmp) = review_with_options("split_pair", &files, &["--seats"]);
     assert!(out.status.success(), "{out:?}");
     let rows: Vec<Value> = fs::read_to_string(log)
         .unwrap()

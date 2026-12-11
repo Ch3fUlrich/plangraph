@@ -226,14 +226,19 @@ pub fn is_pid_alive(pid: u32, expect: Option<&str>) -> io::Result<bool> {
     };
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
-        SYNCHRONIZE,
+        PROCESS_SYNCHRONIZE,
     };
     if pid == 0 || pid == std::process::id() {
         return Ok(false);
     }
     // SAFETY: handle is checked for null and wrapped in OwnedHandle before returning.
-    let raw: HANDLE =
-        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+    let raw: HANDLE = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
     if raw.is_null() {
         let err = io::Error::last_os_error();
         if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
