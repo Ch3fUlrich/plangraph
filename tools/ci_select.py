@@ -912,7 +912,7 @@ def main(argv: list[str] | None = None) -> int:
         # Rust jobs test only the changed crates and their dependents. Without the line the whole workspace runs:
         # a full run, a Rust input outside rust/ (read by tests of any crate) or no package list.
         if selection["rust"] and not selection["full"] and args.base and not any(
-                fnmatchcase(p, g) for p in paths if not p.startswith("rust/") for g in RUST_INPUTS):
+                fnmatchcase(p, g) for p in (paths or []) if not p.startswith("rust/") for g in RUST_INPUTS):
             try:
                 packages = _rust_plan(Path.cwd(), args.base, args.head)[1]
             except Exception:

@@ -714,3 +714,12 @@ def test_opened_and_labelled_candidate_share_the_completed_full_result(state):
     assert not ci_select.full_run_required("pull_request", "main", "land/train-part", ["land-part"])
     selection = {"result": "success", "outputs": {"duplicate": state}}
     assert bool(ci_select.gate({"select": selection}, require_full=True)) == (state == "failure")
+
+
+def test_affected_selection_survives_an_unreadable_base(capsys):
+    """A failing git diff leaves no path list, and the Rust package plan still falls back to the workspace."""
+    assert ci_select.main([
+        "select", "--event", "pull_request", "--base-ref", "main", "--head-ref", "codex/part",
+        "--base", "0" * 40, "--head", "1" * 40,
+    ]) == 0
+    assert "affected=true" in capsys.readouterr().out
