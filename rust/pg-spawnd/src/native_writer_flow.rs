@@ -227,11 +227,12 @@ pub(super) fn writer_attempt(
         idle = 0;
         checked_head = Some(head.clone());
         if let Err((code, failure)) = final_gates(driver, record, &head) {
+            record["pre_review_gate_failure"] = json!({"head":head, "output":failure});
+            record["head_gate"] = pg_spawnd::head_gate::diagnostic(&base, &head, false, &failure);
             if failure == STOPPED || session.is_empty() || gate_fixes == FAST_CHECK_FIXES {
                 return Err((code, failure));
             }
             gate_fixes += 1;
-            record["pre_review_gate_failure"] = json!({"head":head, "output":failure});
             let admitted = crate::native_writer_scope::admitted_keys(record);
             resume(driver, record, &session, &format!(
                 "The pre-review gates failed on {head}:\n{failure}\nResolve the refusal and end your turn."

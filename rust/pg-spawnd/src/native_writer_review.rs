@@ -11,11 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn scrub_words() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(|home| Path::new(&home).join(".config/plangraph/scrub-words.txt"))
-        .filter(|path| path.is_file())
-}
+pub(super) use pg_spawnd::head_gate::scrub_words;
 #[rustfmt::skip]
 pub(super) fn native_skips(stdout: &str, stderr: &str) -> String {
     const CODEX: [&str; 3] = [
@@ -181,128 +177,41 @@ impl Host {
         &self,
         words: Option<&Path>,
     ) -> Result<(String, Vec<pg_worker_core::fast_check_stamp::Check>), String> {
-        let mut log = String::new();
-        let mut ran = Vec::new();
         let pin = self.base_pin();
-        self.check_item_trailers(&pin)?;
-        let range = |extra: &[&str]| {
-            let mut args: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
-            args.extend(["--base".into(), pin.clone(), "--head".into(), "HEAD".into()]);
-            args
+        let head = self.git(&["rev-parse", "HEAD"])?;
+        let keys = self.gate_item_keys()?;
+        let gate = pg_spawnd::head_gate::Gate {
+            cwd: &self.cwd,
+            base: &pin,
+            head: &head,
+            keys: &keys,
+            words,
         };
-        let diff_range = format!("{pin}...HEAD");
-        let diff = self
-            .command("git")
-            .current_dir(&self.cwd)
-            .args(["diff", "--check", &diff_range, "--"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !diff.status.success() {
-            let stdout = String::from_utf8_lossy(&diff.stdout);
-            let diagnostics = stdout
-                .lines()
-                .filter(|line| !line.starts_with('+'))
-                .collect::<Vec<_>>()
-                .join("\n");
-            return Err(format!(
-                "diff-check: {diagnostics}{}",
-                String::from_utf8_lossy(&diff.stderr)
-            ));
-        }
-        let mut gates: Vec<(&str, Vec<String>)> = vec![
-            ("check_file_size.py", vec![]),
-            ("check_changelog_docs.py", vec![]),
-            ("ci_commit_gate.py", range(&["check"])),
-        ];
-        if let Some(words) = words {
-            let mut args = range(&[]);
-            args.extend(["--words".into(), words.to_string_lossy().into_owned()]);
-            gates.push(("preflight_private_scrub.py", args));
-        }
-        // Run the policy build only after the cheap checks have passed.
-        gates.push(("check_new_code_lang.py", vec![]));
-        for (gate, args) in gates {
-            if gate == "check_new_code_lang.py" {
-                self.check_writer_format(&diff_range)?;
-            }
-            let path = self.cwd.join("tools").join(gate);
-            if !path.is_file() {
-                continue;
-            }
-            let mut command = self.command(if cfg!(windows) { "python" } else { "python3" });
-            command.arg(path).args(args).current_dir(&self.cwd);
-            let policy_gate = gate == "check_new_code_lang.py";
-            if policy_gate {
-                command.env("CLASS_SEARCH_BASE", &pin);
-            }
-            #[cfg(target_os = "linux")]
-            let _policy_lease =
-                if policy_gate && self.cwd.join("rust/pg-policy/Cargo.toml").is_file() {
+        pg_spawnd::head_gate::run_with(
+            &gate,
+            |program| self.command(program),
+            |command| {
+                #[cfg(target_os = "linux")]
+                if self.cwd.join("rust/pg-policy/Cargo.toml").is_file() {
                     let build = self.cargo_build()?;
                     if let Some(slot) = self.cargo_slot.get() {
-                        super::cargo::configure_build(&mut command, &build, &slot.path)?;
-                        None
-                    } else {
-                        super::cargo::configure_build(&mut command, &build, &build.primary)?;
-                        Some(
-                            pg_worker_core::cargo_cache::build_writer_lease(&build, &build.primary)
-                                .map_err(|e| format!("{gate}: {e}"))?,
-                        )
+                        super::cargo::configure_build(command, &build, &slot.path)?;
+                        return Ok(None);
                     }
-                } else {
-                    None
-                };
-            // Both streams of a passing gate are evidence too (a skipped check is reported
-            // on stderr).
-            let started = std::time::Instant::now();
-            let result = command.output().map_err(|e| format!("{gate}: {e}"))?;
-            let both = format!(
-                "{}{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            if !result.status.success() {
-                return Err(format!(
-                    "{gate}: command failed ({}):\nstdout: {}\nstderr: {}",
-                    result.status,
-                    String::from_utf8_lossy(&result.stdout).trim(),
-                    String::from_utf8_lossy(&result.stderr).trim()
-                ));
-            }
-            log.push_str(&format!("== {gate} ({})\n{both}\n", result.status));
-            ran.push(pg_worker_core::fast_check_stamp::Check {
-                label: gate.trim_end_matches(".py").replace('_', "-"),
-                rc: 0,
-                seconds: started.elapsed().as_secs_f64(),
-            });
-        }
-        Ok((log, ran))
-    }
-    /// Run formatting after the scrub and before a policy build can take a Cargo lease.
-    fn check_writer_format(&self, diff_range: &str) -> Result<(), String> {
-        if self.cwd.join("rust/Cargo.toml").is_file()
-            && !self
-                .git(&["diff", "--name-only", diff_range, "--", "*.rs"])?
-                .is_empty()
-        {
-            let result = self
-                .command("cargo")
-                .current_dir(self.cwd.join("rust"))
-                .args(["fmt", "--check"])
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !result.status.success() {
-                return Err(format!(
-                    "cargo fmt --check: {}{}",
-                    String::from_utf8_lossy(&result.stdout),
-                    String::from_utf8_lossy(&result.stderr)
-                ));
-            }
-        }
-        Ok(())
+                    super::cargo::configure_build(command, &build, &build.primary)?;
+                    let lease =
+                        pg_worker_core::cargo_cache::build_writer_lease(&build, &build.primary)
+                            .map_err(|e| format!("check_new_code_lang.py: {e}"))?;
+                    return Ok(Some(Box::new(lease)));
+                }
+                let _ = command;
+                Ok(None)
+            },
+        )
     }
 
-    fn check_item_trailers(&self, pin: &str) -> Result<(), String> {
+    /// Collect the brief's keys and the typed steering admissions for this run.
+    fn gate_item_keys(&self) -> Result<Vec<String>, String> {
         let mut assigned = context::item_keys(&self.brief);
         if self.record_path.is_file() {
             let mut writer = crate::records::read_record_file(&self.record_path)
@@ -318,35 +227,7 @@ impl Host {
             crate::native_steer::project_admissions(directory, &mut writer)?;
             assigned.extend(crate::native_writer_scope::admitted_keys(&writer));
         }
-        let range = format!("{pin}..HEAD");
-        let mut args = vec![
-            "log",
-            "-z",
-            "--format=%H%x00%(trailers:key=Plan-Item,valueonly,unfold)",
-            &range,
-        ];
-        // A base refresh can import upstream commits after the original pin.
-        let upstream = self
-            .git(&["rev-parse", "--verify", "refs/remotes/origin/main"])
-            .ok()
-            .map(|sha| format!("^{sha}"));
-        args.extend(upstream.as_deref());
-        args.push("--");
-        let log = self.git(&args)?;
-        let mut records = log.split_terminator('\0');
-        while let (Some(commit), Some(trailers)) = (records.next(), records.next()) {
-            if !assigned.is_empty() && trailers.trim().is_empty() {
-                return Err(format!("commit {commit}: missing Plan-Item trailer"));
-            }
-            for item in trailers.lines().map(str::trim) {
-                if !assigned.iter().any(|key| key == item) && !item.is_empty() {
-                    return Err(format!(
-                        "commit {commit}: Plan-Item outside writer brief: {item}. Use typed steer with add_items or correct the trailer in your unpushed commit."
-                    ));
-                }
-            }
-        }
-        Ok(())
+        Ok(assigned)
     }
     /// Item-context evidence of the versioned review brief, from the writer brief and the
     /// exact diff: item keys, whole done criteria, invariants, both SHAs, the public symbols
