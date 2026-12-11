@@ -26,12 +26,12 @@ refusal with no overflow host configured carries a `hint` naming `fleet_sync gen
 
 A native Codex writer on an orchestration-only host waits up to five minutes for
 a ready worker when the repository can be forwarded to a configured worker.
-It polls at the same interval as local admission. If placement is exhausted
-without a target receipt, the refusal reports `no_ready_host` and a Unix
-timestamp in `retry_at`.
+Its queued run records the host refusal reasons and polls at the local admission
+interval. If placement is exhausted without a target receipt, the refusal reports
+`no_ready_host` and a Unix timestamp in `retry_at`.
 
 Host readiness repeats the doctor probe once when its sole failed check is a
-timed-out MCP handshake. After a clean readiness sample in the last five
-minutes, a repeated timeout for that check is recorded in `soft_failures` for
-one sample. A second readiness sample with the same timeout makes the host
-unready. Other failing checks still make the host unready immediately.
+timed-out MCP handshake. One timeout followed by success keeps the host ready.
+Two timeouts make the host unready. The readiness record lists each timed-out
+probe's name, error and time limit in seconds under `doctor_timeouts`.
+Other failing checks still make the host unready immediately.

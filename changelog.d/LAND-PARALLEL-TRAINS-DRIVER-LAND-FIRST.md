@@ -1,0 +1,2 @@
+`land-train plan` reports the next landing, remerge, combined build or red-train split for observed trains. `land-train remerge` replays a clean merge of the new main before advancing a local train branch and retains the original parts and their receipts.
+`land-train drive` replays a frozen observation and executes its next local transition. It hands a current green head and its replay proof to landing, and produces new candidates for a remerge, combination or red-train recovery.

@@ -39,13 +39,13 @@ pub struct Outcome {
 }
 
 /// Holds the recorded attributes in a file for the duration of one operation.
-struct Attrs {
+pub(super) struct Attrs {
     _dir: tempfile::TempDir,
-    path: PathBuf,
+    pub(super) path: PathBuf,
 }
 
 impl Attrs {
-    fn new(text: &str) -> Result<Attrs, String> {
+    pub(super) fn new(text: &str) -> Result<Attrs, String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let path = dir.path().join("attributes");
         std::fs::write(&path, text).map_err(|e| e.to_string())?;
@@ -53,7 +53,7 @@ impl Attrs {
     }
 }
 
-fn base_date(repo: &Path, base: &str) -> Result<String, String> {
+pub(super) fn base_date(repo: &Path, base: &str) -> Result<String, String> {
     git::out(repo, &["show", "-s", "--format=%cI", base])
 }
 
@@ -74,27 +74,9 @@ fn own_commits(repo: &Path, base: &str, part: &PartIn) -> Result<Vec<String>, St
 pub(super) fn shared_part_paths(repo: &Path, manifest: &Manifest) -> Result<Vec<String>, String> {
     let mut owners: BTreeMap<Vec<u8>, Vec<u64>> = BTreeMap::new();
     for part in &manifest.parts {
-        let from = part_base(repo, &manifest.base, part.parent.as_ref());
-        let paths = git::bytes(
-            repo,
-            &[
-                "diff",
-                "--merge-base",
-                "--no-ext-diff",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                from,
-                &part.head,
-                "--",
-            ],
-        )?;
-        for path in paths
-            .split(|&byte| byte == 0)
-            .filter(|path| !path.is_empty())
-        {
-            if crate::batch_size::part_source_path(&String::from_utf8_lossy(path)) {
-                owners.entry(path.to_vec()).or_default().push(part.pr);
+        for path in part_paths(repo, &manifest.base, &part.head, part.parent.as_ref())? {
+            if crate::batch_size::part_source_path(&String::from_utf8_lossy(&path)) {
+                owners.entry(path).or_default().push(part.pr);
             }
         }
     }
@@ -112,6 +94,35 @@ pub(super) fn shared_part_paths(repo: &Path, manifest: &Manifest) -> Result<Vec<
         .collect())
 }
 
+/// Read a part's own changed paths, including both sides of a rename.
+pub(super) fn part_paths(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    parent: Option<&Parent>,
+) -> Result<Vec<Vec<u8>>, String> {
+    let from = part_base(repo, base, parent);
+    let paths = git::bytes(
+        repo,
+        &[
+            "diff",
+            "--merge-base",
+            "--no-ext-diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            from,
+            head,
+            "--",
+        ],
+    )?;
+    Ok(paths
+        .split(|&byte| byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
 fn in_base(repo: &Path, base: &str, sha: &str) -> bool {
     git::is_ancestor(repo, sha, base).unwrap_or(false)
 }
@@ -123,11 +134,17 @@ pub(super) fn check_combined_parts(
     name: &str,
     manifests: &[Manifest],
     ready: &[PartIn],
+    extend: bool,
 ) -> Result<(), String> {
     if !super::chain::full_sha(base) {
         return Err("combine: expected a full main commit ID".into());
     }
-    let mut union: BTreeMap<_, _> = super::combine::combine_parts(manifests)?
+    let source_parts = if extend {
+        super::combine::source_parts(manifests)?
+    } else {
+        super::combine::combine_parts(manifests)?
+    };
+    let mut union: BTreeMap<_, _> = source_parts
         .into_iter()
         .map(|part| (part.pr, part))
         .collect();
@@ -166,8 +183,15 @@ pub(super) fn check_combined_parts(
             }
         }
     }
+    let mut seen = BTreeSet::new();
     for part in ready {
-        if union.remove(&part.pr).as_ref() != Some(part) {
+        let source = union.remove(&part.pr);
+        if !seen.insert(part.pr)
+            || match source {
+                Some(source) => source != *part,
+                None => !extend,
+            }
+        {
             return Err(format!(
                 "combine: READY part #{} differs from the waiting trains",
                 part.pr
@@ -475,14 +499,48 @@ pub fn verify_manifest_with(
     }
     use super::chain::Step;
     let heads: Vec<&str> = m.parts.iter().map(|part| part.head.as_str()).collect();
-    let chain = super::chain::validate(repo, &m.base, &m.train_sha, &heads)?;
+    // A remerge of main needs main; without the ref a train that carries one is refused.
+    let main = git::out(repo, &["rev-parse", "--verify", super::chain::MAIN_REF]).ok();
+    let chain = super::chain::validate(repo, &m.base, &m.train_sha, &heads, main.as_deref())?;
     let attrs = Attrs::new(&m.policy.attributes)?;
     let date = base_date(repo, &m.base)?;
     let mut replayed = Vec::with_capacity(m.parts.len());
     let mut resolutions = Vec::new();
+    let mut remerges = Vec::new();
     for step in chain {
         let (commit, prev) = match step {
             Step::Merge { commit, parent } => (commit, parent),
+            Step::Remerge {
+                commit,
+                parent,
+                main,
+            } => {
+                // A remerge of main is clean by construction: a conflict or an extra edit is
+                // a hand-made change that has no attribution and no review path.
+                let check = Checkout::new(repo, &parent)?;
+                let merge = git::merge(check.path(), Some(&attrs.path), &main, "replay", &date)?;
+                let actual = git::out(repo, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+                match merge {
+                    Merged::Clean { tree, .. } if tree == actual => {
+                        expected.extend(git::commits(repo, &format!("{parent}..{main}"))?);
+                        expected.insert(commit);
+                        remerges.push(DeltaMerge::new([parent, main], actual, tree, None)?);
+                    }
+                    Merged::Clean { .. } => {
+                        return Err(format!(
+                            "replay: remerge of main {} has an extra or missing edit",
+                            &main[..12]
+                        ))
+                    }
+                    Merged::Conflict { .. } => {
+                        return Err(format!(
+                            "replay: remerge of main {} conflicts; rebuild the train",
+                            &main[..12]
+                        ))
+                    }
+                }
+                continue;
+            }
             Step::Resolution {
                 commit,
                 parent,
@@ -580,6 +638,7 @@ pub fn verify_manifest_with(
         train_sha: m.train_sha.clone(),
         policy: m.policy.clone(),
         merges: replayed,
+        remerges,
         resolutions,
     })
 }

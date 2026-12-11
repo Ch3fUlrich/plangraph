@@ -171,7 +171,7 @@ takes the session from `env.PG_SESSION_UNIT` in the host's registry entry, and w
 session probe is skipped. Move the old value there, and replace a `pgrep -f` command-line
 substring (no longer matched under `pgrep -x --`) with a systemd unit name
 (`.service`/`.scope`/etc.), a `.pid` file path, or the exact process name (`comm`).
-A queued admission is rechecked for cancellation before placement, removed when a host accepts it, and finalized as failed if admission raises an exception.
+A queued admission is rechecked for cancellation before placement, removed when a host accepts it, and finalized as failed if admission raises an exception. A native writer waiting for a build host records each worker refusal in its queue entry.
 An acceptance needs a `FILES READ:` line naming an opened repository file. Missing file evidence advances to the next leg in the same run, as do quota refusals, including zero-exit CLI refusals. `--no-fallthrough` stops after the failed leg and retains its reason. See [review quota fallthrough](review-quota-fallthrough.md).
 Review/seat routes record each failed, limited or not-served attempt with its reason
 and try the next leg in the same run, failing only after route exhaustion. Ordinary

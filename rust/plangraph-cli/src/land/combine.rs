@@ -11,6 +11,11 @@ pub fn combine_parts(manifests: &[Manifest]) -> Result<Vec<PartIn>, String> {
     if manifests.len() < 2 {
         return Err("combine: needs at least two waiting trains".into());
     }
+    source_parts(manifests)
+}
+
+/// Project source-train parts in order, including a single train being extended.
+pub(super) fn source_parts(manifests: &[Manifest]) -> Result<Vec<PartIn>, String> {
     let mut names = BTreeSet::new();
     let mut heads = BTreeSet::new();
     let mut seen = BTreeMap::new();

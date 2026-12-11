@@ -123,7 +123,23 @@ run and attempt, and lists every refusal: `moved_head`, `stale_base`, `replay_mi
 `job_not_green`, `mixed_attempt`, `stale_attempt`, `workflow_unpinned`, `ci_unbound`, `approval_missing`,
 `delta_missing`, `operator_path_unauthorized` (a gate path without a `Gate-Edit` grant for this head),
 `migration_regressed`, `migration_missing` (a schema rise without a matching `MIGRATION <version>` on an approval for this head), and
-`main_not_green`. On full-tier pull requests, `ci-gate` also runs `plangraph land-train require-migration` to refuse a schema-raising PR whose body omits `MIGRATION <version>`.
+`main_not_green`. On a remerged train, `verify --replay-out FILE` writes the verified
+original base, train head, manifest file SHA-256 and the last replayed main commit (`main_in`).
+GO accepts the original base only when the exact replay proves that the train contains both the
+observed main tip and the matching pull-request base. On full-tier pull requests, `ci-gate` also runs `plangraph land-train require-migration` to refuse a schema-raising PR whose body omits `MIGRATION <version>`.
+
+## Replan after a train lands
+
+`land-train plan --main SHA --trains FILE` reads a JSON array of train observations in CI completion order
+and prints JSON actions. A green train on the current main can land first. One stale running or green train
+needs a remerge, several need one combined build, and a red train goes through the existing part split.
+Each observation carries the train name, the main commit it contains (`main_in`), and its CI state.
+
+Fetch main before running `land-train remerge --main SHA` with the branch and the same proof inputs as
+`verify`. Give the replacement manifest a new `--out` path. The command checks the expected branch head
+and fetched main, replays the merge, and records it for the train delta review. The original parts and
+receipts are reused. Push the replacement head through the train hook, then obtain full CI and delta
+acceptance for that head.
 
 ## Push a built train
 
@@ -133,8 +149,8 @@ land/train-NAME` to push to origin with the installed hook, the manifest and
 fast preflight. The hook uses the installed `plangraph land-train check-chain` command on `PATH`.
 Push and replay use the same chain validator. It allows single-parent `Train N: resolve` and
 `Train N: drop` commits with `Writer` and `Harness` trailers. The ordered
-second parents must still match the manifest, including merges later reverted
-by a drop. Use `Dropped-Part: <key>` and the canonical revert body to record
+second parents must match the manifest, including merges later reverted by a drop. After the ordered
+parts, a remerge can use a first-parent commit of main as its second parent. Use `Dropped-Part: <key>` and the canonical revert body to record
 a dropped part.
 
 Run a hand-started train resolver from its worktree with
@@ -302,3 +318,64 @@ The tests workflow groups events by pull request and head. A completed full
 label event reflects that result. Applying `ci-full` to an affected-only merge
 candidate makes it eligible for a full run. A PR marked `land-part` keeps the
 affected selection.
+
+### Train closing
+
+Run `plangraph land-train tick --repo DIR --config FILE` periodically from the landing
+owner's checkout. The JSON configuration sets `mode` to `off`, `shadow`, or `apply`.
+It also names the registrar's `parts` JSON file, `accept_dir`, and the train artifact
+directory `out`, and carries the build's `grant_digest` and `snapshot_position`. Pass
+`single_seat`, `attributes` (Git attributes text), and `protected` when the build
+uses those settings. Use absolute paths for scheduled invocations. Each READY row
+has `part` (the regular builder's READY entry) and `accepted_at` (epoch seconds from
+the registrar's acceptance record).
+
+The tick checks main and closes a selection when three uncovered parts are ready
+or the oldest has waited an hour. It also combines multiple open trains even
+when no new parts are ready. The selection takes up to five new parts in
+registrar order. The complete replacement includes every part of every open
+same-repository `land/train-*` PR. Keep each source's manifest in `out`, named
+after the branch suffix. The validator rechecks each source head, the counted
+part reviews and the complete replacement before publication.
+
+Shadow mode prints the closing plan. Apply mode publishes one replacement PR,
+and closes the source PRs with a pointer to the verified replacement head. The
+replacement's opening event starts full CI through the train branch rule.
+The Git common directory holds the tick lock and the pending
+publication journal. A retry recovers the published branch or PR at its exact
+head. If a source or main moves while publication is pending, the journal keeps
+the selection for the landing owner to diagnose.
+
+The landing owner can install the user units `pg-land-train-tick.service` and
+`pg-land-train-tick.timer`. Set `PG_LAND_TICK_REPO` and `PG_LAND_TICK_CONFIG` in
+`~/.config/plangraph/land-train-tick.env`. The timer checks each minute, and the
+JSON mode controls whether each tick reports or applies its plan.
+
+### Drive observed parallel trains
+
+Run `plangraph land-train drive --repo DIR --request FILE` on the landing
+checkout with the local branches and current `origin/main` fetched. The JSON
+request supplies `trains` in CI completion order. Each train provides its
+`branch`, exact CI `head`, `ci` observation in the format used by `plan`, and
+paths for `manifest`, `open`, `freeze`, `parts`, and `result` artifacts. Include
+`resolution_log` when replay uses adopted resolutions. The request also carries
+`out`, `accept_dir`, `grant_digest`, and `snapshot_position`. Rebuilds use
+`single_seat`, `attributes` text and `protected` paths when supplied.
+
+Each invocation executes one transition. A landing handoff carries the tested
+head and replay proof for the existing GO gate. A remerge advances the local
+branch and gives the caller one new head for full CI and a remerge-diff review.
+A combination or red-train split uses the regular builder and preserves the
+original part receipts. The caller publishes and tests each emitted candidate
+and refreshes the request before the next invocation. The executor shares the
+timer's repository lock.
+
+The optional `admission` object starts new trains when no observed train needs
+a transition. It supplies the regular READY parts file as `ready`, and the
+controller's currently free `free_hosts` and `free_runners` counts after
+accounting for work already in progress. Each candidate keeps its whole stack
+and uses paths disjoint from the active trains and other candidates. A
+`test_parallel` result names the candidates the controller can start together.
+Set `admission.publish` to open a train PR for each admitted candidate. GitHub
+starts full CI when each PR opens, and the result includes their numbers and
+exact heads. Use the parallel driver when the one-train timer is off.

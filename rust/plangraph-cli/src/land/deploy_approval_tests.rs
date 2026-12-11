@@ -36,6 +36,7 @@ fn valid_evidence(head: &str, tree: &str) -> Evidence {
             main_tip: "0".repeat(40),
         },
         replay: Replay {
+            main_in: None,
             verified: true,
             base: "0".repeat(40),
             train_sha: head.to_owned(),
@@ -267,4 +268,39 @@ fn apply_admits_bound_protected_go_and_train_forwards_go_evidence_and_row_cmd() 
         run_map.get("row-cmd").map(String::as_str),
         Some("plangraph keeper --as l1 evidence {key} --kind deploy --ref {ref}")
     );
+}
+
+#[test]
+fn deploy_accepts_a_landed_remerge_bound_to_the_observed_main() {
+    let fx = Fx::new();
+    let repo = fx.path();
+    let base = fx.base();
+    let part = fx.commit(&base, "part.txt", "part\n");
+    let main = fx.commit(&base, "landed.txt", "landed\n");
+    g(repo, &["checkout", "--detach", &part]);
+    g(repo, &["merge", "--no-ff", "-m", "Merge new main", &main]);
+    let head = g(repo, &["rev-parse", "HEAD"]);
+    g(repo, &["checkout", "--detach", &main]);
+    g(
+        repo,
+        &["merge", "--no-ff", "-m", "Land second train", &head],
+    );
+    let landed = g(repo, &["rev-parse", "HEAD"]);
+    let tree = g(repo, &["rev-parse", "HEAD^{tree}"]);
+    let mut evidence = valid_evidence(&head, &tree);
+    evidence.base = base.clone();
+    evidence.replay.base = base;
+    evidence.replay.main_in = Some(main.clone());
+    evidence.observed.main_tip = main.clone();
+    evidence.observed.pr_base = main;
+    let plan = sample_plan();
+    let mut doc = serde_json::to_value(&evidence).unwrap();
+    doc["deploy"] = json!({
+        "plan_sha256": plan.sha256().unwrap(),
+        "targets": ["pg-x.service@alpha"]
+    });
+    let path = repo.join("go.json");
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let flags = BTreeMap::from([("go-evidence".into(), path.display().to_string())]);
+    verify_bound_go(&plan, &plan.run_targets(), repo, &landed, &flags).unwrap();
 }

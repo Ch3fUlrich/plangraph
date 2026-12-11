@@ -2,6 +2,7 @@
 pub mod accept;
 #[cfg(test)]
 mod accept_tests;
+mod admission;
 pub mod build;
 #[cfg(test)]
 mod build_tests;
@@ -51,6 +52,7 @@ mod deploy_timer_block_tests;
 pub mod deploy_train;
 mod docs_fold;
 mod docs_fold_git;
+mod driver;
 pub mod finish;
 mod finish_cli;
 pub mod finish_row;
@@ -81,10 +83,12 @@ pub mod main_state;
 #[cfg(test)]
 mod main_state_tests;
 mod merge_body;
+mod parallel;
 mod push;
 pub mod registrar;
 #[cfg(test)]
 mod registrar_tests;
+mod remerge;
 pub mod require_migration;
 #[cfg(test)]
 mod require_migration_tests;
@@ -95,6 +99,8 @@ pub mod review_missing;
 pub mod split;
 #[cfg(test)]
 mod split_tests;
+mod tick;
+mod tick_forge;
 pub mod timeline;
 #[cfg(test)]
 mod timeline_tests;

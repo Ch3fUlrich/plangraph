@@ -70,7 +70,7 @@ fn verify_landed_head(repo: &Path, landed_head: &str, ev: &Evidence) -> Result<(
     let parents_raw = git::out(repo, &["show", "-s", "--format=%P", landed_head])
         .map_err(|e| refuse(format!("cannot inspect parents of {landed_head}: {e}")))?;
     let parents: Vec<&str> = parents_raw.split_whitespace().collect();
-    if parents == [ev.base.as_str(), ev.head.as_str()] {
+    if parents == [ev.observed.pr_base.as_str(), ev.head.as_str()] {
         return Ok(());
     }
     Err(refuse(format!(

@@ -309,7 +309,10 @@ async def _diagnose(probe, checks, memory_probe=False):
             status, detail = await result if hasattr(result, '__await__') else result
         except Exception as exc:
             status, detail = DoctorStatus.FAIL, f'{type(exc).__name__}: {exc}'
-        checks.append(dict(name=name, status=status, detail=clean(detail)))
+        row = dict(name=name, status=status, detail=clean(detail))
+        if name in ('mcp_spawner', 'mcp_keeper') and detail.startswith('TimeoutError:'):
+            row['timeout_seconds'] = TIMEOUT
+        checks.append(row)
 
     for component in ('spawner', 'keeper'):
         await check('mcp_' + component, lambda: mcp('plangraph.' + component + '.mcp'))

@@ -76,3 +76,14 @@ rust/pg-spawnd/tests/lane_admit/keeper.rs -> docs/native-writer-progress-admissi
 rust/plangraph-cli/src/ci_watch/keeper/incident.rs -> CONTRIBUTING.md
 rust/plangraph-cli/tests/lessons/keeper_fixture.rs -> CONTRIBUTING.md
 rust/plangraph-cli/src/host_sync_release/fleet.rs -> docs/KEEPER.md
+rust/plangraph-cli/src/land/parallel.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/remerge.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/tick.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/tick_forge.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/tick_tests.rs -> docs/landing-train.md
+deploy/systemd/pg-land-train-tick.service -> docs/landing-train.md
+deploy/systemd/pg-land-train-tick.timer -> docs/landing-train.md
+rust/plangraph-cli/src/land/driver.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/driver_tests.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/admission.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/admission_tests.rs -> docs/landing-train.md
