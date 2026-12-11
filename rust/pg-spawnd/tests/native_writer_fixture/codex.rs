@@ -30,7 +30,7 @@ if 'kill marker' in prompt or 'fail marker' in prompt or 'missing marker' in pro
             sys.exit(0)
         pathlib.Path('partial.txt').write_text('preserved writer work')
         subprocess.run(['git','add','partial.txt'], check=True)
-        subprocess.run(['git','commit','-m','partial writer work'], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['git','commit','-m','partial writer work','-m','Plan-Item: demo:FIXTURE'], check=True, stdout=subprocess.DEVNULL)
         checkout = pathlib.Path(subprocess.check_output(['git','rev-parse','--path-format=absolute','--git-common-dir'], text=True).strip()).parent
         (checkout/'fresh.txt').write_text('new main base')
         subprocess.run(['git','-C',str(checkout),'add','fresh.txt'], check=True)
@@ -74,7 +74,7 @@ if 'resume' in sys.argv:
     # The fix turn commits its fix: a turn that leaves HEAD unchanged is resumed on its items.
     with open('fix.txt', 'a') as fix: fix.write('fixed after review\n')
     subprocess.run(['git','add','fix.txt'], check=True)
-    subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','fix'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','fix','-m','Plan-Item: demo:FIXTURE'], check=True, stdout=subprocess.DEVNULL)
 else:
     import os
     if 'reject marker' in prompt:
@@ -86,7 +86,7 @@ else:
     marker = next((name for name in ('reject marker', 'client marker', 'late marker') if name in prompt), '')
     pathlib.Path('writer.txt').write_text('written on selected host\n' + marker)
     subprocess.run(['git','add','writer.txt','writer-path'], check=True)
-    subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','writer'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','writer','-m','Plan-Item: demo:FIXTURE'], check=True, stdout=subprocess.DEVNULL)
     if 'deferred slices fixture' in prompt:
         record = json.loads((pathlib.Path.cwd().parent/'record.json').read_text())
         status = pathlib.Path(record['writer_status_path'])

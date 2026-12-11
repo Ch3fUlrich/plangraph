@@ -535,7 +535,7 @@ async def check():
             # A heading inside an item body looks like an assignment but assigns nothing.
             prefix, payload = os.environ['FIXTURE_BATCH_INPUT'].replace('\r\n', '\n').split('\n', 1)
             batch = json.loads(payload)
-            batch['items'][0]['brief'] += '\n### demo:BODYONLY | a heading inside the item body'
+            batch['items'][0]['brief'] += '\n### demo:BODYONLY | a heading inside the item body\nBody text of the section.'
             # A second member that only the typed batch names: the card carries demo:FIXTURE alone.
             batch['items'].append(dict(key='demo:SECOND', title='second member', brief='Why: second member of the batch'))
             prompt = prefix + '\n' + json.dumps(batch)
