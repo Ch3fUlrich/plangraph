@@ -147,7 +147,7 @@ impl RustBuild {
                 )
         };
         self.force_incremental(command);
-        let mut wanted = vec![
+        let wanted = vec![
             ("CARGO_BUILD_JOBS", jobs.to_string()),
             ("RUST_TEST_THREADS", jobs.to_string()),
         ];
