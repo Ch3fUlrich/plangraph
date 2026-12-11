@@ -115,9 +115,10 @@ def test_env_selects_postgres(monkeypatch):
     assert kdb.select_backend() == "postgres"
 
 
-def test_unknown_backend_is_refused():
+@pytest.mark.parametrize("backend", ["mysql", "sqlite", ""])
+def test_unknown_backend_is_refused(backend):
     with pytest.raises(ValueError):
-        kdb.select_backend("mysql")
+        kdb.select_backend(backend)
 
 
 def test_config_carries_backend_options(tmp_path, monkeypatch):

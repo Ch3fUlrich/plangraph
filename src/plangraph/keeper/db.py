@@ -12,7 +12,7 @@ __all__ = ["open_db", "lock_keeper", "KeeperLock", "select_backend"]
 
 def select_backend(explicit=None) -> str:
     """Accept current connection settings and refuse the retired backend."""
-    choice = explicit or os.environ.get("PG_KEEPER_BACKEND") or "postgres"
+    choice = explicit if explicit is not None else (os.environ.get("PG_KEEPER_BACKEND") or "postgres")
     if choice != "postgres":
         raise ValueError(f"unknown keeper backend {choice!r}; PostgreSQL is required")
     return choice
