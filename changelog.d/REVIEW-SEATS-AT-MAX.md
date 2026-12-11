@@ -1,0 +1,1 @@
+- The review seats Muse Ember and SubQ Savant run at `max` reasoning effort by default, set in `configuration/opencode/providers.json`; a `#low` or `#high` model suffix still picks another effort (D-7206).
