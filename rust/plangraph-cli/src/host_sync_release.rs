@@ -20,6 +20,8 @@ mod projections;
 pub(super) mod refresh_main;
 #[path = "host_sync_release/restart_plan.rs"]
 mod restart_plan;
+#[path = "host_sync_release/rollout.rs"]
+pub(super) mod rollout;
 pub(super) use restart_plan::{apply_run as apply_restart, run as plan_restart};
 
 pub(super) use crate::deploy_manifest::stamp::git;
@@ -103,7 +105,7 @@ pub(crate) fn binary_dir(home: &Path) -> PathBuf {
 }
 
 fn install(repo: &Path, home: &Path, keeper: bool) -> io::Result<()> {
-    install_with(repo, home, keeper, plan::plan)
+    install_with(repo, home, keeper, plan::plan, |_| Ok(()))
 }
 
 fn release_inputs_clean(repo: &Path) -> io::Result<bool> {
@@ -121,7 +123,14 @@ fn release_inputs_clean(repo: &Path) -> io::Result<bool> {
     .map(|status| status.is_empty())
 }
 
-fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io::Result<()> {
+/// Install a planned release, exposing its exact binary names before any publication.
+fn install_with(
+    repo: &Path,
+    home: &Path,
+    keeper: bool,
+    planner: Planner,
+    before_install: impl FnOnce(Vec<String>) -> io::Result<()>,
+) -> io::Result<()> {
     let repo = repo.canonicalize()?;
     let bin = binary_dir(home);
     let state = state_path(home);
@@ -136,6 +145,7 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
         .unwrap_or_else(|| home.join(".cargo/bin").join(executable("cargo")));
     let metadata = plan::workspace_metadata(&repo, &cargo)?;
     let (binaries, build_args) = prepare(&metadata, keeper, planner).map_err(io::Error::other)?;
+    before_install(binaries.iter().map(|(_, name)| executable(name)).collect())?;
     let reusable = fs::read_to_string(&stamp)
         .ok()
         .filter(|saved| saved.trim() == tree)

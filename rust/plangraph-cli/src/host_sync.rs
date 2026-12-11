@@ -79,6 +79,9 @@ pub fn parse_args(args: &[OsString]) -> Result<Options, String> {
 }
 
 pub fn run_cli(args: &[OsString]) -> i32 {
+    if matches!(args.first(), Some(flag) if flag == "run") {
+        return release::rollout::run(&args[1..]);
+    }
     if matches!(args.first(), Some(flag) if flag == "--install-env") {
         return unit_env::run(&args[1..]);
     }

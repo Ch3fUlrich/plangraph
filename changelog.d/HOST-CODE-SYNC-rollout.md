@@ -1,0 +1,1 @@
+- **HOST-CODE-SYNC:** The host timer uses the Rust rollout command to verify required checks, wait for the canary, retain and restore the previous release, and report a failed cycle in the attended inbox.

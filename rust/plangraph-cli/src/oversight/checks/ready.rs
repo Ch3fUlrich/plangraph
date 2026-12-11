@@ -379,6 +379,7 @@ fn add_receipt(result: &mut BTreeMap<String, Receipt>, head: &str, at: i64, runs
 
 #[path = "ready_gate.rs"]
 mod gate;
+pub(crate) use gate::release_gate;
 use gate::{gates, required_checks, Gate, Required};
 
 #[cfg(test)]
