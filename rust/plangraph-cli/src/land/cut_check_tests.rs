@@ -33,7 +33,7 @@ impl Fx {
         self.dir.path()
     }
     /// A commit on `main` that writes `file`; it becomes the base of the fixture.
-    fn commit_file(&mut self, file: &str, content: &str, message: &str) {
+    pub(super) fn commit_file(&mut self, file: &str, content: &str, message: &str) {
         let path = self.p().join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();

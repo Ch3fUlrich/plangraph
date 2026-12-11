@@ -224,6 +224,19 @@ critical path (parallel jobs count once), idle time between stages and the bottl
 critical-path time over the last N trains. The rows live in a JSON-lines ledger under the plangraph state directory; moving
 them into a keeper table needs a keeper schema step that is not part of this change.
 
+## Cutting a plain branch
+
+    plangraph land-train cut --repo DIR --base REV --branch NAME --commits A,B
+
+List source commits in pick order. The cutter resolves all input revisions once and checks every source against
+the base's pinned policy before the first pick. It replays the commits in a private clone, removes cherry-pick
+markers and writes the full source IDs as Picked-From trailers. The same pinned gate verifies the picked range.
+The cutter then imports the verified objects and creates the branch in a create-only transaction. A competing
+branch or symbolic ref wins if it appears before publication. The caller's current checkout stays in place.
+
+Cut records the requested branch, base, duration and outcome in site-commands.jsonl. The command accepts plain
+ranges. Until the grant-record producer lands, an operator cuts gate-path or Gate-Edit ranges by hand.
+
 ## Checking a hand-cut range
 
 `plangraph land-train cut-check --repo DIR --base REV --head REV` (rust/plangraph-cli/src/land/cut_gate.rs) is read-only: it

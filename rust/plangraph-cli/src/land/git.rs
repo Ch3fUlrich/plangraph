@@ -257,6 +257,12 @@ impl Checkout {
 
     /// Import objects from this checkout and reserve a create-only hold for a complete train.
     pub(super) fn adopt_new(&self, commit: &str, hold: &str) -> Result<(), String> {
+        self.adopt_objects(commit)?;
+        create_ref(&self.repo, hold, commit)
+    }
+
+    /// Transfer objects without publishing a ref or changing FETCH_HEAD.
+    pub(super) fn adopt_objects(&self, commit: &str) -> Result<(), String> {
         let source = self.path().to_string_lossy();
         out(
             &self.repo,
@@ -270,7 +276,7 @@ impl Checkout {
                 &source,
                 commit,
             ],
-        )?;
-        create_ref(&self.repo, hold, commit)
+        )
+        .map(|_| ())
     }
 }
