@@ -160,8 +160,8 @@ def test_body_and_title_edits_run_the_policy_check_in_isolated_concurrency():
         assert _render(WORKFLOW["run-name"], **context) == "PR metadata check 42"
         concurrency = WORKFLOW["concurrency"]
         assert not _value(concurrency["cancel-in-progress"], **context)
-        assert _render(concurrency["group"], **context) == "tests-refs/pull/7/merge-fixture-head-42"
-        assert _render(concurrency["group"], run_id=43, **context) == "tests-refs/pull/7/merge-fixture-head-43"
+        assert _render(concurrency["group"], **context) == "tests-refs/pull/7/merge-42"
+        assert _render(concurrency["group"], run_id=43, **context) == "tests-refs/pull/7/merge-43"
 
         steps = {step.get("name"): step for step in JOBS["ci-gate"]["steps"]}
         assert not _value(steps["Gate"]["if"], **context)
@@ -178,7 +178,7 @@ def test_base_edits_and_unclassified_events_keep_the_full_check_and_group():
         assert _render(WORKFLOW["run-name"], **context) != "PR metadata check 42"
         concurrency = WORKFLOW["concurrency"]
         assert _value(concurrency["cancel-in-progress"], **context) == (action != "labeled")
-        assert _render(concurrency["group"], **context) == "tests-refs/pull/7/merge-fixture-head-pr"
+        assert _render(concurrency["group"], **context) == "tests-refs/pull/7/merge-pr"
 
 
 def test_newest_full_ci_decides_even_after_a_verified_metadata_run(monkeypatch):
@@ -324,3 +324,13 @@ def test_opened_and_labelled_checks_each_accept_the_other_completed_order():
     script = next(step["run"] for step in JOBS["select"]["steps"] if step.get("id") == "sel")
     assert '[ "${PR_ACTION:-}" = opened ]' in script
     assert '[ "${PR_ACTION:-}" = labeled ]' in script
+
+
+def test_a_push_to_the_same_pull_request_cancels_the_older_head_run():
+    """The group names the pull request, so a newer head replaces the older head's run."""
+    concurrency = WORKFLOW["concurrency"]
+    older = _render(concurrency["group"], action="synchronize", head_sha="a" * 40)
+    newer = _render(concurrency["group"], action="synchronize", head_sha="b" * 40)
+    assert older == newer
+    assert _value(concurrency["cancel-in-progress"], action="synchronize")
+
