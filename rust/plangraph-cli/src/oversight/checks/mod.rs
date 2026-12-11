@@ -4,13 +4,22 @@ use super::probe::Probe;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 
+mod cargo_queue;
+#[cfg(test)]
+mod cargo_queue_tests;
 mod feeder;
 #[cfg(test)]
 mod feeder_tests;
 pub(super) mod friction;
 pub(super) mod ready;
 
-pub(super) const CHECK_IDS: &[&str] = &["feeder.error", "oversight.stale", friction::ID, ready::ID];
+pub(super) const CHECK_IDS: &[&str] = &[
+    "feeder.error",
+    "oversight.stale",
+    friction::ID,
+    ready::ID,
+    cargo_queue::ID,
+];
 #[cfg(test)]
 pub(super) const META_IDS: &[&str] = &["oversight.blind"];
 
@@ -41,6 +50,7 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
     match ctx.check.id.as_str() {
         friction::ID => friction::evaluate(ctx),
         ready::ID => ready::evaluate(ctx),
+        cargo_queue::ID => cargo_queue::evaluate(ctx),
         "feeder.error" => feeder::evaluate(ctx),
         "oversight.stale" => Ok(stale(ctx.heartbeat_age)),
         id => Err(format!("{id} has no evaluator")),

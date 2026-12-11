@@ -325,30 +325,38 @@ pub(crate) fn try_mounted_lease(target: &Path, exclusive: bool) -> io::Result<Op
     try_lease(target, mode, true)
 }
 
-#[cfg(unix)]
-fn try_lease(
-    target: &Path,
-    mode: libc::c_int,
-    #[allow(unused_variables)] mounted: bool,
-) -> io::Result<Option<CacheLease>> {
+/// Resolve the lease filename shared with the Cargo cache's other callers.
+pub fn lease_lock_path(target: &Path) -> io::Result<PathBuf> {
     let mut name = target
         .components()
         .next_back()
         .map(|c| c.as_os_str())
-        .filter(|name| *name != OsStr::new("/"))
+        .filter(|name| *name != std::ffi::OsStr::new("/"))
         .ok_or_else(|| io::Error::other("cache root needs a name"))?
         .to_os_string();
     name.push(".plangraph-lock");
     let parent = target
         .parent()
         .ok_or_else(|| io::Error::other("cache root needs a parent"))?;
+    Ok(parent.join(name))
+}
+
+#[cfg(unix)]
+fn try_lease(
+    target: &Path,
+    mode: libc::c_int,
+    #[allow(unused_variables)] mounted: bool,
+) -> io::Result<Option<CacheLease>> {
+    let path = lease_lock_path(target)?;
+    #[cfg(target_os = "linux")]
+    let parent = path.parent().expect("lease path has a parent");
     let mut options = OpenOptions::new();
     options.read(true).append(true).create(true);
     #[cfg(target_os = "linux")]
     if mounted {
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let lease = options.open(parent.join(name))?;
+    let lease = options.open(&path)?;
     #[cfg(target_os = "linux")]
     if mounted {
         let metadata = lease.metadata()?;
