@@ -46,14 +46,15 @@ def warm_powershell():
                 capture_output=True, text=True, timeout=120,
             )
         except subprocess.TimeoutExpired as error:
-            return f"PowerShell warm-up exceeded {error.timeout} seconds: {interpreter}"
+            return pytest.fail, f"PowerShell warm-up exceeded {error.timeout} seconds: {interpreter}"
         if result.returncode:
-            return f"PowerShell warm-up exited {result.returncode}: {result.stderr.strip()}"
+            return pytest.skip, f"PowerShell warm-up exited {result.returncode}: {result.stderr.strip()}"
         return None
 
     def require(interpreter):
+        # A shell that never answers is a broken runner, not a missing one: fail with the limit named.
         if problem := warm(interpreter):
-            pytest.skip(problem)
+            problem[0](problem[1])
         return interpreter
 
     return require

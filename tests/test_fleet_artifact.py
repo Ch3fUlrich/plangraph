@@ -220,7 +220,7 @@ def test_powershell_warmup_names_a_stuck_interpreters_limit(monkeypatch, warm_po
 
     monkeypatch.setattr(subprocess, 'run', stuck)
     for _ in range(2):
-        with pytest.raises(pytest.skip.Exception, match='warm-up exceeded 120 seconds'):
+        with pytest.raises(pytest.fail.Exception, match='warm-up exceeded 120 seconds'):
             warm_powershell('stuck-pwsh')
     assert calls == [120]
 
