@@ -240,7 +240,9 @@ fn a_batch_of_twenty_items_is_not_refused_for_its_item_trailers() {
     let mut input = fixture();
     let trailers = input["run"]["trailers"].as_array_mut().unwrap();
     for n in 0..20 {
-        trailers.push(json!(format!("Plan-Item: plangraph:ITEM-{n}-WITH-A-LONG-KEY")));
+        trailers.push(json!(format!(
+            "Plan-Item: plangraph:ITEM-{n}-WITH-A-LONG-KEY"
+        )));
     }
     let text = format!("{PREFIX}{input}");
     let rendered = render_in(&text, checkout.path()).unwrap();

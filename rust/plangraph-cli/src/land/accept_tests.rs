@@ -159,7 +159,14 @@ fn the_required_pair_is_muse_and_subq_with_deepseek_for_a_capped_subq() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let gate = AcceptGate::new(dir.path().to_owned(), DEFAULT_SINGLE_SEAT);
-        answer(dir.path(), "first", REQUIRED_PAIR[0], "run-1", HEAD, "ACCEPT");
+        answer(
+            dir.path(),
+            "first",
+            REQUIRED_PAIR[0],
+            "run-1",
+            HEAD,
+            "ACCEPT",
+        );
         answer(dir.path(), "second", second, "run-2", HEAD, "ACCEPT");
         let result = require(&gate, &[part(1, HEAD, None)]);
         assert_eq!(result.is_ok(), counts, "{second}: {result:?}");
