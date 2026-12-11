@@ -163,6 +163,15 @@ and [lane lifetime](docs/lane-lifetime.md) (`plangraph lane-cleanup`, restore, r
 
 ## CI selection and full-run reuse
 
+Hosted CI and the Dell driver install Python wheels from the same hashed
+dependency lock. Use the [local setup command](docs/setup.md) to reproduce it
+in a virtual environment. Grouped weekly updates run their own
+[CI checks](docs/ci-gate.md#python-dependencies).
+
+Use `apply_batch --dry-run` with a Keeper connection to validate edits that
+submit `done_criteria`. The [atomic preview](docs/KEEPER.md) reports the op
+indexes and missing amendment fields without applying the batch.
+
 When the `select` job runs for a same-repository pull request targeting the default
 branch, it can reuse full coverage from the latest `workflow_dispatch` run of the
 Tests workflow on the exact PR head SHA (D-7162). The selector runs from the PR
