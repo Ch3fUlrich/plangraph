@@ -22,6 +22,8 @@ pub struct ReviewHunk {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewPart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dependency_digest: String,
     pub paths: Vec<String>,
@@ -254,6 +256,7 @@ pub fn plan_review_parts<'a>(
             let bytes = payload(&group);
             let (changed_lines, file_count) = metrics(&group);
             let part = ReviewPart {
+                name: None,
                 dependency_digest: String::new(),
                 paths: paths(&group),
                 hunks: group

@@ -1,0 +1,1 @@
+- Report split-review timing, findings, repeat seats, and optional full-diff comparison results.
