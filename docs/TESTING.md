@@ -235,7 +235,9 @@ branch after a conditional. Cargo's target sources are `--target-dir`,
 `CARGO_TARGET_DIR`, `--config`, `CARGO_BUILD_TARGET_DIR`, Cargo config files
 found from the command directory and `CARGO_HOME`, and finally the resolved
 `<workspace>/target` path. The denial names the shared target configured by
-`PLANGRAPH_CARGO_TARGET_DIR`, defaulting to `~/.cache/plangraph/cargo-target`.
+`PLANGRAPH_CARGO_TARGET_DIR`, defaulting to `~/.cache/plangraph/cargo-target`. The guard applies the directory selected by
+`env -C` or `env --chdir` and by Cargo `-C DIR` or `-CDIR`. It carries shell
+assignments that reach Cargo through the environment.
 Target values that depend on runtime expansion remain outside the static check.
 
 Git hook callers must not bind tests to their repository. The pre-push gate
