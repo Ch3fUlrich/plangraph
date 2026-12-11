@@ -91,7 +91,7 @@ fn blocked(path: &str, revision: &str) -> bool {
     blocked_language(path, revision).is_some()
 }
 
-/// Classify source by its suffix or committed interpreter line.
+/// Classify source by its suffix or the interpreter line of its text prefix.
 fn blocked_language(path: &str, revision: &str) -> Option<BlockedLanguage> {
     if let Some(suffix) = Path::new(path).extension().and_then(|ext| ext.to_str()) {
         if BLOCKED
@@ -128,8 +128,8 @@ fn blocked_language(path: &str, revision: &str) -> Option<BlockedLanguage> {
     if read.is_err() || prefix.contains(&0) {
         return None;
     }
-    let line = prefix.split(|byte| *byte == b'\n').next()?;
-    let shebang = std::str::from_utf8(line).ok()?.strip_prefix("#!")?;
+    let text = std::str::from_utf8(&prefix).ok()?;
+    let shebang = text.lines().next()?.strip_prefix("#!")?;
     let interpreter = Regex::new(r"(?:^|[/\s])(python(?:\d+(?:\.\d+)*)?|sh|bash|node)(?:\s|$)")
         .unwrap()
         .captures(shebang)?

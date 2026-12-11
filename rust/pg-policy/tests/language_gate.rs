@@ -19,6 +19,29 @@ fn git(root: &Path, args: &[&str]) -> String {
     );
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
+
+/// Binary prefixes stay exempt even when their first line resembles a script.
+#[test]
+fn binary_prefixes_are_classified_before_their_interpreters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    fs::create_dir(root.join("tools")).unwrap();
+    fs::write(root.join("tools/new_code_allowlist.txt"), "").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("binary-shell"), b"#!/bin/sh\n\xff").unwrap();
+    fs::write(root.join("binary-python"), b"#!/usr/bin/env python3\n\xff").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "add binary data"]);
+    let output = Command::new(env!("CARGO_BIN_EXE_pg-policy"))
+        .current_dir(root)
+        .args(["--base", &base])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
 fn check(reason: Option<&str>, remove: bool, forged: bool) -> Output {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
