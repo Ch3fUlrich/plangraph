@@ -267,7 +267,7 @@ fn route_or_define(
     if main_freeze_gh::route_owned(dir, task, now)? {
         return Ok(true);
     }
-    if task.pr.is_some() {
+    if task.pr.is_some() || task.head != "main" {
         return Ok(false);
     }
     keeper(task)

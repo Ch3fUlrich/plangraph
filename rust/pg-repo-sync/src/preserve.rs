@@ -65,7 +65,11 @@ fn install_clean_index(
     let mut lock = IndexLock(Some(lock_path.clone()));
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
     let alternate = scratch.path().join("index");
-    fs::copy(&path, &alternate).map_err(|e| e.to_string())?;
+    // The scratch index is data and needs its own private checkout-local inode.
+    let mut original = fs::File::open(&path).map_err(|e| e.to_string())?;
+    let mut copy = fs::File::create(&alternate).map_err(|e| e.to_string())?;
+    std::io::copy(&mut original, &mut copy).map_err(|e| e.to_string())?;
+    drop(copy);
 
     if git(repo, &["write-tree"], Some(&alternate))? != staged
         || git(repo, &["rev-parse", "HEAD"], None)? != head

@@ -48,6 +48,11 @@ pub(super) fn fixture() -> tempfile::TempDir {
     {
         fs::create_dir(tmp.path().join("bin")).unwrap();
         write_systemctl(tmp.path(), "#!/bin/sh\nexit 0\n");
+        pg_worker_core::executable_test_support::write_ready_script(
+            &tmp.path().join("bin"),
+            "process-inventory",
+            "#!/bin/sh\nprintf '%s\\n' '[[],false]'\n",
+        );
     }
     let seed = tmp.path().join("source");
     fs::create_dir(&seed).unwrap();
@@ -76,6 +81,9 @@ pub(super) fn sync_command(cwd: &Path) -> Command {
                 std::env::var("PATH").unwrap()
             ),
         );
+    #[cfg(unix)]
+    cmd.env("PG_PROCESS_INVENTORY", "reader")
+        .env("PG_PROCESS_CWD_READER", cwd.join("bin/process-inventory"));
     cmd
 }
 /// Capture the sync binary output for the fixture checkout.

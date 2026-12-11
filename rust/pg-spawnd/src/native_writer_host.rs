@@ -325,6 +325,34 @@ impl Host {
         }
         Ok(row)
     }
+    /// Scan the actual head diff for cross-language test references.
+    fn tests_for_head(&self, base: &str, head: &str) -> Result<Vec<String>, String> {
+        let diff = self.git(&[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &format!("{base}...{head}"),
+        ])?;
+        let paths = diff
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .collect::<Vec<_>>();
+        pg_spawnd::batch_writer_brief::named_tests(&self.repo, &self.cwd, &paths)
+    }
+
+    /// Refuse omitted tests on branches whose writer brief declares its inventory.
+    fn check_writer_test_inventory(&self, head: &str) -> Result<(), String> {
+        if pg_spawnd::batch_writer_brief::has_test_inventory(&self.brief) {
+            let required = self.tests_for_head(&self.base_pin(), head)?;
+            pg_spawnd::batch_writer_brief::include_required_tests(
+                &mut self.brief.clone(),
+                &required,
+            )?;
+        }
+        Ok(())
+    }
+
     fn base_pin(&self) -> String {
         format!("refs/plangraph/native/{}/base", self.run_id)
     }
@@ -620,6 +648,7 @@ impl Driver for Host {
         .map(|commits| !commits.is_empty())
     }
     fn fast_checks(&mut self, head: &str) -> Result<(), String> {
+        self.check_writer_test_inventory(head)?;
         // The turns up to this head are bound to it before the gates run, so a head whose gate
         // fails keeps its own output and the next head starts after it.
         // The shared exact-head fast checks (affected tests, lints, formatting): the same command
@@ -650,6 +679,7 @@ impl Driver for Host {
         if placement["remote"].is_null() {
             return self.fast_checks(head);
         }
+        self.check_writer_test_inventory(head)?;
         self.fast_checks_with_scrub_at(head, review::scrub_words().as_deref(), placement)
             .map_err(|error| error.to_string())
     }

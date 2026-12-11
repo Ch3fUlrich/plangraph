@@ -21,28 +21,22 @@ pub(crate) fn execute_turn(
     let started = super::stage::now();
     let result = driver.execute(session, prompt);
     record["writer_turns"][index]["ended"] = json!(chrono::Utc::now().to_rfc3339());
-    let slices = if let Ok(head) = driver.head() {
+    if let Ok(head) = driver.head() {
         super::stage::record(record, "writing", &head, started);
         if result.is_ok() {
             match driver.define_writer_slices(record, &head) {
                 Ok(Some(report)) => {
                     record["writer_slices"] = json!({"head": head, "report": report});
-                    Ok(())
                 }
-                Ok(None) => Ok(()),
+                Ok(None) => {}
                 Err(error) => {
+                    eprintln!("writer slices refused: {error}");
                     record["writer_slices"] = json!({"head": head, "error": error});
-                    Err((7, format!("writer slices: {error}")))
                 }
             }
-        } else {
-            Ok(())
         }
-    } else {
-        Ok(())
-    };
+    }
     driver.save(record).map_err(|e| (6, e))?;
-    slices?;
     result.map_err(|e| {
         let code = if e.starts_with(pg_worker_core::host_readiness::SANDBOX_UNAVAILABLE) {
             2

@@ -290,7 +290,10 @@ Run `plangraph brief-tests --repo CHECKOUT -- FILE ...` to find Python and
 Rust test files naming any path in a writer or review brief. Pass
 `--check LIST` before `--` to validate the brief's existing JSON array of test
 paths. A refusal lists every missing path. Rust preflight uses the same lookup
-to select integration tests for a Python-only tool change.
+to select integration tests for a Python-only tool change. Native writer briefs
+render the required paths from the card's write set, and review briefs read
+them from the committed diff. The native check gate verifies the writer's
+test inventory against the actual diff.
 
 ### Rust builds and toolchain bumps
 

@@ -373,6 +373,10 @@ impl Host {
             format!("[review-skill]\n{skill}\n[/review-skill]\n\n")
         };
         let mut prompt = format!("{TOOLS_ONLY_OPEN}Your working directory is a disposable checkout of the head under review (no push). Open callers, tests and docs to verify each finding; run read-only commands and the tests a finding depends on; never edit. Use the inherited shared CARGO_TARGET_DIR. To read the review diff, run:\ngit diff {diff_base} {head}\n{TOOLS_ONLY_CLOSE}\n\n{skill_block}{versioned}\n\nWriter brief (item keys and Done-when lines):\n{}\n\nWriter families of {base}..{head} (every one is excluded from this review): {}.\n", self.brief, families.join(", "));
+        let required_tests = self.tests_for_head(base, head)?;
+        let mut inventory = String::new();
+        pg_spawnd::batch_writer_brief::include_required_tests(&mut inventory, &required_tests)?;
+        prompt.push_str(&inventory);
         let messages = self.git(&[
             "log",
             "--reverse",

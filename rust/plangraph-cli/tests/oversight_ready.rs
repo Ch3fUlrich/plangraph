@@ -61,11 +61,10 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
          esac",
         json!(pulls)
     );
-    write_private_executable(
-        home.path().join("git"),
-        "#!/bin/sh\necho https://example.test/team/repo.git",
-    );
-    write_private_executable(home.path().join("gh"), script);
+    let git = home.path().join("git");
+    let gh = home.path().join("gh");
+    write_private_executable(git, "#!/bin/sh\necho https://example.test/team/repo.git");
+    write_private_executable(gh, script);
     let command = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
             .env_clear()

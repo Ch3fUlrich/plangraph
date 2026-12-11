@@ -687,6 +687,18 @@ def non_test_tests_run(repo, run, api):
     run_id, title = run.get("id"), run.get("display_title")
     if isinstance(title, str) and title.startswith("Draft lane check "):
         return draft_tests_run(repo, run, api)
+    if (run.get("event") == "pull_request" and isinstance(run_id, int)
+            and run.get("status") == "completed"
+            and title in {f"Label check {run_id}", f"PR open check {run_id}"}):
+        attempt = run.get("run_attempt", 1)
+        jobs = workflow_attempt_jobs(f"repos/{repo}/actions", run_id, attempt, api)
+        gates = [job for job in jobs if job.get("name") == "ci-gate"]
+        if (len(gates) == 1
+                and any(step.get("name") == "Reuse completed full PR gate"
+                        and step.get("conclusion") == "success" for step in gates[0].get("steps") or ())
+                and all(job.get("name") in {"ci-gate", "Select suites for this change"}
+                        or job.get("conclusion") == "skipped" for job in jobs)):
+            return "duplicate full pull request check"
     if (run.get("event") != "pull_request" or not isinstance(run_id, int)
             or run.get("display_title") != f"PR metadata check {run_id}"):
         return False

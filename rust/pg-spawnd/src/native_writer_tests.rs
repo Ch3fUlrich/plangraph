@@ -49,8 +49,13 @@ struct Fake {
     /// The last saved record, and its `nav_index` as saved when each turn started.
     last_saved: serde_json::Value,
     turn_indexes: Vec<serde_json::Value>,
+    slice_refusal: Option<&'static str>,
 }
 impl Driver for Fake {
+    fn define_writer_slices(&self, _: &Value, _: &str) -> Result<Option<Value>, String> {
+        self.slice_refusal
+            .map_or(Ok(None), |reason| Err(reason.into()))
+    }
     fn prepare(&mut self) -> Result<String, String> {
         if self.stale {
             Err("stale base".into())
@@ -837,3 +842,23 @@ mod push;
 #[cfg(test)]
 #[path = "native_writer_quota_tests.rs"]
 mod quota_tests;
+
+/// A malformed optional handoff is recorded and the committed head proceeds to review.
+#[test]
+fn refused_deferred_slices_do_not_end_the_writer_run() {
+    let mut driver = Fake {
+        gates: true,
+        stamps: true,
+        disk: 80,
+        slice_refusal: Some("schema refused: missing done_criteria"),
+        ..Fake::default()
+    };
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(record["exit_code"], 0, "{record}");
+    assert_eq!(record["writer_slices"]["head"], record["final_head"]);
+    assert_eq!(
+        record["writer_slices"]["error"],
+        "schema refused: missing done_criteria"
+    );
+    assert_eq!(driver.pushed.len(), 1, "{record}");
+}

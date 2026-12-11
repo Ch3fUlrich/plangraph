@@ -148,6 +148,8 @@ fn unit_lock_prevents_a_second_half_open_child() {
     state(d.path(), EXPIRED_TRIP);
     let lock = fs::File::create(d.path().join("autoos/breaker/ctx-watchdog.timer.lock")).unwrap();
     lock.lock().unwrap();
+    // Match a descriptor inherited by a concurrently starting process.
+    let inherited = lock.try_clone().unwrap();
     let marker = d.path().join("child-ran");
     let args = [
         "--unit",
@@ -163,10 +165,12 @@ fn unit_lock_prevents_a_second_half_open_child() {
         String::from_utf8_lossy(&blocked.stderr).contains("breaker busy:"),
         "{blocked:?}"
     );
+    lock.unlock().unwrap();
     drop(lock);
     let admitted = run(d.path(), &args);
     assert!(admitted.status.success(), "{admitted:?}");
     assert!(marker.is_file(), "the unlocked half-open child did not run");
+    drop(inherited);
 }
 
 #[test]

@@ -292,6 +292,7 @@ fn run_keeper_fixture(fixture: &str) {
 #[test]
 #[cfg(unix)]
 fn landing_reports_keeper_refusal_text_and_ci_timing_http_status() {
+    use pg_worker_core::executable_test_support::write_private_executable;
     use std::fs;
 
     let dir = tempfile::tempdir().unwrap();
@@ -306,11 +307,7 @@ fn landing_reports_keeper_refusal_text_and_ci_timing_http_status() {
             r#"printf '%s\n' 'gh: Access denied (HTTP 403)' >&2; exit 1"#,
         ),
     ] {
-        let path = fixture.join(tool);
-        pg_worker_core::executable_test_support::write_executable(
-            &path,
-            format!("#!/bin/sh\n{body}\n"),
-        );
+        write_private_executable(fixture.join(tool), format!("#!/bin/sh\n{body}\n"));
     }
     let token = fixture.join("token");
     fs::write(&token, "fixture-token\n").unwrap();

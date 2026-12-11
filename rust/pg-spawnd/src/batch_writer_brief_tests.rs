@@ -1,4 +1,4 @@
-use super::{render, render_in, typed_keys, Cow, PREFIX};
+use super::{include_required_tests, render, render_in, typed_keys, Cow, PREFIX};
 use serde_json::{json, Value};
 
 const FIXTURE: &str = include_str!("../tests/fixtures/batch-writer-input.txt");
@@ -280,4 +280,24 @@ fn markdown_subsections_and_code_examples_are_preserved() {
     input["items"][0]["brief"] = json!(body);
     let text = format!("{PREFIX}{input}");
     assert!(render(&text).unwrap().contains(body.trim_end()));
+}
+
+/// Brief validation lists the exact missing test paths for the writer and reviewer.
+#[test]
+fn writer_brief_refuses_an_incomplete_required_test_list() {
+    let required = [
+        "rust/worker-core/tests/push_shared_target.rs".to_owned(),
+        "tests/test_preflight.py".to_owned(),
+    ];
+    let mut brief = "Plan item: p:TEST\n".to_owned();
+    include_required_tests(&mut brief, &required).unwrap();
+    assert!(brief.contains("Required test files:\n- rust/worker-core/tests/push_shared_target.rs\n- tests/test_preflight.py\n"));
+    assert_eq!(
+        include_required_tests(
+            &mut brief.replace("- tests/test_preflight.py\n", ""),
+            &required
+        )
+        .unwrap_err(),
+        "missing required test files: tests/test_preflight.py"
+    );
 }

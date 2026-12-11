@@ -97,7 +97,13 @@ fn writer_and_fast_checks_use_admitted_build_target() {
     assert_eq!(checks.get_program(), "plangraph");
     assert_eq!(
         checks.get_args().collect::<Vec<_>>(),
-        ["fast-checks", "--owned-worktree"]
+        [
+            "fast-checks",
+            "--owned-worktree",
+            "--retry-unchanged",
+            "--retry-base",
+            &host.base_pin()
+        ]
     );
     let (_, encoded) = checks.get_envs().find(|(key, _)| *key == PIN_ENV).unwrap();
     assert_eq!(

@@ -47,10 +47,23 @@ impl Exchanges {
             }
         }
     }
-    pub(in crate::http) fn finish(&self) {
+    /// Wait for completion up to a fixture-local bound without losing the signal.
+    pub(in crate::http) fn wait_for_completion(&self, wait: Duration) -> bool {
         if !self.client_done.get() {
-            self.complete.recv_timeout(WATCHDOG).unwrap();
+            match self.complete.recv_timeout(wait) {
+                Ok(()) => self.client_done.set(true),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(error) => panic!("fixture client completion: {error}"),
+            }
         }
+        self.client_done.get()
+    }
+
+    pub(in crate::http) fn finish(&self) {
+        assert!(
+            self.wait_for_completion(WATCHDOG),
+            "fixture client did not complete"
+        );
         assert_eq!(self.listener.accept().unwrap_err().kind(), WouldBlock);
     }
 }

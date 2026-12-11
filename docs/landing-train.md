@@ -283,3 +283,9 @@ schema 1 (`binaries.<name> = sha256`) and schema 2 (`binaries.<name>.sha256`), a
 whose files do not ship in a deployed unit or binary. When `PG_LANDING_HOSTS` or
 `PG_LAND_DEPLOY_HOSTS` is unset, host registry lookup falls back to the site config's
 `paths.hosts` (`~/.config/plangraph/hosts.json` by default).
+
+The tests workflow groups events by pull request and head. A completed full
+`ci-gate` records its result against the exact PR merge commit, and a subsequent
+label event reflects that result. Applying `ci-full` to an affected-only merge
+candidate makes it eligible for a full run. A PR marked `land-part` keeps the
+affected selection.

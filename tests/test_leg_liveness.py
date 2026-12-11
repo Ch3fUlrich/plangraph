@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -41,19 +42,41 @@ def test_probe_module_key_semantics():
 
 @pytest.mark.parametrize('success', [True, False])
 def test_commit_probe_and_timeout(monkeypatch, tmp_path, success):
+    from plangraph.spawner import leg_probe
     from plangraph.spawner.leg_probe import probe, key
     from plangraph.spawner.runner import SpawnerRunner
     from plangraph.planner.legs import DEFAULT_LEGS
     from plangraph.routing_support import leg_state
     from dataclasses import replace
-    # A workstation PATH can hold dozens of slow network mounts; each lookup then
-    # costs enough to spend the 0.3 s budget before dispatch. Keep only local dirs
-    # so the timeout still fires after the real probe launch.
+    # Keep tool lookups local while the injected clock exercises the dispatch boundary.
+    # The tripwire should observe this fixture, independent of concurrent work in the caller repo.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv('GIT_DIR', raising=False)
+    monkeypatch.delenv('GIT_WORK_TREE', raising=False)
     stub = tmp_path / 'bin'
     stub.mkdir()
     git_dir = os.path.dirname(shutil.which('git') or '/usr/bin/git')
     monkeypatch.setenv('PATH', os.pathsep.join(dict.fromkeys([str(stub), git_dir, '/usr/bin', '/bin'])))
     leg = replace(next(l for l in DEFAULT_LEGS if l.harness == 'agy'), roles=('implement',))
+    start = now = time.monotonic()
+    original_run_logs = leg_probe._run_logs
+    original_completion = leg_probe._await_completion
+
+    def delayed_inventory(runner):
+        nonlocal now
+        result = original_run_logs(runner)
+        now = start + 1.0
+        return result
+
+    async def completion(runner, job, deadline):
+        nonlocal now
+        if not success:
+            now = deadline
+        return await original_completion(runner, job, deadline)
+
+    monkeypatch.setattr(leg_probe, 'time', SimpleNamespace(monotonic=lambda: now, time=time.time))
+    monkeypatch.setattr(leg_probe, '_run_logs', delayed_inventory)
+    monkeypatch.setattr(leg_probe, '_await_completion', completion)
     roots = []
     async def factory(*args, **kwargs):
         roots.append(kwargs['cwd'])
@@ -63,8 +86,8 @@ def test_commit_probe_and_timeout(monkeypatch, tmp_path, success):
             code = 'import time; time.sleep(60)'
         return await asyncio.create_subprocess_exec(sys.executable, '-c', code, **kwargs)
     runner = SpawnerRunner(process_factory=factory)
-    result = asyncio.run(probe(runner, leg, timeout_s=3 if success else .3))
-    assert result['ok'] is success
+    result = asyncio.run(probe(runner, leg, timeout_s=60))
+    assert result['ok'] is success, result
     assert result['reason'] == ('' if success else 'timeout')
     assert 'state' not in result
     assert leg_state.leg_status(key(leg))['state'] == ('ok' if success else 'reprobe')

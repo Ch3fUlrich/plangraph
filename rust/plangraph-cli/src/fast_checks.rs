@@ -1,6 +1,10 @@
 //! Plan and run bounded local checks for the checkout.
+#[path = "fast_check_red.rs"]
+mod red;
 #[path = "fast_check_replay.rs"]
 mod replay;
+#[path = "fast_check_retry.rs"]
+mod retry;
 use pg_worker_core::cargo_build_target::PIN_ENV;
 use pg_worker_core::fast_check_stamp as stamp;
 use stamp::Check;
@@ -106,6 +110,13 @@ mod tests {
 struct Step {
     label: String,
     args: Vec<String>,
+}
+impl Step {
+    /// Test steps may continue after another test fails.
+    fn is_test(&self) -> bool {
+        self.label.ends_with("/test")
+            || matches!(self.label.as_str(), "affected-tests" | "rust-test-env")
+    }
 }
 fn step(label: &str, args: &[&str]) -> Step {
     Step {
@@ -238,11 +249,22 @@ fn execute(args: &[String]) -> Result<()> {
     let mut base = "origin/main".to_string();
     let mut dry = false;
     let mut owned = false;
+    let mut train = false;
+    let mut rust_test_plan = false;
+    let mut retry_unchanged = false;
+    let mut retry_base = None;
     let mut files = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--plan" => dry = true,
+            "--train" => train = true,
+            "--retry-unchanged" => retry_unchanged = true,
+            "--retry-base" => {
+                index += 1;
+                retry_base = Some(args.get(index).ok_or("--retry-base requires a revision")?);
+            }
+            "--rust-test-plan" => rust_test_plan = true,
             "--owned-worktree" => owned = true,
             "--base" => {
                 index += 1;
@@ -256,6 +278,19 @@ fn execute(args: &[String]) -> Result<()> {
         }
         index += 1;
     }
+    if retry_base.is_some() && !retry_unchanged {
+        return Err("--retry-base requires --retry-unchanged".into());
+    }
+    if rust_test_plan {
+        if owned || train || files.is_some() {
+            return Err("--rust-test-plan requires a real affected diff".into());
+        }
+        let (_, paths) = gate::inputs(&root, &base, None, true)?;
+        return selector::print_rust_test_plan(&root, &paths);
+    }
+    if train {
+        gate::require_train(&root)?;
+    }
     if owned {
         if dry || files.is_some() {
             return Err("--owned-worktree checks the committed HEAD and cannot be used with --plan or --files".into());
@@ -267,7 +302,7 @@ fn execute(args: &[String]) -> Result<()> {
         selection,
         steps,
         _scratch,
-    } = gate.plan(&root, &base, &paths)?;
+    } = gate.plan(&root, &base, &paths, train)?;
     print!("{selection}");
     if dry {
         for step in steps {
@@ -275,6 +310,9 @@ fn execute(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
+    let retry_paths = retry_base
+        .map(|base| gate::inputs(&root, base, None, true).map(|(_, paths)| paths))
+        .transpose()?;
     replay::verify(&root, &base)?;
     // Git's diff guard does not report CRLF consistently across core.whitespace settings.
     for path in &paths {
@@ -321,17 +359,20 @@ fn execute(args: &[String]) -> Result<()> {
         None
     };
     let mut failures = Vec::new();
+    let mut red_tests = Vec::new();
     let mut checks = Vec::new();
     let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
     for step in steps {
+        let test = step.is_test();
+        if !failures.is_empty() && !test {
+            continue;
+        }
         let tick = Instant::now();
         let mut command = Command::new(&step.args[0]);
-        if step.label.ends_with("/test")
-            || matches!(step.label.as_str(), "affected-tests" | "rust-test-env")
-        {
+        if test {
             replay::scrub_test_env(&mut command);
         }
-        if step.label == "pg-worker/test" {
+        if step.label.starts_with("pg-worker/") && step.label.ends_with("/test") {
             command
                 .env_remove("PG_JAIL_BIN")
                 .env_remove("PG_RECORD_DIR")
@@ -350,8 +391,15 @@ fn execute(args: &[String]) -> Result<()> {
             .env("FILESIZE_REQUIRE_BASE", &base)
             .env("NEWCODE_BASE", &base)
             .env("CHANGELOG_BASE", &base);
-        if step.label == "pg-worker/test" {
-            command.args(["--", "--show-output"]);
+        if step.label.starts_with("pg-worker/") && step.label.ends_with("/test") {
+            if !step.args.iter().skip(12).any(|arg| arg == "--") {
+                command.arg("--");
+            }
+            command.arg("--show-output");
+        }
+        let range_start = red_tests.len();
+        if retry_unchanged && step.label == "affected-tests" {
+            command.env("PG_AFFECTED_SINGLE_ATTEMPT", "1");
         }
         let status = if let Some((pin, encoded, _mount, target, cargo_path)) = &cargo {
             if let Some(path) = cargo_path {
@@ -362,11 +410,15 @@ fn execute(args: &[String]) -> Result<()> {
                 .env("CARGO_BUILD_BUILD_DIR", &target.path)
                 .env(PIN_ENV, encoded)
                 .env("CARGO_INCREMENTAL", "0");
-            if step.label != "pg-worker/test" {
+            if !(step.label.starts_with("pg-worker/") && step.label.ends_with("/test")) {
                 command.env("PG_JAIL_BIN", jail_binary(&target.path));
             }
             pin.revalidate().map_err(|error| error.to_string())?;
-            run_step(&mut command, &step.args[0], target)
+            if matches!(step.label.as_str(), "affected-tests" | "rust-test-env") {
+                red::pytest(&mut command, &mut red_tests)
+            } else {
+                run_step(&mut command, &step.args[0], target, &mut red_tests)
+            }
         } else {
             for key in [
                 "CARGO_TARGET_DIR",
@@ -378,9 +430,37 @@ fn execute(args: &[String]) -> Result<()> {
             ] {
                 command.env_remove(key);
             }
-            pg_worker_core::stall::spawn_retrying(&mut command).and_then(|mut child| child.wait())
+            if matches!(step.label.as_str(), "affected-tests" | "rust-test-env") {
+                red::pytest(&mut command, &mut red_tests)
+            } else {
+                pg_worker_core::stall::spawn_retrying(&mut command)
+                    .and_then(|mut child| child.wait())
+            }
         }
         .map_err(|error| error.to_string())?;
+        let mut success = status.success();
+        if retry_unchanged
+            && retry::is_test_failure(&step, status.code())
+            && red_tests.len() > range_start
+        {
+            let lease = cargo.as_ref().map(|(_, _, _, target, _)| target);
+            let still_red = red_tests
+                .split_off(range_start)
+                .into_iter()
+                .filter(|failure| {
+                    !retry::replay(
+                        &root,
+                        retry_paths.as_deref().unwrap_or(&paths),
+                        &step,
+                        &command,
+                        failure,
+                        lease,
+                    )
+                })
+                .collect::<Vec<_>>();
+            success = still_red.is_empty();
+            red_tests.extend(still_red);
+        }
         let seconds = tick.elapsed().as_secs_f64();
         #[rustfmt::skip]
         println!(
@@ -390,16 +470,28 @@ fn execute(args: &[String]) -> Result<()> {
         );
         checks.push(stamp::Check {
             label: step.label.clone(),
-            rc: status.code().unwrap_or(-1),
+            rc: if success {
+                0
+            } else {
+                status.code().unwrap_or(-1)
+            },
             seconds,
         });
-        if !status.success() {
+        if !success {
             failures.push(step.label);
-            // Missing pytest is a precondition failure, not permission to skip Rust tests.
-            break;
+            if !test {
+                break;
+            }
         }
     }
-    finish(start.elapsed(), &checks, &failures, results.as_deref())
+    let result = finish(start.elapsed(), &checks, &failures, results.as_deref());
+    if !red_tests.is_empty() {
+        println!("fast-checks red tests:");
+        for test in red_tests {
+            println!("{test}");
+        }
+    }
+    result
 }
 
 fn finish(wall: Duration, checks: &[Check], failures: &[String], to: Option<&Path>) -> Result<()> {

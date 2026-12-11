@@ -103,6 +103,12 @@ impl Host {
             &self.repo,
         )?
         .into_owned();
+        if let Some(files) = request["card"]["files"].as_array() {
+            let paths = files.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+            let required =
+                pg_spawnd::batch_writer_brief::named_tests(&self.repo, &self.repo, &paths)?;
+            pg_spawnd::batch_writer_brief::include_required_tests(&mut self.brief, &required)?;
+        }
         self.effort = writer_effort(&request["card"])?;
         self.review_override = super::review_route::review_override(&request["card"])?;
         Ok(())

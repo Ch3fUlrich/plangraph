@@ -16,10 +16,10 @@ open PR head plus one for main and does not grow with run history.
 
 `--dry-run` prints proposed actions without writing state, rerunning jobs or
 calling keeper. `--keeper` creates priority 10 lanes for main failures under
-`plangraph:PH-ORCH-SETUP` using the keeper CLI's `PG_URL` and `PG_TOKEN_FILE`.
+`plangraph:MAIN-CI-HEALTH` using the keeper CLI's `PG_URL` and `PG_TOKEN_FILE`.
 The CLI loads `~/.config/plangraph/plangraph.env` (or `PLANGRAPH_ENV_FILE`);
 process environment overrides file values. The token must be allowed to create
-lanes in plangraph and attach them to the active PH-ORCH-SETUP parent. A missing
+lanes in plangraph and attach them to the active MAIN-CI-HEALTH parent. A missing
 or terminal parent is reported; ci-watch never changes that parent. Keeper
 uses its project default review tier. Keeper outages leave tasks locally
 for the next invocation to retry; delivery errors never stop other local tasks.
@@ -119,3 +119,12 @@ until `plangraph ci-watch --ack=<id>`, and escalated to plan-order after 15 minu
 The handler tracks the full runs of main's current tip by run id, whatever ref they ran on and whether or not the train
 pull request is still open. It creates the fix task of rule 3.46 when main reads red and cancels it in the keeper when main
 reads green again (a failed cancel stays open and is retried on the next pass).
+
+Main failures attach their fix lanes to the `MAIN-CI-HEALTH` Keeper goal. CI-watch
+creates the goal on the first main failure. When main turns green, it records
+D-7203 with the cancellation so Keeper can repair the open goal dependency.
+
+For an existing open fix lane still attached to an orchestration phase, use one
+Keeper operation batch to attach it to `MAIN-CI-HEALTH` and remove the phase
+dependency. Record the migration decision for the affected lanes. Read back each
+lane and its two parent edges before applying the batch.

@@ -98,7 +98,8 @@ def test_a_push_of_a_tested_commit_selects_no_heavy_job(tmp_path, capsys):
 
 def test_a_push_of_any_other_commit_runs_everything(tmp_path, capsys):
     out = run_select(tmp_path, capsys, "push", good(tree="b" * 40))
-    assert {out[s] for s in ci_select.SUITES} == {"true"} and out["full"] == "true" and "tested" not in out
+    assert out["full"] == "false" and out["affected"] == "true" and "tested" not in out
+    assert out["pytest"] == "true" and out["pytest-postgres"] == "false"
 
 
 def test_a_pull_request_event_never_skips_on_evidence(tmp_path, capsys):
@@ -332,7 +333,7 @@ def test_workflow_reuses_only_eligible_proof_and_preserves_ordinary_ci(tmp_path,
                REUSE_FULL="false" if case == "outside_scope" else "true", CI_FULL_DISPATCH_ACTOR_ID=str(APP),
                GITHUB_REPOSITORY=REPO, GITHUB_REPOSITORY_ID=str(REPO_ID), GITHUB_RUN_ID="100", GITHUB_SHA=merge,
                GITHUB_WORKFLOW_SHA=merge, GH_TOKEN="" if case == "no_token" else "fixture-token",
-               LAND_CREATOR_ID="", BASE_SHA=base, HEAD_SHA=head, PR_BASE_REF="main", PR_HEAD_REF="part", PR_LABELS="[]")
+               LAND_CREATOR_ID="", BASE_SHA=base, HEAD_SHA=head, PR_BASE_REF="main", PR_HEAD_REF="part" if case == "outside_scope" else "land/train-fixture", PR_LABELS="[]")
     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=repo, env=env,
                             text=True, capture_output=True, check=True)
     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())

@@ -129,7 +129,13 @@ impl Host {
         }
         let mut command = self.command("plangraph");
         command
-            .args(["fast-checks", "--owned-worktree"])
+            .args([
+                "fast-checks",
+                "--owned-worktree",
+                "--retry-unchanged",
+                "--retry-base",
+            ])
+            .arg(self.base_pin())
             .env("PLANGRAPH_STATE_DIR", &self.state)
             .env("PG_FAST_CHECK_RUN_ID", &self.run_id)
             // A busy pool is a queue, not a failed check: the longest wait the checks accept.

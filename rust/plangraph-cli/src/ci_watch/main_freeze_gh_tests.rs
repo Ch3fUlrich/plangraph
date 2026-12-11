@@ -225,6 +225,10 @@ fn a_train_failure_reaches_its_recorded_writer_and_defines_no_fix_lane() {
     other.head = "pr-8".into();
     assert!(!route_or_define(dir.path(), &mut other, 100, |_| panic!("PR keeper lane")).unwrap());
     other.pr = None;
+    assert!(!route_or_define(dir.path(), &mut other, 100, |_| panic!(
+        "unresolved PR keeper lane"
+    ))
+    .unwrap());
     other.head = "main".into();
     assert!(route_or_define(dir.path(), &mut other, 100, |_| Ok(true)).unwrap());
 }
