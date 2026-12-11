@@ -1,8 +1,9 @@
 # pytest 9.2 reads nodeid from Node._id; pytest-xdist 3.8.0 still writes the
 # --dist loadgroup suffix to _nodeid, so groups are lost and the contract
-# files split across workers (test_zz_coverage). Lift once xdist catches up.
-pytest<9.2
-pytest-xdist
+# files split across workers (test_zz_coverage). pytest-xdist 3.9.0 writes it to
+# Node._id, which pytest below 9.2 does not read: the two move together.
+pytest==9.1.1
+pytest-xdist==3.8.0
 # Offline OpenCode review config contract uses Draft 2020-12 validation.
 jsonschema>=4
 pyyaml
