@@ -1,0 +1,1 @@
+- Include integration scopes for cross-part and unchanged readers and expose one witnessed integration anchor only after joined approval.

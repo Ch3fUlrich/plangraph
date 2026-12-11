@@ -20,7 +20,7 @@ pub(crate) fn verdict(
         }
         let paths: Vec<String> = serde_json::from_value(record["review_group"]["paths"].clone())
             .map_err(|_| "split seat paths are invalid")?;
-        let mut seat = super::review::review_record_verdict(
+        let mut seat = super::review::scoped_review_record_verdict(
             state,
             record,
             record["head_sha"]
@@ -52,7 +52,12 @@ pub(crate) fn verdict(
         SeatVerdict::Pass if seats.iter().all(|seat| seat["verdict"] == "ACCEPT") => "ACCEPT",
         _ => "no_verdict",
     };
-    let mut result = seats.first().cloned().unwrap_or_else(|| json!({}));
+    let mut result = seats
+        .iter()
+        .find(|seat| seat["run_id"] == group["receipt_run_id"])
+        .or_else(|| seats.first())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     result["head"] = json!(head);
     result["verdict"] = json!(review);
     result["status"] = json!(if review == "no_verdict" {

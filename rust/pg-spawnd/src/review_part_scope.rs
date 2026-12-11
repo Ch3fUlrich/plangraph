@@ -37,6 +37,7 @@ impl PartDispatch<'_> {
         json!({
             "seat_group": self.group, "index": self.index+1, "total": self.manifest.parts.len(),
             "paths": self.manifest.parts[self.index].paths,
+            "name": self.manifest.parts[self.index].name,
             "manifest_digest": self.digest, "patch_digest": self.manifest.parts[self.index].digest,
             "base": self.manifest.base, "head": self.manifest.head,
         })
@@ -239,6 +240,12 @@ pub(crate) fn joint_plan(args: &Args, legs: &[Value]) -> Result<ScopePlan, ToolE
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| core::digest(args["prompt"].as_str().unwrap_or("").as_bytes()));
+    let criteria = args["prompt"].as_str().unwrap_or("");
+    let checkout = args["card"]["review_checkout"]
+        .as_str()
+        .map(Path::new)
+        .unwrap_or(&range.root);
+    core::add_integration_parts(&mut plan, checkout, &files, criteria);
     Ok(ScopePlan {
         plan,
         limits: combined,
@@ -289,17 +296,24 @@ pub(crate) fn attach(
     }
     let path = format!("out/plangraph-review-{run_id}.patch");
     if !dry {
+        let observed = crate::cli_review::git(&launch.cwd, &["rev-parse", "HEAD"])?;
+        if observed != part.manifest.head {
+            return Err(parameter(
+                "review patch checkout moved since manifest planning",
+            ));
+        }
         write_patch(&launch.cwd, &path, part.bytes)?;
     }
     let mut prefix = format!("{banner}Pinned review head {}. Read your diff with one plain command: cat {path}\nUse one plain command per shell call, without pipes or chained commands.\nPart map:\n", part.manifest.head);
     for (index, other) in part.manifest.parts.iter().enumerate() {
         prefix.push_str(&format!(
-            "{}: {}\n",
+            "{} {}: {}\n",
             index + 1,
+            other.name.as_deref().unwrap_or("files"),
             core::escape_payload(other.paths.join(", ").as_bytes())
         ));
     }
-    prefix.push('\n');
+    prefix.push_str("Echo the exact HEAD, list FILES READ, give TEST-GAMING, and finish with the review verdict.\n\n");
     crate::prompt_prefix::prepend(launch, &prefix)
         .map_err(|_| parameter("unsafe review prompt carrier"))?;
     let text = launch.prompt.as_deref().unwrap_or("");

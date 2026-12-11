@@ -96,6 +96,13 @@ pub fn validate_review_join(
 ) -> Result<SeatVerdict, String> {
     let manifest: ReviewManifest = serde_json::from_value(group["manifest"].clone())
         .map_err(|_| "split review manifest missing or malformed")?;
+    if !manifest
+        .parts
+        .iter()
+        .any(|part| part.name.as_deref() == Some("integration"))
+    {
+        return Err("split review manifest has no integration scope".into());
+    }
     if group["manifest_digest"].as_str() != Some(&manifest.digest()) {
         return Err("split review manifest digest differs".into());
     }

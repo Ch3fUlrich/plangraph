@@ -31,3 +31,8 @@ Exact head SHA: $head_sha
 Changed public symbols: $public_symbols
 Callers of changed public symbols: $callers
 Affected test output (paths): $test_output_paths
+
+
+When a review names an integration scope, check the changed contracts against the
+listed callers and readers, including unchanged files. Verify text-search matches
+before treating them as calls. Report any contract or reader you could not check.

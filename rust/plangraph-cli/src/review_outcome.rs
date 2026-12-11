@@ -129,7 +129,10 @@ pub(super) fn evaluate_seat_record(
             test_gaming = TestGaming::Yes;
         }
     }
-    let passed = verdict == Some(SeatVerdict::Pass) && test_gaming == TestGaming::No;
+    // A joined review group is judged by its join receipt, not by one seat.
+    let passed = record["review_group"]["manifest_digest"].is_null()
+        && verdict == Some(SeatVerdict::Pass)
+        && test_gaming == TestGaming::No;
     let paths_summary = if paths.is_empty() {
         "all".to_owned()
     } else if paths.len() <= 3 {
