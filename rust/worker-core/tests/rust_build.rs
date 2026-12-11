@@ -103,7 +103,7 @@ fn host_profile_override_reaches_the_unit_environment() {
     let profile =
         HostProfile::parse("host = \"a-host\"\n[rust_build]\nmin_jobs = 8\nincremental = false\n")
             .unwrap();
-    let env = profile.env("/home/x", 0, &|_| None);
+    let env = profile.env("/fixture-home", 0, &|_| None);
     assert_eq!(env[rust_build::ENV_MIN_JOBS], "8");
     assert_eq!(env[rust_build::ENV_INCREMENTAL], "false");
     assert!(HostProfile::parse("host = \"a-host\"\n[rust_build]\nmin_jobs = 0\n").is_err());
@@ -140,7 +140,8 @@ fn no_build_path_hard_codes_cargo_settings() {
     for file in files {
         // The builder itself, and the fixed four-job scratch jobs of the CI runner (CI never
         // builds incrementally and the jobs run in their own container).
-        if file.ends_with("worker-core/src/rust_build.rs") || file.ends_with("tools/dell_ci_jobs.py")
+        if file.ends_with("worker-core/src/rust_build.rs")
+            || file.ends_with("tools/dell_ci_jobs.py")
         {
             continue;
         }

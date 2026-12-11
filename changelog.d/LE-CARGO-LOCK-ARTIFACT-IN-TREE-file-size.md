@@ -1,0 +1,1 @@
+Split the native writer test driver out of its test file and trim blank lines in the admission overflow tests to keep the existing test IDs within the file-size cap. Restore the native lint runner build and use a synthetic home in the Cargo profile fixture.

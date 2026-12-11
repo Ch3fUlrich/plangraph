@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from registry_route_util import use_projected_overflow_config
-
 from plangraph.spawner import seat_spawn as a, overflow, host_ready
 from plangraph.spawner.seat_spawn import SeatSpawnMixin
 
@@ -113,7 +112,6 @@ def test_unnamed_spawn_launches_on_the_admitted_drive(setup, monkeypatch, tmp_pa
     monkeypatch.setattr(a, 'admission_window', lambda: 30 if queued else 0)
     recheck = Mock(side_effect=lambda delay: free.update({alternate: 20}))
     monkeypatch.setattr(a, '_sleep', recheck)
-
     async def launch(card=None, prompt='', *, cwd=None):
         return {'status': 'running', 'cwd': cwd}
     monkeypatch.setattr(service, '_spawn', launch)
@@ -143,7 +141,6 @@ def test_healthy_work_drive_cannot_mask_another_filesystem_below_floor(
     monkeypatch.setattr(a, 'resources', lambda service: (0, 8000))
     monkeypatch.setattr(a, 'admission_window', lambda: 0)
     monkeypatch.setenv('PLANGRAPH_WORK_DRIVES', json.dumps([{'path': str(alternate_checkout), 'disk_floor_gb': 5}]))
-
     result = service.admit_spawn({})
     assert result['status'] == 'refused'
     assert 'disk_low: free 1.00 GB, floor 5 GB' in result['reason']
@@ -722,7 +719,6 @@ def test_build_review_refuses_remote_orchestration_route(orchestration, monkeypa
 
 def test_native_disk_refusal_is_terminal_and_notifies_named_parent(tmp_path, monkeypatch):
     from plangraph.spawner import host_ready, seat_spawn
-
     state = tmp_path / 'state'
     keeper = Mock()
     service = overflow.cli.SpawnService(state=state, keeper_sink=keeper)
@@ -748,7 +744,6 @@ def test_native_disk_refusal_is_terminal_and_notifies_named_parent(tmp_path, mon
 def test_native_queue_checks_the_lane_before_it_publishes_an_owning_record(tmp_path, monkeypatch):
     from plangraph.routing_errors import SpawnRefused
     from plangraph.spawner import host_ready, seat_spawn
-
     service = overflow.cli.SpawnService(state=tmp_path / 'state', keeper_sink=Mock())
     monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '60')
     monkeypatch.setattr(seat_spawn, 'resources', lambda service: (0, 100))
@@ -776,7 +771,6 @@ def test_native_spawn_cli_returns_nonzero_for_zero_exit_refusal(tmp_path, monkey
 
 def test_placed_native_writer_retries_a_cleared_cache_cap(tmp_path, monkeypatch):
     from plangraph.spawner import host_ready, seat_spawn
-
     service = overflow.cli.SpawnService(state=tmp_path / 'state', keeper_sink=Mock())
     monkeypatch.setenv('PLANGRAPH_PLACED_HOST', 'fixture')
     monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '60')
