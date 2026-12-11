@@ -80,3 +80,78 @@ fn completed_build_warns_with_the_paths_and_parts_that_overlap() {
         "{lines:?}"
     );
 }
+
+#[test]
+fn three_waiting_trains_use_one_new_build_and_keep_their_review_receipts() {
+    use super::super::cli::{build_combined_train, Build};
+    use super::super::main_state::State;
+
+    let fx = Fx::new();
+    let original_base = fx.base();
+    let mut manifests = Vec::new();
+    let mut ready = Vec::new();
+    for number in 1..=3 {
+        let head = fx.commit(&original_base, &format!("part-{number}.txt"), "work\n");
+        ready.push(part(number, &head, None));
+        let mut input = fx.input(vec![ready.last().unwrap().clone()], "", None);
+        input.build = format!("waiting-{number}");
+        manifests.push(build(&input).unwrap().manifest.unwrap());
+    }
+    let base = fx.commit(&original_base, "landed.txt", "new main\n");
+    let output = tempfile::tempdir().unwrap();
+    let combined = Build {
+        repo: fx.path().to_owned(),
+        base: base.clone(),
+        name: "combined".into(),
+        parts: ready.clone(),
+        attributes: String::new(),
+        cap: None,
+        out: output.path().to_owned(),
+        branch: "land/train-combined".into(),
+        resolutions: vec![],
+        protected: vec![],
+        open: BuildOpen {
+            build: "combined".into(),
+            policy_version: git::POLICY_VERSION.into(),
+            base: base.clone(),
+            grant_digest: "fixture".into(),
+            snapshot_position: 1,
+        },
+    };
+    let mut stale = manifests.clone();
+    stale[0].parts[0].receipt.run_id = "run-unrelated".into();
+    assert!(
+        build_combined_train(&combined, &State::Green, &base, &stale)
+            .unwrap_err()
+            .contains("READY")
+    );
+    let mut capped = combined.clone();
+    capped.cap = Some(2);
+    assert!(
+        build_combined_train(&capped, &State::Green, &base, &manifests)
+            .unwrap_err()
+            .contains("left out")
+    );
+    assert!(g(fx.path(), &["branch", "--list", "land/train-*"]).is_empty());
+
+    build_combined_train(&combined, &State::Green, &base, &manifests).unwrap();
+    let manifest: Manifest = serde_json::from_slice(
+        &std::fs::read(output.path().join("combined.manifest.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest.base, base);
+    assert_eq!(manifest.parts.len(), 3);
+    for (built, input) in manifest.parts.iter().zip(&ready) {
+        assert_eq!(built.receipt, input.receipt);
+    }
+    verify_manifest(fx.path(), &manifest, &ready).unwrap();
+    assert_eq!(
+        g(fx.path(), &["branch", "--list", "land/train-*"]),
+        "land/train-combined"
+    );
+    assert_eq!(
+        g(fx.path(), &["rev-parse", "land/train-combined"]),
+        manifest.train_sha
+    );
+    assert!(build_combined_train(&combined, &State::Green, &base, &manifests).is_err());
+}

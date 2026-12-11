@@ -116,6 +116,85 @@ fn in_base(repo: &Path, base: &str, sha: &str) -> bool {
     git::is_ancestor(repo, sha, base).unwrap_or(false)
 }
 
+/// Check that the new READY selection is exactly the set of parts in the waiting trains.
+pub(super) fn check_combined_parts(
+    repo: &Path,
+    base: &str,
+    name: &str,
+    manifests: &[Manifest],
+    ready: &[PartIn],
+) -> Result<(), String> {
+    if manifests.len() < 2 || !super::chain::full_sha(base) {
+        return Err("combine: needs at least two waiting trains and a full main commit ID".into());
+    }
+    let mut names = BTreeSet::new();
+    let mut heads = BTreeSet::new();
+    let mut union = BTreeMap::new();
+    for manifest in manifests {
+        if manifest.parts.is_empty()
+            || manifest.build == name
+            || !names.insert(&manifest.build)
+            || !heads.insert(&manifest.train_sha)
+        {
+            return Err(format!(
+                "combine: empty or repeated source {}",
+                manifest.build
+            ));
+        }
+        if !super::chain::full_sha(&manifest.base)
+            || !super::chain::full_sha(&manifest.train_sha)
+            || !git::is_ancestor(repo, &manifest.base, base)?
+            || !git::is_ancestor(repo, &manifest.base, &manifest.train_sha)?
+            || git::is_ancestor(repo, &manifest.train_sha, base)?
+        {
+            return Err(format!(
+                "combine: source {} must be waiting on an ancestor of {base}",
+                manifest.build
+            ));
+        }
+        for part in &manifest.parts {
+            if !super::chain::full_sha(&part.head)
+                || !git::is_ancestor(repo, &part.head, &manifest.train_sha)?
+                || git::is_ancestor(repo, &part.head, base)?
+            {
+                return Err(format!(
+                    "combine: part #{} is absent from its source or already landed",
+                    part.pr
+                ));
+            }
+            let input = PartIn {
+                pr: part.pr,
+                head: part.head.clone(),
+                parent: part.parent.clone(),
+                receipt: part.receipt.clone(),
+            };
+            if union
+                .insert(part.pr, input.clone())
+                .is_some_and(|old| old != input)
+            {
+                return Err(format!(
+                    "combine: part #{} has conflicting source entries",
+                    part.pr
+                ));
+            }
+        }
+    }
+    for part in ready {
+        if union.remove(&part.pr).as_ref() != Some(part) {
+            return Err(format!(
+                "combine: READY part #{} differs from the waiting trains",
+                part.pr
+            ));
+        }
+    }
+    if let Some(pr) = union.keys().next() {
+        return Err(format!(
+            "combine: part #{pr} is missing from the READY selection"
+        ));
+    }
+    Ok(())
+}
+
 /// Builds the train on a detached checkout and returns manifest and result. The caller pushes nothing here.
 pub fn build(input: &BuildInput) -> Result<Outcome, String> {
     for part in &input.parts {
@@ -284,6 +363,29 @@ pub fn publish(repo: &Path, branch: &str, manifest: &Manifest) -> Result<(), Str
         ],
     )
     .map(|_| ())
+}
+
+/// Reserve a fresh combined train branch, then save its push manifest.
+pub(super) fn publish_combined(
+    repo: &Path,
+    branch: &str,
+    manifest: &Manifest,
+) -> Result<(), String> {
+    if !super::push::is_train_branch(branch) {
+        return Err("combine: choose a fresh land/train-* branch".into());
+    }
+    let reference = format!("refs/heads/{branch}");
+    let absent = "0".repeat(40);
+    git::out(
+        repo,
+        &["update-ref", &reference, &manifest.train_sha, &absent],
+    )?;
+    if let Err(error) = super::push::write_manifest(repo, branch, manifest) {
+        git::out(repo, &["update-ref", "-d", &reference, &manifest.train_sha])
+            .map_err(|cleanup| format!("{error}. Cannot remove {reference}: {cleanup}"))?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// The gate's proof that the train branch is exactly the manifest: closure, own commits, the whole

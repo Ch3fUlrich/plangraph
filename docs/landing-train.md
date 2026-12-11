@@ -43,6 +43,12 @@ Adopted resolutions come from the replay of `--resolution-log`, bound to the bui
 snapshot order. `plangraph land-train verify` repeats the proof with `--manifest`, `--parts` (the selection the verifier
 recomputed), `--open`, `--freeze` and `--result`.
 
+To combine waiting trains, pass `build --combine MANIFESTS.json` with a JSON array of their manifests
+and `--parts` with the current READY selection. The selection must match the union of source parts,
+including their heads, parents, and review receipts. The builder replays the union on current main
+and publishes a fresh branch only if every part fits. Push the combined branch through the regular
+train push and CI path.
+
 `verify --delta-out FILE` exports a replay artifact with the frozen base, train head, policy and each merge's
 parents, actual tree and replay tree. For an adopted resolution it includes the diff from Git's conflict
 tree to the committed tree. Each standalone resolution carries its commit and first parent, patch,
