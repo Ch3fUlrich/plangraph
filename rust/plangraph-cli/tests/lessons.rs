@@ -1,6 +1,11 @@
+use serde_json::json;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::net::TcpListener;
+use std::path::PathBuf;
+
+#[path = "lessons/keeper_fixture.rs"]
+mod keeper_fixture;
+use keeper_fixture::{command, item, keeper, lessons, seen, stdout};
 
 const FIXTURE: &str = include_str!("fixtures/lessons/catalogue.jsonl");
 
@@ -9,26 +14,6 @@ fn catalogue() -> (tempfile::TempDir, PathBuf) {
     let path = root.path().join("catalogue.jsonl");
     fs::write(&path, FIXTURE).unwrap();
     (root, path)
-}
-
-fn lessons(catalogue: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_plangraph"))
-        .arg("lessons")
-        .args(args)
-        .arg("--catalogue")
-        .arg(catalogue)
-        .output()
-        .unwrap()
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn line_of<'a>(text: &'a str, key: &str) -> &'a str {
-    text.lines()
-        .find(|line| line.contains(&format!("\"key\":\"{key}\"")))
-        .unwrap()
 }
 
 #[test]
@@ -78,40 +63,30 @@ fn search_honours_the_limit() {
 #[test]
 fn seen_counts_a_recurrence_records_the_note_and_leaves_other_lines_unchanged() {
     let (_root, path) = catalogue();
-    let output = lessons(
+    let (output, requests) = seen(
         &path,
-        &[
-            "seen",
-            "plangraph:LE-SHARED-TARGET-LOCK",
-            "--note",
-            "writers blocked again",
-        ],
+        "plangraph:LE-SHARED-TARGET-LOCK",
+        "open",
+        0,
+        "writers blocked again",
     );
+    assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE);
     assert!(output.status.success(), "{output:?}");
-    let text = stdout(&output);
-    assert!(
-        text.contains("plangraph:LE-SHARED-TARGET-LOCK recurrences 1"),
-        "{text}"
+    assert!(stdout(&output).contains("plangraph:LE-SHARED-TARGET-LOCK recurrences 1"));
+    let calls: Vec<_> = requests.try_iter().collect();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.starts_with("GET /v1/show?"));
+    assert!(calls[1].0.starts_with("POST /v1/incident"));
+    assert_eq!(
+        calls[1].1,
+        json!({"key":"plangraph:LE-SHARED-TARGET-LOCK","text":"writers blocked again"})
     );
-    assert!(!text.contains("reopen:"), "{text}");
-    let after = fs::read_to_string(&path).unwrap();
-    let line = line_of(&after, "plangraph:LE-SHARED-TARGET-LOCK");
-    assert!(line.contains("\"recurrences\":1"), "{line}");
-    assert!(line.contains("writers blocked again"), "{line}");
-    for key in [
-        "plangraph:LE-DISK-FULL",
-        "plangraph:LE-SEAT-QUOTA",
-        "plangraph:LE-STALE-HOOK",
-    ] {
-        assert_eq!(line_of(&after, key), line_of(FIXTURE, key));
-    }
-    assert_eq!(after.lines().count(), FIXTURE.lines().count());
 }
 
 #[test]
 fn seen_accepts_the_id_without_its_project() {
     let (_root, path) = catalogue();
-    let output = lessons(&path, &["seen", "LE-SHARED-TARGET-LOCK", "--note", "again"]);
+    let (output, _requests) = seen(&path, "LE-SHARED-TARGET-LOCK", "open", 0, "again");
     assert!(output.status.success(), "{output:?}");
     assert!(stdout(&output).contains("plangraph:LE-SHARED-TARGET-LOCK recurrences 1"));
 }
@@ -119,15 +94,14 @@ fn seen_accepts_the_id_without_its_project() {
 #[test]
 fn second_recurrence_of_a_cancelled_lesson_prints_a_define_command_for_a_successor() {
     let (_root, path) = catalogue();
-    let output = lessons(
+    let (output, requests) = seen(
         &path,
-        &[
-            "seen",
-            "plangraph:LE-STALE-HOOK",
-            "--note",
-            "hook judged with old tools on 12-06",
-        ],
+        "plangraph:LE-STALE-HOOK",
+        "cancelled",
+        1,
+        "hook judged with old tools on 12-06",
     );
+    assert_eq!(requests.try_iter().count(), 1);
     assert!(output.status.success(), "{output:?}");
     let text = stdout(&output);
     assert!(
@@ -162,30 +136,31 @@ fn second_recurrence_of_a_cancelled_lesson_prints_a_define_command_for_a_success
 #[test]
 fn second_recurrence_of_an_open_lesson_prints_an_incident_command() {
     let (_root, path) = catalogue();
-    let text = stdout(&lessons(
+    let (output, requests) = seen(
         &path,
-        &[
-            "seen",
-            "plangraph:LE-DISK-FULL",
-            "--note",
-            "disk full on 12-06",
-        ],
-    ));
-    assert!(
-        text.contains(
-            "reopen: pg incident plangraph:LE-DISK-FULL --text 'recurrence 2: disk full on 12-06'"
-        ),
-        "{text}"
+        "plangraph:LE-DISK-FULL",
+        "open",
+        1,
+        "disk full on 12-06",
     );
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("plangraph:LE-DISK-FULL recurrences 2"));
+    let calls: Vec<_> = requests.try_iter().collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1["text"], "disk full on 12-06");
 }
 
 #[test]
 fn second_recurrence_of_a_lesson_in_review_prints_the_reopen_verb() {
     let (_root, path) = catalogue();
-    let text = stdout(&lessons(
+    let (output, _requests) = seen(
         &path,
-        &["seen", "plangraph:LE-SEAT-QUOTA", "--note", "it's back"],
-    ));
+        "plangraph:LE-SEAT-QUOTA",
+        "in_review",
+        1,
+        "it's back",
+    );
+    let text = stdout(&output);
     assert!(
         text.contains("reopen: pg reopen plangraph:LE-SEAT-QUOTA D-NNN --reason 'recurrence 2: it'\\''s back'"),
         "{text}"
@@ -195,7 +170,13 @@ fn second_recurrence_of_a_lesson_in_review_prints_the_reopen_verb() {
 #[test]
 fn seen_refuses_an_unknown_key_and_leaves_the_file_alone() {
     let (_root, path) = catalogue();
-    let output = lessons(&path, &["seen", "plangraph:LE-NOPE", "--note", "x"]);
+    let (mut cmd, requests) = keeper(&path, vec![("404 Not Found", json!({"error":"not_found"}))]);
+    let output = cmd
+        .args(["seen", "plangraph:LE-NOPE", "--note", "x", "--catalogue"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(requests.try_iter().count(), 1);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE);
 }
@@ -227,21 +208,30 @@ fn search_and_seen_find_the_catalogue_above_a_nested_working_directory() {
     fs::write(&path, FIXTURE).unwrap();
     let nested = root.path().join("rust/plangraph-cli/src");
     fs::create_dir_all(&nested).unwrap();
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_plangraph"))
-            .arg("lessons")
-            .args(args)
-            .current_dir(&nested)
-            .output()
-            .unwrap()
-    };
-    let search = run(&["search", "cargo"]);
+    let search = command()
+        .args(["search", "cargo"])
+        .current_dir(&nested)
+        .output()
+        .unwrap();
     assert!(search.status.success(), "{search:?}");
     assert!(stdout(&search).contains("plangraph:LE-SHARED-TARGET-LOCK"));
-    let seen = run(&["seen", "plangraph:LE-DISK-FULL", "--note", "nested"]);
+    let (mut cmd, _requests) = keeper(
+        &path,
+        vec![
+            ("200 OK", item("plangraph:LE-DISK-FULL", "open", 1)),
+            (
+                "200 OK",
+                json!({"key":"plangraph:LE-DISK-FULL","text":"nested"}),
+            ),
+        ],
+    );
+    let seen = cmd
+        .args(["seen", "plangraph:LE-DISK-FULL", "--note", "nested"])
+        .current_dir(&nested)
+        .output()
+        .unwrap();
     assert!(seen.status.success(), "{seen:?}");
-    let after = fs::read_to_string(&path).unwrap();
-    assert!(line_of(&after, "plangraph:LE-DISK-FULL").contains("\"recurrences\":2"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE);
 }
 
 #[test]
@@ -264,8 +254,76 @@ fn seen_keeps_the_catalogue_file_mode() {
     use std::os::unix::fs::PermissionsExt;
     let (_root, path) = catalogue();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    let output = lessons(&path, &["seen", "plangraph:LE-DISK-FULL", "--note", "mode"]);
+    let (output, _requests) = seen(&path, "plangraph:LE-DISK-FULL", "open", 0, "mode");
     assert!(output.status.success(), "{output:?}");
     let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o644);
+}
+
+#[test]
+fn seen_accepts_a_keeper_only_key() {
+    let (_root, path) = catalogue();
+    let key = "demo:LE-KEEPER-ONLY";
+    let (output, requests) = seen(&path, key, "open", 0, "seen again");
+    assert!(output.status.success(), "{output:?}");
+    let calls: Vec<_> = requests.try_iter().collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1, json!({"key":key,"text":"seen again"}));
+    assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE);
+}
+
+#[test]
+fn unreachable_keeper_leaves_catalogue_untouched() {
+    let (_root, path) = catalogue();
+    let token = path.with_extension("token");
+    fs::write(&token, "fixture-token").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let output = command()
+        .env("PG_URL", format!("http://{addr}"))
+        .env("PG_TOKEN_FILE", token)
+        .args([
+            "seen",
+            "plangraph:LE-DISK-FULL",
+            "--note",
+            "no keeper",
+            "--catalogue",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE);
+}
+
+#[test]
+fn search_uses_keeper_incident_counts_with_archive_fallback() {
+    let (_root, path) = catalogue();
+    let (mut cmd, requests) = keeper(
+        &path,
+        vec![(
+            "200 OK",
+            json!({"items":[item("plangraph:LE-SHARED-TARGET-LOCK", "open", 7)]}),
+        )],
+    );
+    let output = cmd
+        .args(["search", "cargo", "--catalogue"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = stdout(&output);
+    assert!(
+        text.contains("plangraph:LE-SHARED-TARGET-LOCK (open, tooling, seen 7x)")
+            || text
+                .lines()
+                .any(|line| line.contains("plangraph:LE-SHARED-TARGET-LOCK")
+                    && line.contains("seen 7x")),
+        "{text}"
+    );
+    let calls: Vec<_> = requests.try_iter().collect();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("GET /v1/snapshot?"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE);
 }

@@ -407,8 +407,17 @@ def test_ready_json_separates_reconciliation_rows(srv, w, monkeypatch):
     status, _, raw = call(srv, "/v1/ready?fmt=json", token=w.tok("reader"))
     data = jbody(raw)
     assert status == 200 and data["items"] == [] and data["in_progress"] == []
-    assert [r["key"] for r in data["needs_reconcile"]] == ["demo:A"]
-    assert "already merged" in data["needs_reconcile"][0]["reason"]
+    assert data["merged_count"] == 1 and data["needs_reconcile"] == []
+    status, _, raw = call(srv, "/v1/ready?fmt=json&include_merged=1", token=w.tok("reader"))
+    assert status == 200
+    assert [r["key"] for r in jbody(raw)["needs_reconcile"]] == ["demo:A"]
+    assert "already merged" in jbody(raw)["needs_reconcile"][0]["reason"]
+    status, _, raw = call(srv, "/v1/close_pending?fmt=json", token=w.tok("reader"))
+    assert status == 200
+    assert jbody(raw)["items"] == [{
+        "key": "demo:A", "reason": "awaiting merge-close evaluation",
+        "command": "plangraph merge-close --count --project demo", "merged_on_default": True,
+    }]
 
 
 def test_ready_unknown_index_warning_is_visible_in_json_and_text(srv, w, monkeypatch):

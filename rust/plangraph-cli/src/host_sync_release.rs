@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+#[path = "host_sync_release/fleet.rs"]
+pub(super) mod fleet;
 #[path = "host_sync_release/projections.rs"]
 mod projections;
 #[path = "host_sync_release/refresh_main.rs"]
@@ -353,7 +355,9 @@ pub(super) fn check(args: &[OsString]) -> i32 {
         [repo, head] => (repo, head, false),
         [repo, head, flag] if flag == "--with-keeper-backup" => (repo, head, true),
         _ => {
-            eprintln!("usage: host-sync --check-release REPO HEAD [--with-keeper-backup]");
+            eprintln!(
+                "usage: host-sync --check-release REPO HEAD|--current [--with-keeper-backup]"
+            );
             return 2;
         }
     };
@@ -361,7 +365,14 @@ pub(super) fn check(args: &[OsString]) -> i32 {
         .home
         .zip(head.to_str())
         .ok_or_else(|| io::Error::other("HOME and a full checkout commit ID are required"))
-        .and_then(|(home, head)| readback(Path::new(repo), head, &home, keeper));
+        .and_then(|(home, head)| {
+            let repo = Path::new(repo);
+            if head == "--current" {
+                current_readback(repo, &home, keeper)
+            } else {
+                readback(repo, head, &home, keeper)
+            }
+        });
     match result {
         Ok(receipt) => {
             println!("{receipt}");
@@ -372,6 +383,18 @@ pub(super) fn check(args: &[OsString]) -> i32 {
             1
         }
     }
+}
+
+/// Read back either installed release profile at the current checkout's commit.
+fn current_readback(repo: &Path, home: &Path, keeper: bool) -> io::Result<serde_json::Value> {
+    let head = git(repo, &["rev-parse", "HEAD"])?;
+    readback(repo, &head, home, keeper).or_else(|error| {
+        if keeper {
+            Err(error)
+        } else {
+            readback(repo, &head, home, true)
+        }
+    })
 }
 
 #[cfg(test)]

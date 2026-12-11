@@ -13,14 +13,15 @@ from test_keeper_merge_close_auto import auto, env, git  # noqa: F401 - env is a
 from test_keeper_close_merged import unseated_w, w  # noqa: F401 - the manual-close world fixtures
 
 
-def _land_with_unit(root, name="feat", pr=41, tagged=True):
+def _land_with_unit(root, name="feat", pr=41, tagged=True, path="deploy/systemd/new.service"):
     """A PR whose tagged commit edits a note and whose untagged follow-up adds a unit."""
     git(root, "checkout", "-q", "-b", name, "main")
     (root / "NOTES.md").write_text("work\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "work" + ("\n\nPlan-Item: demo:A" if tagged else ""))
-    (root / "deploy/systemd").mkdir(parents=True)
-    (root / "deploy/systemd/new.service").write_text("[Service]\n")
+    target = root / path
+    target.parent.mkdir(parents=True)
+    target.write_text("fixture deployment target\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "follow-up without a trailer")
     git(root, "checkout", "-q", "main")
@@ -44,6 +45,33 @@ def test_the_automatic_close_waits_for_deploy_proof_in_preview_and_apply(env):  
 def test_the_automatic_close_still_closes_a_merge_that_ships_no_unit(env):  # noqa: F811
     env.repo.land("docs", "Plan-Item: demo:A", 42)
     assert [c["key"] for c in auto(env, require_seats=False)["closed"]] == ["demo:A"]
+
+
+@pytest.mark.parametrize("path, closes", [
+    ("deploy/systemd/new.service", False),
+    ("rust/demo/src/main.rs", True),
+])
+def test_release_receipt_attests_installed_binaries_only(env, path, closes):  # noqa: F811
+    from plangraph.keeper.evidence import release_coverage
+
+    _land_with_unit(env.repo.root, path=path)
+    env.clock.t = int(git(env.repo.root, "show", "-s", "--format=%ct", "HEAD")) + 1
+    env.store.warm_merge_scan(env.store.merge_candidates())
+    index = env.store._warmed["demo"]
+    env.store._release_project = "demo"
+    env.store._release_coverage = release_coverage(index["merged_history"], {
+        "fixture": {"revision": index["target"], "binaries": {"demo": "digest"}},
+    })
+    applied = auto(env, require_seats=False, frozen=True)
+    rows = [row for row in env.store._evidence("demo:A") if row["kind"] == "deploy"]
+    if closes:
+        assert [item["key"] for item in applied["closed"]] == ["demo:A"]
+        row, = rows
+        assert row["ref"]["binaries"] == {"fixture": ["bin:demo"]}
+    else:
+        assert applied["closed"] == []
+        assert applied["deployment_pending"][0]["missing"] == ["fixture:new.service"]
+        assert rows == []
 
 
 def test_the_manual_close_counts_the_merge_a_merge_repo_note_names(w, monkeypatch, tmp_path):  # noqa: F811

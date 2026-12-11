@@ -150,8 +150,22 @@ def proven_pairs(refs) -> set:
     each passes the rows it counts as eligible."""
     refs = list(refs)
     active = {(ref.get("host"), ref.get("unit")) for ref in refs if ref.get("is_active") == "active"}
-    return {(ref.get("host"), ref.get("unit")) for ref in refs
-            if (timer := oneshot_timer(ref)) is None or (ref.get("host"), timer) in active}
+    pairs = {(ref.get("host"), ref.get("unit")) for ref in refs if ref.get("source") != "host-sync"
+             and ((timer := oneshot_timer(ref)) is None or (ref.get("host"), timer) in active)}
+    return pairs | {(host, unit) for ref in refs if host_sync_proof(ref)
+                    and isinstance(ref.get("binaries"), dict)
+                    for host, units in ref["binaries"].items()
+                    if host in ref["hosts"] and isinstance(units, list)
+                    for unit in units if isinstance(unit, str) and unit.startswith("bin:")}
+
+
+def host_sync_proof(ref):
+    """Recognize the aggregate deployment receipt recorded by merge-close."""
+    hosts, landings = ref.get("hosts"), ref.get("landings")
+    return (ref.get("source") == "host-sync" and isinstance(hosts, dict) and bool(hosts)
+            and all(valid_commit_ref(revision) for revision in hosts.values())
+            and isinstance(landings, list) and bool(landings)
+            and all(valid_commit_ref(landing) for landing in landings))
 
 
 def has_live_proof(item: dict, rows, since: float | None = None) -> bool:
@@ -163,6 +177,9 @@ def has_live_proof(item: dict, rows, since: float | None = None) -> bool:
     refs = [row.get("ref") or {} for row in rows
             if row["kind"] == "deploy" and row["verified"] and row["epoch"] == item["epoch"]
             and (since is None or (as_epoch(row["at"]) or 0) >= since)]
+    if any(host_sync_proof(ref) for ref in refs):
+        return True
+    refs = [ref for ref in refs if ref.get("source") != "host-sync"]
     companions = {timer for ref in refs if (timer := oneshot_timer(ref))}
     return any(unit not in companions for _, unit in proven_pairs(refs))
 

@@ -212,6 +212,7 @@ pub(super) fn eligible(ready: &Value, runs: &[Run]) -> Option<Vec<Task>> {
         .collect();
     items.retain(|i| {
         !excluded.contains(i.key.as_str())
+            && i.fields.get("merged_on_default") != Some(&Value::Bool(true))
             && !reconcile(i)
             && i.state.as_deref().is_none_or(|s| s == "open")
             && !runs.iter().any(|r| r.active() && r.holds(&i.key))

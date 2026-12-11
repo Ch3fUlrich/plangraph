@@ -13,7 +13,12 @@ use std::{
 
 const USAGE: &str = "usage: pg-spawnd lane-admit --state PATH (JSON {prompt, card} on stdin)";
 /// The refusal reasons of the lane guard, as they open a refusal message.
-const REASONS: [&str; 3] = ["lane_unreadable", "lane_collision", "lane_too_many_keys"];
+const REASONS: [&str; 4] = [
+    "lane_unreadable",
+    "lane_collision",
+    "lane_too_many_keys",
+    "keeper_lanes_unknown",
+];
 
 /// The stable reason a refusal message opens with, when the lane guard refused.
 pub(crate) fn refusal_reason(message: &str) -> Option<&'static str> {
@@ -100,6 +105,12 @@ pub(crate) fn admit_lane(state: &Path, args: &Args) -> Result<Args, ToolError> {
         prompt,
         extra: &extra,
         state,
+    })
+    .and_then(|keys| {
+        let repo = card["repo"].as_str().map(Path::new);
+        let reason = card["lane_override_reason"].as_str();
+        pg_spawnd::lane_keeper::admit(&keys, repo, reason)?;
+        Ok(keys)
     })
     .map_err(|refusal| match refusal.code {
         "batch_input" => parameter(refusal.message),

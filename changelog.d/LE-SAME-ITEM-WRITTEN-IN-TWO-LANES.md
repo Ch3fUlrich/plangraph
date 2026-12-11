@@ -1,0 +1,1 @@
+- Check Keeper's open lanes before admitting writer keys. A configured Keeper must supply a valid answer unless the launch records an explicit override. Deploy the updated `pg-spawnd` binary to writer hosts.

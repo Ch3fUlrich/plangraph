@@ -122,3 +122,10 @@ The native-codex worker's in-session review loop also uses
 `round_progress::stop_reason`, with confirmed HIGH and MED counts from
 `REQUEST_CHANGES` rounds and the same maximum of eight review rounds. See
 [native-codex writer](native-codex-writer.md).
+
+Keeper-backed lane admission reads `show.work_exists.lanes` for each admitted key. A
+Keeper lane held outside this checkout is a collision. The launch repository's
+checked-out branch is ignored in that read. When `PG_URL` is set, an unavailable
+or malformed answer refuses with `keeper_lanes_unknown`. An explicit
+`lane_override_reason` can override a Keeper refusal. With `PG_URL` unset, the
+admission reports local-only mode and checks the local run records.
