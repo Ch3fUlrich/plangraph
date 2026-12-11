@@ -46,7 +46,7 @@ fn write_order(repo: &Path, branch: &str, manifest: &Manifest, new: bool) -> Res
     let path = manifest_path(repo, branch)?;
     let mut heads = String::new();
     for part in &manifest.parts {
-        heads.push_str(&part.head);
+        heads.push_str(part.merge_head());
         heads.push('\n');
     }
     let create = || -> std::io::Result<()> {

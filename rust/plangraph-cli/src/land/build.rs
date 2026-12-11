@@ -66,6 +66,9 @@ pub(super) fn part_base<'a>(repo: &Path, base: &'a str, parent: Option<&'a Paren
 }
 
 fn own_commits(repo: &Path, base: &str, part: &PartIn) -> Result<Vec<String>, String> {
+    if let Some(base) = &part.own_base {
+        return super::own_replay::source_commits(repo, base, &part.head);
+    }
     let from = part_base(repo, base, part.parent.as_ref());
     git::commits(repo, &format!("{from}..{}", part.head))
 }
@@ -74,7 +77,9 @@ fn own_commits(repo: &Path, base: &str, part: &PartIn) -> Result<Vec<String>, St
 pub(super) fn shared_part_paths(repo: &Path, manifest: &Manifest) -> Result<Vec<String>, String> {
     let mut owners: BTreeMap<Vec<u8>, Vec<u64>> = BTreeMap::new();
     for part in &manifest.parts {
-        for path in part_paths(repo, &manifest.base, &part.head, part.parent.as_ref())? {
+        let base = part.own_base.as_deref().unwrap_or(&manifest.base);
+        let parent = part.parent.as_ref().filter(|_| part.own_base.is_none());
+        for path in part_paths(repo, base, &part.head, parent)? {
             if crate::batch_size::part_source_path(&String::from_utf8_lossy(&path)) {
                 owners.entry(path).or_default().push(part.pr);
             }
@@ -261,6 +266,21 @@ fn build_selected(input: &BuildInput, complete: bool) -> Result<Outcome, String>
             }
         }
         let own = own_commits(repo, &input.base, part)?;
+        let replayed = if part.own_base.is_some() {
+            let Some(head) = super::own_replay::prepare(checkout.path(), &prefix, &own, &date)?
+            else {
+                left_out.push(LeftOut {
+                    pr: part.pr,
+                    head: part.head.clone(),
+                    reason: Reason::Conflict,
+                    prefix: prefix.clone(),
+                });
+                continue;
+            };
+            Some(head)
+        } else {
+            None
+        };
         let message = format!(
             "Merge part #{} ({})",
             part.pr,
@@ -269,7 +289,7 @@ fn build_selected(input: &BuildInput, complete: bool) -> Result<Outcome, String>
         match git::merge(
             checkout.path(),
             Some(&attrs.path),
-            &part.head,
+            replayed.as_deref().unwrap_or(&part.head),
             &message,
             &date,
         )? {
@@ -283,6 +303,8 @@ fn build_selected(input: &BuildInput, complete: bool) -> Result<Outcome, String>
                     parent: part.parent.clone(),
                     own: Own::of(&own),
                     receipt: part.receipt.clone(),
+                    own_base: part.own_base.clone(),
+                    replayed,
                 });
             }
             Merged::Conflict { .. } => {
@@ -312,6 +334,8 @@ fn build_selected(input: &BuildInput, complete: bool) -> Result<Outcome, String>
                         parent: part.parent.clone(),
                         own: Own::of(&own),
                         receipt: part.receipt.clone(),
+                        own_base: part.own_base.clone(),
+                        replayed,
                     });
                     continue;
                 }
@@ -465,6 +489,7 @@ pub fn verify_manifest_with(
             head: part.head.clone(),
             parent: part.parent.clone(),
             receipt: part.receipt.clone(),
+            own_base: part.own_base.clone(),
         };
         // The verifier recomputes the selection itself; the manifest cannot declare another head or parent.
         if !selection.contains(&p_in) {
@@ -494,11 +519,19 @@ pub fn verify_manifest_with(
                 part.pr
             ));
         }
-        expected.extend(own);
+        if part.own_base.is_some() != part.replayed.is_some() {
+            return Err(format!(
+                "replay binding missing or unexpected for #{}",
+                part.pr
+            ));
+        }
+        if part.replayed.is_none() {
+            expected.extend(own);
+        }
         seen.insert(part.pr, part.head.clone());
     }
     use super::chain::Step;
-    let heads: Vec<&str> = m.parts.iter().map(|part| part.head.as_str()).collect();
+    let heads: Vec<&str> = m.parts.iter().map(Part::merge_head).collect();
     // A remerge of main needs main; without the ref a train that carries one is refused.
     let main = git::out(repo, &["rev-parse", "--verify", super::chain::MAIN_REF]).ok();
     let chain = super::chain::validate(repo, &m.base, &m.train_sha, &heads, main.as_deref())?;
@@ -565,7 +598,21 @@ pub fn verify_manifest_with(
         }
         let check = Checkout::new(repo, &prev)?;
         let resolved = m.resolution.iter().find(|r| r.part == part.pr);
-        let merge = git::merge(check.path(), Some(&attrs.path), &part.head, "replay", &date)?;
+        if let (Some(base), Some(parent)) = (&part.own_base, &part.replayed) {
+            let own = super::own_replay::source_commits(repo, base, &part.head)?;
+            let replayed = super::own_replay::prepare(check.path(), &prev, &own, &date)?;
+            if replayed.as_ref() != Some(parent) {
+                return Err(format!("replay: own commits of #{} changed", part.pr));
+            }
+            expected.extend(git::commits(repo, &format!("{prev}..{parent}"))?);
+        }
+        let merge = git::merge(
+            check.path(),
+            Some(&attrs.path),
+            part.merge_head(),
+            "replay",
+            &date,
+        )?;
         let actual = git::out(repo, &["rev-parse", &format!("{commit}^{{tree}}")])?;
         let (tree, remerge_diff) = match merge {
             Merged::Clean { tree, .. } => (tree, None),
@@ -617,7 +664,7 @@ pub fn verify_manifest_with(
             ));
         }
         replayed.push(DeltaMerge::new(
-            [prev, part.head.clone()],
+            [prev, part.merge_head().to_owned()],
             actual,
             tree,
             remerge_diff,
@@ -706,9 +753,16 @@ pub fn verify_result(
                     ));
                 }
                 let check = Checkout::new(repo, &derived)?;
-                if let Merged::Clean { .. } =
-                    git::merge(check.path(), Some(&attrs.path), &part.head, "replay", &date)?
-                {
+                let clean = if let Some(base) = &part.own_base {
+                    let own = super::own_replay::source_commits(repo, base, &part.head)?;
+                    super::own_replay::prepare(check.path(), &derived, &own, &date)?.is_some()
+                } else {
+                    matches!(
+                        git::merge(check.path(), Some(&attrs.path), &part.head, "replay", &date)?,
+                        Merged::Clean { .. }
+                    )
+                };
+                if clean {
                     return Err(format!(
                         "conflict_not_reproduced: #{} merges cleanly on {derived}",
                         l.pr

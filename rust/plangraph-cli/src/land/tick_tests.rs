@@ -158,3 +158,64 @@ fn tick_builds_three_parts_folds_one_aged_part_and_resumes_publication() {
     assert_eq!(forge.runs, [100, 101]);
     assert_eq!(forge.closed, [(100, 101)]);
 }
+
+#[test]
+fn tick_cuts_the_counted_writer_ranges_and_reuses_the_published_candidate() {
+    use crate::land::build_tests::Fx;
+    let fx = Fx::new();
+    let dir = tempfile::tempdir().unwrap();
+    let main = Answer {
+        tip: fx.base(),
+        state: State::Green,
+        runs: Vec::new(),
+        bound_t: 0,
+        at: 4000,
+    };
+    let config = Config {
+        mode: Mode::Apply,
+        parts: dir.path().join("ready.json"),
+        accept_dir: dir.path().join("answers"),
+        single_seat: None,
+        out: dir.path().join("trains"),
+        grant_digest: "fixture".into(),
+        snapshot_position: 1,
+        attributes: String::new(),
+        protected: Vec::new(),
+    };
+    std::fs::create_dir(&config.accept_dir).unwrap();
+    let a = fx.commit(&main.tip, "shared", "unaccepted\n");
+    let entries = [
+        Accepted { part: part(1, &a, None), accepted_at: 90 },
+        Accepted { part: part(2, &fx.commit(&a, "shared", "dependent\n"), Some((1, &a))), accepted_at: 100 },
+        Accepted { part: part(3, &fx.commit(&a, "b", "independent\n"), Some((1, &a))), accepted_at: 110 },
+        Accepted { part: part(4, &fx.commit(&a, "c", "independent\n"), Some((1, &a))), accepted_at: 120 },
+    ].map(|mut row| {
+        if row.part.pr > 1 {
+            row.part.own_base = Some(a.clone());
+            std::fs::write(
+                config.accept_dir.join(format!("{}.txt", row.part.pr)),
+                format!("[served by {} via spawner run {}, status completed]\nFILES READ: fixture\nHEAD: {}\nVERDICT: ACCEPT\n",
+                        accept::DEFAULT_SINGLE_SEAT, row.part.receipt.run_id, row.part.head),
+            ).unwrap();
+        }
+        row
+    });
+    std::fs::write(&config.parts, serde_json::to_vec(&entries).unwrap()).unwrap();
+    let journal = dir.path().join("pending.json");
+    let mut forge = FakeForge::default();
+    let first = tick(fx.path(), &config, &journal, &main, &mut forge).unwrap();
+    assert!(first[0].contains(&a));
+    let manifest = manifests(&config.out, &forge.open).unwrap().remove(0);
+    assert_eq!(
+        manifest
+            .parts
+            .iter()
+            .map(|part| part.pr)
+            .collect::<Vec<_>>(),
+        [3, 4]
+    );
+    assert_eq!(manifest.left_out[0].pr, 2);
+    assert!(!git::is_ancestor(fx.path(), &a, &manifest.train_sha).unwrap());
+    tick(fx.path(), &config, &journal, &main, &mut forge).unwrap();
+    assert_eq!(forge.runs, [100]);
+}

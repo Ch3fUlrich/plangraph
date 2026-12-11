@@ -396,3 +396,4 @@ takes the corresponding settings from `PG_LAND_ACCEPT_DIR` and
 that no longer counts under the current policy is named for follow-up.
 
 See [alpha intake](landing-train/ALPHA-GATHERS-EVERY-WRITER-HEAD-BY-CODE.md) for automatic writer integration.
+See [accepted-only beta candidates](landing-train/TRAIN-LEAVES-A-STUCK-BATCH-BEHIND.md) for writer range replay and the adaptive cap.

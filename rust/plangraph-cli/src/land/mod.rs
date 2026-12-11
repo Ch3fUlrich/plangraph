@@ -86,6 +86,7 @@ pub mod main_state;
 #[cfg(test)]
 mod main_state_tests;
 mod merge_body;
+mod own_replay;
 mod parallel;
 mod push;
 pub mod registrar;
@@ -108,6 +109,9 @@ pub mod timeline;
 #[cfg(test)]
 mod timeline_tests;
 pub mod train;
+mod train_pace;
+#[cfg(test)]
+mod train_replay_tests;
 #[cfg(test)]
 mod train_tests;
 pub(crate) mod waiting;

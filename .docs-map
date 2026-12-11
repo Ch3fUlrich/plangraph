@@ -102,3 +102,6 @@ rust/plangraph-cli/src/land/alpha*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/oversight/checks/alpha*.rs -> docs/landing-train.md
 rust/pg-spawnd/src/native_writer_crash_fixture.rs -> docs/native-codex-writer.md
 rust/pg-spawnd/src/native_writer_alpha_tests.rs -> docs/native-codex-writer.md
+rust/plangraph-cli/src/land/own_replay.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/train_pace.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/train_replay_tests.rs -> docs/landing-train.md

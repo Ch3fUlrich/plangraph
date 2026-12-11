@@ -85,6 +85,7 @@ impl Fx {
 pub(super) fn part(pr: u64, head: &str, parent: Option<(u64, &str)>) -> PartIn {
     PartIn {
         pr,
+        own_base: None,
         head: head.into(),
         parent: parent.map(|(pr, head)| Parent {
             pr,
@@ -184,6 +185,8 @@ fn dropping_a_parent_drops_its_child_and_the_child_cannot_bring_the_parents_comm
     let mut cheat = m.clone();
     cheat.parts.push(Part {
         pr: 3,
+        own_base: None,
+        replayed: None,
         head: c.clone(),
         parent: Some(Parent {
             pr: 2,
