@@ -1,8 +1,10 @@
 # Keeper runbook
 
-One keeper = one SQLite DB, one writer, HTTP on loopback, YAML import/export.
+The live keeper stores its ledger in PostgreSQL. It has one writer, serves HTTP
+on loopback, and supports YAML import and export.
 `pg` below is `python -m plangraph.keeper.cli` (`daemon`/`mcp` are modules).
-Keep all state in one directory owned by the keeper's unix user:
+Keep the local configuration, snapshots, and tokens in a directory owned by the
+keeper's Unix user:
 
     export KEEPER=$HOME/keeper
     mkdir -p "$KEEPER" && chmod 700 "$KEEPER"
@@ -10,7 +12,8 @@ Keep all state in one directory owned by the keeper's unix user:
 ## 1. Init and config
 Write `$KEEPER/keeper.json`; any mode other than **600** is refused:
 
-    {"db": "/path/to/keeper/keeper.db",
+    {"backend": "postgres",
+     "db": "/path/to/keeper/keeper.db",
      "snapshot": "/path/to/keeper/plan.snapshot.json",
      "bind": "127.0.0.1:8765",
      "repos": {"decisions": {"path": "/path/to/decisions-checkout", "ref": "origin/main"}},
@@ -18,12 +21,18 @@ Write `$KEEPER/keeper.json`; any mode other than **600** is refused:
 
     chmod 600 "$KEEPER/keeper.json"
     export PG_CONFIG="$KEEPER/keeper.json"
-    pg admin init --router router          # prints the router token ONCE
+
+Supply the private PostgreSQL DSN through the service environment or the
+protected keeper configuration. The `db` path provides the default schema
+identity and anchors local keeper files. Use the migration connection for
+initialization, then run `pg admin init --router router` once for a new keeper.
+See [Keeper on Postgres](keeper-postgres.md#selecting-the-backend).
 
 A full config, with the verifier paths and the legacy/decision-close settings
 (X7b) filled in:
 
-    {"db": "/path/to/keeper/keeper.db",
+    {"backend": "postgres",
+     "db": "/path/to/keeper/keeper.db",
      "snapshot": "/path/to/keeper/plan.snapshot.json",
      "bind": "127.0.0.1:8765",
      "reap_interval": 60,
@@ -75,9 +84,12 @@ never logs the token.
     pg admin export DIR               # non-terminal items -> one YAML file per track
     pg admin verify                   # hash chain + cache integrity; exit 0 = ok
 
-The daemon rewrites `plan.snapshot.json` after every committed write.  Back up
-with SQLite's own online backup API (safe while running; the `sqlite3` CLI is not
-installed, so use Python's) plus the snapshot:
+The daemon rewrites `plan.snapshot.json` after every committed write. Follow the
+[keeper schema backup procedure](keeper-backup.md) to back up PostgreSQL and
+verify that the backup restores.
+
+For a legacy SQLite checkout, the online backup API copies the old database
+file. Keep its snapshot alongside the copy:
 
     python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()' "$KEEPER/keeper.db" "$KEEPER/backup.db"
     cp "$KEEPER/plan.snapshot.json" "$KEEPER/backup.snapshot.json"

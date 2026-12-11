@@ -26,7 +26,7 @@ secret/key/security/gateway/omniroute/deploy/keeper/fence → high; only the rou
 ```yaml
 batch: 2026-10-02-server-plan          # unique name
 principal: router                      # the router applies it
-source: <repo-root>/docs/plan/<file>.md   # the L1's human-readable plan (optional but recommended)
+source: <repo-root>/docs/plan/inputs/<file>.yaml   # upstream plan data (optional)
 source_sha256: <sha256 of source>      # `sha256sum <source>`
 ops:
   - op: create
@@ -63,6 +63,8 @@ No cycles · every non-terminal item reaches a goal · no dependency on a cancel
 unknown `kind`/`review_tier`/evidence kind refused · keys unique.
 
 ## Process
-1. The L1 writes the file in its own repo (e.g. `docs/plan/graph/<date>-<name>.yaml`) and sends the path to the router.
+1. The L1 uses the plan data files and the keeper batch as the source of the
+   plan. Write the batch in the project repository (for example
+   `docs/plan/graph/<date>-<name>.yaml`) and send its path to the router.
 2. The operator validates it symbolically against the live graph and returns the diff + the new ready set.
 3. After the router's OK, the router applies it: `python3 tools/apply_batch.py FILE --url … --token-file …` (dry run first).
