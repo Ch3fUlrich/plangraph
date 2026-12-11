@@ -64,9 +64,13 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 - A batch brief starts with the batch-writer skill and carries its Run values: the 5 to 20 items rendered
   from their keeper cards (correct a wrong premise in the item first, then render the brief), FAST_CHECKS,
   REVIEW_CMD and ROUND_CAP.
-- The writer implements, runs the affected tests, lints and fast checks itself, starts its own review seats
-  through REVIEW_CMD, fixes every finding of a round and repeats until ACCEPT or the stop rule. It reports
-  once: head, fast-checks stamp, verdicts, skipped items.
+- Order of a batch: write every item of it; formatter, lints and the other checks of a few seconds at each
+  commit; review of the whole head (REVIEW_CMD); fix every finding of the round; then the affected tests and
+  lints once, with small fixes that need no further review. A test run never stands before the first review.
+- The full test suite runs only when a train is prepared for main, once per train, never for a single head.
+  A batch's head is checked together with the others of its train, not once per batch.
+- At most four writers run on the workstation and one on the second host until reviews and checks keep up.
+- The writer reports once: head, verdicts, checks, skipped items.
 - REVIEW_CMD is the repository command `plangraph review`, which spawns the seats through the spawner. Two
   seats of families that wrote nothing in the batch: Muse Ember first, SubQ Savant second; deepseek flash
   substitutes only when SubQ is capped or times out. A seat helper outside the repository is a stopgap with a
@@ -119,6 +123,9 @@ never a checkout with unpushed commits) and the cause becomes a fix in the produ
 - Exactly one full CI run per production candidate: the pull request into the production branch, opened
   first; never a manual dispatch on the same commit, and the workstation suite instead of hosted CI for
   side-main trains.
+- A train closes when 3 to 5 heads are accepted, or after one hour with at least one. When several trains wait
+  for main they are merged into one before the next full run, so a green train never waits for another.
+- Closing items after a landing is the keeper's own automatic job; no session spends turns on it.
 - A train lands by fast-forward of the production branch to its head as soon as its parts are reviewed and its
   CI is green: this is the owner's standing word, no word per train. Build the next train as soon as one
   head is accepted. Main standing still is a defect. His word is still needed for a keeper schema change, a
