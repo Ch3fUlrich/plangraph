@@ -160,4 +160,16 @@ mod tests {
         std::fs::write(&row, "Decision: use the next ready lane.").unwrap();
         assert_eq!(crate::router_batch::run(&args), 0);
     }
+
+    #[test]
+    fn ruling_row_accepts_a_citation_of_a_configured_own_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let row = dir.path().join("row.txt");
+        std::fs::write(&row, "cause: queue\nMeasured: source=ledger:row-1 metric=landings value=5 unit=jobs/hour repo=sample/configured state=completed").unwrap();
+        let args = ["ruling-row".to_owned(), row.to_string_lossy().into_owned()];
+        std::env::set_var("PLANGRAPH_OWN_REPOS", "other/x, Sample/Configured");
+        let code = crate::router_batch::run(&args);
+        std::env::remove_var("PLANGRAPH_OWN_REPOS");
+        assert_eq!(code, 0);
+    }
 }

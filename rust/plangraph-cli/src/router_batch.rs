@@ -1,7 +1,8 @@
 //! Router batch mode: one command for a batch PR's GO row, one row file for several grants and
 //! one grouped ask, so the router works a batch in one step instead of one script per item.
 //!
-//! `plangraph router go-row|grant-rows|ask-group|ruling-row INPUT.json [OUT]` print (or write) the text.
+//! `plangraph router go-row|grant-rows|ask-group INPUT.json [OUT]` print (or write) the text;
+//! `plangraph router ruling-row ROW.txt` prints `accept` or `refuse: <reason>` (no OUT).
 //! The keeper plan batch is `tools/apply_batch.py` (dry run, atomic apply, every refused entry
 //! listed); the procedure that ties these together is the batch section of
 //! `skills/router-core/SKILL.md`.
@@ -316,11 +317,11 @@ fn keeper_family_table(
     })
 }
 
-/// `plangraph router (go-row|grant-rows|ask-group) INPUT.json [OUT]`.
+/// `plangraph router (go-row|grant-rows|ask-group) INPUT.json [OUT]` or `ruling-row ROW.txt`.
 pub fn run(args: &[String]) -> i32 {
     let (Some(verb), Some(input)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: plangraph router go-row|grant-rows|ask-group|ruling-row INPUT.json [OUT]"
+            "usage: plangraph router go-row|grant-rows|ask-group INPUT.json [OUT] | ruling-row ROW.txt"
         );
         return 2;
     };
