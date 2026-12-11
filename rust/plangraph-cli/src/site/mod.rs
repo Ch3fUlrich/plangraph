@@ -48,6 +48,12 @@ pub fn cli(args: &[String]) -> Option<i32> {
         ["resume-digest", flag, ..] if flag.starts_with("--") => "resume-digest",
         _ => return None,
     };
+    if command == "host-run" && codex_sandbox() {
+        eprintln!(
+            "host-run: inside the Codex sandbox. Use the orchestrator or a worker-placed run."
+        );
+        return Some(2);
+    }
     let Some(home) = home() else {
         eprintln!("{command}: home unavailable");
         return Some(2);
@@ -73,6 +79,25 @@ pub fn cli(args: &[String]) -> Option<i32> {
     }))
 }
 
+/// Detect the Codex sandbox before host-run reads configuration or starts SSH.
+fn codex_sandbox() -> bool {
+    if std::env::var_os("CODEX_SANDBOX").is_some_and(|mode| !mode.is_empty()) {
+        return true;
+    }
+    let codex = std::env::var_os("CODEX_THREAD_ID").is_some()
+        || std::env::var_os("CODEX_SESSION_ID").is_some();
+    // Codex's workspace-write user namespace remaps the parent UID, including root.
+    cfg!(target_os = "linux")
+        && codex
+        && std::fs::read_to_string("/proc/self/uid_map").is_ok_and(|map| {
+            !map.lines().any(|line| {
+                let mut columns = line.split_whitespace();
+                columns.next() == Some("0") && columns.next() == Some("0")
+            })
+        })
+}
+
+/// Execute an admitted host-run request and record its outcome.
 fn host_run_cli(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, String> {
     let req = host_run::parse(args)?;
     let out = host_run::run(home, cfg, &req)?;

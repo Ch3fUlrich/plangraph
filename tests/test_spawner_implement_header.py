@@ -138,3 +138,11 @@ def test_native_writer_review_composes_the_entire_brief_for_inline_leg():
     tools = _prompt("review", brief, model="agy-gemini-4-argon-low", client="agy")
     assert "Open src/example.rs and run cargo test." in tools
     assert "Open callers, tests and docs." in tools
+
+
+def test_leading_batch_skill_without_run_sections_selects_batch_writer():
+    from plangraph.spawner.prompt_input import skill_name
+
+    brief = 'You run as the Codex agent.\n\n---\nname: batch-writer\ndescription: Batch work\n---\n'
+    assert skill_name('implement', brief) == 'batch-writer'
+    assert skill_name('implement', 'Implement this.\n\nA quoted name: batch-writer') == 'implement'

@@ -22,9 +22,17 @@ pub fn header(agent: &str, role: &str) -> String {
         .expect("role header exists")
         .replace("{agent}", &name)
 }
+/// Recognize a leading batch skill or the sections of a generated batch brief.
 pub(crate) fn is_batch(brief: &str) -> bool {
-    brief.contains("\n# Items\n") && brief.contains("\n# Run values")
+    brief
+        .lines()
+        .zip(brief.lines().skip(1))
+        .take(11)
+        .any(|(opening, name)| opening.trim() == "---" && name.trim() == "name: batch-writer")
+        || (brief.lines().any(|line| line == "# Items") && brief.contains("\n# Run values"))
 }
+
+/// Select the writer skill for the supplied brief.
 pub fn skill_name(brief: &str) -> &'static str {
     if is_batch(brief) {
         "batch-writer"
@@ -101,4 +109,15 @@ mod tests {
             format!("{}\n\n{skill}\n{brief}", header("claude", "implement"))
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn leading_batch_skill_selects_batch_writer_without_run_sections() {
+    let brief = "You run as the Codex agent.\n\n---\nname: batch-writer\ndescription: Batch work\n---\n# Batch writer\n";
+    assert_eq!(skill_name(brief), "batch-writer");
+    assert_eq!(
+        skill_name("Implement this.\n\nA quoted name: batch-writer"),
+        "implement"
+    );
 }

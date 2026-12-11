@@ -33,7 +33,7 @@ fn review_quota_falls_through_without_waiting_and_names_served_model() {
         let bad = json!({"argv":["/bin/sh","-c",format!("printf '%s' '{quota}' >&2; {ending}")],"cwd":f.state.path(),"env":{},"prompt":"review","stdin":"review","warnings":null,"events":null});
         let good = json!({"argv":["/bin/sh","-c","printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-5-5\"}' '{\"type\":\"result\",\"is_error\":false,\"result\":\"FILES READ: src/lib.rs\\nVERDICT: PASS\"}'"],"cwd":f.state.path(),"env":{},"prompt":"review","stdin":"review","warnings":null,"events":null});
         std::fs::write(f.state.path().join("launch"), format!("#!/bin/sh\nrequest=$(cat)\nprintf '%s' \"$request\" | python3 -c 'import json,sys; assert json.load(sys.stdin)[\"writer_families\"] == [\"openai\"]' || exit 3\ncase \"$request\" in *gemini-4-hydrogen*) printf '%s' '{bad}';; *gpt-6.2-sol*|*unavailable*) exit 1;; *) printf '%s' '{good}';; esac\n").replace(&format!("'{bad}'"), &shell_quote(&bad.to_string())).replace(&format!("'{good}'"), &shell_quote(&good.to_string()))).unwrap();
-        let mut r = payload(f.call("spawn", json!({"prompt":"review","card":{"x":1},"role":"review","writer_families":["openai"],"wait_seconds":0,"no_fallthrough":no_fallthrough})));
+        let mut r = payload(f.call("spawn", json!({"prompt":"review","card":{"x":1},"role":"review","writer_families":["openai"],"wait_seconds":0,"no_fallthrough":no_fallthrough,"verbose":true})));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !pg_worker_core::run::record::Status::parse(r["status"].as_str().unwrap())
             .unwrap()
@@ -41,7 +41,7 @@ fn review_quota_falls_through_without_waiting_and_names_served_model() {
         {
             assert!(std::time::Instant::now() < deadline, "{r}");
             std::thread::yield_now();
-            r = payload(f.call("status", json!({"run_id":r["run_id"]})));
+            r = payload(f.call("status", json!({"run_id":r["run_id"],"verbose":true})));
         }
         assert_eq!(
             r["status"],
@@ -217,7 +217,7 @@ fn review_diff_only_accept_consumes_an_attempt() {
     .unwrap();
     let result = payload(f.call(
         "spawn",
-        json!({"prompt":"review","card":{"x":1},"role":"review","writer_families":["openai"],"wait_seconds":10}),
+        json!({"prompt":"review","card":{"x":1},"role":"review","writer_families":["openai"],"wait_seconds":10,"verbose":true}),
     ));
     assert_eq!(
         result["attempts"][0]["skip_reason"],
@@ -281,7 +281,7 @@ printf '%s' "$spec" | sed "s|__scratch__|$scratch|g"
         ),
     ).unwrap();
     let result = payload(f.call("spawn", json!({
-        "prompt":"review","card":{"x":1},"role":"review","writer_families":["claude"],"wait_seconds":10
+        "prompt":"review","card":{"x":1},"role":"review","writer_families":["claude"],"wait_seconds":10,"verbose":true
     })));
     assert_eq!(result["status"], "failed", "{result}");
     assert_eq!(result["attempts"].as_array().unwrap().len(), 2, "{result}");
@@ -315,7 +315,7 @@ printf '%s' "$spec" | sed "s|__scratch__|$scratch|g"
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     for run_id in spawned {
         let child = loop {
-            let child = payload(f.call("status", json!({"run_id":run_id})));
+            let child = payload(f.call("status", json!({"run_id":run_id,"verbose":true})));
             if pg_worker_core::run::record::Status::parse(child["status"].as_str().unwrap())
                 .unwrap()
                 .is_terminal()

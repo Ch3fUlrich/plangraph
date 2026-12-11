@@ -81,7 +81,7 @@ impl Fixture {
     pub fn spawn(&mut self, wait: f64) -> Value {
         self.call(
             "spawn",
-            json!({"prompt":"verbatim\nprompt","card":{"x":1},"wait_seconds":wait}),
+            json!({"prompt":"verbatim\nprompt","card":{"x":1},"wait_seconds":wait,"verbose":true}),
         )
     }
 }

@@ -240,8 +240,16 @@ def admit(service, options, *, card=None, preview=False):
     placed = bool(local) and os.environ.get('PLANGRAPH_PLACED_HOST') == local
     local_repository_review = (role == 'review' and (card or {}).get('repository_review_required') is True
                                and not review_workspace)
-    explicit_cwd = options.get('cwd') is not None or 'cwd' in (card or {})
-    pinned_cwd = explicit_cwd and not (config.get('registry') and review_source_cwd(card, role, options.get('cwd')))
+    cwd = options.get('cwd') or (card or {}).get('cwd')
+    explicit_cwd = cwd is not None or 'cwd' in (card or {})
+    placed_cwd = (cwd and role == 'implement' and not (native or placed)
+                  and config.get('registry') and config.get('public_repo_ids')
+                  and not (card or {}).get('diff_ref')
+                  and overflow.repos_public(config, cwd)
+                  and (not (card or {}).get('repo')
+                       or overflow.repository_identity(card['repo']) == overflow.repository_identity(cwd)))
+    pinned_cwd = explicit_cwd and not (placed_cwd or
+        config.get('registry') and review_source_cwd(card, role, options.get('cwd')))
     compare_local = (config.get('registry') and not development_last_resort
                      and not (placed or pinned_cwd or local_repository_review)
                      and (native or role == 'review' and (card or {}).get('diff_ref') is not None))
@@ -259,6 +267,7 @@ def admit(service, options, *, card=None, preview=False):
     local_worker = not orchestration_only and (bool(local_host) or bool(native_writer_review(card)))
     if preview and not (remote_first or compare_local):
         return None
+    checkout_head = overflow.clean_checkout_head(cwd) if placed_cwd else None
     role_mb, floor = overflow.local_limits(registry, role)
     _, memory = resources(service)
     named = (options.get('cwd') or (card or {}).get('cwd') or
@@ -363,7 +372,9 @@ def admit(service, options, *, card=None, preview=False):
                                        remote_first=remote_first, local_refusal=health,
                                        host_order=tuple(config.get('hosts', {})), compare_local=compare_local,
                                        local_fallback=local_host.get('placement_fallback', False),
-                                       last_resort=development_last_resort)
+                                       last_resort=development_last_resort or (orchestration_only and explicit_cwd))
+            if orchestration_only and explicit_cwd and decision.host is None and not public:
+                decision = overflow.Decision(None, decision.reason + '; explicit cwd cannot be placed: repository is not public')
             placement = dict(host=decision.host or local, reason=decision.reason,
                              free_mb=rows[decision.host]['mem_available_mb'] if decision.host else memory)
             if preview:
@@ -413,14 +424,20 @@ def admit(service, options, *, card=None, preview=False):
                 target = dict(config['hosts'][name], placement_reason=decision.reason,
                               public_repo_ids=config.get('public_repo_ids', {}))
                 forwarded = card or {}
-                if explicit_cwd:
+                if checkout_head:
+                    if not (target.get('registry') and target.get('remote_placement') is True):
+                        raise overflow.RemoteRefusal('remote placement disabled for this worker')
+                    forwarded = dict(forwarded, repo=cwd)
+                    forwarded.pop('cwd', None)
+                elif explicit_cwd:
                     if not (target.get('registry') and target.get('remote_placement') is True):
                         raise overflow.RemoteRefusal('explicit cwd cannot overflow to another checkout')
                     # A matching source cwd has served its purpose. The worker uses its registered repo.
                     forwarded = dict(forwarded, review_workspace=True)
                     forwarded.pop('cwd', None)
                 result = overflow.remote_spawn(name, target, forwarded,
-                                               options.get('prompt', ''), flags, automatic=True)
+                                               options.get('prompt', ''), flags, automatic=True,
+                                               **({'checkout_head': checkout_head} if checkout_head else {}))
                 refusal = 'remote spawn failed'
             except overflow.RemoteRefusal as exc:
                 result, refusal = None, str(exc)
@@ -434,6 +451,9 @@ def admit(service, options, *, card=None, preview=False):
                 if 'seat_group' in result:
                     return dict(result, overflow_reason=decision.reason, placement=placement)
                 record = native_receipt(dict(result, host=name, overflow_reason=decision.reason, overflow_remote=True))
+                if checkout_head:
+                    from .notify import spawn_command
+                    record['wait_cmd'] = spawn_command('wait', record['run_id'])
                 record.setdefault('status', 'unknown')
                 break
             rows[name]['refusal'] = keep_lane(held, name, refusal)

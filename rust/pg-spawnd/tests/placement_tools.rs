@@ -442,7 +442,7 @@ fn a_claude_fallback_route_records_reason_codex_limited() {
     ] {
         let plan = json!({"legs":[leg.clone()],"first_leg":leg.clone(),"reasons":reasons});
         let mut f = Fixture::new(&plan.to_string(), 0, "");
-        let args = json!({"prompt":"p","card":{"x":1},"dry_run":true,"writer_families":["writer"],"risk":"high","no_fallthrough":true});
+        let args = json!({"prompt":"p","card":{"x":1},"dry_run":true,"writer_families":["writer"],"risk":"high","no_fallthrough":true,"verbose":true});
         let r = f.call("spawn", args);
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
         let row: Value = serde_json::from_str(text).unwrap();
@@ -458,7 +458,7 @@ fn a_claude_fallback_route_records_reason_codex_limited() {
 fn spawn_dry_run_and_no_launch() {
     let plan = json!({"legs":[],"first_leg":{"id":"leg","harness":"h","model":"m","family":"f"}});
     let mut f = Fixture::new(&plan.to_string(), 0, "");
-    let mut args = json!({"prompt":"p","card":{"x":1},"dry_run":true,"writer_families":["writer"],"review_of":"run-a","risk":"high","no_fallthrough":true});
+    let mut args = json!({"prompt":"p","card":{"x":1},"dry_run":true,"writer_families":["writer"],"review_of":"run-a","risk":"high","no_fallthrough":true,"verbose":true});
     let r = f.call("spawn", args.clone());
     let text = r["result"]["content"][0]["text"].as_str().unwrap();
     let row: Value = serde_json::from_str(text).unwrap();

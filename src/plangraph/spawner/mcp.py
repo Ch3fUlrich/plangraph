@@ -25,8 +25,9 @@ from plangraph.spawner import bench_entry, leg_probe, remote_ps
 from plangraph.spawner.base_fresh import run_exit_code, run_settled, settle_runs
 from plangraph.spawner.clients import effective_child_base_url
 from plangraph.spawner.leg_state import leg_status
-from plangraph.spawner.mcp_limits import (SourceGuard, checkout_head, encode_reply, ps_reply, publish_served,
-                                          reload_spawn_sources, running_mcp_pids, served_report)
+from plangraph.spawner.mcp_limits import (RECEIPT_TOOLS, SourceGuard, checkout_head, encode_reply, ps_reply,
+                                          publish_served, reload_spawn_sources, run_receipt, running_mcp_pids,
+                                          served_report)
 from plangraph.spawner.resolver import (
     DEFAULT_FALLBACK_MODELS,
     detect_model_family,
@@ -153,6 +154,11 @@ for _verb in ('route', 'ps', 'result'):
             'card': copy.deepcopy(CARD_SCHEMA) if _verb == 'route' else {'type': 'object'}, 'role': {'type': 'string'},
             'run_id': {'type': 'string'}, 'writer_families': {'type': 'array', 'items': {'type': 'string'}}},
             'required': ['card'] if _verb == 'route' else (['run_id'] if _verb == 'result' else [])}})
+
+for _tool in TOOLS_METADATA:
+    if _tool['name'] in RECEIPT_TOOLS:
+        _tool['inputSchema']['properties']['verbose'] = {
+            'type': 'boolean', 'description': 'Return the full run record'}
 
 
 for _tool in TOOLS_METADATA:
@@ -439,12 +445,18 @@ class MCPSpawnerServer:
                         'code': -32602 if result.get('refusal') in ('ParameterRefused', 'BenchRequired', 'BenchDataError') else -32000, 'message': result.get('error', 'benchmark rows missing'),
                         'data': {'type': result.get('refusal', 'SpawnRefused'), 'exit_code': exit_code, 'legs': result.get('legs', []),
                                  'run_id': result.get('run_id')}}}
+                compact = tool_name in RECEIPT_TOOLS and tool_args.get('verbose') is not True
+                if compact:
+                    result = run_receipt(result, self.service.state)
+                text = json.dumps(result, indent=2)
+                if compact and text.count('\n') >= 40:
+                    text = json.dumps(result, separators=(',', ':'))
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
                         "content": [
-                            {"type": "text", "text": json.dumps(result, indent=2)}
+                            {"type": "text", "text": text}
                         ],
                         "isError": False,
                     },

@@ -601,8 +601,31 @@ def changed_runs(state, bookmark, *, transport=query_host, review_fleet=False):
 
 
 def refreshed_remotely(record):
-    """Runs whose record the placing host refreshes from the target: native Codex, reviews, checks."""
-    return record.get('run_kind') == 'native-codex' or record.get('role') in ('review', 'check')
+    """Select records whose terminal evidence lives on the target."""
+    return (record.get('run_kind') == 'native-codex' or record.get('role') in ('review', 'check')
+            or isinstance(record.get('placed_checkout'), str))
+
+
+def placed_checkout_receipt(record, host):
+    """Expose the final commit and a fetch command from the worker's registered Git store."""
+    from urllib.parse import quote
+    head = (record.get('completion') or {}).get('head_sha')
+    if not isinstance(head, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', head):
+        return record
+    branch = (record.get('run_worktree') or {}).get('branch')
+    if not isinstance(branch, str) or not branch:
+        return record
+    if wsl_distro(host):
+        # The step plan carries the repository path without Windows shell quoting.
+        argv = ['git', 'bundle', 'create', '-', 'refs/heads/' + branch]
+        remote, body = invocation(host, '', [{'argv': argv}], cwd=record['placed_checkout'])
+        sender = shlex.join(['printf', '%s', body.decode()])
+        ssh = shlex.join(['ssh', '--', host['ssh'], remote])
+        fetch = (f'(bundle=$(mktemp) && trap \'rm -f -- "$bundle"\' EXIT && '
+                 f'{sender} | {ssh} > "$bundle" && git fetch -- "$bundle" {head})')
+        return dict(record, head_sha=head, fetch_cmd=fetch)
+    repository = 'ssh://' + host['ssh'] + quote(record['placed_checkout'], safe='/')
+    return dict(record, head_sha=head, fetch_cmd=shlex.join(['git', 'fetch', '--', repository, head]))
 
 
 def native_receipt(record):
@@ -690,6 +713,10 @@ def native_result(record, *, verb='result', message=None, seat_group=None):
             remote_round = remote.get('resume_number')
             if type(remote_round) is not int or remote_round < record['resume_number']:
                 raise ValueError('receipt predates the acknowledged resume')
+        if checkout := record.get('placed_checkout'):
+            from .notify import spawn_command
+            remote = placed_checkout_receipt(dict(remote, placed_checkout=checkout,
+                                                   wait_cmd=spawn_command('wait', run_id)), host)
         return native_receipt(dict(remote, host=record['host'], overflow_remote=True,
                     overflow_reason=record.get('overflow_reason'), placement=record.get('placement')))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
