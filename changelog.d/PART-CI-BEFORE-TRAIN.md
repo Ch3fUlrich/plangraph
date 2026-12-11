@@ -1,0 +1,1 @@
+Train builds drop parts with missing, unfinished or failed exact-head CI, failed readiness checks or bare Plan-Item keys without qualified twins. Independent eligible parts continue and the train state records their CI run and attempt.

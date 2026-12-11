@@ -116,14 +116,19 @@ def drop_bare_twins(keys):
     return {key for key in keys if ":" in key or key not in qualified}
 
 
+def part_keys(base, head, *, cwd=None):
+    """Read keeper Plan-Item trailers introduced between the given Git revisions."""
+    from plangraph.keeper.evidence_git import plan_items
+
+    messages = git("log", "--format=%B%x1d", f"{base}..{head}", cwd=cwd).stdout.split("\x1d")
+    return drop_bare_twins({key for message in messages for key in plan_items(message)})
+
+
 def part_items(st, rec, *, require_keys=True):
     wt, merge, head = st["worktree"], rec["merge"], rec["head"]
     if git("rev-parse", f"{merge}^2", cwd=wt).stdout.strip() != head:
         raise MergeBatchError(f"part #{rec['pr']} merge does not bind its head")
-    from plangraph.keeper.evidence_git import plan_items  # the keeper's reading of a commit's trailers
-
-    messages = git("log", "--format=%B%x1d", f"{merge}^1..{head}", cwd=wt).stdout.split("\x1d")
-    keys = drop_bare_twins({key for message in messages for key in plan_items(message)})
+    keys = part_keys(f"{merge}^1", head, cwd=wt)
     if (require_keys and not keys) or any(not re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", key) for key in keys):
         raise MergeBatchError(f"part #{rec['pr']} needs a Plan-Item for its keeper-bound review")
     return keys

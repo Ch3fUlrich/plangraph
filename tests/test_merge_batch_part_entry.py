@@ -257,16 +257,56 @@ def test_stacked_readiness_uses_its_parent_receipt(env, tmp_path):
     for key, value in cases.items():
         path.write_text(json.dumps({**valid, key: value}))
         result = env.run("build", "--name", f"wrong-{key}", "--prs", "2,1")
-        assert result.returncode == 1, result.stderr
-        assert "PR #2:" in result.stderr and f"replay receipt default {key}" in result.stderr
-        assert not env.state_file(f"wrong-{key}").exists()
+        assert result.returncode == 0, result.stderr
+        assert "Dropped PR #2:" in result.stderr and f"replay receipt default {key}" in result.stderr
+        assert [row["pr"] for row in json.loads(env.state_file(f"wrong-{key}").read_text())["merged"]] == [1]
 
     path.write_text(json.dumps({**valid, "flaky": ["tests/test_child.py::test_child"], "ok": False}))
     flaky = env.run("build", "--name", "flaky", "--prs", "2,1")
-    assert flaky.returncode == 1
+    assert flaky.returncode == 0, flaky.stderr
     assert "FLAKY (default): tests/test_child.py::test_child" in flaky.stderr
+    assert [row["pr"] for row in json.loads(env.state_file("flaky").read_text())["merged"]] == [1]
 
     path.write_text(json.dumps(valid))
     result = env.run("build", "--name", "own-base", "--prs", "2,1")
     assert result.returncode == 0, result.stderr
     assert [row["pr"] for row in json.loads(env.state_file("own-base").read_text())["merged"]] == [1, 2]
+
+
+@pytest.mark.parametrize("ci", ["red", "pending"])
+def test_build_drops_unready_part_and_its_child_even_when_forced(env, ci):
+    import json
+
+    bad = env.branch_pr(1, {"app/bad.py": "bad = True\n"}, ci=ci)
+    env.branch_pr(2, {"app/child.py": "child = True\n"}, base="lane/p1")
+    env.branch_pr(3, {"app/good.py": "good = True\n"})
+    result = env.run("build", "--name", "mixed", "--prs", "2,3,1", "--force-set")
+    assert result.returncode == 0, result.stderr
+    dropped = [line for line in result.stderr.splitlines() if line.startswith("Dropped PR ")]
+    assert len(dropped) == 2
+    assert dropped[0].startswith("Dropped PR #1:") and "ci-gate" in dropped[0]
+    assert dropped[1] == "Dropped PR #2: depends on dropped PR #1"
+    state = json.loads(env.state_file("mixed").read_text())
+    assert [part["pr"] for part in state["merged"]] == [3]
+    assert [(part["pr"], part["head"]) for part in state["skipped"]][0] == (1, bad)
+    assert state["prs"]["3"]["ci_attempt"] == {"run_id": 3, "attempt": 1}
+
+
+def test_unfinished_ci_attempt_overrides_older_green(no_changed_tests):
+    rows = [{"run_id": 5, "attempt": 1, "conclusion": "success"},
+            {"run_id": 5, "attempt": 2, "conclusion": None}]
+    problems = build.part_readiness_problems("o/p", {1: info()}, [1], no_changed_tests,
+                                             attempts_for=lambda *args: rows)
+    assert any("ci-gate" in p and "unfinished" in p for p in problems)
+
+
+def test_build_drops_a_part_with_a_bare_plan_item(env):
+    import json
+
+    env.branch_pr(1, {"app/bad.py": "bad = True\n"}, trailer="\n\nPlan-Item: BARE-KEY")
+    env.branch_pr(2, {"app/good.py": "good = True\n"}, item="GOOD-KEY", trailer="\nPlan-Item: GOOD-KEY")
+    result = env.run("build", "--name", "keys", "--prs", "1,2")
+    assert result.returncode == 0, result.stderr
+    assert "Dropped PR #1: bare Plan-Item BARE-KEY" in result.stderr
+    state = json.loads(env.state_file("keys").read_text())
+    assert [part["pr"] for part in state["merged"]] == [2]

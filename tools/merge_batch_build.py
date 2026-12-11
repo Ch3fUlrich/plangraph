@@ -19,7 +19,7 @@ from pathlib import Path
 from merge_batch_plan import exclusions, high_patterns, plan_batches, replay_facts, runner_wide_receipts, set_problems, stack_parents, stack_sorted
 from merge_batch_util import (BATCH_READY, EXIT_CONFLICT, NEEDS_UPDATE, PR_FIELDS, REMOTE, TESTED_FF, MergeBatchError, norm_pr,
                               refresh_diff, run, add_label, check_name, drop_refs, fetch_pr, git, items_in, load_state,
-                              parse_prs, first_line, repo_info, save_state, short, state_dir, state_path,
+                              parse_prs, part_keys, first_line, repo_info, save_state, short, state_dir, state_path,
                               workflow_gate, gh, gh_json, landing_now, landing_batch_key,
                               keeper_landing_configured, landing_receipt_inputs, non_test_tests_run)
 
@@ -248,10 +248,9 @@ def fetch_heads(name, base, order, infos, repo):
     return {num: infos[num]["head"] for num in order}
 
 
-def rule_problems(args, base, prs, heads):
+def rule_problems(args, base, prs):
     """Apply the plan rules (red CI, needs-update, HIGH apart from standard PRs, the caps) to the PRs of this
     build. They refuse it unless --force-set; then they are returned, to be logged in the state and the batch PR."""
-    refresh_diff(base, prs, heads)  # use the same fetched diff metadata as plan
     problems = set_problems(plan_batches(prs, base, args.max_prs, args.max_lines, high_patterns(args.high_path)))
     if problems and not args.force_set:
         raise MergeBatchError("the PRs break the plan rules: " + "; ".join(problems) + " (merge_batch.py plan "
@@ -356,26 +355,63 @@ def ci_attempts(repo, pr, head):
     return rows
 
 
-def part_readiness_problems(repo, infos, order, part_bases, attempts_for=ci_attempts):
-    """The readiness verdict (tools/ci_select.py ready_problems) of every part, from its own CI on its head.
+def part_head_readiness(repo, num, pr, part_base, attempts_for):
+    """Return the readiness problems and latest Tests attempt for the pinned part head.
 
     ci-gate is green only when every selected job passed: the always-on checks, the entry suites and, when the
     part selects Rust, the Windows job; so its rollup stands for those three facts."""
     import ci_select
-    problems = []
+    attempts = sorted(attempts_for(repo, num, pr["head"]), key=ci_select.attempt_key)
+    done = [a for a in attempts if a.get("conclusion")]
+    green = bool(done and done[-1]["conclusion"] == "success")
+    rust = bool(ci_select.select(pr["files"])["rust"]) if pr["files"] and not pr["truncated"] else True
+    dispositions = [ci_select.attempt_key(a) for a in done[:-1]] if FLAKE_LABEL in pr["labels"] else []
+    problems = ci_select.ready_problems({
+        "fast_checks": green, "entry_set": green, "windows_required": rust, "windows": green if rust else None,
+        "attempts": attempts, "flake_dispositions": dispositions,
+        **replay_facts(Path.cwd(), part_base, pr["head"])})
+    latest = attempts[-1] if attempts else {}
+    conclusion = latest.get("conclusion") or ("unfinished" if latest else "missing")
+    if conclusion != "success":
+        problems.insert(0, f"ci-gate {conclusion} on {pr['head']}")
+    return problems, latest
+
+
+def part_readiness_problems(repo, infos, order, part_bases, attempts_for=ci_attempts):
+    """Report each refused head using the train's part readiness verdict."""
+    return [f"PR #{num}: {problem}" for num in order
+            for problem in part_head_readiness(repo, num, infos[num], part_bases[num], attempts_for)[0]]
+
+
+def admit_parts(repo, infos, order, parent, part_bases):
+    """Keep eligible parts in stack order and record each independent refusal."""
+    admitted, skipped, dropped, full_ci, ci = [], [], set(), {}, {}
     for num in order:
-        pr = infos[num]
-        attempts = attempts_for(repo, num, pr["head"])
-        done = sorted((a for a in attempts if a.get("conclusion")), key=ci_select.attempt_key)
-        green = bool(done and done[-1]["conclusion"] == "success")
-        rust = bool(ci_select.select(pr["files"])["rust"]) if pr["files"] and not pr["truncated"] else True
-        dispositions = [ci_select.attempt_key(a) for a in done[:-1]] if FLAKE_LABEL in pr["labels"] else []
-        found = ci_select.ready_problems({
-            "fast_checks": green, "entry_set": green, "windows_required": rust, "windows": green if rust else None,
-            "attempts": attempts, "flake_dispositions": dispositions,
-            **replay_facts(Path.cwd(), part_bases[num], pr["head"])})
-        problems += [f"PR #{num}: {p}" for p in found]
-    return problems
+        head = infos[num]["head"]
+        if parent.get(num) in dropped:
+            reason = f"depends on dropped PR #{parent[num]}"
+        else:
+            try:
+                issues, latest = part_head_readiness(repo, num, infos[num], part_bases[num], ci_attempts)
+            except MergeBatchError as exc:
+                issues = [f"ci-gate evidence unavailable on {head}: {exc}"]
+            prefix = f"PR #{num}: "
+            issues.extend(f"bare Plan-Item {key}" for key in sorted(part_keys(part_bases[num], head)) if ":" not in key)
+            if not issues:
+                try:
+                    full_ci.update(runner_wide_receipts(repo, infos, [num]))
+                except MergeBatchError as exc:
+                    issues.append(str(exc).removeprefix(prefix))
+            reason = "; ".join(issues)
+        if reason:
+            reason = " ".join(reason.splitlines())
+            print(f"Dropped PR #{num}: {reason}", file=sys.stderr)
+            dropped.add(num)
+            skipped.append({"pr": num, "head": head, "reason": reason, "files": []})
+        else:
+            admitted.append(num)
+            ci[num] = {key: latest[key] for key in ("run_id", "attempt")}
+    return admitted, skipped, full_ci, ci
 
 
 def cmd_build(args):
@@ -405,11 +441,16 @@ def cmd_build(args):
     try:
         base_head = git("rev-parse", f"{REMOTE}/{base}").stdout.strip()
         part_bases = {num: heads[parent[num]] if num in parent else base_head for num in order}
-        forced = rule_problems(args, base, [infos[num] for num in order], heads)
+        refresh_diff(base, list(infos.values()), heads)  # use the same fetched diff metadata as plan
+        order, skipped, full_ci_runs, ci = admit_parts(repo, infos, order, parent, part_bases)
+        if not order:
+            raise MergeBatchError("no eligible parts remain after train admission")
+        forced = rule_problems(args, base, [infos[num] for num in order])
         opens = open_pr_heads(name, repo, infos)
-        entry = (part_entry_problems(base, order, heads, parent, opens=opens,
-                                     refs={n: infos[n]["ref"] for n in order})
-                 + part_readiness_problems(repo, infos, order, part_bases))
+        # Dropped PRs still count as open heads for the history policy.
+        opens.update({s["pr"]: {k: infos[s["pr"]][k] for k in ("head", "ref", "base")} for s in skipped})
+        entry = part_entry_problems(base, order, heads, parent, opens=opens,
+                                   refs={n: infos[n]["ref"] for n in order})
         if entry and not args.force_set:
             raise MergeBatchError("part entry refused: " + "; ".join(entry) + " (--force-set builds it anyway and logs it)")
         if entry:
@@ -417,7 +458,6 @@ def cmd_build(args):
         forced = [*forced, *entry]
         for num in order:  # a frozen batch push cannot be fixed by a history rewrite: refuse before the build
             workflow_gate(None, f"{REMOTE}/{base}", f"refs/merge-batch/{name}/{num}")
-        full_ci_runs = runner_wide_receipts(repo, infos, order)
     except MergeBatchError:
         drop_refs(name)
         raise
@@ -426,10 +466,12 @@ def cmd_build(args):
           "base_head": base_head, "plan": args.plan, "deviations": args.deviations,
           "status": "creating", "created": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
           "skip_conflicts": bool(args.skip_conflicts), "union": list(dict.fromkeys(default_union(base_head) + list(args.union))), "pending": order,
-          "current": None, "merging": None, "merged": [], "skipped": [], "forced": forced, "head": None, "pr": None,
+          "current": None, "merging": None, "merged": [], "skipped": skipped, "forced": forced, "head": None, "pr": None,
           "url": None, "prs": {str(n): {k: infos[n][k] for k in ("title", "head", "ref", "base")} for n in order}}
     for num, run_id in full_ci_runs.items():
         st["prs"][str(num)]["full_ci_run"] = run_id
+    for num, attempt in ci.items():
+        st["prs"][str(num)]["ci_attempt"] = attempt
     save_state(st)  # before the worktree exists: a crash during `worktree add` leaves a state that abort cleans up
     try:
         git("worktree", "add", "--no-track", "-b", branch, str(path), base_head)
