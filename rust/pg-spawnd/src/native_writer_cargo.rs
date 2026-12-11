@@ -44,6 +44,12 @@ impl Host {
                 return Err("native writer cargo target is a symlink".into());
             }
         }
+        prepare_primary(&checkout, pin).map_err(|error| {
+            format!(
+                "cannot prepare primary Cargo target {}: {error}",
+                pin.primary.display()
+            )
+        })?;
         // The pool trim below must find this run's target freshly used, not idle since its last turn.
         cargo_run_target::touch_run_target(&target);
         let mut hygiene = pg_worker_core::disk_hygiene::Report::default();
@@ -173,6 +179,17 @@ impl Host {
     }
 }
 
+/// Prepare the admitted primary without following a replacement mount or overlapping the checkout.
+fn prepare_primary(checkout: &Path, pin: &Placement) -> std::io::Result<()> {
+    let primary =
+        cargo_cache::require_writer_target(checkout, Some(pin.primary.as_os_str()), &pin.primary)?;
+    #[cfg(target_os = "linux")]
+    if let Some(mount) = cargo_cache::BuildMount::open(pin)? {
+        return mount.directory(&pin.primary).map(drop);
+    }
+    std::fs::create_dir_all(primary)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::sandbox_tests::fixture_host;
@@ -194,6 +211,37 @@ mod tests {
     fn pinned(host: &Host, pin: &Placement) {
         fs::create_dir_all(host.record_path.parent().unwrap()).unwrap();
         fs::write(&host.record_path, json!({"cargo_build":pin}).to_string()).unwrap();
+    }
+
+    #[test]
+    fn writer_creates_missing_primary_before_configuring_the_sandbox() {
+        let pool = tempfile::tempdir().unwrap();
+        let run = tempfile::tempdir().unwrap();
+        let (host, _, _) = fixture_host(&run);
+        let pin = Placement::legacy(pool.path().join("cache/cargo-target"));
+        pinned(&host, &pin);
+
+        assert!(!pin.primary.exists());
+        assert!(target_of(&host, None).is_dir());
+        assert!(pin.primary.is_dir());
+    }
+
+    #[test]
+    fn writer_refuses_before_taking_a_slot_when_the_primary_cannot_be_created() {
+        let pool = tempfile::tempdir().unwrap();
+        let run = tempfile::tempdir().unwrap();
+        let (host, _, _) = fixture_host(&run);
+        let pin = Placement::legacy(pool.path().join("cargo-target"));
+        pinned(&host, &pin);
+        fs::write(&pin.primary, "occupied").unwrap();
+
+        let Err(error) = host.writer_command("codex", None, host.record_path.parent().unwrap())
+        else {
+            panic!("an occupied primary must refuse the launch");
+        };
+        assert!(error.contains("prepare primary Cargo target"), "{error}");
+        assert!(error.contains("cargo-target"), "{error}");
+        assert!(!cargo_pool::pool_root(&pin.primary).unwrap().exists());
     }
 
     #[test]
