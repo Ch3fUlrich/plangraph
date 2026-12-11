@@ -1,4 +1,4 @@
-use super::Result;
+use super::{red, Result};
 use pg_worker_core::cargo_build_target::{self, Placement};
 use pg_worker_core::cargo_pool;
 use pg_worker_core::cargo_pool::{LockWaitSample, LockWaitTracker};
@@ -222,8 +222,9 @@ pub(super) fn run_step(
     command: &mut Command,
     program: &str,
     lease: &impl SlotRef,
+    failures: &mut Vec<String>,
 ) -> std::io::Result<std::process::ExitStatus> {
-    run_step_with_state(command, program, lease, state_dir().as_deref())
+    run_step_with_state(command, program, lease, state_dir().as_deref(), failures)
 }
 
 fn run_step_with_state(
@@ -231,6 +232,7 @@ fn run_step_with_state(
     program: &str,
     lease: &impl SlotRef,
     state: Option<&Path>,
+    failures: &mut Vec<String>,
 ) -> std::io::Result<std::process::ExitStatus> {
     if Path::new(program).file_name().and_then(|n| n.to_str()) != Some("cargo") {
         return spawn_retrying(command)?.wait();
@@ -238,13 +240,14 @@ fn run_step_with_state(
     let tests = is_cargo_test(command);
     if tests {
         if let Some(singles) = split_packages(command) {
+            let mut failure = None;
             for mut single in singles {
-                let status = run_step_with_state(&mut single, program, lease, state)?;
+                let status = run_step_with_state(&mut single, program, lease, state, failures)?;
                 if !status.success() {
-                    return Ok(status);
+                    failure.get_or_insert(status);
                 }
             }
-            return Ok(zero_exit_status());
+            return Ok(failure.unwrap_or_else(zero_exit_status));
         }
     }
     if tests {
@@ -265,10 +268,8 @@ fn run_step_with_state(
     });
     let status = child.wait()?;
     let build_ms = (started.elapsed().as_millis() as u64).max(1);
-    let (blocking_events, lock_wait_ms) = reader
-        .join()
-        .map(|t| t.finish(build_ms))
-        .unwrap_or_default();
+    let (tracker, binaries) = reader.join().unwrap_or_default();
+    let (blocking_events, lock_wait_ms) = tracker.finish(build_ms);
     if let Some(state) = state {
         let _ = cargo_pool::record_lock_wait(
             state,
@@ -285,8 +286,18 @@ fn run_step_with_state(
             },
         );
     }
-    let positive_tests = stdout.is_some_and(|reader| reader.join().unwrap_or(false));
-    if tests && status.success() && !positive_tests {
+    let observed = stdout
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    for (index, group) in observed.groups.into_iter().enumerate() {
+        let binary = binaries.get(index).map_or("unknown", String::as_str);
+        failures.extend(
+            group
+                .into_iter()
+                .map(|test| format!("rust {binary} {test}")),
+        );
+    }
+    if tests && status.success() && !observed.positive {
         eprintln!("fast-checks: Cargo test step reported no passing tests");
         return Ok(zero_test_status());
     }
@@ -394,21 +405,16 @@ fn split_packages(command: &Command) -> Option<Vec<Command>> {
     )
 }
 
-fn observe_tests(mut reader: impl BufRead) -> bool {
-    let mut positive = false;
+/// Echo the test process and capture its per-binary result lines.
+fn observe_tests(mut reader: impl BufRead) -> red::RustFailures {
+    let mut observed = red::RustFailures::default();
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
         let _ = std::io::stdout().write_all(&line);
-        if let Some(summary) = String::from_utf8_lossy(&line).strip_prefix("test result: ok. ") {
-            let mut fields = summary.split_whitespace();
-            positive |= fields
-                .next()
-                .is_some_and(|count| count.parse::<u64>().is_ok_and(|n| n > 0))
-                && fields.next() == Some("passed;");
-        }
+        observed.observe(&String::from_utf8_lossy(&line));
         line.clear();
     }
-    positive
+    observed
 }
 
 #[cfg(unix)]
@@ -435,15 +441,26 @@ fn zero_test_status() -> std::process::ExitStatus {
     std::process::ExitStatus::from_raw(1)
 }
 
-fn observe_stderr(mut reader: impl BufRead, mut now_ms: impl FnMut() -> u64) -> LockWaitTracker {
+/// Stream Cargo diagnostics and collect lock waits and failed target hints.
+fn observe_stderr(
+    mut reader: impl BufRead,
+    mut now_ms: impl FnMut() -> u64,
+) -> (LockWaitTracker, Vec<String>) {
     let mut tracker = LockWaitTracker::default();
+    let mut binaries = Vec::new();
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
         let _ = std::io::stderr().write_all(&line);
-        tracker.observe(&String::from_utf8_lossy(&line), now_ms());
+        let text = String::from_utf8_lossy(&line);
+        tracker.observe(&text, now_ms());
+        if let Some(binary) = red::cargo_target(&text) {
+            if !binaries.contains(&binary) {
+                binaries.push(binary);
+            }
+        }
         line.clear();
     }
-    tracker
+    (tracker, binaries)
 }
 
 pub(super) fn slot_wait(value: Option<&str>) -> Result<Duration> {
@@ -626,6 +643,7 @@ fn rust_test_steps_require_a_positive_test_summary() {
                 fake.to_str().unwrap(),
                 &lease,
                 None,
+                &mut Vec::new(),
             )
             .unwrap();
             assert_eq!(status.success(), succeeds, "{args:?} {text}");
@@ -660,7 +678,14 @@ fn a_package_without_tests_cannot_hide_behind_a_sibling() {
         for package in packages {
             command.args(["-p", package]);
         }
-        run_step_with_state(&mut command, fake.to_str().unwrap(), &lease, None).unwrap()
+        run_step_with_state(
+            &mut command,
+            fake.to_str().unwrap(),
+            &lease,
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap()
     };
     assert!(run(&["busy-a", "busy-b"]).success());
     assert!(!run(&["busy-a", "empty-b"]).success());
@@ -703,7 +728,7 @@ fn run_step_records_lock_wait_sample_only_for_cargo_steps() {
     let state = tmp.path().join("state");
     let stderr = b"Blocking waiting for file lock on build directory\n   Compiling x\n";
     let mut timestamps = [20, 180].into_iter();
-    let elapsed = observe_stderr(stderr.as_slice(), || timestamps.next().unwrap());
+    let (elapsed, _) = observe_stderr(stderr.as_slice(), || timestamps.next().unwrap());
     let (events, waited) = elapsed.finish(200);
     assert_eq!(events, 1);
     assert!(waited >= 150);
@@ -716,8 +741,14 @@ fn run_step_records_lock_wait_sample_only_for_cargo_steps() {
         "#!/bin/sh\necho 'Blocking waiting for file lock on build directory' >&2\necho '   Compiling x' >&2\n",
     );
     let mut command = Command::new(&fake);
-    let status =
-        run_step_with_state(&mut command, fake.to_str().unwrap(), &lease, Some(&state)).unwrap();
+    let status = run_step_with_state(
+        &mut command,
+        fake.to_str().unwrap(),
+        &lease,
+        Some(&state),
+        &mut Vec::new(),
+    )
+    .unwrap();
     assert!(status.success());
     let summary = cargo_pool::summarize_lock_waits(&state).unwrap();
     assert_eq!(summary.len(), 1);
@@ -725,7 +756,7 @@ fn run_step_records_lock_wait_sample_only_for_cargo_steps() {
     assert_eq!((row.builds, row.blocking_events), (1, 1));
 
     let mut other = Command::new("true");
-    run_step_with_state(&mut other, "true", &lease, Some(&state)).unwrap();
+    run_step_with_state(&mut other, "true", &lease, Some(&state), &mut Vec::new()).unwrap();
     let after = cargo_pool::summarize_lock_waits(&state).unwrap();
     assert_eq!(after.len(), 1);
     assert_eq!(after.values().next().unwrap().builds, 1);

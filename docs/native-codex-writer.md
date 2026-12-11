@@ -325,3 +325,7 @@ that deferral and keeps the affected plan. Use `plangraph fast-checks --train` o
 checked-out `batch/*`, `train/*` or `land/train-*` branch for full selection.
 Hosted checks consume the same affected Rust plan and run the full archives only
 for a merge candidate or a trusted full dispatch.
+
+After the lint and build steps pass, fast checks run each selected test step.
+A red receipt lists the failed steps, and the closing test block names the
+reported Cargo targets and pytest node IDs.

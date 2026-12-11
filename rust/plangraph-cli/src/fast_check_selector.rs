@@ -22,7 +22,7 @@ fn cargo_steps(label: &str, manifest: &str, lint: &[String], test: &[String]) ->
             lint,
             &["--all-targets", "--", "-D", "warnings"][..],
         ),
-        ("test", test, &[][..]),
+        ("test", test, &["--no-fail-fast"][..]),
     ] {
         if names.is_empty() {
             continue;
@@ -85,6 +85,7 @@ fn affected_cargo_steps(root: &Path, paths: &[String], packages: &[Package]) -> 
             manifest,
             "-p",
             &package.name,
+            "--no-fail-fast",
         ]
         .map(String::from)
         .to_vec();
@@ -372,5 +373,6 @@ pub(super) fn plan(
         }
         steps.push(affected);
     }
+    steps.sort_by_key(Step::is_test);
     Ok((selection, steps))
 }

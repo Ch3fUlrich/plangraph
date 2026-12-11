@@ -1,4 +1,6 @@
 //! Plan and run bounded local checks for the checkout.
+#[path = "fast_check_red.rs"]
+mod red;
 #[path = "fast_check_replay.rs"]
 mod replay;
 use pg_worker_core::cargo_build_target::PIN_ENV;
@@ -106,6 +108,13 @@ mod tests {
 struct Step {
     label: String,
     args: Vec<String>,
+}
+impl Step {
+    /// Test steps may continue after another test fails.
+    fn is_test(&self) -> bool {
+        self.label.ends_with("/test")
+            || matches!(self.label.as_str(), "affected-tests" | "rust-test-env")
+    }
 }
 fn step(label: &str, args: &[&str]) -> Step {
     Step {
@@ -335,14 +344,17 @@ fn execute(args: &[String]) -> Result<()> {
         None
     };
     let mut failures = Vec::new();
+    let mut red_tests = Vec::new();
     let mut checks = Vec::new();
     let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
     for step in steps {
+        let test = step.is_test();
+        if !failures.is_empty() && !test {
+            continue;
+        }
         let tick = Instant::now();
         let mut command = Command::new(&step.args[0]);
-        if step.label.ends_with("/test")
-            || matches!(step.label.as_str(), "affected-tests" | "rust-test-env")
-        {
+        if test {
             replay::scrub_test_env(&mut command);
         }
         if step.label.starts_with("pg-worker/") && step.label.ends_with("/test") {
@@ -383,7 +395,11 @@ fn execute(args: &[String]) -> Result<()> {
                 command.env("PG_JAIL_BIN", jail_binary(&target.path));
             }
             pin.revalidate().map_err(|error| error.to_string())?;
-            run_step(&mut command, &step.args[0], target)
+            if matches!(step.label.as_str(), "affected-tests" | "rust-test-env") {
+                red::pytest(&mut command, &mut red_tests)
+            } else {
+                run_step(&mut command, &step.args[0], target, &mut red_tests)
+            }
         } else {
             for key in [
                 "CARGO_TARGET_DIR",
@@ -395,7 +411,12 @@ fn execute(args: &[String]) -> Result<()> {
             ] {
                 command.env_remove(key);
             }
-            pg_worker_core::stall::spawn_retrying(&mut command).and_then(|mut child| child.wait())
+            if matches!(step.label.as_str(), "affected-tests" | "rust-test-env") {
+                red::pytest(&mut command, &mut red_tests)
+            } else {
+                pg_worker_core::stall::spawn_retrying(&mut command)
+                    .and_then(|mut child| child.wait())
+            }
         }
         .map_err(|error| error.to_string())?;
         let seconds = tick.elapsed().as_secs_f64();
@@ -412,11 +433,19 @@ fn execute(args: &[String]) -> Result<()> {
         });
         if !status.success() {
             failures.push(step.label);
-            // Missing pytest is a precondition failure, not permission to skip Rust tests.
-            break;
+            if !test {
+                break;
+            }
         }
     }
-    finish(start.elapsed(), &checks, &failures, results.as_deref())
+    let result = finish(start.elapsed(), &checks, &failures, results.as_deref());
+    if !red_tests.is_empty() {
+        println!("fast-checks red tests:");
+        for test in red_tests {
+            println!("{test}");
+        }
+    }
+    result
 }
 
 fn finish(wall: Duration, checks: &[Check], failures: &[String], to: Option<&Path>) -> Result<()> {
