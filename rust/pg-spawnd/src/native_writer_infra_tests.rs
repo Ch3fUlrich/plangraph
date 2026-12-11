@@ -201,3 +201,19 @@ fn busy_fast_checks_end_the_run_after_three_tries_and_can_resume() {
     assert_eq!(driver.turns, 2);
     assert_eq!(driver.stamped, ["head-1"]);
 }
+
+#[test]
+fn a_remote_pool_without_check_slots_retries_the_same_head_on_the_writer() {
+    let refusal = "fast_checks_busy: the cargo pool has 1 slot and none is reserved for checks; nothing to wait for";
+    let mut driver = fake(vec![refusal]);
+    let record = run(&mut driver, json!({"host":"writer"}), "brief");
+    assert_eq!(record["exit_code"], 0, "{record}");
+    assert_eq!(driver.turns, 1);
+    assert_eq!(driver.checked, ["head-1", "head-1"]);
+    assert_eq!(driver.selected_hosts, ["idle", "writer"]);
+    assert!(driver.waits.is_empty());
+    let placement = &record["fast_check_placements"]["head-1"];
+    assert_eq!(placement["host"], "writer");
+    assert!(placement["remote"].is_null());
+    assert_eq!(placement["fallback_from"], "idle");
+}
