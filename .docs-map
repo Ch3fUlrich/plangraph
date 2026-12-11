@@ -98,3 +98,5 @@ rust/plangraph-cli/src/oversight/checks/ready_tests.rs -> docs/host-tools.md
 rust/plangraph-cli/src/oversight/checks/ready_gate.rs -> docs/host-tools.md
 skills/scientific-model-building/** -> AGENTS.md
 skills/experiment-pages/** -> AGENTS.md
+rust/pg-spawnd/src/session/restart/stalled.rs -> docs/spawner-sessions.md
+rust/pg-spawnd/src/session/resume_contract.rs -> docs/spawner-sessions.md

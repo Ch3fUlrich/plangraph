@@ -63,6 +63,8 @@ pub fn check(launcher: &Launcher) {
             .as_str()
             .is_some_and(|id| id.starts_with("run-")));
         expected["run_id"] = role["run_id"].clone();
+        expected["permission_mode"] = json!("bypassPermissions");
+        expected["settings_path"] = json!(s.path("state/launch-settings/caps-110000-170000.json"));
     }
     assert_eq!(without_timestamp(role.clone()), expected);
     let expected_ledger: Value =

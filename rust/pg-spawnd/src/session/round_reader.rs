@@ -38,6 +38,7 @@ pub(super) struct Background {
 
 #[derive(Debug)]
 pub(super) struct OpenTool {
+    pub(super) name: String,
     pub(super) class: Class,
     pub(super) command: String,
     /// `task_id` of a task-output call: a structured binding to one task.
@@ -73,6 +74,8 @@ pub struct Reader {
     pub rows: Vec<RoundRow>,
     pub(super) session: String,
     pub(super) prev_ts: Option<i64>,
+    /// The newest timestamped record, including records outside round telemetry.
+    pub(super) last_record_ms: Option<i64>,
     pub(super) prev: Option<Prev>,
     pub(super) prev_request: Option<String>,
     /// Rounds the watchdog closed (round key to closing time): later lines are not booked.
@@ -206,6 +209,7 @@ impl Reader {
         let Some(ts) = parse_ts(&value["timestamp"]) else {
             return;
         };
+        self.last_record_ms = Some(self.last_record_ms.map_or(ts, |last| ts.max(last)));
         let kind = value["type"].as_str().unwrap_or("");
         let origin = value["origin"]["kind"].as_str();
         let human = kind == "user"
@@ -321,6 +325,7 @@ impl Reader {
             self.open.insert(
                 id,
                 OpenTool {
+                    name: name.to_owned(),
                     class,
                     command,
                     structured,

@@ -75,6 +75,8 @@ fn main() {
     println!("fleet-launch fixture resume::source_only_record_is_refused passed");
     resume::success_without_id_preserves_selected_id(&rust);
     println!("fleet-launch fixture resume::success_without_id_preserves_selected_id passed");
+    resume::recorded_permission_mode_mismatch_is_refused(&rust);
+    println!("fleet-launch fixture resume::recorded_permission_mode_mismatch_is_refused passed");
     check(&rust);
     records::check_lifecycle(&rust);
     parent::parent_session_is_recorded(&rust);

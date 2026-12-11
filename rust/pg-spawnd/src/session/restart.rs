@@ -5,6 +5,7 @@ pub mod lifecycle;
 mod lifecycle_tests;
 pub mod retire;
 pub mod shutdown;
+mod stalled;
 pub mod successor;
 
 use super::{

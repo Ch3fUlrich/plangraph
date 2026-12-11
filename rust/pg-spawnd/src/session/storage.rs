@@ -237,7 +237,7 @@ pub(super) fn publish(
     request: &Request,
     paths: &Paths,
     admission: &Admission,
-    mcp: &Path,
+    (mcp, settings): (&Path, &Path),
     name: &str,
     seq: u64,
     (lifecycle, sid): (&crate::external_run::Registered, Option<&str>),
@@ -281,6 +281,9 @@ pub(super) fn publish(
     spec["attended_window_s"] = json!(admission.caps.window);
     spec["model"] = json!(args.model);
     spec["effort"] = json!(args.effort);
+    spec["permission_mode"] = json!(super::resume_contract::PERMISSION_MODE);
+    spec["mcp"] = json!(mcp);
+    spec["settings_path"] = json!(settings);
     spec["ts"] = json!(timestamp());
     spec["name"] = json!(args.role);
     spec["session_name"] = json!(name);

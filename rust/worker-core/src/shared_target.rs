@@ -197,6 +197,8 @@ pub struct Candidate {
     pub(crate) identity: (u64, u64),
     pub(crate) maintenance: bool,
     pub(crate) selector_scratch: bool,
+    /// A whole Cargo target named for a native run.
+    pub(crate) run_target: bool,
     /// Pytest run scratch: a repository inside is a test fixture, not a source tree.
     pub(crate) fixtures: bool,
     /// Targets nested in the scope: a process reference inside one does not hold this one.
@@ -224,6 +226,7 @@ impl Candidate {
             identity,
             maintenance: false,
             selector_scratch: false,
+            run_target: false,
             fixtures: false,
             nested: Vec::new().into(),
             variant: false,

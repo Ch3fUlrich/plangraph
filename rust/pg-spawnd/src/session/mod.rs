@@ -11,6 +11,7 @@ mod process;
 mod remote;
 mod request;
 mod restart;
+mod resume_contract;
 pub use restart::cli as lifecycle_cli;
 pub mod round_cli;
 #[cfg(test)]
@@ -277,7 +278,7 @@ fn local(
         "--effort",
         &args.effort,
         "--permission-mode",
-        "bypassPermissions",
+        resume_contract::PERMISSION_MODE,
         "--settings",
         &settings_arg,
         "--disallowed-tools",
@@ -286,6 +287,15 @@ fn local(
         style,
         &prompt,
     ]);
+    if resume.is_some() {
+        if let Err(reason) =
+            resume_contract::check(&argv, &request.spec, &json!(admission.caps.caps))
+        {
+            log("refused", None);
+            eprintln!("fleet-launch: {reason}");
+            return Ok(2);
+        }
+    }
     if args.dry {
         eprintln!("fleet-launch: admission allowed{admission_suffix}");
         if settings.generated {
@@ -378,7 +388,7 @@ fn local(
         request,
         paths,
         admission,
-        &mcp,
+        (&mcp, &settings.path),
         &name,
         seq,
         (&lifecycle, sid.as_deref()),

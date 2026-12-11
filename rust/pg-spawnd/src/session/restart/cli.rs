@@ -1,9 +1,10 @@
 //! `pg-spawnd session-lifecycle successor <ready marker>|pre-shutdown|boot-resume|retire`.
 
 use super::{
-    lifecycle::{read_json, row_is_live, Ctx, Host, CONFIRM_S},
+    lifecycle::{read_json, row_is_live, worker_is_live, Ctx, Host, CONFIRM_S},
     retire,
     shutdown::{boot_resume, pre_shutdown, Resume},
+    stalled,
     successor::{self, Outcome},
 };
 use crate::session::{agent_roster, paths::var, process};
@@ -17,7 +18,7 @@ use std::{
 };
 
 const USAGE: &str =
-    "usage: session-lifecycle successor <ready-marker.json> | pre-shutdown | boot-resume | retire";
+    "usage: session-lifecycle successor <ready-marker.json> | pre-shutdown | boot-resume | retire | watch-stalled";
 
 /// Field 22 of /proc/<pid>/stat, the process start time the daemon roster records.
 fn process_start(pid: i64) -> Option<String> {
@@ -31,16 +32,22 @@ struct Machine {
     state: PathBuf,
 }
 
+impl Machine {
+    /// The daemon's current session-to-worker mapping.
+    fn workers(&self) -> Value {
+        let roster = var("CLAUDE_DAEMON_ROSTER")
+            .map_or_else(|| self.config.join("daemon/roster.json"), PathBuf::from);
+        read_json(&roster).map_or(Value::Null, |mut row| row["workers"].take())
+    }
+}
+
 impl Host for Machine {
     fn roster(&self) -> io::Result<Vec<Value>> {
         agent_roster()
     }
 
     fn live(&self, row: &Value) -> bool {
-        let roster = var("CLAUDE_DAEMON_ROSTER")
-            .map_or_else(|| self.config.join("daemon/roster.json"), PathBuf::from);
-        let workers = read_json(&roster).map_or(Value::Null, |r| r["workers"].clone());
-        row_is_live(row, &workers, &process_start)
+        row_is_live(row, &self.workers(), &process_start)
     }
 
     fn run(&self, argv: &[String]) -> io::Result<(i32, String)> {
@@ -200,6 +207,33 @@ pub fn main(args: &[String], ops: &Path) -> i32 {
     };
     let host = Machine { config, state };
     match args.first().map(String::as_str) {
+        Some("watch-stalled") => {
+            let watchdog_ops = match args {
+                [_] => None,
+                [_, flag, path] if flag == "--watchdog" => Path::new(path)
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(|root| root.join("ops")),
+                _ => {
+                    eprintln!("{USAGE}");
+                    return 2;
+                }
+            };
+            let result = required_roles(watchdog_ops.as_deref().unwrap_or(ops)).and_then(|roles| {
+                let workers = host.workers();
+                stalled::check(&host, &ctx, &host.config, &roles, |row| {
+                    worker_is_live(row, &workers, &process_start)
+                })
+                .map_err(|error| error.to_string())
+            });
+            match result {
+                Ok(()) => 0,
+                Err(error) => {
+                    host.alert(&format!("watch-stalled: {error}"));
+                    1
+                }
+            }
+        }
         Some("successor") if args.len() == 2 => {
             match successor::run(&host, &ctx, Path::new(&args[1])) {
                 Outcome::Started(id) => {

@@ -392,6 +392,21 @@ impl Layout<'_> {
         state: &Path,
         end: Instant,
     ) -> io::Result<Option<&'static str>> {
+        if item.run_target {
+            let id = item
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| io::Error::other("invalid run target name"))?;
+            if crate::sweep_runs::active_target_run(state, id, end)? {
+                return Ok(Some("busy"));
+            }
+            match fs::symlink_metadata(crate::cargo_pool::lease_file_path(&item.scope)?) {
+                Ok(_) => return Ok(Some("leased")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         if item.fixtures
             && !item.selector_scratch
             && !pytest_run(&item.path, || Instant::now() < end)
@@ -520,20 +535,38 @@ impl Layout<'_> {
         now: SystemTime,
         permit: &mut impl FnMut() -> bool,
     ) -> io::Result<()> {
-        for primary in self
-            .shared
-            .iter()
-            .chain(other_targets)
-            .filter_map(|root| root.canonicalize().ok())
-        {
+        let roots = self.shared.iter().chain(other_targets).flat_map(|root| {
+            let primary = root.canonicalize().ok();
+            let pool = crate::cargo_pool::pool_root(primary.as_deref().unwrap_or(root))
+                .ok()
+                .filter(|pool| pool.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
+                .and_then(|pool| pool.canonicalize().ok());
+            primary
+                .into_iter()
+                .map(|path| (path, false))
+                .chain(pool.map(|pool| (pool, true)))
+        });
+        for (primary, is_pool) in roots {
             for path in nested_dirs(&primary) {
                 if !permit() {
                     return Ok(());
                 }
+                let run_target = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(crate::run::record::valid_run_id);
+                if is_pool && !run_target {
+                    continue;
+                }
                 let mut whole = Candidate::new(path.clone(), primary.clone(), now - IDLE_SCRATCH)?;
                 whole.maintenance = true;
+                whole.run_target = run_target;
                 sweep.push(found.len());
                 found.push(whole);
+                if run_target {
+                    // Run targets are reclaimed whole, leaving builds and warm slots alone.
+                    continue;
+                }
                 let group: std::sync::Arc<[PathBuf]> = vec![path.clone()].into();
                 let cap = crate::shared_target::PoolCap(self.cap, self.cap, group);
                 if !capped_artifacts(&path, &primary, cap, None, now, found, permit)? {

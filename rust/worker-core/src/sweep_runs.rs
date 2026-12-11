@@ -43,6 +43,41 @@ fn root(state: &Path, name: &str) -> io::Result<PathBuf> {
         Err(error) => Err(error),
     }
 }
+
+/// Check a per-run target, including the launcher's eight-hex-digit short run name.
+pub(crate) fn active_target_run(
+    state: &Path,
+    id: &str,
+    deadline: std::time::Instant,
+) -> io::Result<bool> {
+    let short = id.strip_prefix("run-").is_some_and(|suffix| {
+        suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    });
+    let records = match fs::read_dir(state.join("runs")) {
+        Ok(records) => records,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in records {
+        if std::time::Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|name| {
+            name == id
+                || (short
+                    && name.len() == 36
+                    && name.starts_with(id)
+                    && name[4..].bytes().all(|byte| byte.is_ascii_hexdigit()))
+        }) && !finished(&read(&entry.path().join("record.json"))?)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn paths(row: &Value) -> io::Result<Vec<PathBuf>> {
     let mut values = vec![row.get("checkout"), row.get("cwd")];
     if let Some(worktree) = row.get("run_worktree").filter(|v| !v.is_null()) {
