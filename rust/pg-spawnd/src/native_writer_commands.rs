@@ -72,6 +72,7 @@ impl Host {
                 .ok_or("invalid run id")?
                 .into(),
             cwd,
+            lab: Default::default(),
             reviews,
             record_path,
             base_ref: record["base_ref"].as_str().unwrap_or("").into(),
@@ -95,6 +96,7 @@ impl Host {
     pub(super) fn configure(&mut self, request: &Value) -> Result<(), String> {
         crate::card_sandbox::refuse(&request["card"])?;
         super::check_push_ref(&request["card"])?;
+        self.configure_lab(&request["card"])?;
         self.brief = pg_spawnd::batch_writer_brief::render_in(
             request["prompt"].as_str().ok_or("prompt missing")?,
             // A fresh launch renders before its worktree exists: the host repository is the checkout.

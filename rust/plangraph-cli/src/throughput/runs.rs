@@ -35,6 +35,39 @@ fn overlap(start: i64, end: i64, hour: i64, cutoff: i64) -> i64 {
 }
 
 impl Inputs {
+    /// Count started review and implement runs for the Keeper project, excluding mirrored receipts.
+    pub fn weekly_seats(&self, project: &str, window: &std::ops::Range<i64>) -> (u64, u64) {
+        let mut review = 0;
+        let mut writer = 0;
+        for record in self.records.values().filter(|r| {
+            r["origin_receipt"] != true
+                && r["overflow_remote"] != true
+                && seconds(&r["started"]).is_some_and(|at| window.contains(&at))
+                && (r["pid"].as_u64().is_some_and(|pid| pid > 0) || r["served_model"].is_string())
+                && r["item_key"]
+                    .as_str()
+                    .into_iter()
+                    .chain(
+                        r["item_keys"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str),
+                    )
+                    .any(|key| {
+                        key.split_once(':')
+                            .is_some_and(|(owner, _)| owner == project)
+                    })
+        }) {
+            match record["role"].as_str() {
+                Some("implement") => writer += 1,
+                Some("review") => review += 1,
+                _ => {}
+            }
+        }
+        (review, writer)
+    }
+
     pub fn load(env: &Env) -> Result<Self, String> {
         let mut inputs = Self::default();
         for path in env

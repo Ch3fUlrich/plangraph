@@ -54,3 +54,8 @@ rust/plangraph-cli/tests/host_sync_release/refresh_main.rs -> deploy/systemd/REA
 rust/plangraph-cli/src/land/finish_trailer_tests.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/accept*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/combine.rs -> docs/landing-train.md
+rust/plangraph-cli/src/throughput/weekly* -> docs/weekly-five-numbers.md
+rust/plangraph-cli/tests/weekly_numbers.rs -> docs/weekly-five-numbers.md
+rust/pg-spawnd/src/lab*.rs -> docs/site-config.md
+rust/pg-spawnd/src/native_writer_lab.rs -> docs/site-config.md
+rust/worker-core/src/lab_profile.rs -> docs/site-config.md

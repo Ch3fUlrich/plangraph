@@ -26,6 +26,13 @@ fn the_matrix_file_names_every_job_of_the_workflow() {
         }
     }
     assert_eq!(
+        matrix.tiers["fast"]
+            .get("Clean container: README 15-minute path")
+            .map(String::as_str),
+        Some("readme-clean"),
+        "the README job runs on tested fast-forward pushes as well"
+    );
+    assert_eq!(
         matrix.tiers["self"]
             .values()
             .filter(|s| *s == "sqlite")

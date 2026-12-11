@@ -141,7 +141,7 @@ fn output_file(proc_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Wall-clock start of a process, from the boot time and its start tick.
-fn started_ms(root: &Path, pid: u32) -> Option<i64> {
+pub(super) fn started_ms(root: &Path, pid: u32) -> Option<i64> {
     let ticks = proc_start_time(root, pid)?;
     let boot = fs::read_to_string(root.join("stat"))
         .ok()?

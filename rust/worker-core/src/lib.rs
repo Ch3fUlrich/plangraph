@@ -68,6 +68,7 @@ pub mod host_readiness;
 pub mod hosts;
 pub mod idle_targets;
 pub mod janitor;
+pub mod lab_profile;
 pub mod lane_delete;
 pub mod lane_repo;
 pub mod live_probe;

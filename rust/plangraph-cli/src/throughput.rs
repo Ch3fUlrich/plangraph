@@ -1,6 +1,7 @@
 //! Hourly throughput collection in the landing database, with UTC daily rollups.
 mod database;
 mod runs;
+pub mod weekly;
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};

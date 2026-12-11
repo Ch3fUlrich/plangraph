@@ -420,6 +420,9 @@ impl Host {
         if let Some(item) = item {
             card["item_key"] = json!(item);
         }
+        if self.lab.enabled {
+            self.lab_review_card(&mut card, diff_base, head)?;
+        }
         let review_command = |host: &Self| {
             let mut command = host.command(&host.review_cli[0]);
             if let Some(host) = writer["host"].as_str().filter(|host| !host.is_empty()) {

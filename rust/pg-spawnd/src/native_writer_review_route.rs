@@ -28,8 +28,12 @@ impl Host {
                 .arg("--json")
                 .current_dir(clone),
         )?;
-        let plan: Value = serde_json::from_str(&output)
+        let mut plan: Value = serde_json::from_str(&output)
             .map_err(|error| format!("review route preview unreadable: {error}"))?;
+        if self.lab.private(Some(&self.repo)) {
+            crate::lab::guard_route(&self.lab, Some(&self.repo), &mut plan)
+                .map_err(|error| error.into_error_data().message.into_owned())?;
+        }
         let legs = plan["legs"]
             .as_array()
             .ok_or("review route preview did not report legs")?;

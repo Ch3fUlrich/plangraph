@@ -88,6 +88,8 @@ pub(crate) fn route_args(args: &Args) -> Result<Vec<String>, ToolError> {
         .get("card")
         .ok_or_else(|| ToolError::Key("card".into()))?
         .clone();
+    let lab = crate::lab::Lab::load().map_err(parameter)?;
+    crate::lab::protect_card(&mut card, &lab)?;
     let reference = &card["diff_ref"];
     if reference.get("repo_id").is_some() {
         let diff = serde_json::from_value::<pg_worker_core::workspace::DiffRef>(reference.clone())
@@ -172,6 +174,16 @@ pub(crate) fn route(state: &Path, args: &Args) -> Result<String, ToolError> {
             .unwrap_or("implement"),
     );
     let text = crate::cli_review::select(args, run(state, argv, Duration::from_secs(30), false)?)?;
+    let lab = crate::lab::Lab::load().map_err(parameter)?;
+    let text = if lab.enabled {
+        let repos = crate::prompt::repos();
+        let mut route: Value = serde_json::from_str(&text)
+            .map_err(|_| ToolError::Internal("invalid route plan".into()))?;
+        crate::lab::guard_route(&lab, crate::lab::repo(&args["card"], &repos), &mut route)?;
+        route.to_string()
+    } else {
+        text
+    };
     let text = resolve_work_mode(mode, &text)?;
     if args.get("role").and_then(Value::as_str) != Some("review") || args.contains_key("leg") {
         return Ok(text);

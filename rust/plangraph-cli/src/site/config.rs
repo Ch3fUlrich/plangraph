@@ -18,6 +18,7 @@ pub struct SiteConfig {
     pub keeper: Keeper,
     pub resume: Resume,
     pub site_check: SiteCheck,
+    pub lab: pg_worker_core::lab_profile::Lab,
 }
 
 /// Local paths; `~/` expands to the home directory.
@@ -165,10 +166,12 @@ fn one() -> usize {
 impl SiteConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
         // toml's message quotes the offending line, which may hold a value: keep only the key path.
-        toml::from_str(text).map_err(|e| {
+        let config: Self = toml::from_str(text).map_err(|e: toml::de::Error| {
             let msg = e.message().to_owned();
             format!("site config invalid: {}", msg.lines().next().unwrap_or(""))
-        })
+        })?;
+        config.lab.validate()?;
+        Ok(config)
     }
 
     /// The configured file, or the defaults when it does not exist.

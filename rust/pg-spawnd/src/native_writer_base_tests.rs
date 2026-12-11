@@ -46,6 +46,7 @@ fn local_base_fixture(dir: &Path) -> Host {
     Host {
         cargo_slot: Default::default(),
         fixture_build: Default::default(),
+        lab: Default::default(),
         repo,
         run_id: "run-local-base".into(),
         cwd: dir.join("worktrees/run-local-base"),

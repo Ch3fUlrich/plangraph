@@ -504,6 +504,7 @@ mod tests {
         Host {
             cargo_slot: Default::default(),
             fixture_build: Default::default(),
+            lab: Default::default(),
             repo: root.into(),
             run_id: "run-fixture".into(),
             cwd: root.into(),

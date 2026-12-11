@@ -48,3 +48,35 @@ def test_batch_dry_runs_with_pinned_source(tmp_path):
 
 def test_examples_pass_scrub_check():
     assert sc.scan_tree(EX, sc.build_config()) == []
+
+
+def test_readme_counts_and_pyproject_runtime_deps():
+    import tomllib
+
+    snap = json.loads((EX / "snapshot.json").read_text())
+    items = snap["items"]
+    projects = {item["project"] for item in items}
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"{len(projects)} projects" in readme
+    assert f"{len(items)} items" in readme
+    assert "254 items" not in readme
+
+    packaging = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    deps = " ".join(packaging["project"].get("dependencies", []))
+    for pkg in ("pyyaml", "cryptography", "jsonschema"):
+        assert pkg in deps.lower(), pkg
+
+
+def test_clean_machine_paths_capture_the_check_result():
+    """Both walkthroughs execute the recorded check before attaching evidence."""
+    readme = (ROOT / "README.md").read_text()
+    workflow = (ROOT / ".github/workflows/tests.yml").read_text()
+    clean_job = workflow.split("  readme-clean:", 1)[1].split("\n  pytest:", 1)[0]
+    assert "[safe]" in clean_job and "directory = /src/.git" in clean_job
+    assert 'GIT_CONFIG_GLOBAL="$CLONE_CONFIG" git clone --no-local /src /work' in clean_job
+    for script in (readme, clean_job):
+        assert "git init --quiet .keeper-demo/repo" in script
+        captured = script.index('bash -c "$CHECK_COMMAND" || CHECK_EXIT=$?')
+        evidence = script.index("evidence demo:LOCAL-1")
+        assert captured < evidence
+        assert '--command "$CHECK_COMMAND" --exit-code "$CHECK_EXIT"' in script[evidence:]

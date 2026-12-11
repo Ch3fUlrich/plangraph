@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 #: Jobs that run on every change: never selected, always required by the gate.
-ALWAYS: tuple[str, ...] = ("scrub", "file-size", "new-code-lang", "changelog-docs")
+ALWAYS: tuple[str, ...] = ("scrub", "file-size", "new-code-lang", "changelog-docs", "readme-clean")
 
 SUITES: tuple[str, ...] = (
     "pytest",

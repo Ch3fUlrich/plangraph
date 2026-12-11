@@ -38,6 +38,7 @@ pub(super) fn fixture_host(dir: &tempfile::TempDir) -> (Host, PathBuf, PathBuf) 
     let host = Host {
         cargo_slot: Default::default(),
         fixture_build: Default::default(),
+        lab: Default::default(),
         repo: repo.clone(),
         run_id: "run-sandbox".into(),
         cwd: worktree.clone(),
@@ -383,4 +384,29 @@ fn prepare_context_runs_pg_ctx_from_the_recorded_path_in_the_run_worktree() {
     // Without pg-ctx on the recorded PATH the host reports no index builder.
     host.tool_path = dir.path().join("empty").display().to_string();
     assert_eq!(host.prepare_context(&commit).unwrap(), None);
+}
+
+#[test]
+fn lab_writer_wraps_the_native_command_in_the_worker_jail() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _, _) = fixture_host(&dir);
+    let run = host.record_path.parent().unwrap();
+    fs::create_dir(run).unwrap();
+    fs::create_dir_all(&host.reviews).unwrap();
+    let target = dir.path().join("target");
+    fs::create_dir(&target).unwrap();
+    let pin = pg_worker_core::cargo_build_target::Placement::legacy(target);
+    fs::write(&host.record_path, json!({"cargo_build":pin}).to_string()).unwrap();
+    host.lab = pg_worker_core::lab_profile::Lab {
+        enabled: true,
+        jail_bin: Some(std::env::current_exe().unwrap()),
+        ..Default::default()
+    };
+    let command = host
+        .writer_command(std::env::current_exe().unwrap(), None, run)
+        .unwrap();
+    assert_eq!(command.get_program(), "systemd-run");
+    let args = command.get_args().collect::<Vec<_>>();
+    assert!(args.contains(&std::ffi::OsStr::new("--proc-self")));
+    assert!(args.contains(&std::ffi::OsStr::new("--rw")));
 }

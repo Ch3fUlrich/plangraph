@@ -168,34 +168,45 @@ impl<R: CommandRunner> ShellSteps<R> {
                 self.runner.run(&dir, &command)
             },
         )?;
-        let view = argv(&[
-            "gh", "pr", "view", &branch, "--json", "number", "-q", ".number",
-        ]);
-        let number = match self.runner.run(&dir, &view) {
-            Ok(found) => found,
-            Err(_) => {
-                let create = argv(&[
-                    "gh",
-                    "pr",
-                    "create",
-                    "--draft",
-                    "--head",
-                    &branch,
-                    "--title",
-                    &self.config.pr_title,
-                    "--body",
-                    &self.config.pr_body,
-                ]);
-                self.runner.run(&dir, &create)?;
-                self.runner.run(&dir, &view)?
-            }
-        };
-        let pr: u64 = number
-            .trim()
-            .parse()
-            .map_err(|_| format!("no pull request number in {number:?}"))?;
+        let pr = draft_pr(
+            &branch,
+            None,
+            &self.config.pr_title,
+            &self.config.pr_body,
+            |args| self.runner.run(&dir, args),
+        )?;
         Ok(Push { pr })
     }
+}
+
+/// Find the existing lane PR or create a draft for human review.
+pub fn draft_pr(
+    branch: &str,
+    base: Option<&str>,
+    title: &str,
+    body: &str,
+    mut run: impl FnMut(&[String]) -> Result<String, String>,
+) -> Result<u64, String> {
+    let view = argv(&[
+        "gh", "pr", "view", branch, "--json", "number", "-q", ".number",
+    ]);
+    let number = match run(&view) {
+        Ok(found) => found,
+        Err(_) => {
+            let mut create = argv(&[
+                "gh", "pr", "create", "--draft", "--head", branch, "--title", title, "--body", body,
+            ]);
+            if let Some(base) = base {
+                create.extend(argv(&["--base", base]));
+            }
+            run(&create)?;
+            run(&view)?
+        }
+    };
+    number
+        .trim()
+        .parse()
+        .map_err(|_| "no pull request number in forge response".into())
 }
 
 /// The deterministic shell steps plus an implementation of everything else.

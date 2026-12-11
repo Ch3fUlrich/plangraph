@@ -85,6 +85,7 @@ fn native_class_search_uses_the_pinned_range_under_the_policy_lease() {
     let host = Host {
         cargo_slot: Default::default(),
         fixture_build: Default::default(),
+        lab: Default::default(),
         repo: cwd.clone(),
         run_id: "run-policy-fixture".into(),
         cwd: cwd.clone(),

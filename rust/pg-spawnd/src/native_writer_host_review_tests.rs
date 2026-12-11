@@ -129,6 +129,7 @@ fn tool_dependent_review_instructions_sit_inside_the_tools_only_block() {
     let mut host = Host {
         cargo_slot: Default::default(),
         fixture_build: Default::default(),
+        lab: Default::default(),
         repo: dir.path().into(),
         cwd: dir.path().into(),
         run_id: "run-tools".into(),

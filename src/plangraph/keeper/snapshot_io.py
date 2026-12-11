@@ -112,7 +112,7 @@ def _capture(server, store, principal):
 def _write(server, snapshot, publication, ticket, hosts=None):
     path = Path(server.config.snapshot)
     try:
-        from ..fleet_snapshot import load_fleet
+        from ..fleet_snapshot import PG_SPAWND_MISSING, load_fleet
         load = timing.measured(part="fleet_ms")(load_fleet)
         if publication is None:
             snapshot["fleet"] = load(server.store)
@@ -121,11 +121,21 @@ def _write(server, snapshot, publication, ticket, hosts=None):
                 hosts = server.store.list_bus_hosts()
             snapshot["fleet"] = load(None, registry=hosts, projection=publication.fleet)
     except Exception as exc:  # noqa: BLE001 - optional fleet must never fail a snapshot
-        # Exception messages can contain private store paths; use a fixed summary.
-        logging.getLogger(__name__).warning(
-            "Fleet snapshot projection failed: %s: projection unavailable", type(exc).__name__)
-        snapshot["fleet"] = None
-        snapshot["fleet_error"] = "projection_failed"
+        if (
+            publication is not None
+            and not hosts
+            and getattr(server, "bus_registry", None) is None
+            and isinstance(exc, RuntimeError)
+            and str(exc).startswith(PG_SPAWND_MISSING)
+        ):
+            # A clean standalone keeper without pg-spawnd or configured bus hosts has no fleet to project.
+            snapshot["fleet"] = None
+        else:
+            # Exception messages can contain private store paths; use a fixed summary.
+            logging.getLogger(__name__).warning(
+                "Fleet snapshot projection failed: %s: projection unavailable", type(exc).__name__)
+            snapshot["fleet"] = None
+            snapshot["fleet_error"] = "projection_failed"
     key = getattr(server.config, "signing_key", None)
     if publication is None:
         _publish(path, snapshot, key)

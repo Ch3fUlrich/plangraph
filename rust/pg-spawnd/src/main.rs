@@ -28,6 +28,7 @@ mod health_report_rows;
 mod host_tools;
 mod install_check;
 mod jobs;
+mod lab;
 mod land_go;
 mod land_go_shell;
 #[cfg(test)]
