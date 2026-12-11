@@ -2,6 +2,40 @@ use super::arguments::{Arguments, ParseError};
 use super::request::{blocked_reason, round_blocked};
 use super::*;
 
+#[test]
+fn respawn_without_record_is_refused() {
+    let state = tempfile::tempdir().unwrap();
+    let id = pg_worker_core::run::record::new_run_id();
+    assert!(external_run::restart_admitted(state.path(), &json!({"run_id":id})).is_err());
+}
+
+#[test]
+fn respawn_reads_original_record_from_spawner_state_and_gates_on_completion() {
+    let state = tempfile::tempdir().unwrap();
+    let routing = tempfile::tempdir().unwrap();
+    let id = pg_worker_core::run::record::new_run_id();
+    let run = state.path().join("runs").join(&id);
+    std::fs::create_dir_all(&run).unwrap();
+    let record = json!({
+        "run_id":id,"run_kind":"fleet-session","item_keys":["demo:ONE"],
+        "lane_override":"approved","admitted_base":"fixture-base",
+        "brief_path":routing.path().join("brief"),"cwd":routing.path(),
+    });
+    std::fs::write(run.join("record.json"), record.to_string()).unwrap();
+    let spec = json!({"run_id":id,"admitted_base":"wrong","item_keys":["demo:WRONG"]});
+    assert!(external_run::restart_admitted(routing.path(), &spec).is_err());
+    let admitted = external_run::restart_admitted(state.path(), &spec).unwrap();
+    for key in [
+        "admitted_base",
+        "item_keys",
+        "lane_override",
+        "brief_path",
+        "cwd",
+    ] {
+        assert_eq!(admitted[key], record[key], "{key}");
+    }
+}
+
 fn args(extra: &[&str]) -> Vec<String> {
     ["writer-10001", "/work", "model", "effort", "/prompt"]
         .into_iter()

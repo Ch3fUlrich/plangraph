@@ -173,6 +173,27 @@ fn local(
         eprintln!("fleet-launch: cwd {} is not a directory", args.cwd);
         return Ok(2);
     }
+    let admitted = if args.respawn {
+        match external_run::spawner_state()
+            .and_then(|state| external_run::restart_admitted(&state, &request.spec))
+        {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                log("refused", None);
+                eprintln!("fleet-launch: original fleet run: {error}");
+                return Ok(2);
+            }
+        }
+    } else {
+        json!({})
+    };
+    if let Some(cwd) = admitted["cwd"].as_str() {
+        if resolve(Path::new(&args.cwd)) != Path::new(cwd) {
+            log("refused", None);
+            eprintln!("fleet-launch: respawn checkout differs from the admitted checkout");
+            return Ok(2);
+        }
+    }
     let prompt_path = Path::new(&args.prompt);
     let supplied = || read_writer_prompt(prompt_path);
     let prompt = match request
@@ -323,7 +344,7 @@ fn local(
         eprintln!("fleet-launch: fallback ledger unavailable; not starting");
         return Ok(2);
     }
-    let mut lifecycle = external_run::register(args, admission, &name, host)?;
+    let mut lifecycle = external_run::register(args, admission, &name, host, &admitted)?;
     let launched_ms = storage::epoch_millis();
     if let Some(pin) = &pin {
         pin.revalidate()?;
