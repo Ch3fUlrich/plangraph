@@ -593,6 +593,7 @@ The catalog query exposes sourced observations, effort, harness and staleness in
 
 Continue with [review protocol, interfaces, and operations](spawner-operations.md); see [OOM policy](../deploy/oom-policy.md) for repository checks versus live-pressure evidence.
 Codex writers run the [host preflight](native-codex-writer.md#host-preflight) before opening a model turn.
+The [watchdog](spawner-operations.md#watchdog) uses live log activity and edits when computing the stuck deadline.
 
 Review login and sandbox initialization failures use the recorded reason from [refused dispatch](spawner-operations.md#refused-dispatch-d-3605-a). A clean checkout lets the dispatcher try the next eligible leg.
 The [host executable resolver](lean-review-harness.md#harness-lookup) is shared by planning, discovery, probes and native launch preparation. Host bootstrap can supply installed tools even when the service starts with an empty PATH.

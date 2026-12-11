@@ -412,12 +412,31 @@ def test_d1_measured_card_class_widens_defaults(tmp_path, monkeypatch):
 @pytest.mark.parametrize('cpu', [0, 1, None])
 def test_d1_stuck_requires_silent_stdout_and_proven_zero_cpu_delta(cpu):
     w = Watchdog(thresholds({'stuck_min': 3}, role='review'), 0, None, writer=False)
-    assert w.decide(0, None, None, 0, stdout_activity=0) is None
-    event = w.decide(180, None, 179, cpu, stdout_activity=0)
+    children = frozenset()
+    assert w.decide(0, None, None, 0, stdout_activity=0, children=children) is None
+    event = w.decide(180, None, None, cpu, stdout_activity=0, children=children)
     if cpu == 0:
         assert event['rule'] == 'stuck'
     else:
         assert event is None
+
+
+@pytest.mark.parametrize('signal', ['activity', 'edit', 'unobserved_children'])
+def test_stuck_defers_to_other_run_signals(signal):
+    limits = thresholds({'stuck_min': 3, 'stall_min': 60}, role='implement')
+    baseline = ('files', 'head')
+    observed = None if signal == 'unobserved_children' else frozenset()
+    w = Watchdog(limits, 0, baseline, writer=True)
+    assert w.decide(0, baseline, 0, 0, stdout_activity=0, children=observed) is None
+    edit = ('new-files', 'head') if signal == 'edit' else baseline
+    activity = 100 if signal == 'activity' else 0
+    assert w.decide(100, edit, activity, 0, stdout_activity=0, children=observed) is None
+    assert w.decide(220, edit, activity, 0, stdout_activity=0, children=observed) is None
+    event = w.decide(281, edit, activity, 0, stdout_activity=0, children=observed)
+    if observed is None:
+        assert event is None
+    else:
+        assert event['rule'] == 'stuck'
 
 
 def test_d1_tool_loop_deduplicates_updates_and_hashes_arguments():
