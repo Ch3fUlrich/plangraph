@@ -1,6 +1,6 @@
 name: tests
 run-name: >-
-  ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && format('PR metadata check {0}', github.run_id) || (github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'lane/') && !github.event.changes.base) && format('Draft lane check {0}', github.run_id) || github.event.action == 'labeled' && format('Label check {0}', github.run_id) || format('Tests: {0}', github.event.pull_request.title || github.ref_name) }}
+  ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && format('PR metadata check {0}', github.run_id) || (github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'lane/') && !github.event.changes.base) && format('Draft lane check {0}', github.run_id) || github.event.action == 'labeled' && format('Label check {0}', github.run_id) || github.event.action == 'opened' && format('PR open check {0}', github.run_id) || format('Tests: {0}', github.event.pull_request.title || github.ref_name) }}
 
 on:
   pull_request:
@@ -22,10 +22,10 @@ on:
 # Marking a draft ready starts no run: the head already has its required ci-gate from the run its last push
 # started, and a second run would leave the required check pending for an hour (landing a draft part).
 # Title/body edits keep the base-pinned policy check under its own name and never share a full run's
-# concurrency group. Dispatches also get a unique group. A label event never cancels the active run.
+# concurrency group. Dispatches also get a unique group. Open and label events preserve an active run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title))) && github.run_id || 'pr' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' && !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title)) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'opened' && !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title)) }}
 
 permissions:
   contents: read
@@ -90,7 +90,7 @@ jobs:
             exit 0
           fi
           extra=()
-          if [ "${{ github.event_name }}" = pull_request ] && [ "${PR_ACTION:-}" = labeled ]; then
+          if [ "${{ github.event_name }}" = pull_request ] && { [ "${PR_ACTION:-}" = opened ] || [ "${PR_ACTION:-}" = labeled ]; }; then
             if gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" > "$RUNNER_TEMP/statuses.json"; then
               extra=(--statuses "$RUNNER_TEMP/statuses.json" --pr-number "$PR_NUMBER" --merge "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID")
             fi

@@ -688,7 +688,8 @@ def non_test_tests_run(repo, run, api):
     if isinstance(title, str) and title.startswith("Draft lane check "):
         return draft_tests_run(repo, run, api)
     if (run.get("event") == "pull_request" and isinstance(run_id, int)
-            and run.get("status") == "completed" and title == f"Label check {run_id}"):
+            and run.get("status") == "completed"
+            and title in {f"Label check {run_id}", f"PR open check {run_id}"}):
         attempt = run.get("run_attempt", 1)
         jobs = workflow_attempt_jobs(f"repos/{repo}/actions", run_id, attempt, api)
         gates = [job for job in jobs if job.get("name") == "ci-gate"]

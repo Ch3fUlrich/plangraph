@@ -252,6 +252,9 @@ def test_newest_full_ci_decides_even_after_a_verified_metadata_run(monkeypatch):
     assert land.require_full_run("o/r", head, "batch/x") == []
 
 
+    duplicate["display_title"] = "PR open check 43"
+    assert build.tests_runs("o/r", 7, head, api) == [full]
+
 
 def test_description_policy_is_not_a_ci_rollup_verdict():
     description = {"__typename": "CheckRun", "workflowName": "tests", "name": "ci-pr-description",
@@ -309,3 +312,15 @@ def test_the_readme_container_job_is_optional_for_landing():
     failed = {"name": land.OPTIONAL_JOBS["readme-clean"], "status": "completed", "conclusion": "failure"}
     assert land.full_job_problems([*jobs, failed]) == []  # and a failed one does not block
     assert land.full_job_problems([*jobs, dict(failed, conclusion="success")]) == []  # runs of older heads
+
+
+def test_opened_and_labelled_checks_each_accept_the_other_completed_order():
+    """GitHub may start either event first in the shared head group."""
+    workflow = WORKFLOW
+    concurrency = workflow["concurrency"]
+    assert _render(concurrency["group"], action="opened") == _render(concurrency["group"], action="labeled")
+    assert not _value(concurrency["cancel-in-progress"], action="opened")
+    assert not _value(concurrency["cancel-in-progress"], action="labeled")
+    script = next(step["run"] for step in JOBS["select"]["steps"] if step.get("id") == "sel")
+    assert '[ "${PR_ACTION:-}" = opened ]' in script
+    assert '[ "${PR_ACTION:-}" = labeled ]' in script
