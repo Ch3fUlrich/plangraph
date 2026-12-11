@@ -47,8 +47,8 @@ if (-not $env:AUTOOS_OMNIROUTE_URL -and -not $env:OMNIROUTE_PORT) { throw 'Set A
 $Gateway = if ($env:AUTOOS_OMNIROUTE_URL) { $env:AUTOOS_OMNIROUTE_URL } else { "http://127.0.0.1:$($env:OMNIROUTE_PORT)" }
 
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
-if (-not $env:PLANGRAPH_AUTOOS_ROOT) { throw 'Set PLANGRAPH_AUTOOS_ROOT to the read-only AutoOS checkout' }
-$Root = $env:PLANGRAPH_AUTOOS_ROOT
+# plangraph is the single home of the OmniRoute setup (2026-12-10): repository root.
+$Root = Split-Path -Parent (Split-Path -Parent $Here)
 $OverridesFile = Join-Path $Here 'capability-overrides.json'
 
 # --- Fleet rule D-825: a live gateway change runs only on an explicit GO ---
@@ -57,7 +57,7 @@ $OverridesFile = Join-Path $Here 'capability-overrides.json'
 # refuses without -Go <ref> and -GoSha <sha> equal to this checkout's git HEAD.
 # -DryRun needs none and is unchanged; a -Go there is echoed only. The reference's
 # shape and its EXISTENCE are decided by one implementation, the same
-# infra/mcp-servers/scripts/_go_gate.py the bash gates and the Python tools call,
+# deploy/omniroute/lib/_go_gate.py the bash gates and the Python tools call,
 # reached through invoke-go-gate.ps1 — a GO that looks right but names no decision,
 # no OS item and no worker record is refused, and so is a source this machine
 # cannot read unless -GoOffline declared it.
@@ -84,7 +84,7 @@ if (-not $DryRun) {
         [Console]::Error.WriteLine("apply-capability-overrides.ps1: -GoSha '$GoSha' is not this checkout's HEAD '$CheckoutHead'.")
         exit 2
     }
-    $goVerdict = & (Join-Path $Root 'infra\mcp-servers\scripts\invoke-go-gate.ps1') `
+    $goVerdict = & (Join-Path $Here 'lib\invoke-go-gate.ps1') `
         -Tool 'apply-capability-overrides.ps1' -Ref $Go -Root $Root -Offline:$GoOffline
     foreach ($goLine in $goVerdict.Err) { [Console]::Error.WriteLine($goLine) }
     if ($goVerdict.Code -ne 0) { exit 2 }

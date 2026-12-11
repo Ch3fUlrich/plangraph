@@ -22,13 +22,13 @@ and often necessary. Writing it outside `apply.sh` / `apply.ps1` is forbidden.
 ## Drift: `apply.sh --drift`
 
 ```sh
-bash configuration/omniroute/apply.sh --drift                    # live vs snapshot
-bash configuration/omniroute/apply.sh --drift --drift-against registry
+bash deploy/omniroute/apply.sh --drift                    # live vs snapshot
+bash deploy/omniroute/apply.sh --drift --drift-against registry
 ```
 
 - Read-only: it mutates nothing and needs no GO.
 - Compares the live combos with the server snapshot
-  (`configuration/omniroute/live/server-combos.json`, or
+  (`deploy/omniroute/live/server-combos.json`, or
   `AUTOOS_DRIFT_SNAPSHOT`); `--drift-against registry` compares with
   `combos.json`, including `retired`/`omitted`.
 - Exit codes: **0** in sync, **1** drift (differences printed), **3** snapshot
@@ -43,7 +43,7 @@ gated apply — do not "fix" the drift by editing either side by hand.
 
 ## Probes and the availability ledger
 
-- `configuration/omniroute/probes/` holds recorded probe output (the
+- `deploy/omniroute/probes/` holds recorded probe output (the
   `probe-d657-*` TSVs, leg files): measurements, kept as data.
 - The ledger is `python tools/probe-ledger.py`:
 

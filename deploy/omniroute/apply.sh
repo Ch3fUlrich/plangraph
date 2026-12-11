@@ -58,7 +58,7 @@
 # logs/workers and logs/agents under this checkout) for a run id. A source that is
 # missing or unreadable refuses too; --go-offline is the operator's declared
 # exception and logs `GO-OFFLINE: <ref> unverified` first (the sha is still
-# verified). The lookup is infra/mcp-servers/scripts/_go_gate.py, one implementation
+# verified). The lookup is deploy/omniroute/lib/_go_gate.py, one implementation
 # every gate on this rule calls. --dry-run and --drift need no GO and are unchanged;
 # a --go on a read-only run is harmless and only echoed. The first line a gated run
 # prints is `GO: <ref> sha=<sha>`, or `GO-OFFLINE: …` above it.
@@ -67,7 +67,9 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "${PLANGRAPH_AUTOOS_ROOT:?set PLANGRAPH_AUTOOS_ROOT to the read-only AutoOS checkout}" && pwd)"
+# Since 2026-12-10 plangraph is the single home of the OmniRoute setup: the registry,
+# tools and keys file resolve from this checkout (catalog/, tools/, configuration/api-keys.yml).
+ROOT="$(cd "$HERE/../.." && pwd)"
 # AUTOOS_OMNIROUTE_URL points the run (and the CLI) at another gateway; the
 # tests aim it at a closed port so a dry run never reads the live one.
 if [[ -z "${AUTOOS_OMNIROUTE_URL:-}${OMNIROUTE_PORT:-}" ]]; then
@@ -153,13 +155,13 @@ if [[ $DRY -ne 1 && $DRIFT -ne 1 ]]; then
         exit 2
     }
     # The reference's SHAPE and its EXISTENCE are one implementation, not two:
-    # infra/mcp-servers/scripts/_go_gate.py `verify-ref`, which every gate on this rule
+    # deploy/omniroute/lib/_go_gate.py `verify-ref`, which every gate on this rule
     # calls. Checking only the shape was the bug — `--go D-1` matched the regex while no
     # D-1 decision existed anywhere. The CLI refuses (exit 2) on a shape that is not a
     # judge reference, on an id that names no artefact, and on a source it cannot read;
     # its refusal text goes to stderr untouched, so only the exit code is handled here.
     # After the sha bar and before the first printed line: a refusal prints no GO.
-    _go_gate="$ROOT/infra/mcp-servers/scripts/_go_gate.py"
+    _go_gate="$ROOT/deploy/omniroute/lib/_go_gate.py"
     _go_offline_arg=()
     [[ $GO_OFFLINE -eq 1 ]] && _go_offline_arg=(--offline)
     if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$_go_gate" ]]; then
@@ -206,9 +208,18 @@ if ! command -v omniroute >/dev/null && [[ $DRIFT -ne 1 ]]; then
     fi
 fi
 
-# Source the shared gateway key functions from install.sh
-# shellcheck source=../../lib/linux/install.sh
-. "$ROOT/lib/linux/install.sh"
+# autoos_resolve_client_key [keys_file]: the OmniRoute client key on stdout, by the one
+# rule in tools/autoos_gateway_key.py (env AUTOOS_OMNIROUTE_KEY, then the gateway-named
+# field, then the legacy field); rc 1 when missing. Was sourced from AutoOS install.sh.
+autoos_resolve_client_key() {
+    python3 "$ROOT/tools/autoos_gateway_key.py" resolve "${1:-$KEYS_FILE}"
+}
+# ai_stack_active: the docker AI stack owns the gateway (the same test as AutoOS
+# ai-stack.sh is-active: stack.env and the stack.active marker in its config dir).
+ai_stack_active() {
+    local d="${AUTOOS_AI_STACK_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/autoos/ai-stack}"
+    [[ -f "$d/stack.env" && -f "$d/stack.active" ]]
+}
 
 # ─── Parse the flat key: value map without needing PyYAML ───────────────────
 declare -A KEYS=()
@@ -325,16 +336,25 @@ for name, entry in providers.items():
     # bash's `read` treats tab as IFS whitespace and merges consecutive
     # separators, so a provider with no provider_data would shift api_base into
     # the data slot (and --provider-specific-data would carry a URL).
-    print("ROW\x1f%s\x1f%s\x1f%s\x1f%s"
-          % (key_name, provider_id, data_json, entry.get("api_base") or ""))
+    # base_from_keys (a self-hosted endpoint): the registry is public and names no
+    # URL; the provider node's baseUrl is the api-keys.yml entry <key_name>_base_url.
+    # tools/registry.py check guarantees api_base is null for such a row.
+    print("ROW\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s"
+          % (key_name, provider_id, data_json, entry.get("api_base") or "",
+             "1" if entry.get("base_from_keys") is True else ""))
 PY
 )" || { echo "apply.sh: cannot read $REGISTRY_FILE" >&2; exit 1; }
 PROVIDER_MAP=()
 PROVIDER_SKIPPED=()
+PROVIDER_NO_BASE=()
 REGISTERED_NOW=()
 declare -A PROVIDER_DATA=()
 declare -A PROVIDER_BASE=()
-while IFS=$'\x1f' read -r tag a b c e; do
+# Self-hosted (base_from_keys) providers declare their models in custom-models.json
+# ("node": true rows) and are never enumerated: the endpoint serves one model, and
+# a catalog sync would import whatever else it lists (operator 2026-12-10).
+declare -A PROVIDER_NO_SYNC=()
+while IFS=$'\x1f' read -r tag a b c e f; do
     [[ -z "$tag" ]] && continue
     if [[ "$tag" == SKIP ]]; then
         PROVIDER_SKIPPED+=("$a")
@@ -344,7 +364,18 @@ while IFS=$'\x1f' read -r tag a b c e; do
         echo "apply.sh: $a" >&2
         exit 1
     fi
-    key_name="$a" provider_id="$b" data_json="$c" api_base="$e"
+    key_name="$a" provider_id="$b" data_json="$c" api_base="$e" base_from_keys="$f"
+    if [[ "$base_from_keys" == 1 ]]; then
+        # The endpoint of a self-hosted provider lives only in the git-ignored key
+        # file. Without it there is nothing to point a provider node at: skip the
+        # provider (reported under "Providers:"), never register a node with no URL.
+        api_base="${KEYS[${key_name}_base_url]:-}"
+        if [[ -z "$api_base" ]]; then
+            PROVIDER_NO_BASE+=("$provider_id:$key_name")
+            continue
+        fi
+        PROVIDER_NO_SYNC["$provider_id"]=1
+    fi
     PROVIDER_MAP+=("$key_name:$provider_id")
     if [[ -n "$data_json" ]]; then
         PROVIDER_DATA["$provider_id"]="$data_json"
@@ -360,10 +391,9 @@ done <<<"$provider_rows"
 # through the manage-scoped key ai-stack.sh migrate created (host-only file).
 # The key goes to the omniroute CLI only (omni below), never into this
 # script's environment: curl, python and the probe must not inherit it.
-AI_STACK="$ROOT/configuration/docker/ai-stack/ai-stack.sh"
 IN_DOCKER=0
 MANAGE_KEY=""
-if [[ -z "${AUTOOS_OMNIROUTE_URL:-}" ]] && bash "$AI_STACK" is-active >/dev/null 2>&1; then
+if [[ -z "${AUTOOS_OMNIROUTE_URL:-}" ]] && ai_stack_active; then
     IN_DOCKER=1
     MANAGE_KEY_FILE="${AUTOOS_AI_STACK_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/autoos/ai-stack}/manage.key"
     if [[ -z "${OMNIROUTE_API_KEY:-}" && -s "$MANAGE_KEY_FILE" ]]; then
@@ -1095,6 +1125,10 @@ for provider_id in "${PROVIDER_SKIPPED[@]:-}"; do
     [[ -z "$provider_id" ]] && continue
     echo "  - $provider_id: all legs unavailable (skipped)"
 done
+for entry in "${PROVIDER_NO_BASE[@]:-}"; do
+    [[ -z "$entry" ]] && continue
+    echo "  - ${entry%%:*}: base_from_keys, but no ${entry#*:}_base_url in api-keys.yml (skipped)"
+done
 # Connections that already exist are left alone: re-adding would either fail
 # or duplicate them, and neither proves the pipeline works.
 # A down gateway (dry run) has no list to read; the plan then comes from the
@@ -1147,12 +1181,20 @@ echo "Catalog:"
 if [[ $DRY -eq 1 ]]; then
     for provider_id in "${REGISTERED_NOW[@]:-}"; do
         [[ -z "$provider_id" ]] && continue
+        if [[ -n "${PROVIDER_NO_SYNC[$provider_id]:-}" ]]; then
+            echo "  = $provider_id: self-hosted node, models come from custom-models.json (no sync)"
+            continue
+        fi
         echo "  - would refresh $provider_id's models (omniroute models $provider_id)"
     done
 elif [[ ${#REGISTERED_NOW[@]} -eq 0 ]]; then
     echo "  = nothing new registered - the catalog is already current"
 else
     for provider_id in "${REGISTERED_NOW[@]:-}"; do
+        if [[ -n "${PROVIDER_NO_SYNC[$provider_id]:-}" ]]; then
+            echo "  = $provider_id: self-hosted node, models come from custom-models.json (no sync)"
+            continue
+        fi
         if omni models "$provider_id" >/dev/null 2>&1; then
             echo "  + $provider_id enumerated"
         else

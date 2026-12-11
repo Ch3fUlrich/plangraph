@@ -901,3 +901,327 @@ path = "lessons/catalogue.jsonl"
 rule = "credential-shape"
 value_sha256 = "0c6210ff310c81f88f6e9ca8e1645feade99768b5cc961b15afe73ebc30efb31"
 why = "repository test path in a lesson's enforced_by next to the word credential; not a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "high-entropy"
+value_sha256 = "b03be9b4b4a795e2cede4c00a169c8bb7e64e76eb272ee2cbe861ccd986ff244"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "credential-shape"
+value_sha256 = "fa87e94025fcbc1af8aace368e9da5527cbffed48e797847a53c098aace6f134"
+why = "repository path, env-var reference, URL path or model id that only looks like a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "credential-shape"
+value_sha256 = "c639257f176f12b2de53f143990da9f26a836b4fb8ae421693240ae864dcf073"
+why = "repository path, env-var reference, URL path or model id that only looks like a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "high-entropy"
+value_sha256 = "6e3bff8c92c581233bec4c244fb9ddd60da1f18865aa3880e7a214feaaa95146"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "high-entropy"
+value_sha256 = "48c3a08dd2f745d10cd4e7c98fd1d6b54c8edc85fbb92dc23ae81dd9c8760d0c"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "high-entropy"
+value_sha256 = "c8430955ca44035b3198c06ad4d66a6a04f8f09c25df49912002377fbf401e2e"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "high-entropy"
+value_sha256 = "6083ef8907eba69db9ab191716694855a1ca0d06e096fab6c54fff3c5efd2001"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "high-entropy"
+value_sha256 = "469c933e1ef1c15bf0e4d974d52f62fe51eae6684ea502eb1d51e4c2d1401323"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "credential-shape"
+value_sha256 = "e7b3cf31df13add075d093cf6e4046121a487ec3c657b8e9bfd129b079649778"
+why = "repository path, env-var reference, URL path or model id that only looks like a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "high-entropy"
+value_sha256 = "81c204f1eb5f23519b2a9ce5a06296b1a5eae86a2cbf962d79e4d4ad743dcb8e"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "credential-shape"
+value_sha256 = "b3e70fc73a4d6bff2ead0e02e0fc8a9fbe4beb9bebc2908f4b8d549f1dc2be46"
+why = "repository path, env-var reference, URL path or model id that only looks like a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "credential-shape"
+value_sha256 = "eb092f6a013613856a05962afb3573a29c79d524f47341cbc1028626a8d3b588"
+why = "repository path, env-var reference, URL path or model id that only looks like a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "credential-shape"
+value_sha256 = "a429a2b977c38037d3cdd7b9165a896c5e621c0e4196a39aa8c2cfb11fbf3390"
+why = "repository path, env-var reference, URL path or model id that only looks like a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.json"
+rule = "credential-shape"
+value_sha256 = "fcfa99428486bbae2a1b7efa00284278fae2d77cb2ff56e526b75a48a5da10a5"
+why = "repository path, env-var reference, URL path or model id that only looks like a credential"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.schema.json"
+rule = "high-entropy"
+value_sha256 = "4c9a60e772eb52c2418049ec14730c7b8801105d040cc2289cd15c6d71011151"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "catalog/ai-registry.schema.json"
+rule = "high-entropy"
+value_sha256 = "6e3bff8c92c581233bec4c244fb9ddd60da1f18865aa3880e7a214feaaa95146"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/clients/litellm/config.yaml"
+rule = "high-entropy"
+value_sha256 = "48c3a08dd2f745d10cd4e7c98fd1d6b54c8edc85fbb92dc23ae81dd9c8760d0c"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/clients/models.md"
+rule = "high-entropy"
+value_sha256 = "6083ef8907eba69db9ab191716694855a1ca0d06e096fab6c54fff3c5efd2001"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/clients/openhands/config.toml"
+rule = "high-entropy"
+value_sha256 = "b47294eec0f5cdb9110662df9fc56aef43b981a5dadbe2e1b17e9d3c59e52ff9"
+why = "OpenHands env example naming a public tier id, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/clients/openhands/config.toml"
+rule = "hostname"
+value_sha256 = "f38309f1f632c4a3f9c567dda28c142bcdbb0b3079b1ed8550cfc72518b99b7a"
+why = "Docker's documented built-in host alias, not a site hostname"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/clients/openhands/tier-profiles.json"
+rule = "hostname"
+value_sha256 = "f38309f1f632c4a3f9c567dda28c142bcdbb0b3079b1ed8550cfc72518b99b7a"
+why = "Docker's documented built-in host alias, not a site hostname"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/legs-d657.txt"
+rule = "high-entropy"
+value_sha256 = "7876c8747f9c9031bb153e82fd73930519ceeaef698926d5a7c8bebf953b87d6"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/legs-d657.txt"
+rule = "high-entropy"
+value_sha256 = "6083ef8907eba69db9ab191716694855a1ca0d06e096fab6c54fff3c5efd2001"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/legs-d657.txt"
+rule = "high-entropy"
+value_sha256 = "4f3809e8bf241fb3cf8623413da70af30568e314861dd1bb93bbae0b3abc67a9"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/probe-d657-central.tsv"
+rule = "high-entropy"
+value_sha256 = "7876c8747f9c9031bb153e82fd73930519ceeaef698926d5a7c8bebf953b87d6"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/probe-d657-central.tsv"
+rule = "high-entropy"
+value_sha256 = "12d7a45f0ca7e294706db3032e68cdae4c86f1ff2ad621f773b8696c7a1cbbf2"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/probe-d657-central.tsv"
+rule = "high-entropy"
+value_sha256 = "6083ef8907eba69db9ab191716694855a1ca0d06e096fab6c54fff3c5efd2001"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/probe-d657-central.tsv"
+rule = "high-entropy"
+value_sha256 = "4f3809e8bf241fb3cf8623413da70af30568e314861dd1bb93bbae0b3abc67a9"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/probe-d657-workstation.tsv"
+rule = "high-entropy"
+value_sha256 = "7876c8747f9c9031bb153e82fd73930519ceeaef698926d5a7c8bebf953b87d6"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/probe-d657-workstation.tsv"
+rule = "high-entropy"
+value_sha256 = "12d7a45f0ca7e294706db3032e68cdae4c86f1ff2ad621f773b8696c7a1cbbf2"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/probe-d657-workstation.tsv"
+rule = "high-entropy"
+value_sha256 = "6083ef8907eba69db9ab191716694855a1ca0d06e096fab6c54fff3c5efd2001"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "deploy/omniroute/probes/probe-d657-workstation.tsv"
+rule = "high-entropy"
+value_sha256 = "4f3809e8bf241fb3cf8623413da70af30568e314861dd1bb93bbae0b3abc67a9"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = ".gitignore"
+rule = "credential-shape"
+value_sha256 = "e7b3cf31df13add075d093cf6e4046121a487ec3c657b8e9bfd129b079649778"
+why = "repository path, env-var reference, URL path or model id that only looks like a credential"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry.py"
+rule = "high-entropy"
+value_sha256 = "f074cb0d4e71387ea25446c0aa7339d7423767780327e170eeb6916dd2fd8084"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry.py"
+rule = "ipv4"
+value_sha256 = "0546412d61ba57f140cbc562c81ed83fb1b8aae26b57bb1ac00d5eddc798ac0f"
+why = "synthetic fixture for the registry's no-private-host rule (rule 4); not a real host or address"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry.py"
+rule = "email"
+value_sha256 = "32ffe95f3561c4b1034773ea64d54b6f31477f77fdf256f576e3889dc4c5a540"
+why = "synthetic fixture for the registry's no-private-host rule (rule 4); not a real host or address"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry.py"
+rule = "hostname"
+value_sha256 = "6fdaf08cd33ff06d1d0e9c4a6c6997ad92d627bbc97c71c0ce0578c1b5c5edd8"
+why = "synthetic fixture for the registry's no-private-host rule (rule 4); not a real host or address"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry.py"
+rule = "ipv4"
+value_sha256 = "f5047344122f0dee9974ba6761e61c6b8649e1f3968d13a635ebbf7be53a3a0d"
+why = "synthetic fixture for the registry's no-private-host rule (rule 4); not a real host or address"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry.py"
+rule = "high-entropy"
+value_sha256 = "48c3a08dd2f745d10cd4e7c98fd1d6b54c8edc85fbb92dc23ae81dd9c8760d0c"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry.py"
+rule = "high-entropy"
+value_sha256 = "a1b85a29224a7af7bb2bbc8d2dc5d2e75b43fe0d8bc52c2d6b537f4804294d65"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry.py"
+rule = "high-entropy"
+value_sha256 = "4f3809e8bf241fb3cf8623413da70af30568e314861dd1bb93bbae0b3abc67a9"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry.py"
+rule = "high-entropy"
+value_sha256 = "f43b700189336a087ef9977b0512dd78457639d16413a0111fa80fd80546e91a"
+why = "test method name, not a credential"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry_render.py"
+rule = "high-entropy"
+value_sha256 = "6e3bff8c92c581233bec4c244fb9ddd60da1f18865aa3880e7a214feaaa95146"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry_render.py"
+rule = "token-shape"
+value_sha256 = "4e8df214a0ea2367089d969187bfc1f004be5153383898fc7a8c0076f0d05873"
+why = "synthetic fake key in a test fixture, not a credential"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_registry_render.py"
+rule = "high-entropy"
+value_sha256 = "f074cb0d4e71387ea25446c0aa7339d7423767780327e170eeb6916dd2fd8084"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_sync_openhands_hdi.py"
+rule = "hostname"
+value_sha256 = "f38309f1f632c4a3f9c567dda28c142bcdbb0b3079b1ed8550cfc72518b99b7a"
+why = "Docker's documented built-in host alias, not a site hostname"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_sync_openhands_hdi.py"
+rule = "ipv4"
+value_sha256 = "f1412386aa8db2579aff2636cb9511cacc5fd9880ecab60c048508fbe26ee4d9"
+why = "well-known public resolver address used as the public-address test fixture; not a site host"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_sync_openhands_hdi.py"
+rule = "ipv4"
+value_sha256 = "87072d1b3547b22954d601200ac19b26c89b446d5956e314277f36f38a8ab40c"
+why = "Docker Desktop's documented default Docker host-alias address, used as a private-address test fixture"
+
+[[scrub.allow_value]]
+path = "tests/omniroute/test_sync_router_tiers_registry.py"
+rule = "high-entropy"
+value_sha256 = "f074cb0d4e71387ea25446c0aa7339d7423767780327e170eeb6916dd2fd8084"
+why = "public provider/model identifier, not a credential"
+
+[[scrub.allow_value]]
+path = "tools/registry.py"
+rule = "high-entropy"
+value_sha256 = "6e3bff8c92c581233bec4c244fb9ddd60da1f18865aa3880e7a214feaaa95146"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "tools/registry.py"
+rule = "high-entropy"
+value_sha256 = "48c3a08dd2f745d10cd4e7c98fd1d6b54c8edc85fbb92dc23ae81dd9c8760d0c"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = "tools/registry.py"
+rule = "hostname"
+value_sha256 = "f38309f1f632c4a3f9c567dda28c142bcdbb0b3079b1ed8550cfc72518b99b7a"
+why = "Docker's documented built-in host alias, not a site hostname"
+
+[[scrub.allow_value]]
+path = "tools/sync-openhands-profiles.py"
+rule = "hostname"
+value_sha256 = "f38309f1f632c4a3f9c567dda28c142bcdbb0b3079b1ed8550cfc72518b99b7a"
+why = "Docker's documented built-in host alias, not a site hostname"
+
+[[scrub.allow_value]]
+path = "tools/sync-router-tiers.py"
+rule = "high-entropy"
+value_sha256 = "6e3bff8c92c581233bec4c244fb9ddd60da1f18865aa3880e7a214feaaa95146"
+why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"

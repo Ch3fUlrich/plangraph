@@ -56,8 +56,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Continue'
 
 $Here      = Split-Path -Parent $MyInvocation.MyCommand.Path
-if (-not $env:PLANGRAPH_AUTOOS_ROOT) { throw 'Set PLANGRAPH_AUTOOS_ROOT to the read-only AutoOS checkout' }
-$Root = $env:PLANGRAPH_AUTOOS_ROOT
+# plangraph is the single home of the OmniRoute setup (2026-12-10): repository root.
+$Root = Split-Path -Parent (Split-Path -Parent $Here)
 
 # --- Fleet rule D-825: a live gateway change runs only on an explicit GO ---
 # 2026-10-09 06:27Z an apply real run began before any judge GO existed and
@@ -67,7 +67,7 @@ $Root = $env:PLANGRAPH_AUTOOS_ROOT
 # exact code applied. -DryRun needs none and is unchanged; a -Go there is
 # echoed only. The gate runs before the module import or any gateway contact.
 # The reference's shape and its EXISTENCE are decided by one implementation —
-# infra/mcp-servers/scripts/_go_gate.py, reached through invoke-go-gate.ps1 —
+# deploy/omniroute/lib/_go_gate.py, reached through invoke-go-gate.ps1 —
 # never re-derived here: `--go D-1` used to clear this gate while no D-1
 # decision existed anywhere, because a regex was the only check.
 if (-not $DryRun) {
@@ -97,7 +97,7 @@ if (-not $DryRun) {
         [Console]::Error.WriteLine('  The GO must name the exact sha of the code being applied (fleet rule D-825).')
         exit 2
     }
-    $goVerdict = & (Join-Path $Root 'infra\mcp-servers\scripts\invoke-go-gate.ps1') `
+    $goVerdict = & (Join-Path $Here 'lib\invoke-go-gate.ps1') `
         -Tool 'apply.ps1' -Ref $Go -Root $Root -Offline:$GoOffline
     foreach ($goLine in $goVerdict.Err) { [Console]::Error.WriteLine($goLine) }
     if ($goVerdict.Code -ne 0) { exit 2 }
@@ -108,10 +108,10 @@ if (-not $DryRun) {
     Write-Host "GO: $Go sha=$goShaShown (read-only run - no gate applies)"
 }
 # The gateway client key comes from the one PowerShell helper
-# (Get-AutoOSClientKey in lib/windows/AutoOS.Install.psm1): the
+# (Get-AutoOSClientKey in lib/OmniRoute.ClientKey.psm1): the
 # gateway-named field, then the legacy field with a deprecation line.
 # Never a second copy of that rule here.
-Import-Module (Join-Path $Root 'lib\windows\AutoOS.Install.psm1') -DisableNameChecking
+Import-Module (Join-Path $Here 'lib\OmniRoute.ClientKey.psm1') -DisableNameChecking
 # AUTOOS_OMNIROUTE_URL points the run (and the CLI) at another gateway; the
 # tests aim it at a closed port so a dry run never reads the live one.
 if (-not $env:AUTOOS_OMNIROUTE_URL -and -not $env:OMNIROUTE_PORT) { throw 'Set AUTOOS_OMNIROUTE_URL or OMNIROUTE_PORT before applying.' }
@@ -435,17 +435,29 @@ function Invoke-AutoOSGateway {
 
 # api_base per provider: the endpoint a provider node would carry. Read straight
 # from the registry - the map above only carries what registration needs.
+# base_from_keys (a self-hosted endpoint, same rule as apply.sh): the public registry
+# names no URL; the node's baseUrl is the api-keys.yml entry <key_name>_base_url. With
+# no such entry the provider is skipped ($ProviderNoBase), never given a node without URL.
 $ProviderBase = @{}
+$ProviderNoBase = @{}
 try {
     $regDoc = ConvertFrom-AutoOSRegistryJson -Text (Get-Content (Join-Path $Root 'catalog\ai-registry.json') -Raw -Encoding utf8)
     foreach ($p in $regDoc.providers.PSObject.Properties) {
         $e = $p.Value
-        if ($e.PSObject.Properties['omniroute_id'] -and $e.omniroute_id -and
-            $e.PSObject.Properties['api_base'] -and $e.api_base) {
+        if (-not ($e.PSObject.Properties['omniroute_id'] -and $e.omniroute_id)) { continue }
+        if ($e.PSObject.Properties['base_from_keys'] -and $e.base_from_keys -eq $true) {
+            $baseKeyName = if ($e.PSObject.Properties['key_name'] -and $e.key_name) { [string]$e.key_name } else { [string]$p.Name }
+            $baseKey = $baseKeyName.ToLowerInvariant() + '_base_url'
+            if ($Keys.ContainsKey($baseKey)) {
+                $ProviderBase[[string]$e.omniroute_id] = [string]$Keys[$baseKey]
+            } else {
+                $ProviderNoBase[[string]$e.omniroute_id] = $baseKey
+            }
+        } elseif ($e.PSObject.Properties['api_base'] -and $e.api_base) {
             $ProviderBase[[string]$e.omniroute_id] = [string]$e.api_base
         }
     }
-} catch { $ProviderBase = @{} }
+} catch { $ProviderBase = @{}; $ProviderNoBase = @{} }
 
 # The CLI's built-in provider ids and aliases, read once. A registry provider
 # whose omniroute_id is not among them (meta_api -> meta-api) needs a gateway
@@ -519,6 +531,10 @@ foreach ($keyName in $ProviderMap.Keys) {
     $providerId = $ProviderMap[$keyName]
     if ($existingIds -contains $providerId) {
         Write-Host "  = $providerId already registered"
+        continue
+    }
+    if ($ProviderNoBase.ContainsKey($providerId)) {
+        Write-Host "  - $providerId : base_from_keys, but no $($ProviderNoBase[$providerId]) in api-keys.yml (skipped)"
         continue
     }
     if (-not $Keys.ContainsKey($keyName)) {

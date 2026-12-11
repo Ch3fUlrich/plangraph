@@ -18,3 +18,7 @@ logs/
 
 # Writer handoffs belong outside the checkout, at every depth.
 STATUS-*.txt
+
+# OmniRoute keys file and Vertex credentials (deploy/omniroute/README.md): host-only, never committed
+/configuration/api-keys.yml
+/configuration/vertex-credentials-*.json
