@@ -16,6 +16,7 @@ struct Fake {
     starts: RefCell<Vec<&'static str>>,
     silent: Vec<&'static str>,
     mute: bool,
+    handoff_refusal: Option<&'static str>,
     turns: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
     alerts: RefCell<Vec<String>>,
@@ -33,6 +34,7 @@ impl Fake {
             starts: RefCell::new(starts),
             silent,
             mute: false,
+            handoff_refusal: None,
             turns: RefCell::new(turns),
             calls: RefCell::default(),
             alerts: RefCell::default(),
@@ -94,6 +96,9 @@ impl Host for Fake {
             }
         }
         Ok((0, String::new()))
+    }
+    fn handoff_check(&self) -> Result<(), String> {
+        self.handoff_refusal.map_or(Ok(()), |why| Err(why.into()))
     }
     fn assistant_turn(&self, id: &str) -> bool {
         self.turns.borrow().iter().any(|t| t == id)
@@ -181,6 +186,10 @@ fn ready_starts_the_successor_from_the_snapshot_proves_it_and_stops_the_old_sess
     let restart = fs::read_to_string(dir.path().join("state/launch/routing.restart.md")).unwrap();
     assert!(
         restart.starts_with("Restart from handoff ") && restart.contains("h.ready-snapshot.md")
+    );
+    assert!(
+        restart.contains("`plangraph resume-digest --role routing`"),
+        "{restart}"
     );
     assert_eq!(
         restart.matches("Restart from handoff").count(),
@@ -841,4 +850,29 @@ fn the_shared_coding_host_is_local_under_its_kernel_names() {
     assert!(!spec_host_is_local(&spec, "elsewhere"));
     assert!(spec_host_is_local(&json!({"host": "box"}), "box"));
     assert!(!spec_host_is_local(&json!({"host": "box.d1"}), "box"));
+}
+
+/// A refused handoff leaves the session live and permits a retry after acknowledgment.
+#[test]
+fn ready_refuses_unacknowledged_friction_before_launching() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = setup(dir.path());
+    let ctx = ctx(dir.path());
+    let mut host = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 1)],
+        vec![NEW1],
+        vec![],
+    );
+    host.handoff_refusal = Some("unacknowledged friction fixture");
+    assert!(
+        matches!(successor::run(&host, &ctx, &marker), Outcome::Failed(reason)
+        if reason.contains("unacknowledged friction fixture"))
+    );
+    assert_eq!(host.launches(), 0);
+    assert_eq!(host.rows.borrow()[0]["state"], "working");
+    host.handoff_refusal = None;
+    assert_eq!(
+        successor::run(&host, &ctx, &marker),
+        Outcome::Started(NEW1.into())
+    );
 }

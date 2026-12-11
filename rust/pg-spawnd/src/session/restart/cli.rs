@@ -59,6 +59,29 @@ impl Host for Machine {
         ))
     }
 
+    fn handoff_check(&self) -> Result<(), String> {
+        let sibling = std::env::current_exe()
+            .ok()
+            .map(|path| path.with_file_name("plangraph"));
+        let program = sibling
+            .filter(|path| path.is_file())
+            .unwrap_or_else(|| "plangraph".into());
+        let (rc, output) = self
+            .run(&[
+                program.to_string_lossy().into_owned(),
+                "oversight".into(),
+                "handoff-check".into(),
+            ])
+            .map_err(|e| format!("oversight handoff-check unavailable: {e}"))?;
+        if rc == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "oversight handoff-check refused ({rc}): {}",
+            output.trim()
+        ))
+    }
+
     fn assistant_turn(&self, session_id: &str) -> bool {
         let Ok(projects) = fs::read_dir(self.config.join("projects")) else {
             return false;

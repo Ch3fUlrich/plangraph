@@ -21,6 +21,8 @@ pub trait Host {
     fn run(&self, argv: &[String]) -> io::Result<(i32, String)>;
     /// Whether the session's transcript holds an assistant turn.
     fn assistant_turn(&self, session_id: &str) -> bool;
+    /// Admit a handoff against the current oversight inbox.
+    fn handoff_check(&self) -> Result<(), String>;
     fn alert(&self, line: &str);
     fn now(&self) -> f64;
     fn wait(&self, seconds: f64);
@@ -251,7 +253,7 @@ pub fn release_stamp(state: &Path, role: &str) {
 
 /// The prompt a restart starts from: the launch spec's prompt file without an earlier
 /// restart line, behind a fresh one naming `handoff`.
-fn restart_prompt(spec: &Value, handoff: &Path) -> String {
+fn restart_prompt(role: &str, spec: &Value, handoff: &Path) -> String {
     let original = spec["prompt_file"]
         .as_str()
         .and_then(|p| fs::read_to_string(p).ok())
@@ -263,8 +265,9 @@ fn restart_prompt(spec: &Value, handoff: &Path) -> String {
     };
     let body = body.strip_prefix('\n').unwrap_or(body);
     format!(
-        "Restart from handoff {}. Run `resume-digest` first.\n\n{body}",
-        handoff.display()
+        "Restart from handoff {}. Run `plangraph resume-digest --role {}` first.\n\n{body}",
+        handoff.display(),
+        crate::session::paths::shell_quote(role)
     )
 }
 
@@ -284,7 +287,7 @@ pub fn launch(
 ) -> Result<String, String> {
     let restart = ctx.state.join("launch").join(format!("{role}.restart.md"));
     let write = fs::create_dir_all(restart.parent().unwrap())
-        .and_then(|()| fs::write(&restart, restart_prompt(spec, handoff)));
+        .and_then(|()| fs::write(&restart, restart_prompt(role, spec, handoff)));
     write.map_err(|e| format!("restart record unwritable: {e}"))?;
     let cwd = spec["cwd"].as_str().unwrap_or("/");
     let mut argv = ctx.launcher.clone();

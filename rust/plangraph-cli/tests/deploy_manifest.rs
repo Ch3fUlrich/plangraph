@@ -155,3 +155,19 @@ fn deploy_manifest_stall_watchdog_without_its_installer_fails_the_installer_chec
         "{problems:?}"
     );
 }
+
+/// A failure in the new observer leaves the Keeper's scheduled check running.
+#[test]
+fn oversight_service_continues_to_keeper_after_an_observer_failure() {
+    let unit =
+        std::fs::read_to_string(repo().join("deploy/systemd/plangraph-oversight-check.service"))
+            .unwrap();
+    let mut commands = unit
+        .lines()
+        .filter_map(|line| line.strip_prefix("ExecStart="));
+    assert_eq!(
+        commands.next(),
+        Some("-%h/.local/bin/plangraph oversight run --due")
+    );
+    assert!(commands.next().unwrap().contains("plangraph.keeper.cli"));
+}

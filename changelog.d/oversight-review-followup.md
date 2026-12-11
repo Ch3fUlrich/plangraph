@@ -1,0 +1,1 @@
+- Report and gate open oversight findings in native handoffs and resume digests, preserve available friction evidence, and retain push refusals across reopen.

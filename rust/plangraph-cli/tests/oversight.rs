@@ -316,14 +316,17 @@ fn friction_groups_run_records_and_honors_open_keeper_links() {
     }
     let token_file = home.path().join("fixture-token");
     fs::write(&token_file, "fixture").unwrap();
-    let output = oversight_command(home.path())
-        .env("PATH", &bin)
-        .env("FIXTURE_CHECKOUT", &checkout)
-        .env("PG_URL", "http://example.test")
-        .env("PG_TOKEN_FILE", token_file)
-        .args(["run", "--check", "friction.untracked"])
-        .output()
-        .unwrap();
+    let run = || {
+        oversight_command(home.path())
+            .env("PATH", &bin)
+            .env("FIXTURE_CHECKOUT", &checkout)
+            .env("PG_URL", "http://example.test")
+            .env("PG_TOKEN_FILE", &token_file)
+            .args(["run", "--check", "friction.untracked"])
+            .output()
+            .unwrap()
+    };
+    let output = run();
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("blind=0"));
     let output = oversight(home.path(), &["inbox", "--json"]);
@@ -342,4 +345,20 @@ fn friction_groups_run_records_and_honors_open_keeper_links() {
     assert!(rows
         .iter()
         .any(|row| row["evidence"]["signature"] == "failed systemd unit fixture.service"));
+    fs::write(bin.join("curl"), "#!/bin/sh\nexit 1").unwrap();
+    fs::write(
+        bin.join("systemctl"),
+        "#!/bin/sh\necho 'new-fixture.service loaded failed failed Fixture'",
+    )
+    .unwrap();
+    let output = run();
+    assert!(String::from_utf8_lossy(&output.stdout).contains("blind=1"));
+    let inbox = oversight(home.path(), &["inbox", "--json"]);
+    assert!(inbox.contains("new-fixture.service"), "{inbox}");
+    assert!(inbox.contains("link status unknown"), "{inbox}");
+    assert!(inbox.contains("keeper"), "{inbox}");
+    assert!(
+        !inbox.contains("\"signature\":\"known timeout\""),
+        "{inbox}"
+    );
 }

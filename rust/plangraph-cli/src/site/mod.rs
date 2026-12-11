@@ -232,6 +232,11 @@ fn resume_cli(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, Str
         lines.push("== Waits".into());
         lines.extend(crate::watchers::digest(job).map_err(|e| e.to_string())?);
     }
+    lines.push("== Oversight".into());
+    match crate::oversight::open_inbox(home, now.timestamp()) {
+        Ok(findings) => lines.extend(findings),
+        Err(error) => lines.push(format!("OVERSIGHT BLIND {error}")),
+    }
     for line in &lines {
         println!("{line}");
     }

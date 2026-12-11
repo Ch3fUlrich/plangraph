@@ -61,3 +61,16 @@ fn push_gate_fix_turn_stops_with_gate_output_when_the_budget_is_exhausted() {
     assert_eq!(record["final_head"], "final-head-3");
     assert!(record["pushed"].is_null());
 }
+
+/// An explicit reopen retains incident history and gives the new attempt a fresh budget.
+#[test]
+fn reopening_preserves_push_refusals_and_resets_the_retry_budget() {
+    let mut record = json!({});
+    for _ in 0..3 {
+        push_failure(&mut record, "old", "refused");
+    }
+    clear_ended(&mut record, RESUME_REOPEN_FIELDS);
+    assert_eq!(record["push_failures"].as_array().unwrap().len(), 3);
+    assert_eq!(push_failure(&mut record, "new", "refused again"), 1);
+    assert_eq!(record["push_failures"].as_array().unwrap().len(), 4);
+}
