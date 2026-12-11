@@ -92,3 +92,7 @@ rust/plangraph-cli/src/land/admission.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/admission_tests.rs -> docs/landing-train.md
 rust/pg-spawnd/src/native_writer_flow.rs -> docs/native-codex-writer.md
 rust/pg-spawnd/src/native_writer_scope.rs -> docs/native-codex-writer.md
+rust/plangraph-cli/src/land/waiting.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/waiting_tests.rs -> docs/landing-train.md
+rust/plangraph-cli/src/oversight/checks/ready_tests.rs -> docs/host-tools.md
+rust/plangraph-cli/src/oversight/checks/ready_gate.rs -> docs/host-tools.md

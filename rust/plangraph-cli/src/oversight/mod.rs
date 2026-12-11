@@ -31,6 +31,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) use checks::ready::observe as landing_waiting;
+
 const USAGE: &str = "usage: plangraph oversight run --due | run --check ID | inbox --role ROLE [--json] [--open] | ack ID --item KEY [--lesson LE] [--fix SHA] | handoff-check";
 
 /// Runs the oversight command with the CLI's effective environment.

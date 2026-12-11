@@ -172,3 +172,39 @@ fn the_required_pair_is_muse_and_subq_with_deepseek_for_a_capped_subq() {
         assert_eq!(result.is_ok(), counts, "{second}: {result:?}");
     }
 }
+
+#[test]
+fn a_historical_answer_is_reported_only_when_the_current_policy_no_longer_counts_it() {
+    use super::accept::uncounted_heads;
+
+    let dir = tempfile::tempdir().unwrap();
+    answer(
+        dir.path(),
+        "historic",
+        "retired-seat",
+        "run-1",
+        HEAD,
+        "ACCEPT",
+    );
+    let gate = AcceptGate::new(dir.path().to_owned(), DEFAULT_SINGLE_SEAT);
+    let receipts = || {
+        [
+            (HEAD.into(), vec!["run-1".into()]),
+            (OLD.into(), vec!["run-missing".into()]),
+        ]
+        .into_iter()
+    };
+    assert_eq!(
+        uncounted_heads(&gate, receipts()).unwrap(),
+        std::collections::BTreeSet::from([HEAD.into()])
+    );
+    answer(
+        dir.path(),
+        "fresh",
+        DEFAULT_SINGLE_SEAT,
+        "run-2",
+        HEAD,
+        "ACCEPT",
+    );
+    assert!(uncounted_heads(&gate, receipts()).unwrap().is_empty());
+}

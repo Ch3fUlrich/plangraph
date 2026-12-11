@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-pub(super) const DEFAULT_SINGLE_SEAT: &str = "agy-gemini-4-hydrogen-high";
+pub(crate) const DEFAULT_SINGLE_SEAT: &str = "agy-gemini-4-hydrogen-high";
 use crate::router_batch::REQUIRED_LEGS;
 
 /// The first leg of each required review slot (Muse Ember, then SubQ Savant).
@@ -112,6 +112,7 @@ fn read_answer(path: &Path) -> Result<Option<String>, String> {
 }
 
 type Owners = BTreeMap<String, Vec<(PathBuf, Option<Accept>)>>;
+type Accepted<'a> = BTreeMap<&'a str, (&'a PathBuf, &'a Accept)>;
 
 /// Read every answer once and record the first launcher header as the owner of its run.
 fn accepts(dir: &Path) -> Result<Owners, String> {
@@ -139,37 +140,67 @@ fn accepts(dir: &Path) -> Result<Owners, String> {
     Ok(owners)
 }
 
-/// List the counted ACCEPT for each part or name the part, head and run that could not be verified.
-pub(super) fn require(gate: &AcceptGate, parts: &[PartIn]) -> Result<Vec<String>, String> {
-    let owners = accepts(&gate.dir)?;
-    let accepted: BTreeMap<_, _> = owners
+/// Keep only ACCEPT answers with a unique run owner.
+fn unique(owners: &Owners) -> Accepted<'_> {
+    owners
         .iter()
         .filter_map(|(run, owners)| match owners.as_slice() {
             [(path, Some(answer))] => Some((run.as_str(), (path, answer))),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// Count either an allowed single seat or an answer from the complete current seat pair.
+fn counts(gate: &AcceptGate, accepted: &Accepted<'_>, answer: &Accept) -> bool {
+    gate.single_seat.contains(&answer.leg)
+        || (REQUIRED_LEGS
+            .iter()
+            .any(|(legs, _)| legs.contains(&answer.leg.as_str()))
+            && REQUIRED_LEGS.iter().all(|(legs, _)| {
+                accepted
+                    .values()
+                    .filter(|(_, review)| {
+                        review.head == answer.head && legs.contains(&review.leg.as_str())
+                    })
+                    .count()
+                    == 1
+            }))
+}
+
+/// Identify heads with available historical receipts for which every observed ACCEPT has stopped counting.
+pub(crate) fn uncounted_heads(
+    gate: &AcceptGate,
+    receipts: impl Iterator<Item = (String, Vec<String>)>,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    let owners = accepts(&gate.dir)?;
+    let accepted = unique(&owners);
+    Ok(receipts
+        .filter_map(|(head, runs)| {
+            let observed = runs.iter().any(|run| {
+                accepted
+                    .get(run.as_str())
+                    .is_some_and(|(_, answer)| answer.head == head)
+            });
+            let counted = accepted
+                .values()
+                .any(|(_, answer)| answer.head == head && counts(gate, &accepted, answer));
+            (observed && !counted).then_some(head)
+        })
+        .collect())
+}
+
+/// List the counted ACCEPT for each part or name the part, head and run that could not be verified.
+pub(super) fn require(gate: &AcceptGate, parts: &[PartIn]) -> Result<Vec<String>, String> {
+    let owners = accepts(&gate.dir)?;
+    let accepted = unique(&owners);
     let mut lines = Vec::new();
     for part in parts {
         let found = accepted
             .get(part.receipt.run_id.as_str())
             .filter(|(_, answer)| answer.head == part.head);
         if let Some((path, answer)) = found {
-            // Each required slot (a muse seat; a subq seat or its deepseek substitute) holds exactly
-            // one ACCEPT of this head, and this answer belongs to one of them.
-            let pair = REQUIRED_LEGS
-                .iter()
-                .any(|(legs, _)| legs.contains(&answer.leg.as_str()))
-                && REQUIRED_LEGS.iter().all(|(legs, _)| {
-                    accepted
-                        .values()
-                        .filter(|(_, review)| {
-                            review.head == part.head && legs.contains(&review.leg.as_str())
-                        })
-                        .count()
-                        == 1
-                });
-            if gate.single_seat.contains(&answer.leg) || pair {
+            if counts(gate, &accepted, answer) {
                 let file = path
                     .file_name()
                     .unwrap_or_default()

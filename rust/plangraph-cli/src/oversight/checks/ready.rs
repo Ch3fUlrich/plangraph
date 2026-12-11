@@ -1,207 +1,323 @@
 use super::{Context, Observation};
-use crate::ci_watch::{
-    github::Github,
-    open_heads::{github, open_heads},
+use crate::ci_watch::github::{repository, Gh, Github};
+use crate::land::{
+    accept::{self, AcceptGate},
+    git,
+    waiting::{Status, Waiting},
 };
 use crate::oversight::{
-    clock::timestamp,
     finding::{Severity, Signal},
     inbox::{entries, read_json},
 };
-use chrono::{DateTime, SecondsFormat};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub(in crate::oversight) const ID: &str = "pr.ready";
-const HOUR: i64 = 3600;
 
-/// Report each exact head that has had a green required rollup and an ACCEPT for an hour.
+#[derive(Default)]
+struct Receipt {
+    at: i64,
+    runs: BTreeSet<String>,
+}
+
+/// Surface overdue accepted heads in the same inbox used by the landing owner.
 pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
-    let mut gh = github()?;
-    let pulls = open_heads(&mut gh)?;
-    let mut signals = Vec::new();
-    if !pulls.is_empty() {
-        let receipts = receipts(&ctx.home.join(".local/state/plangraph/runs"))?;
-        let required = required_checks(&mut gh)?;
-        let mut emitted = BTreeSet::new();
-        for pr in &pulls {
-            if pr["draft"].as_bool().ok_or("pull missing draft status")? {
-                continue;
-            }
-            let head = pr["head"]["sha"].as_str().ok_or("pull missing head")?;
-            let id = pr["number"].as_u64().ok_or("pull missing number")?;
-            let accepted = if pr["head"]["ref"]
-                .as_str()
-                .is_some_and(|branch| branch.starts_with("land/train-"))
-            {
-                crate::land::delta::accepted_at(ctx.home, head)?
-            } else {
-                receipts.get(head).copied()
-            };
-            let Some(accepted) = accepted else {
-                continue;
-            };
-            if ctx.now.saturating_sub(accepted) <= HOUR || emitted.contains(head) {
-                continue;
-            }
-            let relation = gh.value(&format!("compare/main...{head}"))?;
-            match relation["status"].as_str() {
-                Some("identical" | "behind") => continue,
-                Some("ahead" | "diverged") => (),
-                _ => return Err("cannot determine whether head is folded".into()),
-            }
-            let Some(green) = green_since(&mut gh, head, &required)? else {
-                continue;
-            };
-            let since = accepted.max(green);
-            if ctx.now.saturating_sub(since) <= HOUR {
-                continue;
-            }
-            emitted.insert(head);
-            let at = timestamp(since).to_rfc3339_opts(SecondsFormat::Secs, true);
-            let mut signal = Signal::new(
-                head,
-                Severity::Warn,
-                &format!("READY {id} {head} since {at}: merge?"),
-            );
+    let accept_dir = ctx.env.get("PG_LAND_ACCEPT_DIR").map(Path::new);
+    let single = ctx.env.get("PG_LAND_SINGLE_SEAT").map(String::as_str);
+    let rows = observe(ctx.home, Path::new("."), ctx.now, accept_dir, single)?;
+    let signals = rows
+        .iter()
+        .filter(|row| row.alarm())
+        .map(|row| {
+            let mut signal = Signal::new(&row.head, Severity::Warn, &row.line());
             signal.window_count = Some(1);
-            signal.evidence = json!({"pr":id,"head":head,"since":at});
-            signals.push(signal);
-        }
-    }
+            signal.evidence = json!(row);
+            signal
+        })
+        .collect();
     Ok(Observation {
         signals,
         complete: true,
         blind: None,
-        data: Value::Null,
+        data: json!(rows),
     })
 }
 
-/// Load dated, accepted heads from native writer review receipts.
-fn receipts(root: &Path) -> Result<BTreeMap<String, i64>, String> {
+/// Read current forge and repository observations for the same projection as the digest.
+pub(crate) fn observe(
+    home: &Path,
+    repo: &Path,
+    now: i64,
+    accept_dir: Option<&Path>,
+    single: Option<&str>,
+) -> Result<Vec<Waiting>, String> {
+    let slug = repository(&git::out(repo, &["remote", "get-url", "origin"])?)?;
+    let mut gh = Gh { repo: slug.clone() };
+    let pulls = gh.pages("pulls?state=open&per_page=100", None)?;
+    let mut receipts = receipts(&home.join(".local/state/plangraph/runs"), &slug, &pulls)?;
+    for pull in &pulls {
+        if train_pr(pull, &slug) {
+            let head = pull_head(pull)?;
+            if let Some(at) = crate::land::delta::accepted_at(home, head)? {
+                add_receipt(&mut receipts, head, at, &[]);
+            }
+        }
+    }
+    let uncounted = accept_dir
+        .map(|dir| {
+            let gate = AcceptGate::new(
+                dir.to_owned(),
+                single.unwrap_or(accept::DEFAULT_SINGLE_SEAT),
+            );
+            accept::uncounted_heads(
+                &gate,
+                receipts
+                    .iter()
+                    .map(|(head, row)| (head.clone(), row.runs.iter().cloned().collect())),
+            )
+        })
+        .transpose()?
+        .unwrap_or_default();
+    project(repo, &slug, &mut gh, pulls, receipts, &uncounted, now)
+}
+
+/// Find open PRs and trains at pinned heads, including heads with a receipt but no PR.
+fn project(
+    repo: &Path,
+    slug: &str,
+    gh: &mut impl Github,
+    pulls: Vec<Value>,
+    receipts: BTreeMap<String, Receipt>,
+    uncounted: &BTreeSet<String>,
+    now: i64,
+) -> Result<Vec<Waiting>, String> {
+    if receipts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let main = gh.value("branches/main")?;
+    let main = sha(&main["commit"]["sha"]).ok_or("main's head is unavailable")?;
+    let trains: Vec<_> = pulls.iter().filter(|pr| train_pr(pr, slug)).collect();
+    let mut required = None;
+    let mut rows = Vec::new();
+    for (head, receipt) in receipts {
+        let pull = pulls.iter().find(|pr| pr["head"]["sha"] == head.as_str());
+        if contains(repo, gh, &head, main, pull.is_some())? == Some(true) {
+            continue;
+        }
+        let mut in_train = None;
+        for train in &trains {
+            if contains(repo, gh, &head, pull_head(train)?, pull.is_some())? == Some(true) {
+                in_train = Some(number(train)?);
+                break;
+            }
+        }
+        let status = if let Some(pr) = in_train {
+            Status::InTrain(pr)
+        } else if uncounted.contains(&head) {
+            Status::ReviewUncounted
+        } else if let Some(pr) = pull {
+            pull_status(repo, gh, pr, &head, &mut required)?
+        } else {
+            Status::NoPullRequest
+        };
+        rows.push(Waiting::new(head, receipt.at, now, status));
+    }
+    rows.sort_by(|left, right| {
+        right
+            .age_seconds
+            .cmp(&left.age_seconds)
+            .then(left.head.cmp(&right.head))
+    });
+    Ok(rows)
+}
+
+/// Confirm a PR's live head before using its draft, mergeability and required gate facts.
+fn pull_status(
+    repo: &Path,
+    gh: &mut impl Github,
+    pr: &Value,
+    head: &str,
+    required: &mut Option<Required>,
+) -> Result<Status, String> {
+    let id = number(pr)?;
+    if pr["draft"] == true {
+        return Ok(Status::Draft(id));
+    }
+    let detail = gh.value(&format!("pulls/{id}"))?;
+    if detail["state"] != "open" || detail["head"]["sha"] != head {
+        return Ok(Status::Pending(id));
+    }
+    if detail["draft"] == true {
+        return Ok(Status::Draft(id));
+    }
+    if detail["mergeable"] == false {
+        let files = sha(&detail["base"]["sha"])
+            .map(|base| conflict_paths(repo, base, head))
+            .unwrap_or_default();
+        return Ok(Status::Conflict(id, files));
+    }
+    if required.is_none() {
+        *required = Some(required_checks(gh)?);
+    }
+    match gates(gh, head, required.as_deref().unwrap_or(&[]))? {
+        Gate::Red(name) => Ok(Status::Red(id, name)),
+        Gate::Green if detail["mergeable"] == true => Ok(Status::Ready(id)),
+        _ => Ok(Status::Pending(id)),
+    }
+}
+
+/// Ask Git for just the conflict paths of the two observed commits, without touching the checkout.
+fn conflict_paths(repo: &Path, base: &str, head: &str) -> Vec<String> {
+    let Ok(result) = git::run(
+        repo,
+        None,
+        &[
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "-z",
+            base,
+            head,
+        ],
+    ) else {
+        return Vec::new();
+    };
+    if result.status.code() != Some(1) {
+        return Vec::new();
+    }
+    result
+        .stdout
+        .split(|&byte| byte == 0)
+        .skip(1)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect()
+}
+
+/// Read ancestry from local objects when possible, then use the forge for missing objects.
+fn contains(
+    repo: &Path,
+    gh: &mut impl Github,
+    head: &str,
+    tip: &str,
+    visible: bool,
+) -> Result<Option<bool>, String> {
+    if head == tip {
+        return Ok(Some(true));
+    }
+    if let Ok(result) = git::is_ancestor(repo, head, tip) {
+        return Ok(Some(result));
+    }
+    // A local accepted head may never have been pushed.
+    if !visible {
+        return Ok(None);
+    }
+    let Ok(value) = gh.value(&format!("compare/{head}...{tip}")) else {
+        return Ok(None);
+    };
+    match value["status"].as_str() {
+        Some("ahead" | "identical") => Ok(Some(true)),
+        Some("behind" | "diverged") => Ok(Some(false)),
+        _ => Err("accepted-head listing: forge comparison returned no ancestry status".into()),
+    }
+}
+
+/// Accept only a complete object ID from the forge or the journal.
+fn sha(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Read the forge identity needed for a PR detail lookup.
+fn number(pr: &Value) -> Result<u64, String> {
+    pr["number"]
+        .as_u64()
+        .ok_or_else(|| "pull missing number".into())
+}
+
+/// Bind observations to the exact forge head.
+fn pull_head(pr: &Value) -> Result<&str, String> {
+    sha(&pr["head"]["sha"]).ok_or_else(|| "pull missing head".into())
+}
+
+/// Only an open main-bound train from this repository can cover a head.
+fn train_pr(pr: &Value, slug: &str) -> bool {
+    pr["base"]["ref"] == "main"
+        && pr["head"]["repo"]["full_name"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(slug))
+        && pr["head"]["ref"]
+            .as_str()
+            .is_some_and(|branch| branch.starts_with("land/train-"))
+}
+
+/// Load exact native ACCEPT receipts scoped by a visible PR or the originating checkout's origin.
+fn receipts(root: &Path, slug: &str, pulls: &[Value]) -> Result<BTreeMap<String, Receipt>, String> {
     if !root.is_dir() {
         return Err("acceptance record directory unavailable".into());
     }
-    let mut accepted = BTreeMap::<String, i64>::new();
+    let known: BTreeSet<_> = pulls.iter().map(pull_head).collect::<Result<_, _>>()?;
+    let mut repos = BTreeMap::<PathBuf, bool>::new();
+    let mut accepted = BTreeMap::new();
     for dir in entries(root, true)? {
         let Some(row) = read_json::<Value>(&dir.join("record.json"))? else {
             continue;
         };
-        if let Some(reviews) = row["reviews"].as_array() {
-            for review in reviews {
-                let receipt = &review["head_acceptance"];
-                if review["verdict"] == "ACCEPT"
-                    && receipt["head"] == review["head"]
-                    && receipt["seat_runs"]
-                        .as_array()
-                        .is_some_and(|seats| !seats.is_empty())
-                {
-                    add_receipt(&mut accepted, &receipt["head"], &receipt["accepted_at"])?;
-                }
+        for review in row["reviews"].as_array().into_iter().flatten() {
+            let receipt = &review["head_acceptance"];
+            let Some(head) = sha(&receipt["head"]) else {
+                continue;
+            };
+            if review["verdict"] != "ACCEPT" || receipt["head"] != review["head"] {
+                continue;
             }
+            let Some(runs) = receipt["seat_runs"]
+                .as_array()
+                .filter(|runs| !runs.is_empty())
+            else {
+                continue;
+            };
+            if !known.contains(head)
+                && !row["repo"].as_str().is_some_and(|path| {
+                    path.eq_ignore_ascii_case(slug)
+                        || *repos.entry(path.into()).or_insert_with(|| {
+                            git::out(Path::new(path), &["remote", "get-url", "origin"])
+                                .and_then(|origin| repository(&origin))
+                                .is_ok_and(|name| name.eq_ignore_ascii_case(slug))
+                        })
+                })
+            {
+                continue;
+            }
+            let at = receipt["accepted_at"]
+                .as_f64()
+                .ok_or("acceptance receipt missing timestamp")? as i64;
+            add_receipt(&mut accepted, head, at, runs);
         }
     }
     Ok(accepted)
 }
 
-/// Record the earliest verified acceptance of an immutable head.
-fn add_receipt(
-    receipts: &mut BTreeMap<String, i64>,
-    head: &Value,
-    at: &Value,
-) -> Result<(), String> {
-    let head = head
-        .as_str()
-        .filter(|s| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .ok_or("invalid acceptance head")?;
-    let at = at.as_f64().ok_or("acceptance receipt missing timestamp")? as i64;
-    receipts
-        .entry(head.into())
-        .and_modify(|prior| *prior = (*prior).min(at))
-        .or_insert(at);
-    Ok(())
+/// Keep the first acceptance time while collecting every seat receipt for the same exact head.
+fn add_receipt(result: &mut BTreeMap<String, Receipt>, head: &str, at: i64, runs: &[Value]) {
+    let row = result.entry(head.to_owned()).or_insert_with(|| Receipt {
+        at,
+        ..Receipt::default()
+    });
+    row.at = row.at.min(at);
+    row.runs
+        .extend(runs.iter().filter_map(Value::as_str).map(str::to_owned));
 }
 
-type Required = Vec<(String, Option<u64>)>;
+#[path = "ready_gate.rs"]
+mod gate;
+use gate::{gates, required_checks, Gate, Required};
 
-/// Read the branch's required contexts and app restrictions.
-fn required_checks(gh: &mut impl Github) -> Result<Required, String> {
-    let settings = gh.value("branches/main/protection/required_status_checks")?;
-    let required = settings["checks"]
-        .as_array()
-        .ok_or("main required checks unavailable")?;
-    required
-        .iter()
-        .map(|row| {
-            Ok((
-                row["context"]
-                    .as_str()
-                    .ok_or("required check missing name")?
-                    .into(),
-                row["app_id"].as_u64(),
-            ))
-        })
-        .collect()
-}
-
-/// Return the most recent success time across the exact head's required contexts.
-fn green_since(
-    gh: &mut impl Github,
-    head: &str,
-    required: &Required,
-) -> Result<Option<i64>, String> {
-    if required.is_empty() {
-        return Ok(None);
-    }
-    let checks = gh.pages(
-        &format!("commits/{head}/check-runs?filter=latest&per_page=100"),
-        Some("check_runs"),
-    )?;
-    let statuses = if required.iter().any(|(_, app)| app.is_none()) {
-        gh.pages(&format!("commits/{head}/statuses?per_page=100"), None)?
-    } else {
-        Vec::new()
-    };
-    let mut last = 0;
-    for (name, app) in required {
-        let mut times = Vec::new();
-        for check in checks.iter().filter(|check| {
-            check["head_sha"] == head
-                && check["name"] == name.as_str()
-                && app.is_none_or(|id| check["app"]["id"] == id)
-        }) {
-            if check["status"] != "completed" || check["conclusion"] != "success" {
-                return Ok(None);
-            }
-            times.push(check_time(&check["completed_at"])?);
-        }
-        if app.is_none() {
-            if let Some(status) = statuses
-                .iter()
-                .find(|status| status["context"] == name.as_str())
-            {
-                if status["state"] != "success" {
-                    return Ok(None);
-                }
-                times.push(check_time(&status["updated_at"])?);
-            }
-        }
-        let Some(latest) = times.into_iter().max() else {
-            return Ok(None);
-        };
-        last = last.max(latest);
-    }
-    Ok(Some(last))
-}
-
-/// Read an exact check or status timestamp.
-fn check_time(value: &Value) -> Result<i64, String> {
-    value
-        .as_str()
-        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.timestamp())
-        .ok_or_else(|| "successful check missing completion time".into())
-}
+#[cfg(test)]
+#[path = "ready_tests.rs"]
+mod tests;
