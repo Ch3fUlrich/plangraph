@@ -39,12 +39,16 @@ def test_catalog_efforts_are_explicit(catalog, id, effort):
 def test_implement_order_efforts_and_limited_fallthrough(catalog):
     from plangraph.routing_support.catalog_seed import OPERATOR_ROUTE_ORDERS
     assert OPERATOR_ROUTE_ORDERS['implement'] == (
-        'cx-gpt-6.2-sol-medium', 'cx-gpt-6.2-astra', 'agy-gemini-4-hydrogen-high',
+        'cx-gpt-6.2-sol-medium', 'agy-claude-sonnet-5-5-high', 'agy-claude-opus-5-5-high',
+        'claude-sonnet-5-5-xhigh', 'claude-sonnet-5-5-high', 'cx-gpt-6.2-astra', 'agy-gemini-4-hydrogen-high',
         'opencode-deepseek-v4.1-flash-free', 'opencode-go-deepseek-v4-flash',
         'opencode-go-muse-ember')
     legs = [catalog[id] for id in OPERATOR_ROUTE_ORDERS['implement']]
     assert signature(ordered(legs, 'implement')) == [
-        ('cx-gpt-6.2-sol-medium', 'medium'), ('cx-gpt-6.2-astra', None),
+        ('cx-gpt-6.2-sol-medium', 'medium'),
+        ('agy-claude-sonnet-5-5-high', 'high'), ('agy-claude-opus-5-5-high', 'high'),
+        ('claude-sonnet-5-5-xhigh', 'xhigh'), ('claude-sonnet-5-5-high', 'high'),
+        ('cx-gpt-6.2-astra', None),
         ('agy-gemini-4-hydrogen-high', 'high'),
         ('opencode-deepseek-v4.1-flash-free', None), ('opencode-go-deepseek-v4-flash', None),
         ('opencode-go-muse-ember', None)]
@@ -65,13 +69,14 @@ def test_standard_review_order_efforts_and_writer_fence(catalog):
         ('opencode-deepseek-v4.1-flash-free', None),
         ('agy-gemini-4-neon-medium', 'medium'),
         ('agy-claude-sonnet-5-5-high', 'high'),
+        ('agy-claude-opus-5-5-high', 'high'),
         ('claude-sonnet-5-5-high', 'high'),
         ('mimo-v2.6-flash', None),
         ('agy-gemini-4-argon-low', 'low'),
         ('agy-gemini-4-argon-medium', 'medium'),
     ]
     assert ordered(result, 'review', writer_families=('claude',),
-                   diff_tokens=99999) == result[:8] + result[10:]
+                   diff_tokens=99999) == tuple(leg for leg in result if not leg.claude_family)
 
 
 @pytest.mark.parametrize('order_class', ['high', 'complex'])
@@ -81,7 +86,7 @@ def test_complex_review_sol_terra_hydrogen_and_efforts(catalog, order_class):
         'opencode-go-muse-ember', 'opencode-meta-muse-ember', 'opencode-go-subq-savant',
         'opencode-go-deepseek-v4-flash', 'agy-gemini-4-hydrogen-high', 'gpt-6.2-sol-medium', 'mimo-v2.6-pro', 'opencode-deepseek-v4.1-flash-free',
         'agy-gemini-4-neon-medium',
-        'agy-claude-sonnet-5-5-high', 'claude-sonnet-5-5-high', 'mimo-v2.6-flash',
+        'agy-claude-sonnet-5-5-high', 'agy-claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'mimo-v2.6-flash',
         'agy-gemini-4-argon-low', 'agy-gemini-4-argon-medium')
     result = ordered(catalog.values(), 'review', order_class=order_class,
                      writer_families=('gpt',), diff_tokens=1000)
@@ -95,6 +100,7 @@ def test_complex_review_sol_terra_hydrogen_and_efforts(catalog, order_class):
         ('opencode-deepseek-v4.1-flash-free', None),
         ('agy-gemini-4-neon-medium', 'medium'),
         ('agy-claude-sonnet-5-5-high', 'high'),
+        ('agy-claude-opus-5-5-high', 'high'),
         ('claude-sonnet-5-5-high', 'high'),
         ('mimo-v2.6-flash', None),
         ('agy-gemini-4-argon-low', 'low'),
@@ -148,7 +154,7 @@ def test_payment_order_unmodified_registry_names_every_drop(catalog):
             opencode-go-qwen3.8-max omniroute-grok-4.7 opencode-go-muse-spark
             opencode-console-muse-spark claude-haiku-5.5 agy-claude-sonnet-5-5-low
             agy-claude-sonnet-5-5-medium agy-claude-opus-5-5-low
-            agy-claude-opus-5-5-medium agy-claude-opus-5-5-high cx-gpt-6-luna-low
+            agy-claude-opus-5-5-medium cx-gpt-6-luna-low
             cx-gpt-6-luna-medium cx-gpt-6-luna-high cx-gpt-6-luna-xhigh cx-gpt-6-luna-max
             gpt-6.2-astra-high''',
         'writer_family': 'agy-gemini-4-hydrogen-high agy-gemini-4-neon-medium agy-gemini-4-argon-low agy-gemini-4-argon-medium'}
@@ -161,6 +167,7 @@ def test_payment_order_unmodified_registry_names_every_drop(catalog):
                                  ('mimo-v2.6-pro', None),
                                  ('opencode-deepseek-v4.1-flash-free', None),
                                  ('agy-claude-sonnet-5-5-high', 'high'),
+                                 ('agy-claude-opus-5-5-high', 'high'),
                                  ('claude-sonnet-5-5-high', 'high'),
                                  ('mimo-v2.6-flash', None)]
     assert catalog.keys() - {leg.id for leg in result} == dropped.keys()
@@ -289,7 +296,7 @@ def test_order_capabilities_are_existing_facts_or_unset(catalog):
 def test_d5712_sonnet_source_and_position_2_to_4(catalog):
     sonnet = catalog['agy-claude-sonnet-5-5-high']
     assert sonnet.model == 'claude-sonnet-5-5-high' and sonnet.effort == 'high'
-    assert not ordered((sonnet,), 'implement')
+    assert ordered((sonnet,), 'implement') == (sonnet,)
     assert not ordered((catalog['agy-sonnet-5.5'],), 'implement')
     with pytest.raises(ValueError, match='claude_code_subscription_forbidden_for_implement'):
         ordered((replace(sonnet, harness='claude', roles=('implement',)),), 'implement')

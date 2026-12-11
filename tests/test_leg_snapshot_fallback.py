@@ -239,8 +239,10 @@ def test_service_route_requires_real_codex_quota_for_claude(tmp_path, monkeypatc
         assert plan['first_leg']['harness'] == 'codex'
     else:
         assert skips[LEAD_WRITER] == 'not_listed'
-    if evidence != '429':
+    if codex_installed and evidence in (None, 'expired'):
         assert skips[fallback] == 'claude_requires_gpt_and_hydrogen_limits'
+    else:
+        assert fallback in {leg['id'] for leg in plan['legs']}
 
 
 def test_provider_snapshot_limit_requires_a_current_reset(tmp_path):

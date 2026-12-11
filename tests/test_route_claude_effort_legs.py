@@ -12,8 +12,8 @@ import json
 
 import pytest
 
-from plangraph.planner.legs import (DEFAULT_LEGS, EXPLICIT_LEGS, EXPLICIT_WRITERS, LEAD_WRITER,
-                                    REVIEW_AGY_SONNET, spawnable_legs)
+from plangraph.planner.legs import (CODEX_FALLBACK_WRITERS, DEFAULT_LEGS, EXPLICIT_LEGS,
+                                    EXPLICIT_WRITERS, LEAD_WRITER, LEG_ROLES, spawnable_legs)
 from plangraph.planner.route_policy import RoutePolicy
 from plangraph.planner.routing import SpawnRefused, plan_spawn
 from plangraph.routing_support import leg_state
@@ -51,7 +51,8 @@ def test_leg_data():
         leg = BY_ID[leg_id]
         assert (leg.harness, leg.model, leg.family, leg.claude_family, leg.tier) == (
             'agy', model, 'claude', True, 'subscription'), leg_id
-        assert leg.roles == ('review', 'implement') and leg.disabled is None, leg_id
+        roles = LEG_ROLES if leg_id in CODEX_FALLBACK_WRITERS else ('review', 'implement')
+        assert leg.roles == roles and leg.disabled is None, leg_id
         assert leg.windows == ('128k', '256k', '1m')
     for leg_id, model in SOL.items():
         leg = BY_ID[leg_id]
@@ -92,9 +93,9 @@ def test_spawnable_legs_follow_a_rebound_default_table(monkeypatch):
 
 
 @pytest.mark.parametrize('role,listed', [('review', (CLAUDE.keys() | GEMINI.keys() | LUNA.keys()
-                                                    | {'console-deepseek-flash', ASTRA_HIGH_REVIEW}) - {REVIEW_AGY_SONNET}),
+                                                    | {'console-deepseek-flash', ASTRA_HIGH_REVIEW}) - set(CODEX_FALLBACK_WRITERS)),
                                          ('implement', (set(CLAUDE) | set(SOL) | {'cx-gpt-6.2-sol'}) - {LEAD_WRITER}
-                                                      - {'agy-claude-sonnet-5-5-high'})])   # D-6652 Sonnet writers are routed, not explicit-only
+                                                      - set(CODEX_FALLBACK_WRITERS))])
 def test_route_lists_them_as_explicit_only(store, tmp_path, role, listed):
     writers = ('xiaomi',) if role == 'review' else ()
     routed = _svc(tmp_path).route({'estimate_tokens': 1000}, role=role, writer_families=writers)
@@ -205,7 +206,7 @@ def test_service_route_lists_explicit_legs(tmp_path):
                                 writer_families=('gpt',))
     skipped = plan['skipped'] if isinstance(plan, dict) else plan.skipped
     explicit = {s['leg'] for s in skipped if s['reason'] == 'explicit_only'}
-    assert explicit & CLAUDE.keys() == CLAUDE.keys() - {REVIEW_AGY_SONNET}
+    assert explicit & CLAUDE.keys() == CLAUDE.keys() - set(CODEX_FALLBACK_WRITERS)
 
 
 def test_agy_command_passes_the_served_model():

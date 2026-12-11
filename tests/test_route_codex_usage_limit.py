@@ -65,9 +65,9 @@ def test_the_route_skips_the_cx_legs_as_limited_until_and_admits_sonnet(tmp_path
     reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(RESET))
     skipped = {s["leg"]: s["reason"] for s in plan.skipped}
     assert skipped["cx-gpt-6.2-sol-medium"] == f"limited_until {reset}"
-    assert plan.first_leg.id == "claude-sonnet-5-5-high"
-    assert "claude_requires_codex_limited" not in skipped.values() or all(
-        leg_id != "claude-sonnet-5-5-high" for leg_id, why in skipped.items() if why == "claude_requires_codex_limited")
+    assert plan.first_leg.id == "agy-gemini-4-hydrogen-high"
+    assert not any(leg.claude_family for leg in plan.legs)
+    assert skipped["claude-sonnet-5-5-high"] == "claude_requires_gpt_and_hydrogen_limits"
     assert not any(leg.harness == "codex" for leg in plan.legs)
     after = plan_spawn(CARD, role="implement", leg_reader=store, now=RESET + 60, catalog_rows=())
     assert after.first_leg.id == "cx-gpt-6.2-sol-medium"
@@ -117,4 +117,5 @@ def test_a_codex_probe_that_exits_7_with_the_reply_limits_every_codex_leg_and_is
         status = store.leg_status(model, harness="codex")
         assert status["state"] == "limited" and status["evidence"]["reset_at"] == time.mktime(until.timetuple()), model
     plan = plan_spawn(CARD, role="implement", leg_reader=store, catalog_rows=())
-    assert plan.first_leg.id == "claude-sonnet-5-5-high"
+    assert plan.first_leg.id == "agy-gemini-4-hydrogen-high"
+    assert not any(leg.claude_family for leg in plan.legs)

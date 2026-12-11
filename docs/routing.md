@@ -253,8 +253,7 @@ explicit variants), `cx-gpt-6.2-astra`, and `agy-gemini-4-hydrogen-high`, with
 `opencode-go/muse-ember-1.1-free` (1M) on `opencode` as implementation fallback (`opencode-go-glm-5.3-flash`
 is disabled under D-7190 / D-3828 and retired from all routes and catalog rows).
 D-6550 (rule 3.66) uses native Codex for GPT legs. GPT falls back to the OpenCode
-gateway model when the Codex client is missing on the selected host. D-6652 below
-defines when native Sonnet can serve as a writer or reviewer.
+gateway model when the Codex client is missing on the selected host.
 D-6667 retires the GPT-6.1 family from leg selection and explicit model launches.
 Use `gpt-6.2-sol` for direct Codex launches. The default writer in `WRITER_ORDER`
 is `cx-gpt-6.2-sol-medium`.
@@ -264,15 +263,15 @@ A Codex writer leg can set `minimum_client_version` as a `major.minor.patch`
 version. Startup checks the resolved client before sending the first prompt.
 Missing models and inactive or unreachable providers keep their own skip reasons
 and cannot satisfy the quota fallback.
-D-6952 pools the Antigravity Argon and Hydrogen quota across effort variants in
-review and research routes. Account-scoped bookings limit that account's use of
-both models. Neon and Antigravity Sonnet each have their own quota. The Argon and
-Hydrogen route quota entries show the same status and latest probe time.
-D-6652 (rule 3.66 (f), corrected 2026-11-23) changes the review order above and the Claude writer
-rule. Implement keeps the Codex lead first; `claude-sonnet-5-5-high` (`claude-sonnet-5-5-xhigh`
-for a card with `hard: true`) is routed only while the Codex lead is limited (429 or quota),
-with reason `codex_limited` in the plan and `route_reason` in the run record, and the route
-returns to Codex when it serves again. The D-6652 / D-7190 review path serves the two
+D-6952 pools the Antigravity Argon and Hydrogen quota across effort variants.
+Neon, Antigravity Sonnet, and Antigravity Opus each have a separate quota pool.
+D-7209 makes Claude a fallback for implementation, research, review, and orchestration.
+While GPT Sol or Gemini Hydrogen is available, the default route skips Claude.
+When both are unavailable, Antigravity Sonnet and Opus precede the direct Claude
+subscription. For hard implementation cards, the direct subscription tries
+Sonnet xhigh before Sonnet high. A booked Codex quota remains visible as
+`codex_limited` when a Claude writer enters the plan. Reviews exclude every
+writer family regardless of the serving subscription. The D-6652 / D-7190 review path serves the two
 required OpenCode seats (`opencode-go-muse-ember`, `opencode-go-deepseek-v4-flash`,
 with checkout reads) outside every writer family, with `opencode-meta-muse-ember`
 (`meta/muse-ember-1.1`) ranked directly after as the Meta API fallback (skipped with
@@ -280,15 +279,12 @@ with checkout reads) outside every writer family, with `opencode-meta-muse-ember
 (`opencode-go/subq-savant-1.4-free`, family `subq`, 4,194,304-token window, `benchmark_optional=True`)
 routes `research` and `review` only (never `implement` or `REVIEW_REQUIRED`); cards whose
 estimate exceeds the `1m` window class prefer it first while smaller cards do not. Rule 3.66(f10), D-6738 and D-6787,
-route ordinary Claude heads to Hydrogen-high and other eligible heads to Sonnet-high.
+route ordinary Claude heads to Hydrogen-high and use eligible smart legs for other heads.
 When the preferred smart seat is limited or its native admission slots are full, the
 two weak seats launch as a group. A smart run with no verdict tries eligible smart
 alternates first. The protected credential, train, and separate GPT-head policies keep their own routes.
-For an exact GPT-head diff, Hydrogen-high and MiMo Pro (bounded repository tools) precede
-Sonnet. Sonnet becomes eligible when those two are unavailable and the existing
-credential or required-seat gate admits it. D-6952 selects `agy-claude-sonnet-5-5-high` for that seat. The Claude subscription
-`claude-sonnet-5-5-high` follows it in the order and serves when the Antigravity
-Sonnet quota is limited or the Antigravity client is missing on the selected host.
+For an exact GPT-head diff, Hydrogen-high and MiMo Pro (bounded repository tools)
+precede eligible Claude fallbacks.
 A review route that cannot seat its families refuses before any run is queued, base admission or context pack, with `two distinct review families unavailable: seated <families>; missing <family> (<leg>: <skip reason>), ...` (`planner.seats.plan_refusal_reason`).
 Both Sonnet seats bind their review to the checked head and require test evidence
 for a passing verdict. Antigravity Sonnet runs in plan mode in a disposable

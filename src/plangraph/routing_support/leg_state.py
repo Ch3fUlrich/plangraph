@@ -28,7 +28,7 @@ EVIDENCE_TTL_S = 6 * 60 * 60
 _SCOPE = "((account IS ? AND combo IS ?) OR (account IS NULL AND combo IS NULL AND source != 'provider-response'))"
 
 _AGY_GEMINI_POOL = ("gemini-4-hydrogen", "gemini-4-argon")
-_AGY_QUOTA_MODELS = (*_AGY_GEMINI_POOL, "gemini-4-neon", "claude-sonnet-5-5")
+_AGY_QUOTA_MODELS = (*_AGY_GEMINI_POOL, "gemini-4-neon", "claude-sonnet-5-5", "claude-opus-5-5")
 _AGY_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _AGY_QUOTA_KEY = re.compile(r"agy[/:](" + "|".join(_AGY_QUOTA_MODELS)
                            + r")(?:-(?:" + "|".join(_AGY_EFFORTS) + r"))?")
