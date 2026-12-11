@@ -407,7 +407,7 @@ def admit(service, options, *, card=None, preview=False):
                                        remote_first=remote_first, local_refusal=health,
                                        host_order=tuple(config.get('hosts', {})), compare_local=compare_local,
                                        local_fallback=local_host.get('placement_fallback', False),
-                                       last_resort=development_last_resort or (orchestration_only and explicit_cwd),
+                                       last_resort=development_last_resort or (orchestration_only and explicit_cwd and role == 'implement'),
                                        leg=selected_leg)
             if orchestration_only and explicit_cwd and decision.host is None and not public:
                 decision = overflow.Decision(None, decision.reason + '; explicit cwd cannot be placed: repository is not public')

@@ -241,6 +241,8 @@ def test_push_adopts_an_existing_part_before_selecting_windows(tmp_path, monkeyp
     monkeypatch.setattr(util, "gh_json", land.gh_json)
     monkeypatch.setattr(land, "render_body", lambda _: "")
     monkeypatch.setattr(land, "update_pr", lambda *a: None)
+    # The fixture is the journal-free path; a host with a keeper env file would otherwise take the journal path.
+    monkeypatch.setattr(land, "keeper_landing_configured", lambda: False)
 
     def landing_journal(_repo, action, **fields):
         if action == "acquire":

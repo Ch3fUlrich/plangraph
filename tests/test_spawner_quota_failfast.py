@@ -323,6 +323,7 @@ def test_production_reader_applies_the_snapshot_gate(tmp_path, monkeypatch):
     monkeypatch.setattr(leg_state, '_default_store', lambda: LegStateStore(tmp_path / 'state'))
     monkeypatch.setattr(quota_snapshots, 'from_env', lambda: SimpleNamespace(snapshot=lambda: {}))
     monkeypatch.setattr(leg_state.LegAdapter, 'standalone_models', staticmethod(lambda: []))
+    monkeypatch.setattr(leg_state, 'tcp_gateway_probe', lambda address: True)  # no listener of the test host is probed
     monkeypatch.setattr(quota_snapshots, 'fetch_snapshot_rows', lambda: [_row(0, '2099-01-01T00:00:00Z')])
     try:
         reader = flag.default_reader()

@@ -1225,3 +1225,9 @@ path = "tools/sync-router-tiers.py"
 rule = "high-entropy"
 value_sha256 = "6e3bff8c92c581233bec4c244fb9ddd60da1f18865aa3880e7a214feaaa95146"
 why = "repository-relative path or historical branch name quoted in a comment, not a credential or site value"
+
+[[scrub.allow_value]]
+path = ".github/workflows/tests.yml"
+rule = "credential-shape"
+value_sha256 = "64d38c1757b2f3972dfa24079589816836a9c85f775523a5a4f1914414aabd2e"
+why = "shell assignment of the jail helper path from the cargo target directory; no secret"

@@ -105,10 +105,12 @@ def test_adapter_default_off(boundary, tmp_path):
 
 def test_standalone_exact(monkeypatch):
     def run(argv, **kw):
-        assert argv == ['opencode', 'models', '--standalone']
+        assert argv == ['/fixture/bin/opencode', 'models', '--standalone']
         assert isinstance(kw.pop('env'), dict)  # filtered child environment
         assert kw == dict(capture_output=True, text=True, timeout=8, shell=False, check=True)
         return SimpleNamespace(stdout='sample\n')
+    from plangraph.routing_support import clients
+    monkeypatch.setattr(clients, 'resolve_harness_client', lambda harness, env=None: ('/fixture/bin/opencode', 'PATH'))
     monkeypatch.setattr(subprocess, 'run', run)
     assert leg_state.LegAdapter.standalone_models() == ['sample']
 

@@ -619,7 +619,7 @@ def placed_checkout_receipt(record, host):
         # The step plan carries the repository path without Windows shell quoting.
         argv = ['git', 'bundle', 'create', '-', 'refs/heads/' + branch]
         remote, body = invocation(host, '', [{'argv': argv}], cwd=record['placed_checkout'])
-        sender = shlex.join(['printf', '%s', body.decode()])
+        sender = shlex.join(['printf', '%s', body.decode('utf-8')])
         ssh = shlex.join(['ssh', '--', host['ssh'], remote])
         fetch = (f'(bundle=$(mktemp) && trap \'rm -f -- "$bundle"\' EXIT && '
                  f'{sender} | {ssh} > "$bundle" && git fetch -- "$bundle" {head})')

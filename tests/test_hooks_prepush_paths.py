@@ -43,7 +43,24 @@ def test_train_cli_builds_once_across_ci_workers_without_prebuilt(tmp_path, monk
                     "executable": str(binary)}
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(artifact))
 
-    monkeypatch.setattr(subprocess, "run", run)
+    class FakePopen:
+        """The fixture builds through run_test_process, which starts the build with Popen."""
+        pid = os.getpid()
+        returncode = 0
+
+        def __init__(self, command, **kwargs):
+            self.command = command
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def communicate(self, timeout=None):
+            return run(self.command).stdout, ""
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
     for name in ("gw0", "gw1"):
         base = tmp_path / name
         base.mkdir()

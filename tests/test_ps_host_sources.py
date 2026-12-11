@@ -182,9 +182,9 @@ def test_doctor_rust_sources(monkeypatch, mode, detail):
     monkeypatch.setattr(doctor.subprocess, 'run', run)
     monkeypatch.setattr(remote_ps, 'configured_hosts', lambda: [])
     monkeypatch.setattr(doctor, 'mcp', mcp)
-    monkeypatch.setattr(doctor.shutil, 'which',
-                        lambda name: str(built_rust_binary('pg-spawnd'))
-                        if name == 'pg-spawnd' else None)
+    monkeypatch.setattr(doctor, 'find_host_tool',
+                        lambda name: (str(built_rust_binary('pg-spawnd')), None)
+                        if name == 'pg-spawnd' else (None, 'not on PATH'))
     result = asyncio.run(doctor.diagnose())['checks'][0]
     assert result == ({key: rows[0][key] for key in ('name', 'status', 'detail')}
         if mode in ('ok', 'extra') else
@@ -202,9 +202,9 @@ def test_doctor_deadline_many_hosts(monkeypatch):
         return 'pass', 'ok'
     monkeypatch.setattr(doctor.subprocess, 'run', run)
     monkeypatch.setattr(doctor, 'mcp', mcp)
-    monkeypatch.setattr(doctor.shutil, 'which',
-                        lambda name: str(built_rust_binary('pg-spawnd'))
-                        if name == 'pg-spawnd' else None)
+    monkeypatch.setattr(doctor, 'find_host_tool',
+                        lambda name: (str(built_rust_binary('pg-spawnd')), None)
+                        if name == 'pg-spawnd' else (None, 'not on PATH'))
     asyncio.run(doctor.diagnose())
 
 

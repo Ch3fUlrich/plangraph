@@ -131,7 +131,7 @@ def resolve_harness_client(harness, env=None):
     executable = shutil.which(harness, path=path) if path else None
     if executable:
         _warn_harness_path(harness)
-    return (os.path.abspath(executable) if executable else None), path
+    return executable, path
 
 
 def codex_review_client(harness, role, tag, *, env=None):

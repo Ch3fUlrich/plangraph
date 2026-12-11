@@ -338,3 +338,21 @@ Native checks replay a named failure once when the test file is outside the
 diff from the writer's admitted base. A passing replay records a flake in the
 head's check log. Changed tests and failures without a usable test name keep
 their original outcomes.
+
+## Fast-check placement
+
+A native writer selects the least-loaded eligible fleet host once per committed
+head. The run record saves the choice and reason in `fast_check_placements`.
+Selection checks memory, CPU, disk and Cargo slots, with the writer's host as
+fallback when no host qualifies. Remote checks run through `plangraph host-run`
+and the writer imports the validated green receipt for the exact head before
+review or push.
+
+## Resume a fix round
+
+`plangraph-spawn resume RUN_ID --prompt-file PATH` routes a fix round to the native
+Codex writer's owning host. It can resume an ended cancellation when the saved
+session and worktree are still available. The worker verifies any saved final
+head against the worktree. If cancellation interrupted the final head write,
+it resumes from the recorded worktree's current HEAD. Surviving processes
+prevent a resume. See the [native writer run contract](native-codex-writer.md).

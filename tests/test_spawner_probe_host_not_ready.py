@@ -103,7 +103,8 @@ def test_review_probe_finds_harnesses_with_user_manager_path(tmp_path, monkeypat
         root.mkdir(parents=True, exist_ok=True)
         binary = root / name
         binary.symlink_to(shutil.which('true'))
-    monkeypatch.setattr(legs, 'routed_review_legs', lambda: [leg(name) for name in names])
+    # One model per leg: a scheduled sweep skips a model already reported down by an earlier leg.
+    monkeypatch.setattr(legs, 'routed_review_legs', lambda: [leg(name, 'sample/' + name) for name in names])
     monkeypatch.setattr(leg_probe, '_check_manage_key', lambda runner: None)
     runner = FailingRunner(LegStateStore(tmp_path / 'legs.sqlite'))
     reply = asyncio.run(leg_probe.probe_many(runner, all_reviewers=True))
