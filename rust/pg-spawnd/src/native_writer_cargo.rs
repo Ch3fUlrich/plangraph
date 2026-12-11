@@ -115,6 +115,41 @@ impl Host {
         configure_build(command, &pin, slot)
     }
 
+    /// Run the format and lint steps from the shared affected plan in the writer's reserved slot.
+    pub(super) fn pre_review_lints(&self) -> Result<(), String> {
+        if !self.cwd.join("rust/Cargo.toml").is_file()
+            || !self.cwd.join("tools/ci_select.py").is_file()
+        {
+            return Ok(());
+        }
+        let plan = super::output(
+            self.command("plangraph")
+                .args(["fast-checks", "--plan", "--base", &self.base_pin()])
+                .current_dir(&self.cwd),
+        )?;
+        for command in plan.lines().filter_map(|line| {
+            let (label, args) = line.split_once(": cargo ")?;
+            let verb = label.rsplit_once('/')?.1;
+            (matches!(verb, "fmt" | "clippy") && args.split_ascii_whitespace().next() == Some(verb))
+                .then_some(args)
+        }) {
+            let mut lint = self.command("cargo");
+            lint.args(command.split_ascii_whitespace())
+                .current_dir(&self.cwd);
+            self.apply_cargo_build(&mut lint)?;
+            let (code, stdout, stderr) =
+                crate::adapter::run_command(lint, Duration::from_secs(120))
+                    .map_err(|error| error.into_error_data().message.into_owned())?;
+            if code != 0 {
+                return Err(format!(
+                    "{command} exited {code}: {}\n{stderr}",
+                    String::from_utf8_lossy(&stdout)
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Construct the owned fast-check command for the writer’s slot.
     pub(super) fn fast_checks_command(&self) -> Result<Command, String> {
         #[cfg(test)]

@@ -284,6 +284,9 @@ fn native_weak_review_exits_as_missing_verdict_without_running_gates() {
             Ok(base != head)
         }
         fn fast_checks(&mut self, _: &str) -> Result<(), String> {
+            panic!("weak review cannot authorize affected checks")
+        }
+        fn pre_review_gates(&mut self) -> Result<(), String> {
             Ok(())
         }
         fn stamped(&mut self, _: &str) -> bool {

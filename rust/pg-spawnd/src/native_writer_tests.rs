@@ -23,6 +23,8 @@ struct Fake {
     review_head: Option<&'static str>,
     /// Fast-check runs that fail before the first green one.
     fast_failures: usize,
+    check_fix_lines: usize,
+    statuses: Vec<&'static str>,
     stop_on_fast_checks: bool,
     /// HEAD seen at each call count (indexed by calls so far, the last entry repeats); overrides the default.
     head_script: Vec<&'static str>,
@@ -91,6 +93,10 @@ impl Driver for Fake {
         self.turn_indexes.push(self.last_saved["nav_index"].clone());
         self.calls.push(session.map(str::to_owned));
         self.prompts.push(prompt.into());
+        if !self.statuses.is_empty() {
+            let path = self.last_saved["writer_status_path"].as_str().unwrap();
+            std::fs::write(path, self.statuses.remove(0)).unwrap();
+        }
         if self.calls.len() <= self.failures {
             return Err("codex killed: SIGKILL".into());
         }
@@ -173,6 +179,10 @@ impl Driver for Fake {
             "run_id":format!("run-review{}", self.reviews.len()), "text":text}),
         )
     }
+    fn small_check_fix(&self, _: &str, _: &str) -> bool {
+        (1..=50).contains(&self.check_fix_lines)
+    }
+
     fn gates(&mut self) -> Result<(), String> {
         if self.gates {
             Ok(())
@@ -700,13 +710,72 @@ fn batch_driver_refuses_review_without_fast_checks_stamp() {
         ..fake()
     };
     let record = run(&mut driver, json!({}), "brief");
-    assert!(driver.reviews.is_empty());
+    assert_eq!(driver.reviews.len(), 1);
+    assert!(driver.pushed.is_empty());
     assert_eq!(record["exit_code"], 7);
-    assert!(record["reason"]
-        .as_str()
-        .unwrap()
-        .starts_with("review_refused: no fast-checks stamp"));
+    assert!(record["reason"].as_str().unwrap().contains("stamp"));
 }
+#[test]
+fn batch_driver_continues_incomplete_batch_before_any_gate() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut driver = Fake {
+        statuses: vec![
+            "DONE demo:ONE final-head\n",
+            "DONE demo:ONE final-head\nSKIPPED demo:TWO missing fixture\n",
+        ],
+        ..fake()
+    };
+    let record = run(
+        &mut driver,
+        json!({
+            "item_key": "batch-1",
+            "item_keys": ["demo:ONE", "demo:TWO"],
+            "writer_status_path": temp.path().join("status.txt"),
+        }),
+        "Batch writer\n# Run values\n# Items",
+    );
+    assert_eq!(record["exit_code"], 0);
+    assert_eq!(driver.calls, [None, Some("same-session".into())]);
+    assert!(driver.prompts[1].contains("demo:TWO"));
+    assert_eq!(record["stage_timings"][1]["stage"], "writing");
+    assert_eq!(driver.stamped, ["final-head-2"]);
+    assert_eq!(driver.reviews.len(), 1);
+}
+
+#[test]
+fn batch_driver_reviews_before_running_affected_checks() {
+    let mut driver = fake();
+    let record = run(&mut driver, json!({"item_key": "batch-1"}), "brief");
+    let stages: Vec<_> = record["stage_timings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["stage"].as_str())
+        .collect();
+    assert_eq!(
+        stages,
+        ["writing", "final_gates", "review", "fast_checks", "push"]
+    );
+}
+
+#[test]
+fn batch_driver_only_rereviews_a_large_check_fix() {
+    for (lines, reviews) in [(10, 1), (60, 2)] {
+        let mut driver = Fake {
+            fast_failures: 1,
+            check_fix_lines: lines,
+            ..fake()
+        };
+        let record = run(&mut driver, json!({"item_key": "batch-1"}), "brief");
+        assert_eq!(record["exit_code"], 0, "{record}");
+        assert_eq!(driver.reviews.len(), reviews, "fix size {lines}");
+        assert_eq!(driver.pushed, ["final-head-2"]);
+        assert_eq!(driver.stamped, ["final-head-2"]);
+        assert_eq!(record["stage_timings"][2]["stage"], "review");
+        assert_eq!(record["stage_timings"][3]["stage"], "fast_checks");
+    }
+}
+
 #[test]
 fn batch_driver_resumes_on_fast_check_failure_then_fails() {
     let mut driver = Fake {
@@ -723,7 +792,8 @@ fn batch_driver_resumes_on_fast_check_failure_then_fails() {
     };
     let record = run(&mut driver, json!({}), "brief");
     assert_eq!(record["exit_code"], 7);
-    assert!(driver.reviews.is_empty());
+    assert_eq!(driver.reviews.len(), 1 + FAST_CHECK_FIXES);
+    assert!(driver.pushed.is_empty());
     assert_eq!(driver.calls.len(), 1 + FAST_CHECK_FIXES);
 }
 
@@ -745,6 +815,8 @@ fn batch_driver_retries_weak_or_other_head_reviews_then_blocks() {
     let record = run(&mut driver, json!({}), "brief");
     assert_eq!(record["exit_code"], 4);
     assert_eq!(driver.reviews.len(), REVIEW_TRIES);
+    assert!(driver.pushed.is_empty());
+    assert!(driver.stamped.is_empty());
     assert!(record["reason"]
         .as_str()
         .unwrap()

@@ -1,5 +1,4 @@
-//! Review rounds of the native writer: fast checks with a per-head stamp, then one
-//! spawner review run on the exact head, its verdict read from the run record.
+//! Native writer reviews, short gates and exact-head evidence.
 use super::{context, review_group, Host};
 use crate::{late_review, native_writer::Driver};
 use pg_worker_core::review_split::REVIEW_OUTPUT_SECTION;
@@ -98,6 +97,65 @@ impl Host {
             }),
         )
     }
+    /// Bound the post-check change against the accepted commit and its protected paths.
+    pub(super) fn check_fix_within_review(
+        &self,
+        accepted: &str,
+        fixed: &str,
+    ) -> Result<bool, String> {
+        let oid =
+            |value: &str| value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if !oid(accepted) || !oid(fixed) {
+            return Ok(false);
+        }
+        self.git(&[
+            "--no-replace-objects",
+            "merge-base",
+            "--is-ancestor",
+            accepted,
+            fixed,
+        ])?;
+        let source = self.git(&[
+            "--no-replace-objects",
+            "show",
+            &format!("{accepted}:tools/ci_commit_gate.py"),
+        ])?;
+        let patterns = pg_spawnd::brief_gate_paths::parse(&source)?;
+        let mut protected = vec![
+            "--no-replace-objects",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            accepted,
+            fixed,
+            "--",
+        ];
+        protected.extend(patterns.iter().map(String::as_str));
+        if !self.git(&protected)?.is_empty() {
+            return Ok(false);
+        }
+        let stats = self.git(&[
+            "--no-replace-objects",
+            "diff",
+            "--numstat",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            accepted,
+            fixed,
+            "--",
+        ])?;
+        let lines = stats.split_terminator('\0').try_fold(0usize, |total, row| {
+            let mut columns = row.splitn(3, '\t');
+            let added = columns.next()?.parse::<usize>().ok()?;
+            let removed = columns.next()?.parse::<usize>().ok()?;
+            columns.next()?;
+            total.checked_add(added)?.checked_add(removed)
+        });
+        Ok(lines.is_some_and(|total| total <= 50))
+    }
+
     /// Fast-checks stamp of `head`, in the worktree's own git directory.
     pub(super) fn stamp(&self, head: &str) -> Result<PathBuf, String> {
         if head.len() != 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -358,7 +416,13 @@ impl Host {
         let prev =
             previous.and_then(|review| Some((review["head"].as_str()?, review["text"].as_str()?)));
         let writer = crate::records::read_record_file(&self.record_path).unwrap_or(Value::Null);
-        let checked = &writer["fast_checks"]["review_base"];
+        let readiness = &writer["review_ready"];
+        let admitted = if readiness["head"] == head && readiness["status"] == "passed" {
+            readiness
+        } else {
+            &writer["fast_checks"]
+        };
+        let checked = &admitted["review_base"];
         let (diff_base, pending) =
             if checked.is_null() && writer["review_base"]["upstream_floor"].is_null() {
                 (
@@ -373,7 +437,7 @@ impl Host {
                         != self.git(&["rev-parse", "--verify", "refs/remotes/origin/main"])?
                 {
                     return Ok(json!({"status":"base_stale", "head":head,
-                    "reason":"base_stale: native review basis changed after fast checks"}));
+                    "reason":"base_stale: native review basis changed after preparation"}));
                 }
                 let diff_base = checked["diff_base"]
                     .as_str()

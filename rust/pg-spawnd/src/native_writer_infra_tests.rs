@@ -188,13 +188,16 @@ fn busy_fast_checks_end_the_run_after_three_tries_and_can_resume() {
     assert_eq!(record["reason"], BUSY);
     assert_eq!(record["result"], "BLOCKED");
     assert_eq!(record["fast_checks"]["status"], "busy");
-    assert!(record["review"].is_null(), "{record}");
+    assert_eq!(record["review"]["verdict"], "ACCEPT");
+    assert_eq!(record["review"]["head"], "head-1");
+    assert!(record["status_line"].is_null(), "{record}");
     assert_eq!(driver.turns, 1);
     assert_eq!(driver.checked, ["head-1"; 3]);
     assert_eq!(driver.saved_busy.len(), 3);
 
     let resumed = run_resume(&mut driver, record, "session", "resume");
     assert_eq!(resumed["exit_code"], 0, "{resumed}");
+    assert_eq!(resumed["review_rounds"], 1);
     assert_eq!(driver.turns, 2);
     assert_eq!(driver.stamped, ["head-1"]);
 }

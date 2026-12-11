@@ -7,7 +7,7 @@ const TABLE: &str = include_str!("../../../src/plangraph/config/role_headers.jso
 pub const NATIVE_RULES: &str = concat!(
     "Native writer rules: new code is Rust with Rust tests. ",
     "No new Python, shell or Node source files or additions to tools/new_code_allowlist.txt without an operator D-id; fixes inside existing Python files remain allowed until their port. ",
-    "Do not push. Commit your work and end your turn: the driver runs the fast checks and an other-family review on your final HEAD and resumes this session with any failure or finding.\n",
+    "Do not push. Commit your work and end your turn: the driver reviews the finished batch with other-family reviewers, resumes this session for findings, and runs the affected checks after acceptance.\n",
     "Use the inherited shared CARGO_TARGET_DIR for every Cargo command, including reviews and preflight. Never override it with a private /tmp or worktree target, --target-dir, or Cargo configuration.",
 );
 
