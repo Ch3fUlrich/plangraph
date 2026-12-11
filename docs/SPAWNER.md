@@ -190,6 +190,12 @@ pinning are in [run tree](operations/spawner-run-tree.md).
 The writer commits to the assigned worktree's HEAD. The supervisor drives review
 and any configured push from that HEAD.
 
+Versioned batch briefs render the item specs before the Run values block. The
+block has a 150-word limit, including the trailers and gate paths. Admission
+identifies the item key when its text contains a Keeper truncation marker or a
+Markdown heading without content. Code examples can quote the marker and heading
+syntax.
+
 ### Opt-in per-attempt worktrees (RUN-WORKTREE slice 1)
 
 CLI `spawn --run-worktree` / service `spawn(run_worktree=True)` creates a fresh
