@@ -308,6 +308,9 @@ def hermetic_spawner_host(monkeypatch, tmp_path_factory, request):
     monkeypatch.setenv('FLEET_STATE_DIR', str(state / 'fleet'))
     monkeypatch.delenv('FLEET_SESSION_NAME', raising=False)
     monkeypatch.delenv('PLANGRAPH_SPAWN_PARENT_SESSION', raising=False)
+    # A placed spawner run exports its host identity; a test's registry names other hosts.
+    for name in ('PLANGRAPH_HOST', 'PLANGRAPH_HOST_NAME', 'PLANGRAPH_PLACED_HOST', 'PLANGRAPH_PLACEMENT_REASON'):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv('PLANGRAPH_CATALOG_DB', str(state / 'absent-catalog.db'))
     from plangraph.routing_support import catalog_db
     monkeypatch.setattr(catalog_db, 'DEFAULT_DB_PATH', state / 'absent-catalog.db')
