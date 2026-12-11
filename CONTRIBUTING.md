@@ -833,7 +833,7 @@ denies:
 - Bare `pytest` / `cargo test` runs when host opt-in `pgtest-required` is present (`docs/TESTING.md`).
 - A `cargo` build, check, test, clippy or run whose resolved target directory (through `cd`, `-C`,
   `--manifest-path`, `CARGO_TARGET_DIR`, `pgtest`, `env -C`, `env -S`, and Cargo
-  `-C DIR` or `-CDIR`) lies in a main checkout or
+  `-C DIR` or `-CDIR`, including directory names with `=`) lies in a main checkout or
   `.claude/worktrees` (`docs/TESTING.md`).
 
 ## Skill lint (`tools/skill-rules.py`)

@@ -109,3 +109,14 @@ def test_cargo_target_wrapper_forms(guard, cargo_env, monkeypatch, protected, sh
     reason = guard.check(protected.format(**vars(cargo_env)), cwd=cargo_env.plain)
     assert reason and "shared target" in reason
     assert guard.check(shared.format(**vars(cargo_env)), cwd=cargo_env.plain) is None
+
+
+def test_cargo_attached_directory_retains_equals_in_path(guard, cargo_env):
+    """An equals sign in an attached directory belongs to the path."""
+    checkout = cargo_env.main.with_name("proj=fixture")
+    cargo_env.main.rename(checkout)
+    directory = checkout / "rust"
+    command = f"cargo -C{directory} build"
+    reason = guard.check(command, cwd=cargo_env.plain)
+    assert reason and "shared target" in reason
+    assert guard.check(f"{command} --target-dir {cargo_env.shared}", cwd=cargo_env.plain) is None
