@@ -166,3 +166,5 @@ Act without being asked; the operator expects the overseer to see a bottleneck f
 The change is done when the rule or decision is carried by code or a skill that the agents
 read, the code runs on its hosts, the keeper shows its items closed, and the telemetry that
 would show a regression reports. Until then it is open work, and this skill applies.
+
+Run `plangraph router ruling-row ROW.txt` before recording a ruling or proposing a change about the system's cause, size or time. Use the structured citation in [Routing](../../docs/routing.md#checking-measured-rulings).

@@ -370,3 +370,5 @@ research and review. If only Claude is available, record that coverage in the re
 - [ ] Reviewers cheap and cross-family; failures become fix-tasks (max 2) then escalate
 - [ ] Done reports, error records and the phase digest filed; plan-graph states updated
 - [ ] Accepted plan: the session switches to oversight (`skills/plangraph-oversight/SKILL.md`)
+
+Run `plangraph router ruling-row ROW.txt` before recording a ruling or proposing a change about the system's cause, size or time. Use the structured citation in [Routing](../../docs/routing.md#checking-measured-rulings).

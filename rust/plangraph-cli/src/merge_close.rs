@@ -22,7 +22,7 @@ const REFRESH_TIMEOUT: Duration = Duration::from_secs(95);
 pub(crate) const SCHEDULED_REFRESH_WAIT: Duration = Duration::from_secs(150);
 const WAIT_SWITCH: &str = "PG_MERGE_CLOSE_REFRESH_WAIT_SECS";
 const REFRESH_STILL_RUNNING: &str = "merge index refresh is still running";
-/// Consecutive scheduled passes that end on a pending refresh before the unit fails.
+/// Consecutive scheduled passes that end on a pending refresh before the unit warns on stderr (it still exits 0).
 pub const PENDING_LIMIT: u32 = 3;
 /// A pending pass is continued only while its scan can still be read inside the 300 s index age.
 pub(crate) const CONTINUE_WINDOW_SECS: u64 = 240;
