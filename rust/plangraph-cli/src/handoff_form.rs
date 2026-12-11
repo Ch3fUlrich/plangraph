@@ -62,9 +62,13 @@ pub fn check_text(text: &str) -> Vec<String> {
             lines.len()
         ));
     }
-    let title = Regex::new(r"^# Handoff · [^·]*[^·\s] · [^·]*[^·\s] · \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$")
-        .expect("static pattern");
-    if !lines.first().is_some_and(|line| title.is_match(line.trim_end())) {
+    let title =
+        Regex::new(r"^# Handoff · [^·]*[^·\s] · [^·]*[^·\s] · \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$")
+            .expect("static pattern");
+    if !lines
+        .first()
+        .is_some_and(|line| title.is_match(line.trim_end()))
+    {
         reasons.push(
             "line 1 must be `# Handoff · <role> · <session> · <YYYY-MM-DDTHH:MMZ>`".to_string(),
         );
@@ -75,7 +79,11 @@ pub fn check_text(text: &str) -> Vec<String> {
         reasons.push(format!(
             "the `## ` headings must be exactly, in order: {}; found: {}",
             HEADINGS.join(" | "),
-            if found.is_empty() { "none".to_string() } else { found.join(" | ") }
+            if found.is_empty() {
+                "none".to_string()
+            } else {
+                found.join(" | ")
+            }
         ));
     }
     for (name, body) in &sections {

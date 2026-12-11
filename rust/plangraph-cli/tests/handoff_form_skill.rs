@@ -16,7 +16,10 @@ fn handoff_block(skill: &str) -> Vec<&str> {
     let mut lines = skill.lines();
     while let Some(line) = lines.next() {
         if line.trim_start().starts_with("```") {
-            let block: Vec<&str> = lines.by_ref().take_while(|l| !l.trim_start().starts_with("```")).collect();
+            let block: Vec<&str> = lines
+                .by_ref()
+                .take_while(|l| !l.trim_start().starts_with("```"))
+                .collect();
             if block.first().is_some_and(|l| l.starts_with("# Handoff ·")) {
                 return block;
             }
@@ -60,7 +63,10 @@ fn agents_names_every_skill_directory_and_the_integration_branches() {
             }
         }
     }
-    assert!(missing.is_empty(), "AGENTS.md does not name skills/<name>/ for: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "AGENTS.md does not name skills/<name>/ for: {missing:?}"
+    );
     for branch in ["alpha", "beta"] {
         assert!(agents.contains(branch), "AGENTS.md does not name {branch}");
     }
