@@ -1,0 +1,1 @@
+Train builds require a writer-host receipt for the exact part head, with an independent ACCEPT and passed fast checks. A part with missing evidence, failed replay checks or a bare Plan-Item key without a qualified twin is dropped with its descendants. Eligible parts continue without a per-part GitHub workflow requirement.
