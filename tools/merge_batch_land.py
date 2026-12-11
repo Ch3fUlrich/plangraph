@@ -46,7 +46,7 @@ JOB_DISPLAY = {
 OPTIONAL_JOBS = {"readme-clean": "Clean container: README 15-minute path"}
 # Sharded job id -> display name prefix; the shard suffix is " (shard N of M)", N from 1.
 SHARD_DISPLAY = {
-    "pytest": "Python tests, SQLite keeper",
+    "pytest": "Python tests, general",
     "pytest-postgres": "Python tests, Postgres keeper: contract and storage",
     "rust-test": "Rust workspace tests",
 }
@@ -62,7 +62,10 @@ def job_named(seen, key: str) -> bool:
 
 def shard_named(seen, suite: str, index: int) -> bool:
     """True when shard *index* (0-based) of *suite* ran, under the old or the new name."""
-    pattern = re.compile(re.escape(SHARD_DISPLAY[suite]) + rf" \(shard {index + 1} of \d+\)")
+    display = re.escape(SHARD_DISPLAY[suite])
+    if suite == "pytest":
+        display = f"(?:{display}|{re.escape('Python tests, SQLite keeper')})"
+    pattern = re.compile(display + rf" \(shard {index + 1} of \d+\)")
     return f"{suite} ({index})" in seen or any(pattern.fullmatch(name) for name in seen)
 #: Every bucket gh prints; any other word is unknown, and unknown is never green.
 BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
