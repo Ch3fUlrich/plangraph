@@ -31,8 +31,8 @@ fn slot_limit_follows_cores_and_ram_without_a_fixed_three() {
     );
     assert_eq!(
         resource_slot_limit(Some(2), Some(4 * gib)),
-        1,
-        "at least one"
+        2,
+        "a check slot beside the primary"
     );
     assert_eq!(
         resource_slot_limit(Some(512), Some(4096 * gib)),

@@ -107,12 +107,15 @@ pub fn watermark_bytes(cap_bytes: u64) -> u64 {
 /// One slot per this many cores and per this much RAM: a build slot runs cargo with its own jobs.
 pub const CORES_PER_SLOT: usize = 4;
 pub const RAM_PER_SLOT_BYTES: u64 = 6 * GIB;
+/// Lower bound of the resource rule: the primary, which the writers share, and one slot for
+/// checks, so a check on a small host does not fall back to the primary.
+pub const MIN_POOL_SLOTS: usize = 2;
 /// Upper bound of the resource rule on a very large host.
 pub const MAX_POOL_SLOTS: usize = 16;
 /// The configured pool size (a host profile's `pool_slots`); wins over the resource rule.
 pub const POOL_SLOTS_ENV: &str = "PLANGRAPH_POOL_SLOTS";
 
-/// Slots the cores and RAM carry: `min(cores / 4, RAM / 6 GiB)` in `[1, MAX_POOL_SLOTS]`.
+/// Slots the cores and RAM carry: `min(cores / 4, RAM / 6 GiB)` in `[MIN_POOL_SLOTS, MAX_POOL_SLOTS]`.
 /// An unknown RAM leaves the cores alone to bound it; both unknown give `DEFAULT_POOL_SLOTS`.
 pub fn resource_slot_limit(cores: Option<usize>, ram_bytes: Option<u64>) -> usize {
     let by_cores = cores.map(|c| c / CORES_PER_SLOT);
@@ -122,7 +125,7 @@ pub fn resource_slot_limit(cores: Option<usize>, ram_bytes: Option<u64>) -> usiz
         (Some(n), None) | (None, Some(n)) => n,
         (None, None) => DEFAULT_POOL_SLOTS,
     };
-    limit.clamp(1, MAX_POOL_SLOTS)
+    limit.clamp(MIN_POOL_SLOTS, MAX_POOL_SLOTS)
 }
 
 fn total_ram_bytes() -> Option<u64> {
