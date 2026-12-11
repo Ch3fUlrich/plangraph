@@ -126,7 +126,8 @@ assert ci.gate(needs) == ['rust-windows: skipped'], ci.gate(needs)
         needed,
         names
             .into_iter()
-            .filter(|name| *name != "ci-gate")
+            // readme-clean is an optional job, outside the required set (e9ba72555).
+            .filter(|name| *name != "ci-gate" && *name != "readme-clean")
             .collect()
     );
     let browser = jobs
@@ -186,7 +187,8 @@ import merge_batch_land as land
 head = 'a' * 40
 run = {'id': 7, 'head_sha': head, 'head_branch': 'batch/test', 'event': 'pull_request', 'status': 'completed', 'conclusion': 'success', 'run_attempt': 1}
 names = ['select', 'scrub', 'file-size', 'new-code-lang', 'changelog-docs', 'readme-clean', 'pytest (0)', 'pytest (1)', 'pytest (2)', 'pytest-postgres (0)', 'pytest-postgres (1)', 'pytest-postgres (2)', 'browser', 'rust', 'rust-test (0)', 'rust-test (1)', 'rust-test (2)', 'rust-windows', 'rust-worker', 'rust-spike', 'ci-gate']
-jobs = [{'name': n, 'status': 'completed', 'conclusion': 'success'} for n in names]
+steps = [{'name': s, 'status': 'completed', 'conclusion': 'success'} for s in land.PUSH_PYTEST_STEP.values()]
+jobs = [{'name': n, 'status': 'completed', 'conclusion': 'success', 'steps': steps} for n in names]
 def api(*args):
     path = args[1]
     if '/jobs?' in path:

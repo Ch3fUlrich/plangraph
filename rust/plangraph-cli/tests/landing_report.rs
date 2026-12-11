@@ -249,7 +249,7 @@ with (patch.object(landing, 'load_state', return_value=state),
       patch.object(util, 'git', side_effect=[
           Namespace(stdout=''), Namespace(stdout='c'*40),
           Namespace(stdout='Part\n\nPlan-Item: example:PART\n'), Namespace(returncode=1, stdout='')]),
-      patch('plangraph.keeper.evidence_pr.train_trailer_keys', return_value=([], [])),
+      patch.object(util, 'train_trailer_keys', return_value=([], [])),
       patch.object(landing, 'gh_json', return_value=dict(state='OPEN', headRefOid=head)),
       patch.object(landing, 'require_part_seats', return_value={5: ['run-fixture']}),
       patch.object(landing, 'batch_workflow_gate'),
@@ -292,7 +292,7 @@ fn run_keeper_fixture(fixture: &str) {
 #[test]
 #[cfg(unix)]
 fn landing_reports_keeper_refusal_text_and_ci_timing_http_status() {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
 
     let dir = tempfile::tempdir().unwrap();
     let fixture = dir.path();
@@ -307,8 +307,10 @@ fn landing_reports_keeper_refusal_text_and_ci_timing_http_status() {
         ),
     ] {
         let path = fixture.join(tool);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        pg_worker_core::executable_test_support::write_executable(
+            &path,
+            format!("#!/bin/sh\n{body}\n"),
+        );
     }
     let token = fixture.join("token");
     fs::write(&token, "fixture-token\n").unwrap();

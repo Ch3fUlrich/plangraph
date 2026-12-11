@@ -495,13 +495,17 @@ with TemporaryDirectory() as directory, ExitStack() as stack:
                  base_head='a'*40, worktree=directory, status='built',
                  merged=[part], prs={'2': {'ref': 'lane/dependency'}})
     journal = Mock(side_effect=lambda repo, action, **fields: {
-        'acquire': {'owner': 'test', 'token': 42}, 'show': {'train': {'merge': None}}
+        'acquire': {'owner': 'test', 'token': 42}, 'show': {'train': {'merge': None}},
+        'preflight': {'problems': []}
     }.get(action, {}))
     for module in (build, land):
         for name, value in dict(landing_journal=journal, keeper_landing_configured=lambda: True,
                                 load_state=lambda name: state).items():
             stack.enter_context(patch.object(module, name, value))
     stack.enter_context(patch.object(util, 'git', return_value=Mock(stdout='')))
+    # The landing preflight reads the current base; the fixture has no remote to fetch from.
+    stack.enter_context(patch.object(build, 'main_tip', return_value='a'*40))
+    stack.enter_context(patch.object(build, 'in_history', return_value=True))
     for name, value in dict(git=Mock(side_effect=[Mock(stdout=''), Mock(stdout='c'*40), Mock()]),
                             gh=Mock(return_value=Mock(stdout='https://example.org/example/repo/pull/17')),
                             adopt_open_pr=Mock(), render_body=Mock(return_value='body'),

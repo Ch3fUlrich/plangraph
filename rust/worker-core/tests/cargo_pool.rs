@@ -371,12 +371,13 @@ fn a_check_run_on_a_one_slot_pool_never_holds_the_primary_exclusively() {
     use pg_worker_core::cargo_cache::try_shared_lease;
     let tmp = tempfile::tempdir().unwrap();
     let primary = tmp.path().join("cache/cargo-target");
-    let check = acquire_check_slot(&primary, 1, "check", None).unwrap();
-    assert_eq!(check.path, primary);
-    assert!(!check.exclusive());
+    let busy = acquire_check_slot(&primary, 1, "check", None).unwrap_err();
+    assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
+    assert!(!primary.exists());
+    std::fs::create_dir_all(primary.parent().unwrap()).unwrap();
     let writer = try_shared_lease(&primary).unwrap().unwrap();
     assert!(!primary.with_file_name("cargo-target.lease.json").exists());
-    drop((check, writer));
+    drop(writer);
     let reclaim = acquire_slot(&primary, 1, "reclaim", None).unwrap();
     let busy = acquire_check_slot(&primary, 1, "check", None).unwrap_err();
     assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);

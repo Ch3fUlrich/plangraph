@@ -150,7 +150,7 @@ fn completed_cancel_preserves_record() {
     let record = payload(f.spawn(2.0));
     assert_eq!(record["status"], "completed");
     assert_eq!(
-        payload(f.call("cancel", json!({"run_id":record["run_id"]}))),
+        payload(f.call("cancel", json!({"run_id":record["run_id"],"verbose":true}))),
         record
     );
 }
