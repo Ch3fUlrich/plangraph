@@ -52,7 +52,7 @@ fn script_fetches_the_bundle_runs_each_command_and_counts_failures() {
         "W=\"$HOME/.cache/plangraph/host-run-wt\"\n",
         "git worktree add -q --detach \"$W\" 'refs/host-run/wt'\n",
         "export CARGO_TARGET_DIR=\"$HOME/.cache/plangraph/cargo-target\" PATH=\"$HOME/.cargo/bin:$PATH\"\n",
-        "echo '== cargo test -p x'\nplangraph host-run --build-step 16 'cargo test -p x' >\"$L\" 2>&1\n",
+        "echo '== cargo test -p x'\nplangraph host-run --build-step 16 'cargo test -p x' >\"$L\" 2>&1 3<&0 </dev/null\n",
         "tail -n 45 \"$L\"\n",
         "echo '== echo '\\''hi'\\'''\n",
         "rm -f '/tmp/b.bundle'\n",

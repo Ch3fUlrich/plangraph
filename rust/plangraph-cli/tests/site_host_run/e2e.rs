@@ -96,13 +96,19 @@ impl World {
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// Build an isolated client using the fixture registry and transport.
+    fn command(&self, args: &[&str]) -> Command {
         let p = self.dir.path();
         let path = format!(
             "{}:{}",
             p.join("bin").display(),
             std::env::var("PATH").unwrap()
         );
-        Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_plangraph"));
+        command
             .arg("host-run")
             .args(args)
             .env("HOME", p)
@@ -111,11 +117,14 @@ impl World {
             .env("PATH", path)
             .env_remove("CODEX_SANDBOX")
             .env_remove("CODEX_THREAD_ID")
-            .env_remove("CODEX_SESSION_ID")
-            .output()
-            .unwrap()
+            .env_remove("CODEX_SESSION_ID");
+        command
     }
 }
+
+#[cfg(target_os = "linux")]
+#[path = "disconnect.rs"]
+mod disconnect;
 
 #[test]
 fn an_unpushed_head_travels_as_a_bundle_and_failures_set_the_exit() {

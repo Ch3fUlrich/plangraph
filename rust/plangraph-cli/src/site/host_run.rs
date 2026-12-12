@@ -22,6 +22,8 @@ use std::process::{Command, Stdio};
 
 const USAGE: &str =
     "usage: plangraph host-run [--host ID] [--run-key KEY] [--full-output] CHECKOUT CMD [CMD...]";
+const CONNECTED: &str = "PLANGRAPH_HOST_RUN_CONNECTED";
+const CLIENT_STREAM_FD: i32 = 3;
 
 pub struct Request {
     pub host: Option<String>,
@@ -104,7 +106,7 @@ pub(super) fn build_step(limit: &str, script: &str) -> Result<i32, String> {
         .map_err(|error| error.to_string())?
         .ok_or("host-run build target is exclusively leased")?;
     let mut command = Command::new("bash");
-    command.args(["-c", script]);
+    command.args(["-c", script]).stdin(Stdio::null());
     cargo_pool::configure_build_command(
         &mut command,
         &primary,
@@ -112,10 +114,28 @@ pub(super) fn build_step(limit: &str, script: &str) -> Result<i32, String> {
         Some(limit),
     )
     .map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    if std::env::var_os(CONNECTED).is_some() {
+        return pg_worker_core::stall::status_with_cancel(&mut command, client_disconnected)
+            .map(|status| status.code().unwrap_or(1))
+            .map_err(|error| error.to_string());
+    }
     let status = pg_worker_core::stall::spawn_retrying(&mut command)
         .and_then(|mut child| child.wait())
         .map_err(|error| error.to_string())?;
     Ok(status.code().unwrap_or(1))
+}
+
+/// The framed script exhausts all client input. Readability or a hangup now means the stream ended.
+#[cfg(unix)]
+fn client_disconnected() -> bool {
+    let mut input = libc::pollfd {
+        fd: CLIENT_STREAM_FD,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: input points to one initialized pollfd and the zero timeout never blocks.
+    (unsafe { libc::poll(&mut input, 1, 0) }) > 0
 }
 
 /// How a command reaches the host: argv prefix before the remote program, empty for local.
@@ -150,17 +170,33 @@ fn git(checkout: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     c.output().map_err(|e| format!("git: {e}"))
 }
 
-fn feed(mut command: Command, input: &[u8]) -> Result<i32, String> {
+enum InputEnd {
+    Eof,
+    ClientLifetime,
+}
+
+/// Send a bundle to EOF or a framed script whose input stays open while the client lives.
+fn feed(mut command: Command, input: &[u8], end: InputEnd) -> Result<i32, String> {
     let mut child = command
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start the host shell: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("no stdin")?
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    stdin
         .write_all(input)
         .map_err(|e| format!("cannot send to the host: {e}"))?;
+    let _connection = match end {
+        InputEnd::Eof => {
+            drop(stdin);
+            None
+        }
+        InputEnd::ClientLifetime => {
+            stdin
+                .write_all(&[0])
+                .map_err(|e| format!("cannot finish the host script: {e}"))?;
+            Some(stdin)
+        }
+    };
     let status = child.wait().map_err(|e| e.to_string())?;
     Ok(status.code().unwrap_or(1))
 }
@@ -304,12 +340,19 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
         }
         let bytes = std::fs::read(local.path()).map_err(|e| e.to_string())?;
         let target = format!("of={bundle_path}");
-        let code = feed(command(&prefix, &["dd", &target, "status=none"]), &bytes)?;
+        let code = feed(
+            command(&prefix, &["dd", &target, "status=none"]),
+            &bytes,
+            InputEnd::Eof,
+        )?;
         if code != 0 {
             return Err(format!("bundle upload to {} failed (exit {code})", host.id));
         }
     }
-    let mut text = String::new();
+    // Read commands from a separate descriptor so Bash can leave the client stream alone.
+    let mut text = format!(
+        "export {CONNECTED}=1; IFS= read -r -d '' body && exec bash /dev/fd/4 4<<<\"$body\"; exit \"$?\"\n"
+    );
     for key in ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"] {
         if let Ok(value) = std::env::var(key) {
             text += &format!("export {key}={}\n", sh_quote(&value));
@@ -326,7 +369,14 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
             full_output: req.full_output,
         },
     )?;
-    let exit = feed(command(&prefix, &["bash", "-s"]), text.as_bytes())?;
+    if text.contains('\0') {
+        return Err("host-run script contains a NUL byte".into());
+    }
+    let exit = feed(
+        command(&prefix, &["bash", "-s"]),
+        text.as_bytes(),
+        InputEnd::ClientLifetime,
+    )?;
     Ok(Outcome {
         host: host.id.clone(),
         head,

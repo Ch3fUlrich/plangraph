@@ -21,6 +21,8 @@ mod stall_capture;
 mod deadline;
 pub(crate) use deadline::status_until;
 pub use deadline::status_until_with;
+#[cfg(unix)]
+pub use deadline::status_with_cancel;
 
 #[cfg(unix)]
 mod unix;

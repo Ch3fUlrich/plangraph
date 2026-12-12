@@ -1,6 +1,7 @@
 //! Render the script that owns one remote worktree and bundle.
 
 use super::super::config::HostRun;
+use super::CLIENT_STREAM_FD;
 
 /// Single-quoted for a POSIX shell.
 pub fn sh_quote(value: &str) -> String {
@@ -68,9 +69,17 @@ pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
     }
     s += &format!("W={work}\n");
     s += &format!(
-        "git worktree add -q --detach \"$W\" {}\ncd \"$W\"\nset +e\n",
+        "git worktree add -q --detach \"$W\" {}\n",
         sh_quote(plan.git_ref)
     );
+    // The SSH output can vanish before the shell prints the cancelled step's status.
+    s += "cleanup_host_run() {\nset +e\nif [ -n \"$L\" ]; then rm -f \"$L\"; fi\ncd \"$HOME\"\n";
+    s += &format!("git -C {root} worktree remove --force \"$W\"\n");
+    if let Some(bundle) = plan.bundle {
+        s += &format!("git -C {root} update-ref -d {}\n", sh_quote(plan.git_ref));
+        s += &format!("rm -f {}\n", sh_quote(bundle));
+    }
+    s += "}\nL=\ntrap cleanup_host_run EXIT\ntrap 'exit 1' PIPE\ncd \"$W\"\nset +e\n";
     s += &format!("export CARGO_TARGET_DIR={target} PATH=\"{path}$PATH\"\n");
     s += "echo \"host-run HEAD $(git log --oneline -1)\"\nfails=0\nL=$(mktemp)\n";
     let read_output = if plan.full_output {
@@ -80,17 +89,13 @@ pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
     };
     for command in plan.commands {
         s += &format!(
-            "echo {}\nplangraph host-run --build-step {} {} >\"$L\" 2>&1\nrc=$?\n{read_output} \"$L\"\necho \"== rc=$rc\"\n[ \"$rc\" = 0 ] || fails=$((fails+1))\n",
+            "echo {}\nplangraph host-run --build-step {} {} >\"$L\" 2>&1 {CLIENT_STREAM_FD}<&0 </dev/null\nrc=$?\n{read_output} \"$L\"\necho \"== rc=$rc\"\n[ \"$rc\" = 0 ] || fails=$((fails+1))\n",
             sh_quote(&format!("== {command}")),
             cfg.jobs,
             sh_quote(command),
         );
     }
-    s += &format!("rm -f \"$L\"\ncd \"$HOME\"\ngit -C {root} worktree remove --force \"$W\"\n");
-    if let Some(bundle) = plan.bundle {
-        s += &format!("git -C {root} update-ref -d {}\n", sh_quote(plan.git_ref));
-        s += &format!("rm -f {}\n", sh_quote(bundle));
-    }
+    s += "cleanup_host_run\ntrap - EXIT\n";
     s += &format!(
         "echo \"host-run done commands={} failed=$fails\"\n[ \"$fails\" = 0 ]\n",
         plan.commands.len()
