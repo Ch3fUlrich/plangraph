@@ -179,3 +179,6 @@ rust/plangraph-cli/src/land/ci_full.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/go_collect*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/fixtures/go-ci-*.json -> docs/landing-train.md
 rust/plangraph-cli/tests/site_host_run/disconnect.rs -> docs/site-config.md
+rust/plangraph-cli/src/baseline_test_replay.rs -> docs/TESTING.md
+rust/plangraph-cli/src/baseline_test_result.rs -> docs/TESTING.md
+rust/plangraph-cli/tests/baseline_test_replay.rs -> docs/TESTING.md
