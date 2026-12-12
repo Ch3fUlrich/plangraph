@@ -92,7 +92,7 @@ pub fn check(launcher: &Launcher) {
         .contains("--remote-control writer-0000"));
     s.no_launch();
 
-    check_mirror(&s);
+    check_mirror(&s, matches!(launcher, Launcher::Rust(_)));
     check_selection_errors(launcher);
     check_local_memory(launcher);
     check_destination(launcher);
@@ -196,7 +196,7 @@ pub fn check_interruption(launcher: &Launcher) {
     assert!(!s.path("guard").exists());
 }
 
-fn check_mirror(s: &Sandbox) {
+fn check_mirror(s: &Sandbox, rust: bool) {
     fs::write(s.path("windows-kb"), "20971520\n").unwrap();
     let remote_spec = json!({
         "name":"writer", "session_name":"writer-0001", "seq":1,
@@ -230,12 +230,30 @@ fn check_mirror(s: &Sandbox) {
 
     fs::remove_file(s.path("prompt")).unwrap();
     fs::remove_file(s.path("ssh.json")).unwrap();
+    let seq = fs::read_to_string(s.path("state/session-seq")).unwrap();
     let out = s
         .launch("writer")
-        .args(["--host", REMOTE, "--dry-run"])
+        .args(if rust {
+            vec!["--host", REMOTE]
+        } else {
+            vec!["--host", REMOTE, "--dry-run"]
+        })
         .output()
         .unwrap();
-    s.expect(&out, 2, "", "fleet-launch: host fixture-remote launch uncertain; do not retry: [Errno 2] No such file or directory: '$ROOT/prompt'\n");
+    if rust {
+        s.expect(
+            &out,
+            2,
+            "",
+            "fleet-launch: brief not found: [Errno 2] No such file or directory: '$ROOT/prompt'\n",
+        );
+        assert_eq!(
+            fs::read_to_string(s.path("state/session-seq")).unwrap(),
+            seq
+        );
+    } else {
+        s.expect(&out, 2, "", "fleet-launch: host fixture-remote launch uncertain; do not retry: [Errno 2] No such file or directory: '$ROOT/prompt'\n");
+    }
     assert!(!s.path("ssh.json").exists());
 }
 

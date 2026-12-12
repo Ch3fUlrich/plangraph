@@ -196,6 +196,22 @@ pub(super) fn launch(mut args: Vec<String>, paths: &Paths, out: &mut dyn Write) 
         }
     };
     let placement = Placement::new(&request, host_policy.as_ref());
+    let remote_prompt = if !forwarded
+        && request
+            .args
+            .option("host")
+            .is_some_and(|name| !name.is_empty() && !placement.local_name(name))
+    {
+        match remote::read_brief(&request) {
+            Ok(prompt) => Some(prompt),
+            Err(reason) => {
+                eprintln!("fleet-launch: {reason}");
+                return Ok(2);
+            }
+        }
+    } else {
+        None
+    };
     let host = match placement.choose(&request, forwarded) {
         Ok(host) => host,
         Err(error) => {
@@ -211,7 +227,7 @@ pub(super) fn launch(mut args: Vec<String>, paths: &Paths, out: &mut dyn Write) 
             );
             return Ok(2);
         }
-        return remote::launch(&request, paths, &host, out);
+        return remote::launch(&request, paths, &host, remote_prompt, out);
     }
     // Keep the selected record stable across local, live resume and publication.
     let _lock = if numbered && !request.args.dry {

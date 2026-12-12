@@ -79,7 +79,23 @@ if rc == 0:
 sys.exit(rc)
 "#;
 
-fn send(request: &Request, paths: &Paths, host: &Host) -> Result<Output, String> {
+/// Read the caller's brief before allocating a sequence or contacting its target.
+pub(super) fn read_brief(request: &Request) -> Result<String, String> {
+    if let Some(restart) = &request.restart {
+        return Ok(restart.prompt.clone());
+    }
+    let path = Path::new(&request.args.prompt);
+    fs::read_to_string(path).map_err(|error| {
+        let reason = if error.kind() == io::ErrorKind::NotFound {
+            "brief not found"
+        } else {
+            "brief unreadable"
+        };
+        format!("{reason}: {}", io_text(&error, path))
+    })
+}
+
+fn send(request: &Request, paths: &Paths, host: &Host, prompt: String) -> Result<Output, String> {
     let args = &request.args;
     let seq = if args.respawn || args.dry {
         None
@@ -88,8 +104,7 @@ fn send(request: &Request, paths: &Paths, host: &Host) -> Result<Output, String>
     };
     let mut argv = args.raw.clone();
     argv.extend(["--host".into(), host.name().into()]);
-    let prompt = Path::new(&args.prompt);
-    let prompt = if let Some(restart) = request.restart.as_ref() {
+    if let Some(restart) = request.restart.as_ref() {
         argv.extend([
             "--card".into(),
             restart.card.to_string_lossy().into_owned(),
@@ -107,10 +122,7 @@ fn send(request: &Request, paths: &Paths, host: &Host) -> Result<Output, String>
                 format!("{},{}", caps.handoff, caps.hard),
             ]);
         }
-        restart.prompt.clone()
-    } else {
-        fs::read_to_string(prompt).map_err(|e| io_text(&e, prompt))?
-    };
+    }
     let mcp = args
         .option("mcp")
         .filter(|s| !s.is_empty())
@@ -173,9 +185,17 @@ pub(super) fn launch(
     request: &Request,
     paths: &Paths,
     host: &Host,
+    prompt: Option<String>,
     out: &mut dyn Write,
 ) -> io::Result<i32> {
-    let output = match send(request, paths, host) {
+    let prompt = match prompt.map_or_else(|| read_brief(request), Ok) {
+        Ok(prompt) => prompt,
+        Err(reason) => {
+            eprintln!("fleet-launch: {reason}");
+            return Ok(2);
+        }
+    };
+    let output = match send(request, paths, host, prompt) {
         Ok(output) => output,
         Err(error) => {
             eprintln!(
