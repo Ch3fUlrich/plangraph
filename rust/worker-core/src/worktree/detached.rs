@@ -47,10 +47,20 @@ impl Detached {
         let checkout = self.directory.path().to_string_lossy().into_owned();
         let removed = (|| {
             let _lock = mutation_lock(&self.repo)?;
-            git(
-                &self.repo,
-                &["worktree", "remove", "--force", "--", &checkout],
+            crate::cleanup_policy::remove(
+                self.directory.path(),
+                Some(&self.repo),
+                None,
+                "detached-fast-check-worktree",
+                || {
+                    git(
+                        &self.repo,
+                        &["worktree", "remove", "--force", "--", &checkout],
+                    )
+                    .map_err(std::io::Error::other)
+                },
             )
+            .map_err(GitError::from)
         })();
         if removed.is_err() {
             let _ = self.directory.keep();
@@ -68,6 +78,7 @@ impl Detached {
 pub fn refresh_persistent(repo: &Path, src: &Path, head: &str) -> Result<(), GitError> {
     check_rev(head)?;
     let _lock = mutation_lock(repo)?;
+    crate::cleanup_policy::Policy::load()?.check(src, Some(repo))?;
     let target = src.to_string_lossy().into_owned();
     if src.join(".git").exists()
         && git(src, &["checkout", "-q", "--detach", "-f", head]).is_ok()
@@ -76,7 +87,15 @@ pub fn refresh_persistent(repo: &Path, src: &Path, head: &str) -> Result<(), Git
         return Ok(());
     }
     // Not a usable checkout: forget it and add a fresh one.
-    let _ = std::fs::remove_dir_all(src);
+    if src.try_exists()? {
+        crate::cleanup_policy::remove(
+            src,
+            Some(repo),
+            None,
+            "unusable-fast-check-worktree",
+            || std::fs::remove_dir_all(src),
+        )?;
+    }
     let _ = git(repo, &["worktree", "prune"]);
     if let Some(parent) = src.parent() {
         std::fs::create_dir_all(parent)?;

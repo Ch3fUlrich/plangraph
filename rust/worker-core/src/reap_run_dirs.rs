@@ -70,7 +70,13 @@ pub(crate) fn report(
             check_protection(&row, &protection, &pulls)?;
             if let Some(slot) = &slot {
                 reap_journal::delete(options.state, slot, approval.id, &row, || {
-                    fs::remove_dir_all(&path)
+                    crate::cleanup_policy::remove(
+                        &path,
+                        Some(options.repo),
+                        Some(options.state),
+                        "approved-run-directory-reap",
+                        || fs::remove_dir_all(&path),
+                    )
                 })
             } else {
                 reap_journal::stage(options.state, quarantine, approval.id, &row, |dest| {
@@ -134,6 +140,9 @@ fn inspect(
     original: &Path,
     checkouts: &[PathBuf],
 ) -> io::Result<Row> {
+    let policy = crate::cleanup_policy::Policy::load()?;
+    policy.check(path, Some(options.repo))?;
+    policy.check(original, Some(options.repo))?;
     let meta = reap_journal::directory(path)?;
     let record = path.join("record.json");
     if !record.symlink_metadata()?.is_file() {
@@ -268,7 +277,8 @@ fn check_protection(row: &Row, p: &Protection, pulls: &[Pull]) -> io::Result<()>
     Ok(())
 }
 
-fn lock_writer(path: &Path) -> io::Result<Vec<crate::lockfile::LockGuard>> {
+/// Hold existing writer locks during cleanup to exclude a concurrent local resume.
+pub(crate) fn lock_writer(path: &Path) -> io::Result<Vec<crate::lockfile::LockGuard>> {
     [
         "writer-control.lock",
         "writer-supervisor.lock",

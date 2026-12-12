@@ -181,6 +181,8 @@ pub fn delete(
     if !is_lane_ref(reference) || !valid_sha(sha) {
         return Err(io::Error::other("not a lane ref or exact SHA"));
     }
+    let policy = crate::cleanup_policy::Policy::load()?;
+    policy.check(Path::new(reference), Some(repo))?;
     if !run_git(repo, &["check-ref-format", reference], 30)?
         .status
         .success()
@@ -193,9 +195,11 @@ pub fn delete(
         Some(_) => {}
     }
     // Every caller: fetch URLs, push URLs and the PR reads name one verified repository.
-    let target = crate::lane_repo::destination(repo, remote)
-        .map_err(io::Error::other)?
-        .gh_target();
+    let destination = crate::lane_repo::destination(repo, remote).map_err(io::Error::other)?;
+    if policy.protects_remote(&destination) {
+        return Err(crate::cleanup_policy::protected());
+    }
+    let target = destination.gh_target();
     if let Some(why) = open_pr_use(repo, Some(&target), reference)? {
         return Err(io::Error::other(format!("protected: {why}")));
     }
@@ -203,26 +207,45 @@ pub fn delete(
     record(repo, record_file, reference, sha)?;
     let record_file = record_file.canonicalize()?;
     let lease = format!("--force-with-lease={reference}:{sha}");
-    let out = host_command::capture(
-        Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .env(RECORD_ENV, &record_file)
-            .args(["push", "--quiet", &lease, remote, &format!(":{reference}")]),
-        Duration::from_secs(120),
-    )?;
-    if out.status.success() {
+    let mut refused = None;
+    let removal = crate::cleanup_policy::remove(
+        Path::new(reference),
+        Some(repo),
+        None,
+        "remote-lane-ref",
+        || {
+            if crate::cleanup_policy::Policy::load()?.protects_remote(&destination) {
+                return Err(crate::cleanup_policy::protected());
+            }
+            let out = host_command::capture(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(repo)
+                    .env(RECORD_ENV, &record_file)
+                    .args(["push", "--quiet", &lease, remote, &format!(":{reference}")]),
+                Duration::from_secs(120),
+            )?;
+            if out.status.success() {
+                return Ok(());
+            }
+            refused = Some(
+                String::from_utf8_lossy(&out.stderr)
+                    .trim()
+                    .replace('\n', " "),
+            );
+            Err(io::Error::other("Git refused lane deletion"))
+        },
+    );
+    if removal.is_ok() {
         return Ok(Outcome::Deleted);
     }
+    let Some(refused) = refused else {
+        return removal.map(|()| Outcome::Deleted);
+    };
     match remote_sha(repo, remote, reference)? {
         None => Ok(Outcome::Absent),
         Some(current) if current != sha => Ok(Outcome::Moved(current)),
-        Some(_) => Err(io::Error::other(format!(
-            "delete refused: {}",
-            String::from_utf8_lossy(&out.stderr)
-                .trim()
-                .replace('\n', " ")
-        ))),
+        Some(_) => Err(io::Error::other(format!("delete refused: {}", refused))),
     }
 }
 

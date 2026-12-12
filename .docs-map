@@ -178,3 +178,8 @@ rust/plangraph-cli/src/land/ci_full.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/go_collect*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/fixtures/go-ci-*.json -> docs/landing-train.md
 rust/plangraph-cli/tests/site_host_run/disconnect.rs -> docs/site-config.md
+rust/worker-core/src/cleanup_policy.rs -> docs/host-tools.md
+rust/worker-core/src/disk_finished_runs.rs -> docs/host-tools.md
+rust/worker-core/tests/disk_hygiene/protected_projects.rs -> docs/host-tools.md
+rust/plangraph-cli/tests/lane_cleanup/protected_projects.rs -> docs/pg-reap.md
+rust/plangraph-cli/src/land/deploy_process_reader.rs -> docs/host-tools.md

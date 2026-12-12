@@ -139,13 +139,18 @@ metadata follows the same state root. A reader's explicit `--state` overrides it
 ## Approved host reaping
 
 Run `pg-worktree-sweep --reap --repo REPO --root WORKTREES --pins PINS.json`
-with the same roots, state and keeper reader as the service. It prints reasons
+with the same roots, state and keeper reader as the service. Repeat
+`--job-parent DIR` for explicitly approved job locations outside the ordinary
+roots. The reaper considers only worktrees registered to `--repo` and applies
+the same approval and quarantine workflow to each location. It prints reasons
 for protected paths and one JSON row for each worktree or run directory eligible
 for quarantine or deletion. Worktrees need over seven days of idle time, clean
 status including ignored files, and commits present on origin/main. Run
 directories need a terminal record owning the native checkout, a final head
 present on origin/main, seven days of idle time, and no remaining checkout.
-Directories with nested checkouts, symlinks or mounts stay protected. Main and
+The site project protection list applies to the current path, the original
+path saved in quarantine and the owning repository. Directories with nested
+checkouts, symlinks or mounts stay protected. Main and
 push clones stay protected. Cargo target roots are listed for disk hygiene.
 
 Send the desired JSON rows to routing for approval. Save the approved rows,
@@ -167,5 +172,7 @@ The approved quarantine step records the move in a private receipt under
 quarantine must share a filesystem. After seven days, request approval for
 the new deletion rows and apply that list. `STATE/reap.ndjson` records the
 approval, original path, quarantine path and logical bytes for each deletion.
+The common `STATE/cleanup.ndjson` filesystem journal records those removals
+with their paths, repositories, rules and timestamps.
 A move interrupted before the retention timestamp is recorded stays in
 quarantine for manual inspection. The daily timer remains report-only.

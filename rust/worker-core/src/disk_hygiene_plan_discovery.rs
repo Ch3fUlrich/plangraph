@@ -123,6 +123,8 @@ impl Layout<'_> {
         let mut found = vec![];
         let mut sweep = vec![];
         let mut review_targets = Vec::new();
+        let policy = crate::cleanup_policy::Policy::load()?;
+        let protected_repo = policy.protects_repo(self.repo)?;
         for (tree, locked, detached) in super::super::fast_worktrees::registered(
             self.repo,
             end.saturating_duration_since(clock()),
@@ -139,6 +141,10 @@ impl Layout<'_> {
             let Some(boundary) = root.or(main.then_some(&tree)) else {
                 continue;
             };
+            if protected_repo || policy.protects_path(&tree) {
+                report.keep_boundary(tree, "protected_project");
+                continue;
+            }
             let target = tree.join("rust/target");
             if target.symlink_metadata().is_ok() {
                 let age = if main { main_idle } else { idle };
@@ -392,13 +398,21 @@ impl Layout<'_> {
         state: &Path,
         end: Instant,
     ) -> io::Result<Option<&'static str>> {
+        let policy = crate::cleanup_policy::Policy::load()?;
+        if policy.protects_path(&item.path) {
+            return Ok(Some("protected_project"));
+        }
         if item.run_target {
             let id = item
                 .path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| io::Error::other("invalid run target name"))?;
-            if crate::sweep_runs::active_target_run(state, id, Some(end))? {
+            let owner = crate::sweep_runs::target_run_ownership(state, id, Some(end), &policy)?;
+            if owner.protected {
+                return Ok(Some("protected_project"));
+            }
+            if owner.active {
                 return Ok(Some("busy"));
             }
             match fs::symlink_metadata(crate::cargo_pool::lease_file_path(&item.scope)?) {
@@ -751,6 +765,7 @@ impl FinalProof {
     pub fn remove(
         &self,
         apply: bool,
+        state: Option<&Path>,
         allowed: impl FnOnce() -> io::Result<bool>,
         before_unlink: impl FnOnce() -> bool,
     ) -> io::Result<Option<u64>> {
@@ -759,13 +774,39 @@ impl FinalProof {
         }
         self.item.safe(self.uid).map_err(io::Error::other)?;
         let mut authorized = Ok(false);
-        let removed = remove_guarded_if(&self.item.boundary, &self.item.path, apply, |path| {
-            authorized = allowed();
-            matches!(authorized, Ok(true))
-                && fs::symlink_metadata(path).ok().map(|meta| stamp(&meta))
-                    == self.walk.root_stamp()
-                && (!apply || before_unlink())
-        })?;
+        let repo = crate::cleanup_policy::enclosing_repo(&self.item.path)?;
+        let recorded;
+        let repo = if self.item.run_target {
+            let state =
+                state.ok_or_else(|| io::Error::other("private target run state unavailable"))?;
+            let id = self
+                .item
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| io::Error::other("invalid run target name"))?;
+            let policy = crate::cleanup_policy::Policy::load()?;
+            recorded = crate::sweep_runs::target_run_ownership(state, id, None, &policy)?;
+            if recorded.active || recorded.protected {
+                return Ok(None);
+            }
+            recorded.repo.as_deref().or(repo)
+        } else {
+            repo
+        };
+        let removed = remove_guarded_if(
+            &self.item.boundary,
+            &self.item.path,
+            apply,
+            (repo, state, "disk-hygiene"),
+            |path| {
+                authorized = allowed();
+                matches!(authorized, Ok(true))
+                    && fs::symlink_metadata(path).ok().map(|meta| stamp(&meta))
+                        == self.walk.root_stamp()
+                    && (!apply || before_unlink())
+            },
+        )?;
         authorized?;
         Ok(removed.then_some(self.walk.credit))
     }

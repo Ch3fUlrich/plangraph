@@ -292,6 +292,18 @@ pub fn reclaim_finished_review_target(
     target: &Path,
     original: &std::fs::Metadata,
 ) -> io::Result<bool> {
+    reclaim_finished_review_target_for(boundary, target, original, None, None)
+}
+
+/// Reclaim a review target with the review's recorded repository and state root.
+#[cfg(unix)]
+pub fn reclaim_finished_review_target_for(
+    boundary: &Path,
+    target: &Path,
+    original: &std::fs::Metadata,
+    repo: Option<&Path>,
+    state: Option<&Path>,
+) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
 
     match target.canonicalize() {
@@ -303,11 +315,18 @@ pub fn reclaim_finished_review_target(
     let Some(_lease) = try_exclusive_lease(target)? else {
         return Ok(false);
     };
-    crate::cargo_pool_trim::remove_guarded_if(boundary, target, true, |path| {
-        path.symlink_metadata().is_ok_and(|current| {
-            current.is_dir() && (current.dev(), current.ino()) == (original.dev(), original.ino())
-        })
-    })
+    crate::cargo_pool_trim::remove_guarded_if(
+        boundary,
+        target,
+        true,
+        (repo, state, "finished-review-cargo-target"),
+        |path| {
+            path.symlink_metadata().is_ok_and(|current| {
+                current.is_dir()
+                    && (current.dev(), current.ino()) == (original.dev(), original.ino())
+            })
+        },
+    )
 }
 
 /// Guard a writer from start through child exit using the same lease as preflight.

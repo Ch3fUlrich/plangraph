@@ -210,27 +210,45 @@ fn seed_entries(source: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// Remove a private run target while its lease still excludes a concurrent resume.
 pub fn reclaim_run_target(lease: SlotLease) -> io::Result<bool> {
+    reclaim_run_target_for(lease, None, None)
+}
+
+/// Reclaim a terminal target while keeping the owning repository and run state available.
+pub fn reclaim_run_target_for(
+    lease: SlotLease,
+    repo: Option<&Path>,
+    state: Option<&Path>,
+) -> io::Result<bool> {
     let root = cargo_pool::pool_root(&lease.primary)?;
     let path = &lease.path;
-    if path.parent() != Some(&root) || !path.file_name().is_some_and(is_run_target_name) {
+    let name = path.file_name().filter(|name| is_run_target_name(name));
+    let Some(name) = name.and_then(|name| name.to_str()) else {
+        return Err(io::Error::other("lease is not for a private run target"));
+    };
+    if path.parent() != Some(&root) {
         return Err(io::Error::other("lease is not for a private run target"));
     }
     let Some(_cargo_locks) = hold_cargo_locks(path) else {
         return Ok(false);
     };
-    remove_guarded_if(&root, path, true, |_| true)
-}
-
-/// Set the idle grace after checking the same run ownership as disk hygiene.
-fn sweep_grace(state: &Path, name: &str) -> io::Result<Option<Duration>> {
-    if crate::sweep_runs::active_target_run(state, name, None)? {
-        return Ok(None);
+    let policy = crate::cleanup_policy::Policy::load()?;
+    let default_state = crate::cleanup_policy::site_state()?;
+    let state = state.unwrap_or(&default_state);
+    let owner = crate::sweep_runs::target_run_ownership(state, name, None, &policy)?;
+    if owner.protected {
+        return Err(crate::cleanup_policy::protected());
     }
-    let id = name.strip_prefix(RUN_PREFIX).unwrap_or(name);
-    let known = [name, id]
-        .iter()
-        .any(|id| state.join("runs").join(id).join("record.json").exists());
-    Ok(Some(if known { TERMINAL_GRACE } else { MISSING_GRACE }))
+    remove_guarded_if(
+        &root,
+        path,
+        true,
+        (
+            repo.or(owner.repo.as_deref()),
+            Some(state),
+            "terminal-run-cargo-target",
+        ),
+        |_| true,
+    )
 }
 
 /// Remove the targets of dead runs: no lock held, no live run record, idle past its grace.
@@ -282,21 +300,44 @@ fn sweep_at(
         if age < MISSING_GRACE {
             continue;
         }
-        let Some(grace) = sweep_grace(state, &name)? else {
+        let policy = crate::cleanup_policy::Policy::load()?;
+        let owner = crate::sweep_runs::target_run_ownership(state, &name, None, &policy)?;
+        if owner.protected {
+            report
+                .skipped
+                .push(format!("{} (protected project)", dir.display()));
             continue;
+        }
+        let grace = if owner.known {
+            TERMINAL_GRACE
+        } else {
+            MISSING_GRACE
         };
-        if age < grace {
+        if owner.active || age < grace {
             continue;
         }
         let bytes = slot_size(&dir).unwrap_or(0);
-        if remove_guarded_if(&root, &dir, apply, |_| true)? {
+        let outcome = remove_guarded_if(
+            &root,
+            &dir,
+            apply,
+            (owner.repo.as_deref(), Some(state), "dead-run-cargo-target"),
+            |_| true,
+        );
+        if let Err(error) = &outcome {
+            report.skipped.push(format!("{} ({error})", dir.display()));
+            continue;
+        }
+        if outcome? {
             freed += bytes;
             if apply {
                 let _ = fs::remove_file(cargo_pool::lease_file_path(&dir)?);
             }
-            report
-                .actions
-                .push(format!("{} (dead run target)", dir.display()));
+            report.actions.push(format!(
+                "{} {} (dead run target)",
+                if apply { "removed" } else { "would-remove" },
+                dir.display()
+            ));
         }
     }
     Ok(freed)

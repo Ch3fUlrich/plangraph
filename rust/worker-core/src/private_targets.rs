@@ -331,8 +331,17 @@ fn reclaim(
     if building || cwds.iter().any(|p| p.starts_with(&canonical)) {
         return Ok(());
     }
+    let repo = crate::cleanup_policy::enclosing_repo(target)?;
+    if let Err(error) = crate::cleanup_policy::Policy::load()?.check(target, repo) {
+        report
+            .skipped
+            .push(format!("{} ({error})", target.display()));
+        return Ok(());
+    }
     if apply {
-        fs::remove_dir_all(target)?;
+        crate::cleanup_policy::remove(target, repo, None, "private-cargo-target", || {
+            fs::remove_dir_all(target)
+        })?;
         report.freed_bytes = report.freed_bytes.saturating_add(bytes);
     }
     report.actions.push(format!(

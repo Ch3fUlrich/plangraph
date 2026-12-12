@@ -203,11 +203,23 @@ pub fn create(
 
 /// Remove a worktree (forced, discarding local changes). The branch is kept.
 pub fn remove(repo: &Path, path: &Path) -> Result<(), GitError> {
+    let _lock = mutation_lock(repo)?;
+    crate::cleanup_policy::Policy::load()?.check(path, Some(repo))?;
     disk::remove_legacy_target(path)?;
-    git(
-        repo,
-        &["worktree", "remove", "--force", &path.to_string_lossy()],
-    )?;
+    crate::cleanup_policy::remove(path, Some(repo), None, "attempt-worktree", || {
+        git(
+            repo,
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                "--",
+                &path.to_string_lossy(),
+            ],
+        )
+        .map(drop)
+        .map_err(std::io::Error::other)
+    })?;
     Ok(())
 }
 

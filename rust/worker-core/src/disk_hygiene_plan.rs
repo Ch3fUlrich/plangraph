@@ -180,7 +180,7 @@ pub fn reclaim(
     budget: &Budget<'_>,
     checks: &ReclaimChecks<'_>,
 ) -> bool {
-    reclaim_with_final_protection(report, candidates, budget, checks, checks.protection)
+    reclaim_with_final_protection(report, candidates, budget, checks, checks.protection, None)
 }
 
 /// Reclaim using a protection probe that is refreshed at the removal boundary.
@@ -190,6 +190,7 @@ pub fn reclaim_with_final_protection(
     budget: &Budget<'_>,
     checks: &ReclaimChecks<'_>,
     final_protection: &dyn Fn(&Candidate, Instant) -> io::Result<Option<&'static str>>,
+    state: Option<&Path>,
 ) -> bool {
     // SAFETY: geteuid takes no arguments.
     let uid = unsafe { libc::geteuid() };
@@ -381,6 +382,7 @@ pub fn reclaim_with_final_protection(
             let (item, row) = &mut rows[idx];
             let result = proof.as_ref().unwrap().remove(
                 apply,
+                state,
                 || {
                     if now() >= end {
                         return Ok(false);
@@ -425,7 +427,13 @@ pub fn reclaim_with_final_protection(
                 Ok(None) => {
                     row.reason.get_or_insert("unsafe");
                 }
-                Err(_) => row.reason = Some("remove_failed"),
+                Err(error) => {
+                    row.reason = Some("remove_failed");
+                    report
+                        .summary
+                        .skipped
+                        .push(format!("{}: {error}", display_path(&item.path)));
+                }
                 Ok(Some(bytes)) => {
                     removed.insert(item.path.clone());
                     let kind = if item.cap.is_some() {
