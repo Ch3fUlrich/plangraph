@@ -719,6 +719,7 @@ def test_native_disk_refusal_is_terminal_and_notifies_named_parent(tmp_path, mon
     monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '0')
     monkeypatch.setattr(seat_spawn, 'resources', lambda service: (0, 50000))
     monkeypatch.setattr(overflow, 'placement_policy', lambda *args: ('fixture', False))
+    monkeypatch.setattr(overflow, 'native_writer_profile', lambda *args: {'writer_places': 1})
     monkeypatch.setattr(overflow, 'placement_config', lambda *args: {'hosts': {}})
     monkeypatch.setattr(overflow, 'ready_records', lambda *args: {})
     monkeypatch.setattr(host_ready, 'local_disk_admission', lambda *args, **kwargs:
@@ -771,6 +772,7 @@ def test_placed_native_writer_retries_a_cleared_cache_cap(tmp_path, monkeypatch)
     monkeypatch.setattr(seat_spawn, '_sleep', lambda _: None)
     monkeypatch.setattr(seat_spawn, 'resources', lambda service: (0, 50000))
     monkeypatch.setattr(overflow, 'placement_policy', lambda *args: ('fixture', False))
+    monkeypatch.setattr(overflow, 'native_writer_profile', lambda *args: {'writer_places': 1})
     monkeypatch.setattr(overflow, 'placement_config', lambda *args: {'hosts': {}})
     monkeypatch.setattr(overflow, 'ready_records', lambda *args: {})
     monkeypatch.setattr(overflow, 'lane_admit', lambda service, card, prompt: card)  # no pg-spawnd on the runner

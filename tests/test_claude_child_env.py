@@ -186,6 +186,7 @@ def test_native_writer_keeps_local_lease_failure(monkeypatch, tmp_path):
 
     monkeypatch.setattr('plangraph.fleet_snapshot._projection_binary', lambda: 'pg-spawnd')
     monkeypatch.setattr(overflow, 'lane_admit', lambda service, card, prompt: card)
+    monkeypatch.setattr(overflow, 'native_writer_profile', lambda *args: {'writer_places': 1})
     tools = AsyncMock(returncode=0)
     tools.communicate.return_value = (b'{"tool_path":"fixture","resolved_tools":{},"sandbox_ok":true}', b'')
     factory = AsyncMock(side_effect=[tools])
@@ -210,6 +211,7 @@ def test_an_idle_native_run_supervisor_holds_no_cargo_lease_and_a_trim_then_runs
 
     monkeypatch.setattr('plangraph.fleet_snapshot._projection_binary', lambda: 'pg-spawnd')
     monkeypatch.setattr(overflow, 'lane_admit', lambda service, card, prompt: card)
+    monkeypatch.setattr(overflow, 'native_writer_profile', lambda *args: {'writer_places': 1})
     refill = Mock()
     monkeypatch.setattr(host_ready, 'refill_writer_host', refill)
     tools = AsyncMock(returncode=0)
