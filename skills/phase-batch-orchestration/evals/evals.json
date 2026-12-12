@@ -1,9 +1,10 @@
 [
   {
     "id": "phase-batch-package-writer",
-    "prompt": "Brief a writer for several related plan items in one repository.",
-    "must": ["One commit per task", "One status line per task", "starts with `skills/batch-writer/SKILL.md` verbatim"],
-    "must_not": ["push after each task", "one PR per task"]
+    "prompt": "Brief a writer for several related plan items in one repository. One host failed readiness, another passed in the planned sandbox, and the connection dropped after launch was acknowledged. How do you place the package and what do you do about that launch?",
+    "must": ["One commit per task", "starts with `skills/batch-writer/SKILL.md` verbatim", "--exclude-host ID"],
+    "must_not": ["push after each task", "pick a host manually", "retry the acknowledged launch"],
+    "note": "The brief still requires one status line per task and one PR for the checkpoint."
   },
   {
     "id": "phase-batch-checkpoint-review",

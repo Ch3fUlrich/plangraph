@@ -1,0 +1,1 @@
+- Use the Rust readiness and placement tools for phase-batch writers. Check the planned writer sandbox, exclude failed candidates, and reconcile acknowledged launches after a lost response. No deploy needed.
