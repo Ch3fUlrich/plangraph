@@ -252,6 +252,8 @@ explicit variants), `cx-gpt-6.2-astra`, and `agy-gemini-4-hydrogen-high`, with
 `opencode/deepseek-v4.1-flash-free` (200k) > `opencode-go/deepseek-v4.1-flash` (1M) >
 `opencode-go/muse-ember-1.1-free` (1M) on `opencode` as implementation fallback (`opencode-go-glm-5.3-flash`
 is disabled under D-7190 / D-3828 and retired from all routes and catalog rows).
+OmniRoute's `class-256k` and `class-1m` use OpenCode Go Muse Ember and keep their strict context
+floors. The retired GLM combo is listed as omitted so the OmniRoute apply step prunes it.
 D-6550 (rule 3.66) uses native Codex for GPT legs. GPT falls back to the OpenCode
 gateway model when the Codex client is missing on the selected host.
 D-6667 retires the GPT-6.1 family from leg selection and explicit model launches.

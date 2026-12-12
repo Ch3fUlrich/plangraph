@@ -711,7 +711,7 @@
       "tool_calls": "unproven"
     },
     "glm-5.3-flash-free": {
-      "$comment": "D-2450: exact opencode models id, verified 2026-10-23. Conservative unknown limits follow the existing Zen free row; not measured. Free client-bound review seat, tool use unproven.",
+      "$comment": "D-7190, 2026-12-11: retired from the reviewer policy. Keep the historical Zen model row (D-3828).",
       "client_bound": "opencode",
       "context_advertised": 200000,
       "context_usable": { "source": "default", "tokens": 100000 },
@@ -1677,13 +1677,26 @@
       "tool_calls": "unproven"
     },
     "glm-5.3-flash": {
-      "$comment": "GLM55 2026-10-05 (operator): implementation/review leg via the OpenCode connection - live oc/glm-5.3-flash at context 1000000, thinking + tool_calling in the catalog's capabilities (2026-10-05). Front band in the worker/driver/researcher combos: an expiring grant is used up first (D-346 pattern). Site data: unmeasured - never referenced by a -clean route. OCGO-PREFER 2026-10-18 (operator D-1840/D-1919): the preferred copy of these weights is now the OpenCode Go leg `opencode-go/glm-5.3-flash` — 200 on 3/3 probe calls, median 0.98 s (the fastest Go id answered), and its /v1/models row reports context 1000000, the window this row already records. Go trains on request data (providers.opencode_go.trains_on_prompts, operator D-1919), so the Go leg is never private-safe.",
+      "$comment": "D-7190, 2026-12-11: retired from routing. Keep the historical OpenCode model row and context limits (D-3828).",
       "context_advertised": 1048576,
       "context_usable": { "source": "default", "tokens": 100000 },
       "effort_ladder": [],
       "family": "zhipu",
       "id": "glm-5.3-flash",
       "output_max": 32768,
+      "price_in": 0.0,
+      "price_out": 0.0,
+      "reasoning": true,
+      "tool_calls": "unproven"
+    },
+    "muse-ember-1.1-free": {
+      "$comment": "D-7190, 2026-12-11: OpenCode Go Muse Ember replaces GLM in the 256k and 1M class routes. The 1M window is recorded in docs/routing.md. Class routes cap output at 16384.",
+      "context_advertised": 1000000,
+      "context_usable": { "source": "default", "tokens": 100000 },
+      "effort_ladder": [],
+      "family": "muse",
+      "id": "muse-ember-1.1-free",
+      "output_max": 16384,
       "price_in": 0.0,
       "price_out": 0.0,
       "reasoning": true,
@@ -1942,7 +1955,6 @@
         "The chain mixes two spellings. The opencode/*-free ids are the client's own zen spellings (its built-in keyless provider), not registry leg ids - zen's leg ids are the 'opencode-zen/...' form used by routes. The omniroute/opencode-go/* heads (OCGO-PREFER, operator D-1840/D-1919 2026-10-18, go > free) are the CLI spelling that names a gateway route, so they ride the OmniRoute gateway and need AUTOOS_OMNIROUTE_KEY. tools/autoos-agent.py free_model_chain keeps them only when a gateway key is available; a --free run with no key walks onto the keyless ids alone. All of them are promo/trainable seats, so the --free run is still privacy=public only (resolve_route refuses privacy=sensitive regardless of the head)."
       ],
       "opencode": [
-        "omniroute/opencode-go/glm-5.3-flash",
         "omniroute/opencode-go/minimax-m3",
         "omniroute/opencode-go/kimi-k3",
         "omniroute/opencode-go/qwen3.8-flash",
@@ -2493,6 +2505,13 @@
     },
     "leg_rules": [
       {
+        "id": "deny-glm-5.3-flash",
+        "match": "*[Gg][Ll][Mm]-5.3-[Ff][Ll][Aa][Ss][Hh]*",
+        "allow": false,
+        "reason": "The operator retired GLM-5.3-Flash and its free variants. Preserve historical declarations under D-3828.",
+        "source": "operator D-7190, 2026-12-11"
+      },
+      {
         "id": "deny-deepseek-pro",
         "match": "*deepseek*pro*",
         "allow": false,
@@ -2717,14 +2736,6 @@
       },
       {
         "client": "opencode",
-        "model": "omniroute/opencode-go/glm-5.3-flash",
-        "family": "zhipu",
-        "leg": "opencode-go/glm-5.3-flash",
-        "paid": false,
-        "source": "operator D-1840/D-1919 2026-10-18 (OCGO-PREFER); Go probe 2026-10-18"
-      },
-      {
-        "client": "opencode",
         "model": "omniroute/opencode-go/minimax-m3",
         "family": "minimax",
         "leg": "opencode-go/minimax-m3",
@@ -2755,15 +2766,6 @@
         "paid": false,
         "first_pass_only": true,
         "source": "operator D-2449 2026-10-23"
-      },
-      {
-        "client": "opencode",
-        "model": "opencode/glm-5.3-flash-free",
-        "family": "zhipu",
-        "leg": "opencode-zen/glm-5.3-flash-free",
-        "paid": false,
-        "first_pass_only": true,
-        "source": "operator D-2450 2026-10-23"
       },
       {
         "client": "opencode",
@@ -4064,12 +4066,12 @@
       }
     },
     "class-256k": {
-      "$comment": "RT-P1-CLASS-COMBOS: always-on 256k-floor priority combo - only legs advertising >= 256000 (both are 1048576), so kimi (131072) rides class-128k only. Same omniroute-only leg rule as class-128k: vertex/opencode-go are all LiteLLM-unaddressable, so litellm_servable_refs() is empty and no managed block is owed. xiaomi_mimo/mimo-v2.6-flash was dropped (D-2207): the gateway reports no context window for it, so the strict filter cannot place it under the floor; restore when the gateway knows the mimo-v2.6-flash window (OMNI-BENCH-PREP adds it to the xiaomi-mimo model list). Omniroute-only in the RT-P1-CLASS-COMBOS lane (no IDE/opencode exposure yet): a cap on lane size moved the IDE/opencode.jsonc exposure to a follow-up under PH-AO-COMBOS.",
+      "$comment": "RT-P1-CLASS-COMBOS: strict 256k floor. D-7190, 2026-12-11: OpenCode Go Muse Ember replaces the retired GLM leg. The combo is OmniRoute-only.",
       "id": "class-256k",
       "class": "cheap",
       "strategy": "priority",
       "legs": [
-        "opencode-go/glm-5.3-flash"
+        "opencode-go/muse-ember-1.1-free"
       ],
       "surfaces": {
         "omniroute": {
@@ -4087,12 +4089,12 @@
       }
     },
     "class-1m": {
-      "$comment": "RT-P1-CLASS-COMBOS: always-on 1M-floor priority combo - every declared leg advertises 1048576 >= 1000000, so no floor clamp fires here. Same two LiteLLM-unaddressable legs as class-256k (the only gateway-only/no-key providers with 1M windows); the floor that separates this route from class-256k is the native context_requirements, not the leg list. xiaomi_mimo/mimo-v2.6-flash was dropped (D-2207): the gateway reports no context window for it, so the strict filter cannot place it under the floor; restore when the gateway knows the mimo-v2.6-flash window (OMNI-BENCH-PREP adds it to the xiaomi-mimo model list). Omniroute-only in the RT-P1-CLASS-COMBOS lane (no IDE/opencode exposure yet): a cap on lane size moved the IDE/opencode.jsonc exposure to a follow-up under PH-AO-COMBOS.",
+      "$comment": "RT-P1-CLASS-COMBOS: strict 1M floor. D-7190, 2026-12-11: OpenCode Go Muse Ember replaces the retired GLM leg. The combo is OmniRoute-only.",
       "id": "class-1m",
       "class": "cheap",
       "strategy": "priority",
       "legs": [
-        "opencode-go/glm-5.3-flash"
+        "opencode-go/muse-ember-1.1-free"
       ],
       "surfaces": {
         "omniroute": {
@@ -5135,13 +5137,19 @@
       }
     },
     "opencode-go/glm-5.3-flash": {
-      "$comment": "OCGO-PREFER pinned single-model route (operator D-1840 and D-1919, 2026-10-18): OpenCode Go is preferred over the opencode free models for routes and seats. Exists so `--model omniroute/opencode-go/glm-5.3-flash` is addressable — declared_models() in tools/autoos-agent.py reads opencode.jsonc's modelIDs, and only a named route, never a bare leg, renders one (same mechanism as routes.'cheaperinference/kimi-k3' and routes.'samba/MiniMax-M3'). Leg is the probe-verified gateway spelling (providers.opencode_go carries model_prefix null, so gateway_ref() passes it through); context/output follow models.'glm-5.3-flash' (the Go /v1/models row reported context 1000000, 200 on 3/3, median 0.98 s — the fastest Go id answered). Not added to a tier band: an l2-* combo needs a measured prompt cache from every leg (tools/combo-contract.py rule (f)) and the Go probe measured none, and TIER_ORDER ranks subscription with paid, so a Go leg in a free-headed band would trail the free legs anyway (the routes.'l2-worker' MIMO note is the precedent). It is a seat and a reviewer, not a band. trains_on_prompts true (operator D-1919) keeps it off every -clean route and every privacy=sensitive card by tools/registry.py private_safe().",
+      "$comment": "D-7190, 2026-12-11: retired pinned route. Preserve its declaration under D-3828 so OmniRoute apply removes the deployed combo.",
       "class": "cheap",
       "id": "opencode-go/glm-5.3-flash",
       "legs": [
         "opencode-go/glm-5.3-flash"
       ],
       "strategy": "priority",
+      "unavailable_legs": {
+        "opencode-go/glm-5.3-flash": {
+          "available": false,
+          "$comment": "D-7190, 2026-12-11: retired by the operator. Preserve the declaration (D-3828) and prune its deployed combo via the omitted list."
+        }
+      },
       "surfaces": {
         "omniroute": {
           "clients": [

@@ -50,8 +50,8 @@ _Generated from `catalog/ai-registry.json` — do not edit by hand. Run `python3
 | `cheaperinference/glm-5.2` | cheap | 128k | ~~cheaperinference `glm-5.2`~~ (unavailable) |
 | `cheaperinference/kimi-k3` | cheap | 128k | ~~cheaperinference `kimi-k3`~~ (unavailable) |
 | `class-128k` | cheap | 128k | opencode-go `kimi-k3` |
-| `class-1m` | cheap | 1M | opencode-go `glm-5.3-flash` |
-| `class-256k` | cheap | 256k | opencode-go `glm-5.3-flash` |
+| `class-1m` | cheap | 1M | opencode-go `muse-ember-1.1-free` |
+| `class-256k` | cheap | 256k | opencode-go `muse-ember-1.1-free` |
 | `deepseek-v4.1-flash` | cheap | 1M | ~~deepseek `deepseek-flash`~~ (unavailable) → ~~opencode-zen `deepseek-v4.1-flash`~~ (unavailable) |
 | `groq-qwen3.8-27b` | free | 128k | ~~groq `qwen/qwen3.8-27b`~~ (unavailable) |
 | `hf-glm-5.2` | free | 128k | ~~huggingface `zai-org/GLM-5.2`~~ (unavailable) |
@@ -85,7 +85,7 @@ _Generated from `catalog/ai-registry.json` — do not edit by hand. Run `python3
 | `local/qwen4-35b-a3b` | cheap | 32k | qwen4-win `qwen4-local` → qwen4-cloud `qwen4-35b-a3b` |
 | `mimo-v2.6-flash` | cheap | 1M | xiaomi_mimo `mimo-v2.6-flash` |
 | `mimo-v2.6-pro` | mid | 1M | xiaomi_mimo `mimo-v2.6-pro` |
-| `opencode-go/glm-5.3-flash` | cheap | 1M | opencode-go `glm-5.3-flash` |
+| `opencode-go/glm-5.3-flash` | cheap | 1M | ~~opencode-go `glm-5.3-flash`~~ (unavailable) |
 | `opencode-go/kimi-k3` | cheap | 128k | opencode-go `kimi-k3` |
 | `opencode-go/minimax-m3` | cheap | 128k | opencode-go `minimax-m3` |
 | `opencode-go/qwen3.8-flash` | cheap | 200k | opencode-go `qwen3.8-flash` |
