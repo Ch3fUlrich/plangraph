@@ -55,6 +55,13 @@ fn host_push_reclaims_cargo_after_the_other_build_releases_its_lease() {
     fs::write(target.join("debug/.cargo-lock"), []).unwrap();
     let pin = Placement::legacy(target.clone());
     fs::write(&artifact, b"active build output").unwrap();
+    host.cargo_slot(&pin).unwrap();
+    assert!(
+        pg_worker_core::cargo_cache::try_exclusive_lease(&target)
+            .unwrap()
+            .is_some(),
+        "the idle writer does not hold the shared target lease"
+    );
     let build = pg_worker_core::cargo_cache::try_shared_lease(&target)
         .unwrap()
         .unwrap();

@@ -18,10 +18,30 @@ fn lists_wait_reasons_and_alarms_after_the_hour_outside_a_train() {
         let row = Waiting::new("fixture-head".into(), 100, 3760, state);
         assert!(row.line().contains(reason));
         assert!(row.line().contains("61 min"));
-        assert_eq!(row.alarm(), !matches!(row.status, Status::InTrain(_)));
+        assert_eq!(
+            row.alarm(),
+            !matches!(row.status, Status::InTrain(_) | Status::Ready(_))
+        );
     }
     let row = Waiting::new("fixture-head".into(), 100, 3700, Status::NoPullRequest);
     assert!(!row.alarm());
+}
+
+/// A merge question uses the later of CI and review and requires a full hour of overlap.
+#[test]
+fn a_ready_pull_waits_an_hour_after_both_ci_and_review() {
+    for (accepted, green) in [(0, 600), (600, 0)] {
+        let mut row = Waiting::new("fixture-head".into(), accepted, 4200, Status::Ready(5));
+        row.green_at = Some(green);
+        assert!(!row.alarm());
+        let mut row = Waiting::new("fixture-head".into(), accepted, 4260, Status::Ready(5));
+        row.green_at = Some(green);
+        assert!(row.alarm());
+        assert_eq!(
+            row.line(),
+            "READY 5 fixture-head since 1970-01-01T00:10:00Z: merge?"
+        );
+    }
 }
 
 #[test]

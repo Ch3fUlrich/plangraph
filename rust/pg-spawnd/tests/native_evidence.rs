@@ -1,45 +1,47 @@
 //! Keeper mirrors use Unix ownership checks; exercise the real record reader.
 #![cfg(unix)]
+#[path = "common/spawnd_env.rs"]
+mod spawnd_env;
 #[cfg(test)]
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
-use std::{env, fs, path::Path};
+use std::{fs, os::unix::fs::symlink, path::Path};
 
+/// Exercise receipt provenance with a private registry and the built writer-policy helper.
 #[test]
 fn merged_review_seats_ignore_native_writers_and_origin_receipts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let fixture = tempfile::tempdir().unwrap();
-    // Give the live policy one local place regardless of the runner's hardware.
-    let config = fixture.path().join("config");
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".config");
     let plangraph = config.join("plangraph");
     fs::create_dir_all(&plangraph).unwrap();
     fs::write(
         plangraph.join("hosts.json"),
         serde_json::json!({
             "version": 1,
-            "self": "evidence-fixture",
-            "hosts": [{"id": "evidence-fixture", "writer_places": 1}]
+            "self": "fixture",
+            "hosts": [{"id": "fixture", "writer_places": 1,
+                       "repos": {"plangraph": {"root": home.path()}}}]
         })
         .to_string(),
     )
     .unwrap();
-    let spawnd = Path::new(env!("CARGO_BIN_EXE_pg-spawnd"));
-    let inherited = env::var_os("PATH").unwrap_or_default();
-    let path = env::join_paths(
-        std::iter::once(spawnd.parent().unwrap().to_path_buf()).chain(env::split_paths(&inherited)),
-    )
-    .unwrap();
-    let out = test_python::command()
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink(spawnd_env::spawnd_binary(), bin.join("pg-spawnd")).unwrap();
+
+    let mut command = test_python::command();
+    command
+        .env_clear()
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", config)
+        .env("XDG_STATE_HOME", home.path().join("state"))
+        .env("PATH", &bin)
+        .env("PLANGRAPH_HOST_NAME", "fixture");
+    let out = spawnd_env::expose_spawnd(&mut command)
         .current_dir(&root)
         .env("PYTHONPATH", root.join("src"))
-        .env("PATH", path)
-        .env("HOME", fixture.path())
-        .env("XDG_CONFIG_HOME", config)
-        .env("XDG_STATE_HOME", fixture.path().join("state"))
-        .env("PLANGRAPH_HOST_NAME", "evidence-fixture")
-        .env_remove("PG_URL")
-        .env_remove("PG_TOKEN_FILE")
         .args(["-c", r#"
 import asyncio, json, pathlib, tempfile
 from unittest.mock import AsyncMock, patch

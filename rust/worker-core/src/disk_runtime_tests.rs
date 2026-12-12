@@ -2,6 +2,30 @@
 use super::hygiene::{read_hygiene_processes, scan_hygiene_processes};
 use super::*;
 
+/// A cap refusal distinguishes a held lease from other reasons to preserve the target.
+#[test]
+#[cfg(target_os = "linux")]
+fn native_push_cap_reports_the_lease_holder() {
+    let root = tempfile::tempdir().unwrap();
+    let checkout = root.path().join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    let target = root.path().join("cargo-target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("artifact"), [0; 128]).unwrap();
+    let pin = crate::cargo_build_target::Placement::legacy(target.clone());
+    let _lease = crate::cargo_cache::try_shared_lease(&target)
+        .unwrap()
+        .unwrap();
+
+    let refusal = pre_push_cargo_with_cap(&checkout, &pin, 64)
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.starts_with("cargo_target_cap:"), "{refusal}");
+    assert!(refusal.contains("cache lease held"), "{refusal}");
+    assert!(refusal.contains("holder pid"), "{refusal}");
+    assert!(target.join("artifact").is_file());
+}
+
 #[test]
 fn pre_push_cap_ignores_legacy_run_targets() {
     let temp = tempfile::tempdir().unwrap();
