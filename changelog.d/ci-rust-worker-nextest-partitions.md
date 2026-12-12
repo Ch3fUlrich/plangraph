@@ -1,0 +1,1 @@
+Full Rust CI divides the shared workspace archive into three nextest hash partitions and the standalone worker into two. Both worker partitions must pass the gate, with formatting, lint and doc tests on the first leg.
