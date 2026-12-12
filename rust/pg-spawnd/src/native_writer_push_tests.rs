@@ -1,5 +1,29 @@
 use super::*;
 
+/// Acceptance releases the writer slot and keeps the exact session and checkout for a fix.
+#[test]
+fn accepted_batch_releases_capacity_and_preserves_its_resume_identity() {
+    let checkout = tempfile::tempdir().unwrap();
+    let mut driver = fake();
+    let record = run(&mut driver, json!({"cwd": checkout.path()}), "brief");
+
+    assert_eq!(record["status"], "completed");
+    assert!(record["ended"].is_number());
+    assert!(pg_worker_core::run_finished(&record).unwrap());
+    assert_eq!(driver.calls, [None]);
+    let acceptance = &record["reviews"][0]["head_acceptance"];
+    assert_eq!(acceptance["head"], record["final_head"]);
+    assert_eq!(acceptance["writer"]["session_id"], "same-session");
+    assert_eq!(acceptance["writer"]["cwd"], json!(checkout.path()));
+
+    let session = acceptance["writer"]["session_id"].as_str().unwrap();
+    let resumed = run_resume(&mut driver, record.clone(), session, "fix a landing issue");
+    assert_eq!(driver.calls, [None, Some("same-session".into())]);
+    assert_eq!(resumed["cwd"], record["cwd"]);
+    assert_eq!(resumed["final_head"], "final-head-2");
+    assert_eq!(resumed["reviews"][0]["head_acceptance"], *acceptance);
+}
+
 /// A host cache refusal leaves the accepted head eligible for push-only resume.
 #[test]
 fn accepted_head_retries_host_cargo_preflight_without_a_writer_or_review() {

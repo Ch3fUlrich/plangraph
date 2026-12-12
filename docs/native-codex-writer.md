@@ -225,6 +225,9 @@ message and reset time); a resume clears these fields.
 Run `pg-spawnd resume RUN_ID --prompt-file PATH` on the writer's host for an
 external fix round. Use `--state PATH` when the run has a custom state root.
 The run must have ended, and its worktree must still match any saved final head.
+When a native review accepts the exact checked head, its `head_acceptance.writer`
+records the session ID and worktree alongside the head and seat evidence. Earlier
+acceptances retain their writer identity when a later fix changes the current head.
 A cancelled run with a saved session and no final head resumes from the current
 HEAD of its recorded worktree. A run with surviving processes cannot resume.
 The cancel response includes `resume_cmd` when the native run has a saved
