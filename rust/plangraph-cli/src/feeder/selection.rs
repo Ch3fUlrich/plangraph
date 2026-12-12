@@ -170,10 +170,17 @@ fn class(item: &Task) -> u8 {
         2
     }
 }
+/// Exclude items with structured Keeper refusal facts before attempting a claim.
 fn reconcile(item: &Task) -> bool {
     let c = item.fields.get("context").unwrap_or(&Value::Null);
     let nonempty = |v: &Value| v.as_array().is_some_and(|a| !a.is_empty());
     nonempty(&c["newer_decisions"])
+        || c["superseded_premises"]
+            .as_object()
+            .is_some_and(|premises| !premises.is_empty())
+        || c["superseded_contract"]
+            .as_str()
+            .is_some_and(|reason| !reason.trim().is_empty())
         || (nonempty(&c["work_exists"]["commits"]) && !nonempty(&c["work_exists"]["lanes"]))
         || ["in_merge_batch", "merge_batch"]
             .iter()
