@@ -3,6 +3,8 @@
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
+#[path = "ci_merge_policy/full_tier.rs"]
+mod full_tier;
 #[path = "ci_merge_policy/python_inputs.rs"]
 mod python_inputs;
 
@@ -159,9 +161,7 @@ assert ci.gate(needs) == ['rust-windows: skipped'], ci.gate(needs)
     for input in ["--event", "--base-ref", "--head-ref", "--labels"] {
         assert!(gate.contains(input), "ci-gate missing {input}");
     }
-    let suite_jobs = jobs.split_once("\n  ci-gate:\n").unwrap().0;
-    // The Rust archive shard also uses the full-tier selector to collect and upload timing data.
-    assert_eq!(suite_jobs.matches("needs.select.outputs.full").count(), 11);
+    full_tier::assert_selector_consumers(&workflow);
     assert!(gate.contains("- name: Post ci-full evidence"));
     assert!(gate.contains(
         "success() && github.event_name == 'pull_request' && needs.select.outputs.full == 'true'"
