@@ -76,11 +76,11 @@ impl Effects for Fake {
         self.requests.push((run, kind));
         Ok(())
     }
-    fn fix_task_key(&self, run: u64, episode: u32, _: &Diagnosis) -> String {
+    fn fix_task_key(&self, run: u64, episode: u32, _: &Diagnosis) -> Result<String, String> {
         if episode == 0 {
-            format!("plangraph:CI-FIX-{run}")
+            Ok(format!("plangraph:CI-FIX-{run}"))
         } else {
-            format!("plangraph:CI-FIX-{run}-e{episode}")
+            Ok(format!("plangraph:CI-FIX-{run}-e{episode}"))
         }
     }
     fn fix_task(&mut self, run: u64, episode: u32, d: &Diagnosis) -> Result<String, String> {
@@ -88,7 +88,7 @@ impl Effects for Fake {
             return Err("keeper delivery pending".into());
         }
         self.fixes.push(run);
-        Ok(self.fix_task_key(run, episode, d))
+        self.fix_task_key(run, episode, d)
     }
     fn close_fix_task(&mut self, key: &str) -> Result<bool, String> {
         if self.close_fails {
@@ -103,6 +103,7 @@ fn flake_diag() -> Diagnosis {
     Diagnosis {
         tests: vec!["flaky::test".into()],
         incomplete: false,
+        ..Diagnosis::default()
     }
 }
 
@@ -156,6 +157,7 @@ fn a_failure_without_a_flake_item_goes_to_the_fix_task_without_a_rerun() {
         Diagnosis {
             tests: vec!["real::bug".into()],
             incomplete: false,
+            ..Diagnosis::default()
         },
     );
     let mut state = FreezeState::default();
@@ -179,6 +181,7 @@ fn a_capped_log_never_counts_as_a_known_flake() {
         Diagnosis {
             tests: vec!["flaky::test".into()],
             incomplete: true,
+            ..Diagnosis::default()
         },
     );
     let mut state = FreezeState::default();
@@ -393,6 +396,7 @@ fn a_red_main_without_progress_alerts_after_thirty_minutes_and_a_young_attempt_i
         Diagnosis {
             tests: vec!["real::bug".into()],
             incomplete: false,
+            ..Diagnosis::default()
         },
     );
     run_step(&mut state, &red(list.clone(), 0), &mut fx);
@@ -489,6 +493,7 @@ fn a_red_rerun_after_the_train_pr_closed_creates_the_fix_task_and_a_green_rerun_
         Diagnosis {
             tests: vec!["real::bug".into()],
             incomplete: false,
+            ..Diagnosis::default()
         },
     );
     let mut state = FreezeState::default();
@@ -539,6 +544,7 @@ fn a_close_that_fails_stays_open_and_is_retried_on_the_next_pass() {
         Diagnosis {
             tests: vec!["real::bug".into()],
             incomplete: false,
+            ..Diagnosis::default()
         },
     );
     let mut state = FreezeState::default();
@@ -570,6 +576,7 @@ fn a_fix_task_the_keeper_did_not_confirm_keeps_its_budget_and_is_retried() {
         Diagnosis {
             tests: vec!["real::bug".into()],
             incomplete: false,
+            ..Diagnosis::default()
         },
     );
     let mut state = FreezeState::default();
@@ -720,6 +727,7 @@ fn a_fix_task_whose_creation_reply_was_lost_is_still_closed_when_main_turns_gree
         Diagnosis {
             tests: vec!["real::bug".into()],
             incomplete: false,
+            ..Diagnosis::default()
         },
     );
     let mut state = FreezeState::default();

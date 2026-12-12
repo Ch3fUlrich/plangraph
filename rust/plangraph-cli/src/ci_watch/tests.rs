@@ -15,6 +15,7 @@ struct Fixture {
     fail_rerun: bool,
     run_pages: usize,
     metadata_jobs: Option<Vec<Value>>,
+    jobs: Vec<Value>,
 }
 impl Fixture {
     fn new() -> Self {
@@ -28,6 +29,7 @@ impl Fixture {
             fail_rerun: false,
             run_pages: 0,
             metadata_jobs: None,
+            jobs: serde_json::from_str(JOBS).unwrap(),
         }
     }
 }
@@ -47,7 +49,7 @@ impl Github for Fixture {
                     self.runs[0]["id"].as_u64().unwrap()
                 )
             );
-            Ok(serde_json::from_str(JOBS).unwrap())
+            Ok(self.jobs.clone())
         }
     }
     fn page(&mut self, endpoint: &str, _: Option<&str>) -> Result<Vec<Value>> {
@@ -65,7 +67,7 @@ impl Github for Fixture {
         Ok(json!({"jobs": jobs, "total_count": jobs.len()}))
     }
     fn log(&mut self, job: u64) -> Result<String> {
-        assert_eq!(job, 100);
+        assert!(self.jobs.iter().any(|entry| entry["id"] == job));
         self.reads += 1;
         if self.fail_logs {
             return Err("logs expired".into());
@@ -251,6 +253,36 @@ fn main_failure_and_latest_success_suppresses_older_failure() {
     .unwrap()
     .is_empty());
 }
+#[test]
+fn main_job_failures_keep_distinct_keys_across_heads() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut gh = Fixture::new();
+    gh.prs.clear();
+    gh.runs.truncate(1);
+    gh.runs[0]["head_branch"] = json!("main");
+    gh.runs[0]["event"] = json!("push");
+    gh.log = "build failed".into();
+    gh.jobs
+        .push(json!({"id":102,"name":"windows tests","conclusion":"failure"}));
+    for (id, sha) in [(900, "abc123"), (901, "def456")] {
+        gh.runs[0]["id"] = json!(id);
+        gh.runs[0]["head_sha"] = json!(sha);
+        scan(&mut gh, "o/r", temp.path(), &BTreeMap::new(), false, |_| {
+            Ok(true)
+        })
+        .unwrap();
+    }
+    let tasks = tasks(temp.path());
+    assert_eq!(tasks.len(), 2);
+    for job in ["rust tests", "windows tests"] {
+        let task = tasks.iter().find(|task| task.job == job).unwrap();
+        assert_eq!(
+            task.sightings.iter().map(|s| s.run_id).collect::<Vec<_>>(),
+            [900, 901]
+        );
+    }
+}
+
 #[test]
 fn dry_run_has_no_mutations_and_job_fallback_is_not_lost() {
     let temp = tempfile::tempdir().unwrap();

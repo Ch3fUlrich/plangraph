@@ -73,6 +73,8 @@ pub struct FreezeState {
 #[derive(Clone, Debug, Default)]
 pub struct Diagnosis {
     pub tests: Vec<String>,
+    /// Failed jobs whose logs did not identify a test.
+    pub jobs_without_tests: Vec<String>,
     /// The diagnosis of some failed job may be partial (capped log, job died early).
     pub incomplete: bool,
 }
@@ -141,7 +143,8 @@ pub trait Effects {
     fn latest_conclusion(&mut self, run: u64) -> Option<String>;
     fn request(&mut self, run: u64, kind: Kind) -> Result<(), String>;
     /// Stable signature key of this diagnosis (suffixed per closed red episode so a cancelled lane is not reused); known before it is created.
-    fn fix_task_key(&self, run: u64, episode: u32, diagnosis: &Diagnosis) -> String;
+    fn fix_task_key(&self, run: u64, episode: u32, diagnosis: &Diagnosis)
+        -> Result<String, String>;
     /// Creates (or finds) the fix task for the run; returns its key.
     fn fix_task(&mut self, run: u64, episode: u32, diagnosis: &Diagnosis)
         -> Result<String, String>;
@@ -420,7 +423,7 @@ pub fn step(
                 let episode = budget.episodes;
                 // The intended identity is persisted before the keeper is asked: a lost reply must not
                 // leave a task nobody closes when main turns green.
-                let key = fx.fix_task_key(b.run, episode, &diagnosis);
+                let key = fx.fix_task_key(b.run, episode, &diagnosis)?;
                 state.fix_tasks.insert(key.clone(), b.run);
                 // The run's budget entry exists with the intent, so closing it can advance the episode.
                 state.budgets.entry(b.run).or_default();

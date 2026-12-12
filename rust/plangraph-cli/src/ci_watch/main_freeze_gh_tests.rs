@@ -250,17 +250,21 @@ fn two_blocking_runs_with_the_same_diagnosis_share_one_fix_task_key() {
     let d = Diagnosis {
         tests: vec!["same::test".into()],
         incomplete: false,
+        ..Diagnosis::default()
     };
-    let (a, b) = (fx.fix_task_key(5, 0, &d), fx.fix_task_key(6, 0, &d));
+    let (a, b) = (
+        fx.fix_task_key(5, 0, &d).unwrap(),
+        fx.fix_task_key(6, 0, &d).unwrap(),
+    );
     assert_eq!(a, b);
     assert_eq!(
-        fx.fix_task_key(5, 1, &d),
+        fx.fix_task_key(5, 1, &d).unwrap(),
         format!("{a}-e1"),
         "a later red episode of the same run gets a new task key"
     );
     assert_eq!(
         a,
-        fx.fix_task_key(5, 0, &d),
+        fx.fix_task_key(5, 0, &d).unwrap(),
         "the key is stable across retries"
     );
 }
