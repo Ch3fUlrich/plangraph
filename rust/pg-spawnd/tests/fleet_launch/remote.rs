@@ -182,6 +182,11 @@ pub fn check_interruption(launcher: &Launcher) {
         .args(["--host", REMOTE])
         .output()
         .unwrap();
+    if matches!(launcher, Launcher::Rust(_)) {
+        s.expect(&out, 2, "", "fleet-launch: FAILED no session for writer-0002: remote launcher reported an unresolved session\n");
+        assert!(!s.path("state/launch").exists());
+        return;
+    }
     s.expect(&out, 0, unknown, "");
     let mut role = record;
     role["host"] = json!(REMOTE);
@@ -276,6 +281,12 @@ fn check_destination(launcher: &Launcher) {
     let wire = s.json("ssh.json");
     let mut payload = wire["payload"].clone();
     assert_eq!(payload["seq"], 1);
+    let prompt = if matches!(launcher, Launcher::Rust(_)) {
+        "---\nname: fixture\n---\nCaller-local brief"
+    } else {
+        PROMPT
+    };
+    payload["prompt"] = json!(prompt);
     let command = wire["argv"][5].as_str().unwrap();
     let encoded = command
         .strip_suffix('\'')
@@ -338,7 +349,7 @@ fn check_destination(launcher: &Launcher) {
     assert_eq!(
         fs::read_to_string(s.path("target/.local/state/routing/launch/writer.remote-prompt.md"))
             .unwrap(),
-        PROMPT
+        prompt
     );
     assert_eq!(
         fs::read_to_string(s.path("target/.local/state/routing/launch/writer.remote-mcp.json"))
@@ -346,6 +357,10 @@ fn check_destination(launcher: &Launcher) {
         "{}\n"
     );
     let child = s.json("child.json");
+    assert_eq!(
+        child["argv"].as_array().unwrap().last(),
+        Some(&json!(prompt))
+    );
     assert_eq!(child["forwarded"], Value::Null);
     super::dry_run::assert_fixed_permission_mode(
         "forwarded writer",

@@ -186,6 +186,18 @@ pub(super) fn launch(
         }
     };
     let stdout = normalize(&String::from_utf8_lossy(&output.stdout));
+    if output.status.success() && !request.args.dry {
+        // An older destination can exit successfully despite failing to resolve its launch.
+        if let Some(name) = stdout.lines().find_map(|line| {
+            line.strip_prefix("fleet-launch: started-unknown ")
+                .filter(|name| basename(name))
+        }) {
+            io::stderr()
+                .write_all(normalize(&String::from_utf8_lossy(&output.stderr)).as_bytes())?;
+            eprintln!("fleet-launch: FAILED no session for {name}: remote launcher reported an unresolved session");
+            return Ok(2);
+        }
+    }
     let mut forwarded = String::new();
     for line in stdout.lines() {
         if let Some(data) = line.strip_prefix("FLEET_REMOTE_SPEC=") {
