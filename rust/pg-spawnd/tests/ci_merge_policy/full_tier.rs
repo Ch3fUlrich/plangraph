@@ -68,7 +68,7 @@ pub(super) fn assert_selector_consumers(workflow: &str) {
     assert_eq!(actual, expected, "full-tier selector consumers");
 }
 
-/// Require lockfile installs and allow only the README's local, dependency-free install.
+/// Require exactly one hashed lockfile install in each Python job that installs dependencies.
 pub(super) fn assert_dependency_installs(workflow: &str) {
     let wrap = Regex::new(r"\\\r?\n[\t ]*").unwrap();
     let install = Regex::new(r"(?m)\bpip3?[\t ]+install[\t ]+(.+)").unwrap();
@@ -92,10 +92,7 @@ pub(super) fn assert_dependency_installs(workflow: &str) {
     expected.insert(
         "readme-clean/steps/Run README 15-minute path in a clean Python 3.12 container/run"
             .to_owned(),
-        vec![
-            lock.to_owned(),
-            "--quiet --no-deps -e '.[postgres]'".to_owned(),
-        ],
+        vec![lock.to_owned()],
     );
     assert_eq!(
         actual, expected,

@@ -53,8 +53,8 @@ Pytest CI environment (read by `tests/conftest.py`, implemented in `tests/_split
   Full runs use four shards per backend. Affected runs keep their smaller matrices
   where the hosted or Postgres job already uses three shards.
   CI contract tests check each full-tier selector consumer and Python install by job and YAML
-  field, including both Python matrices and their timing uploads. The README job installs
-  the hashed lock before installing the local project with `--no-deps`.
+  field, including both Python matrices and their timing uploads. The README smoke job
+  installs the hashed dependency lock and runs Plangraph directly from the checkout.
 - `PYTEST_SHARD_SLOWEST_OUT`: path updated incrementally with in-flight and slowest completed
   tests so `bounded-step` prints them when a shard hits `CI_STEP_SECONDS`.
 - `PYTEST_SHARD_TELEMETRY_OUT`: path where `bounded-step` writes per-shard wall duration, bound,
