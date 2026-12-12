@@ -377,6 +377,17 @@ fn advance(
     } else {
         Value::Null
     };
+    let receipt = crate::review_check_receipt::Attempt {
+        requested: args["card"].get("expected_test"),
+        previous: Some(&value),
+        head: metadata["head_sha"].as_str(),
+        checkout: checkout.as_ref().map(tempfile::TempDir::path),
+        dry_run: false,
+    }
+    .admit()?;
+    if let Some(receipt) = receipt {
+        metadata["review_check_receipt"] = receipt;
+    }
     let allow_shas = runs::allow_shas(
         &args,
         &launch,

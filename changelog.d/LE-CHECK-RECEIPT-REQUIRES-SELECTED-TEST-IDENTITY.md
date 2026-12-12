@@ -1,0 +1,1 @@
+- Targeted review admission requires a passing nextest result for the exact package, binary and test in the request. Each retry verifies that tuple at the same head using its own report.

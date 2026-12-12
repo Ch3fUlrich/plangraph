@@ -77,6 +77,9 @@ mod reconcile_watch;
 mod records;
 mod review_artifacts;
 mod review_cargo;
+mod review_check_receipt;
+#[cfg(test)]
+mod review_check_receipt_tests;
 mod review_citation;
 mod review_health;
 mod review_part_cli;
