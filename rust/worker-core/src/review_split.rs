@@ -149,7 +149,7 @@ mod part_acceptance;
 pub use part_acceptance::{
     compact_receipt, joined_part_verdict, publish_review_join, read_review_history,
     read_review_join, reusable_part_receipts, save_review_history, validate_review_join, PartVote,
-    REQUIRED_PART_FAMILIES,
+    REQUIRED_LEGS, REQUIRED_PART_FAMILIES,
 };
 
 #[path = "review_part_client.rs"]

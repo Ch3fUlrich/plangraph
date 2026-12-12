@@ -4,8 +4,20 @@ use crate::run::record::valid_run_id;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Families required by the current review seat policy.
-pub const REQUIRED_PART_FAMILIES: [&str; 2] = ["muse", "subq"];
+/// The required review slots, with primary legs first and their permitted substitutes next.
+pub const REQUIRED_LEGS: [(&[&str], &[&str]); 2] = [
+    (
+        &["opencode-go-muse-ember", "opencode-meta-muse-ember"],
+        &["muse"],
+    ),
+    (
+        &["opencode-go-subq-savant", "opencode-go-deepseek-v4-flash"],
+        &["subq", "deepseek"],
+    ),
+];
+
+/// Primary family names identify the two slots in the joined review matrix.
+pub const REQUIRED_PART_FAMILIES: [&str; 2] = [REQUIRED_LEGS[0].1[0], REQUIRED_LEGS[1].1[0]];
 
 /// Scope identity for one witnessed seat in a joined review.
 #[derive(Clone, Debug)]
@@ -140,7 +152,15 @@ pub fn validate_review_join(
         {
             return Err("split review accepted without exact-head review evidence".into());
         }
-        let mut vote = PartVote::from_record(record, family, verdict)
+        let slot = REQUIRED_LEGS
+            .iter()
+            .find_map(|(legs, families)| {
+                (families[0] == family
+                    || (families.get(1) == Some(&family) && record["chosen_leg"]["id"] == legs[1]))
+                    .then_some(families[0])
+            })
+            .ok_or("split review serving family has no required slot")?;
+        let mut vote = PartVote::from_record(record, slot, verdict)
             .ok_or("split review scope binding missing")?;
         if vote.head != seen {
             return Err("split review scope and witness heads differ".into());
