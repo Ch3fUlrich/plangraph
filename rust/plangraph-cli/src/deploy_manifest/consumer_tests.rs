@@ -174,6 +174,7 @@ fn quoted_and_prefixed_exec_programs_are_read_as_systemd_reads_them() {
     assert!(left[0].contains("quoted.env"));
 }
 
+/// Valid escapes, including a literal backslash, produce their decoded paths.
 #[test]
 fn systemd_escapes_and_quoted_prefixes_are_decoded_before_the_path_is_judged() {
     let dir = repo_with(
@@ -181,7 +182,7 @@ fn systemd_escapes_and_quoted_prefixes_are_decoded_before_the_path_is_judged() {
             "deploy/systemd/e.service",
             "[Service]\nExecStart=\"\\x2fopt/bin/pg-spawnd\" run\nExecStartPre=\":/opt/bin/colon\"\n\
              ExecStartPost=-\"/opt/my tools/dash\"\nExecStop=/opt/a\\x20b/hex\nExecReload=\"\\057opt/oct/tool\"\n\
-             ExecCondition=/opt/sp\\sace/tool\nExecStopPost=/opt/\\q/bad\n",
+             ExecCondition=/opt/sp\\sace/tool\nExecStopPost=/opt/\\\\q/bad\n",
         )],
         &[],
     );

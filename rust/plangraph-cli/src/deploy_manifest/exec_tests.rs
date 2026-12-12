@@ -87,6 +87,46 @@ fn unicode_and_byte_escapes_are_decoded_before_the_path_is_judged() {
     assert_eq!(declared.consumer_problems(&only), Vec::<String>::new());
 }
 
+/// A UTF-8 declaration only covers the executable whose bytes spell that path.
+#[test]
+fn unrepresentable_executable_cannot_match_a_replacement_character() {
+    let declared = Manifest::parse(
+        "[[unit]]\nname='u'\nfiles=['u.service']\nhosts=['keeper']\nfirst_run='c'\n\
+         [[binary]]\npackage='p'\nbin='pg-spawnd'\nhosts=['keeper']\nfirst_run='c'\n\
+         install_paths=[{path='/opt/\u{fffd}/pg-spawnd',hosts=['keeper']}]\n",
+    )
+    .unwrap();
+    let (dir, shipped) = units("ExecStart=/opt/\\uFFFD/pg-spawnd\n");
+    let found = super::scan::consumers(dir.path(), &shipped).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(declared.consumer_problems(&found).is_empty());
+
+    for executable in [r"/opt/\xff/pg-spawnd", r"/opt/\377/pg-spawnd"] {
+        let (dir, shipped) = units(&format!("ExecStart={executable}\n"));
+        let error = super::scan::consumers(dir.path(), &shipped).unwrap_err();
+        assert!(
+            error.contains("systemd/u.service:2") && error.contains("UTF-8"),
+            "{error}"
+        );
+    }
+}
+
+/// A literal invalid byte in an executable also names the physical line.
+#[test]
+fn literal_invalid_utf8_reports_the_unit_and_line() {
+    let (dir, shipped) = units("");
+    std::fs::write(
+        dir.path().join("deploy/systemd/u.service"),
+        b"[Service]\n# A comment\nExecStart=/opt/\xff/pg-spawnd\n",
+    )
+    .unwrap();
+    let error = super::scan::consumers(dir.path(), &shipped).unwrap_err();
+    assert!(
+        error.contains("systemd/u.service:3") && error.contains("UTF-8"),
+        "{error}"
+    );
+}
+
 #[test]
 fn an_env_file_path_with_an_interior_tab_can_be_declared() {
     let (dir, shipped) = units("EnvironmentFile=-/srv/q\tdir/x.env\n");

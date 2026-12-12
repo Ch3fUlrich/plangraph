@@ -95,7 +95,8 @@ const EXEC_KEYS: [&str; 7] = [
 /// characters (`@ - : + !`) come off the decoded word.
 fn first_word(value: &str) -> Result<String, &'static str> {
     let bytes = next_word(&mut value.chars().peekable(), true)?.unwrap_or_default();
-    Ok(String::from_utf8_lossy(&bytes)
+    let program = std::str::from_utf8(&bytes).map_err(|_| "invalid UTF-8 in executable path")?;
+    Ok(program
         .trim_start_matches(['@', '-', ':', '+', '!'])
         .to_owned())
 }
@@ -212,7 +213,15 @@ pub fn consumers(repo: &Path, unit_files: &BTreeSet<String>) -> Result<BTreeSet<
     let mut out = BTreeSet::new();
     for unit in unit_files {
         let path = repo.join("deploy").join(unit);
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = std::str::from_utf8(&bytes).map_err(|error| {
+            let line = bytes[..error.valid_up_to()]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count()
+                + 1;
+            format!("{unit}:{line}: invalid UTF-8 in unit file")
+        })?;
         for (index, line) in text.lines().enumerate() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
