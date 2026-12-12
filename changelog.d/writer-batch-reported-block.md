@@ -1,0 +1,1 @@
+- Honor a writer's reported block when batch items remain open and record the outstanding keys with the reason.
