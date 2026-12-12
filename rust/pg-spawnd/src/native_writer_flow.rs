@@ -163,10 +163,7 @@ pub(super) fn writer_attempt(
         record.as_object_mut().unwrap().remove("landing_resume");
         session.to_owned()
     } else {
-        let session = timing::execute_turn(driver, record, None, prompt)?;
-        record["session_id"] = json!(session);
-        record["resumes"] = json!(0);
-        session
+        timing::execute_turn(driver, record, None, prompt)?
     };
     let mut fixes = 0;
     let mut gate_fixes = 0;
