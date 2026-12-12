@@ -129,6 +129,9 @@ rust/pg-spawnd/src/native_writer_alpha_tests.rs -> docs/native-codex-writer.md
 rust/worker-core/src/review_part_*.rs -> docs/SPAWNER.md
 rust/pg-spawnd/src/review_part_*.rs -> docs/SPAWNER.md
 rust/pg-spawnd/src/native_writer_review_part_join.rs -> docs/SPAWNER.md
+rust/pg-spawnd/src/review_part_attempt.rs -> docs/SPAWNER.md
+rust/pg-spawnd/src/review_large_input_tests.rs -> docs/SPAWNER.md
+rust/worker-core/src/run/review_silence.rs -> docs/SPAWNER.md
 rust/plangraph-cli/src/review_join.rs -> docs/SPAWNER.md
 rust/pg-spawnd/src/native_writer_policy.rs -> docs/placement-rules.md
 rust/plangraph-cli/src/land/own_replay.rs -> docs/landing-train.md
