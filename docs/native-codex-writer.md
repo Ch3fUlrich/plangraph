@@ -380,7 +380,8 @@ modules. Shared configuration can request broader coverage. The selector records
 that deferral and keeps the affected plan. Use `plangraph fast-checks --train` on a
 checked-out `batch/*`, `train/*` or `land/train-*` branch for full selection.
 Hosted checks consume the same affected Rust plan and run the full archives only
-for a merge candidate or a trusted full dispatch.
+for a merge candidate or a trusted full dispatch. The planner batches test-reference
+lookups so train-sized path lists fit within the Windows process command-line limit.
 
 Fast checks replay each pytest node cited by a `Fails-at-Base` trailer in
 `origin/main..HEAD` once at the integration base. Invalid pins, malformed
