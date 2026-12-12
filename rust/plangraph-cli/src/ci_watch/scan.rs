@@ -242,8 +242,8 @@ fn scan_with_owner(
             }
             if failures.is_empty() && !classified {
                 failures.push((
-                    "<workflow>".into(),
-                    "<job-failure>".into(),
+                    fix_key::WORKFLOW_JOB.into(),
+                    fix_key::JOB_FAILURE.into(),
                     "No failing job logs available".into(),
                 ));
             }
@@ -304,7 +304,12 @@ fn scan_with_owner(
                 if !attempted && !rerun_failed && flakes.contains_key(&test) {
                     continue;
                 }
-                let key = fix_key::fix_key(repo, &head, &test);
+                let key = if owner_only {
+                    // The batch owner route does not create Keeper fix tasks.
+                    fix_key::fix_key(repo, &head, &test)
+                } else {
+                    fix_key::observed_key(repo, &head, &job, &test, &tasks).0
+                };
                 if owner_only {
                     let mut task = Task {
                         key: key.clone(),

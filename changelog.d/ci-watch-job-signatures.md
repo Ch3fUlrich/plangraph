@@ -1,0 +1,1 @@
+- CI Watch tracks failures without a test ID by job name and closes scan-filed fixes when main turns green. Deploy the updated `plangraph` binary on CI Watch hosts.
