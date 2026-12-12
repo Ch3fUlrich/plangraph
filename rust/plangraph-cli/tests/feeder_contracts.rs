@@ -146,6 +146,27 @@ fn legacy_ready_context_skips_guard_refusals_without_dropping_old_unclaimed_work
         "plangraph:HIGH-NEW"
     );
 }
+
+/// Reject superseded candidates before the production tick reaches claim.
+#[test]
+fn feeder_skips_superseded_items_before_claim() {
+    let mut v = ready();
+    v["items"][4]["context"]["superseded_premises"] = json!({"D-10": "D-20"});
+    v["items"][3]["context"]["superseded_contract"] = json!("item superseded by D-30");
+    v["items"][2]["context"]["superseded_premises"] = json!({});
+
+    let policy = Policy::default();
+    assert_eq!(pick(&v, &[], &policy).unwrap().key, "plangraph:HIGH-OLD");
+    let mut launch = Fake::default();
+    assert_eq!(
+        drive(&v, &mut launch, false)["item_key"],
+        "plangraph:HIGH-OLD"
+    );
+    for key in ["plangraph:PATCH-PR", "plangraph:BUILD-CI-FIX"] {
+        assert!(!launch.calls.contains(&format!("claim {key}")));
+    }
+}
+
 #[test]
 fn real_keeper_note_fold_preserves_scope_and_pr_and_ci_metadata() {
     let v = ready();

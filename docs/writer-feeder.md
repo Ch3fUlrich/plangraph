@@ -53,10 +53,10 @@ Selection consumes keeper `/v1/ready?fmt=json&all=1&agent=1&project=plangraph`
 and current spawner `ps` JSON. It never uses a cached keeper snapshot. The current
 slice targets the plangraph repository; `--repo` requires an absolute checkout path and changes that path,
 not the keeper project. The ready response's optional `needs_reconcile` and
-`in_progress` arrays may contain item objects or key strings; these keys are
-excluded even if duplicated in `items`. The current keeper does not yet emit those
-groups: legacy `context.newer_decisions`, and merged `context.work_exists.commits`
-without open lanes, are excluded too. An old "untouched" timestamp alone does not
+`in_progress` arrays may contain item objects or key strings. The feeder excludes
+these keys even if they also appear in `items`. Item context can also exclude
+candidates with newer decisions, superseded premises or contracts, or merged
+commits without open lanes. An old "untouched" timestamp alone does not
 exclude work. Explicit `in_merge_batch`/`merge_batch` metadata also excludes it.
 Non-open item states are excluded.
 Any nonterminal spawner run excludes its identical `item_key`, regardless of role.
