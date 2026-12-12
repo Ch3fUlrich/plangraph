@@ -136,6 +136,7 @@ fn check(launcher: &sandbox::Launcher) {
         records::check_router_prompt(launcher);
         records::check_batch_prompt(launcher);
         check_leading_dash_prompt(launcher);
+        check_failed_before_init(launcher);
     }
 }
 
@@ -155,6 +156,29 @@ fn check_leading_dash_prompt(launcher: &sandbox::Launcher) {
         .as_array()
         .unwrap()
         .ends_with(&[json!("--"), json!(prompt)]));
+}
+
+#[cfg(target_os = "linux")]
+/// A failed background job must not become the current fleet session.
+fn check_failed_before_init(launcher: &sandbox::Launcher) {
+    use sandbox::Sandbox;
+    use serde_json::json;
+    use std::fs;
+    let s = Sandbox::new(launcher);
+    fs::write(s.path("child.stdout"), "backgrounded 12345678\n").unwrap();
+    s.write_json(
+        "home/.claude/jobs/12345678/state.json",
+        json!({"state":"failed", "detail":"exit 1 before init"}),
+    );
+    let out = s.launch("writer").output().unwrap();
+    s.expect(
+        &out,
+        2,
+        "backgrounded 12345678\n",
+        "fleet-launch: FAILED no session for writer-0001: exit 1 before init\n",
+    );
+    assert!(!s.path("state/launch/writer.json").exists());
+    assert!(!s.path("state/launch/sessions/writer-0001.json").exists());
 }
 
 #[cfg(not(target_os = "linux"))]

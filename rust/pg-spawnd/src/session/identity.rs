@@ -30,14 +30,27 @@ pub(super) fn missing_session_detail<'a>(stdout: &'a str, stderr: &'a str) -> &'
         .unwrap_or("Claude emitted no diagnostics")
 }
 
-pub(super) fn session_id(stdout: &str, name: &str, launched_ms: u128, cwd: &str) -> Option<String> {
-    if let Some(id) = UUID.find(stdout) {
-        return Some(id.as_str().into());
-    }
+/// Resolve the background job to a session, or return its terminal startup failure.
+pub(super) fn session_id(
+    stdout: &str,
+    name: &str,
+    launched_ms: u128,
+    cwd: &str,
+    home: &Path,
+) -> Result<Option<String>, String> {
     let short = SHORT
         .captures(stdout)
         .and_then(|m| m.get(1))
         .map(|m| m.as_str());
+    let config = var("CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), Into::into);
+    let job = short.map(|id| config.join("jobs").join(id).join("state.json"));
+    let failed = || job.as_deref().and_then(startup_failure);
+    if let Some(detail) = failed() {
+        return Err(detail);
+    }
+    if let Some(id) = UUID.find(stdout) {
+        return Ok(Some(id.as_str().into()));
+    }
     let budget = var("FLEET_RESOLVE_BUDGET")
         .and_then(|s| s.trim().parse::<f64>().ok())
         .filter(|s| s.is_finite() && *s >= 0.0)
@@ -61,14 +74,31 @@ pub(super) fn session_id(stdout: &str, name: &str, launched_ms: u128, cwd: &str)
         .filter(|out| out.status.success())
         .and_then(|out| serde_json::from_slice::<Vec<Value>>(&out.stdout).ok())
         .unwrap_or_default();
+        if let Some(detail) = failed() {
+            return Err(detail);
+        }
         if let Some(id) = find(&rows, short, name, launched_ms, &cwd) {
-            return Some(id.into());
+            return Ok(Some(id.into()));
         }
         if Instant::now() + wait >= deadline {
-            return None;
+            return Ok(None);
         }
         thread::sleep(wait);
     }
+}
+
+/// Read a failed launch's diagnostic from its Claude job record.
+fn startup_failure(path: &Path) -> Option<String> {
+    let record = crate::record_file::read_json(path).ok()?;
+    (record["state"] == "failed").then(|| {
+        record["detail"]
+            .as_str()
+            .and_then(|text| text.lines().find(|line| !line.trim().is_empty()))
+            .map_or_else(
+                || "Claude job failed".into(),
+                |line| line.trim().chars().take(240).collect(),
+            )
+    })
 }
 
 fn find<'a>(

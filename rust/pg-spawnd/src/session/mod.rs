@@ -414,15 +414,19 @@ fn local(
         lifecycle.finish("failed", code, Some("launch_failed"))?;
         return Ok(code);
     }
-    let Some(sid) = identity::session_id(&stdout, &name, launched_ms, &args.cwd)
-        .or_else(|| resume.map(|resume| resume.id.clone()))
-    else {
-        let detail = identity::missing_session_detail(&stdout, &stderr);
-        let reason = format!("FAILED no session for {name}: {detail}");
-        log("failed", Some(&name));
-        lifecycle.finish("failed", 2, Some(&reason))?;
-        eprintln!("fleet-launch: {reason}");
-        return Ok(2);
+    let sid = match identity::session_id(&stdout, &name, launched_ms, &args.cwd, &paths.home)
+        .and_then(|id| {
+            id.or_else(|| resume.map(|resume| resume.id.clone()))
+                .ok_or_else(|| identity::missing_session_detail(&stdout, &stderr).into())
+        }) {
+        Ok(sid) => sid,
+        Err(detail) => {
+            let reason = format!("FAILED no session for {name}: {detail}");
+            log("failed", Some(&name));
+            lifecycle.finish("failed", 2, Some(&reason))?;
+            eprintln!("fleet-launch: {reason}");
+            return Ok(2);
+        }
     };
     if !log("started", Some(&name))
         && storage::ledger(admission, true, "started", Some(&name)).is_err()
