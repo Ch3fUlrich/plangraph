@@ -25,6 +25,8 @@ mod full;
 mod gate;
 #[path = "fast_check_worktree.rs"]
 mod owned;
+#[path = "fast_check_python.rs"]
+mod python;
 #[path = "fast_check_readiness.rs"]
 mod readiness;
 #[path = "fast_check_selector.rs"]
@@ -392,6 +394,17 @@ fn execute(args: &[String]) -> Result<()> {
     let mut checks = Vec::new();
     let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
     let previous = retry::previous_steps(&root)?;
+    let python = if steps
+        .iter()
+        .chain(previous.iter().map(|(_, step)| step))
+        .any(|step| step.args[0] == "python3" && step.is_test())
+    {
+        let python = python::resolve(&root)?;
+        println!("fast-checks Python: {}", python.display());
+        Some(python)
+    } else {
+        None
+    };
     if let Some((pin, encoded, _mount, target, cargo_path, deadline)) = &cargo {
         for step in steps.iter().filter(|step| readiness::applies(step)) {
             let mut command = Command::new(&step.args[0]);
@@ -444,7 +457,14 @@ fn execute(args: &[String]) -> Result<()> {
             continue;
         }
         let tick = Instant::now();
-        let mut command = Command::new(&step.args[0]);
+        let program = if step.args[0] == "python3" && test {
+            python
+                .as_deref()
+                .unwrap_or_else(|| Path::new(&step.args[0]))
+        } else {
+            Path::new(&step.args[0])
+        };
+        let mut command = Command::new(program);
         if test {
             replay::scrub_test_env(&mut command);
         }

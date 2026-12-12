@@ -357,7 +357,7 @@ fn previous_failure_runs_before_suite_and_stops_it_if_still_red() {
     write_script(
         root,
         "python3",
-        "#!/bin/sh\n[ \"$*\" = '-m pytest -q -- test_sample.py::test_failure' ] || exit 3\nprintf 'replay\\n' >> order\n[ -e fixed ] && exit 0\nprintf 'FAILED test_sample.py::test_failure - fixture\\n'; exit 1\n",
+        "#!/bin/sh\n[ \"$1\" != '-I' ] || exit 0\n[ \"$*\" = '-m pytest -q -- test_sample.py::test_failure' ] || exit 3\nprintf 'replay\\n' >> order\n[ -e fixed ] && exit 0\nprintf 'FAILED test_sample.py::test_failure - fixture\\n'; exit 1\n",
     );
     fs::write(root.join("test_sample.py"), "").unwrap();
     git(root, &["add", "."]);

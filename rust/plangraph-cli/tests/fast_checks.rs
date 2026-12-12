@@ -782,6 +782,7 @@ fn red_test_steps_report_every_failure_but_clippy_stops_the_tests() {
         "python3",
         r#"#!/bin/sh
 case "$1 $*" in
+-I*) exit 0;;
 tools/ci_select.py*) echo rust=true; echo pytest=true;;
 tools/affected_tests.py*--run*) echo 'FAILED tests/test_red.py::test_python'; exit 1;;
 tools/affected_tests.py*) echo '{"tests": ["tests/test_spawner_import_guard.py"]}';;

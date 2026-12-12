@@ -279,3 +279,58 @@ fn an_owned_run_refuses_a_mutated_checkout_before_publishing() {
         "base\n"
     );
 }
+
+/// A non-login PATH still uses the primary checkout's pytest-capable virtualenv.
+#[test]
+fn an_owned_run_finds_the_main_checkout_pytest() {
+    let repo = Repo::new();
+    let bin = repo.home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    write_executable(
+        bin.join("python3"),
+        "#!/bin/sh\ncase \"$1\" in -I) exit 1;; tools/ci_select.py) echo 'pytest=true';; esac\n",
+    );
+    write_executable(bin.join("cargo"), "#!/bin/sh\nexit 0\n");
+    repo.write(".gitignore", "/.venv\n");
+    repo.write(SELECTOR, "");
+    let head = repo.commit("selector fixture");
+    let virtualenv = repo.root.join(".venv/bin");
+    fs::create_dir_all(&virtualenv).unwrap();
+    let mut launch = repo.command(env!("CARGO_BIN_EXE_plangraph"));
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    launch
+        .args(["fast-checks", "--owned-worktree", "--base", &head])
+        .env("PATH", path)
+        .env("CARGO_HOME", repo.home.path())
+        .env(
+            "PLANGRAPH_CARGO_TARGET_DIR",
+            repo.home.path().join("target"),
+        )
+        .env("PLANGRAPH_POOL_SLOTS", "2");
+    let missing = launch.output().unwrap();
+    assert_exit(&missing, 1);
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        error.contains("pytest") && error.contains("PLANGRAPH_PYTHON"),
+        "{error}"
+    );
+    write_executable(
+        virtualenv.join("python"),
+        "#!/bin/sh\ncase \"$1\" in tools/affected_tests.py) echo 'venv-selected-pytest';; esac\n",
+    );
+    let found = launch.output().unwrap();
+    assert_exit(&found, 0);
+    let stdout = String::from_utf8_lossy(&found.stdout);
+    assert!(stdout.contains("venv-selected-pytest"), "{found:?}");
+    assert!(
+        stdout.contains(&format!(
+            "fast-checks Python: {}",
+            virtualenv.join("python").display()
+        )),
+        "{found:?}"
+    );
+}
