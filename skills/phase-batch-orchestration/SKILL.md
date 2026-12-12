@@ -48,9 +48,8 @@ checkpoint, `plangraph:PHASE-BATCH-SIZE-EXPERIMENT` (ledger and current defaults
    `Plan-Item` trailer) and pushes. Merge `origin/main` into the phase branch daily.
 4. One umbrella keeper item per checkpoint, claimed by the orchestrator, folded
    keys listed in its text, no `depends_on` edges to them.
-5. Pick the host with `plangraph:PACKAGE-HOST-BALANCER` (until it exists: the
-   host with the lowest load and most free memory). Run packages in parallel
-   when they share no file.
+5. Use the Rust package host balancer for authorized launches. Run packages
+   in parallel when they share no file.
 
 When capacity is busy or a batch is waiting for evidence, [choose the next runnable criterion](references/dispatch.md#choose-the-next-runnable-criterion).
 
@@ -76,6 +75,8 @@ that skill, the skill wins.
 
 ## Codex
 
+- Start Rust-placed writers in `workspace-write`. Run `pg-host-readiness --project PATH --registry FILE --state DIR --scratch-root DIR --sandbox workspace-write` on each candidate using the planned checkout and filesystem. Share the readiness records with placement, which reads only records for that sandbox.
+- Run `pg-package-host --registry FILE --state DIR --spawn REQUEST.json` with `--exclude-host ID` for each failed probe and `--allow-workstation` only with permission. Use the target checkout paths and pass `--order ID1,ID2,ID3` only when an order was specified for every host in the role. On exit 5 leave the package queued. On exit 1 or a lost response, reconcile the recorded launch before retrying. Keep the acknowledged run. See [Rust host tools](../../docs/host-tools.md#package-host-readiness).
 - Before each Codex package starts, run on the selected host:
   `plangraph codex-host-readiness <worktree> workspace-write` (build/install from
   `rust/plangraph-cli`). Pass the exact sandbox mode planned for that session.

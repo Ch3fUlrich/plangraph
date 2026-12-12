@@ -9,6 +9,8 @@ rust/pg-probe/** -> docs/context-probes.md
 rust/pg-reap/** -> docs/pg-reap.md
 rust/test_support/keeper_schema.rs -> docs/keeper-postgres.md
 rust/worker-core/src/host_readiness_hooks.rs -> docs/host-tools.md
+rust/worker-core/src/bin/pg-host-readiness.rs -> docs/host-tools.md
+rust/worker-core/src/bin/pg-package-host.rs -> docs/host-tools.md
 rust/plangraph-cli/src/handoff_form.rs -> docs/SESSION-LIFECYCLE.md
 rust/plangraph-cli/src/feeder/form.rs -> docs/writer-feeder.md
 rust/plangraph-cli/src/feeder/batch_admission.rs -> docs/writer-feeder.md
