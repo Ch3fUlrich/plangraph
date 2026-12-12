@@ -435,3 +435,6 @@ prevent a resume. See the [native writer run contract](native-codex-writer.md).
 Terminal writer runs hand their committed work to alpha even when the run fails
 after its last commit. The default base is `refs/heads/alpha-good`. A card that
 pins another work base supplies `base_reason`.
+Batch completion reads item dispositions from the same status path published
+in the run record. For an admitted run it uses the lane's recorded membership,
+so headings in the brief body cannot add work to the batch.

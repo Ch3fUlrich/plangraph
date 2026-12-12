@@ -286,9 +286,7 @@ fn execute_request(request: &Value, mut record: Value) -> Result<(), String> {
             record[field] = json!(path);
         }
     }
-    let (status, slices) = host.writer_artifact_paths(&record);
-    record["writer_status_path"] = json!(status);
-    record["writer_slices_path"] = json!(slices);
+    host.bind_writer_artifact_paths(&mut record);
     match writer_base(&record, &request["card"]) {
         Ok(base) => host.base_ref = base,
         Err(reason) => {

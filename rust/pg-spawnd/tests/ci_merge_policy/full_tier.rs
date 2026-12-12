@@ -68,7 +68,7 @@ pub(super) fn assert_selector_consumers(workflow: &str) {
     assert_eq!(actual, expected, "full-tier selector consumers");
 }
 
-/// Require the exact hashed lockfile install in each Python workflow job.
+/// Require exactly one hashed lockfile install in each Python job that installs dependencies.
 pub(super) fn assert_dependency_installs(workflow: &str) {
     let wrap = Regex::new(r"\\\r?\n[\t ]*").unwrap();
     let install = Regex::new(r"(?m)\bpip3?[\t ]+install[\t ]+(.+)").unwrap();

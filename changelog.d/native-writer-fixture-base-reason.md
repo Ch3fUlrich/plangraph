@@ -1,1 +1,1 @@
-Check native batch dispositions against the admitted item keys and the same status path published to the writer. Exercise pinned non-alpha refs and the Keeper lane lookup in the lifecycle fixtures.
+Native writer batches read dispositions from the published status path and use admitted lane membership. The lifecycle fixtures explain their pinned refs and exercise Keeper lane lookup, default and overridden status paths, and mixed item dispositions.

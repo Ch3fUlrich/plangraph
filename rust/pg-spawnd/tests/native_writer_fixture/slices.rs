@@ -193,11 +193,8 @@ impl KeeperStub {
 
     pub(super) fn verify(mut self) {
         let requests = self.stop().unwrap().unwrap();
-        let (admission, slices): (Vec<_>, Vec<_>) = requests
-            .iter()
-            .partition(|request| request.as_str() == "admit_writer");
-        assert_eq!(admission, ["admit_writer", "admit_writer"]);
-        verify_requests(&slices);
+        assert_eq!(&requests[..2], ["lane admission", "lane admission"]);
+        verify_requests(&requests[2..]);
     }
 
     fn stop(&mut self) -> Option<thread::Result<Vec<String>>> {
@@ -252,10 +249,10 @@ fn serve(listener: TcpListener) -> Vec<String> {
 
         let (status, reply) = match request.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["GET", path, _]
-                if path.eq_ignore_ascii_case("/v1/show?key=demo%3Afixture&fmt=json") =>
+                if path.eq_ignore_ascii_case("/v1/show?key=demo%3aFIXTURE&fmt=json") =>
             {
-                requests.push("admit_writer".to_owned());
-                ("200 OK", json!({"work_exists":{"lanes":[]}}))
+                requests.push("lane admission".to_owned());
+                ("200 OK", json!({"work_exists": {"lanes": []}}))
             }
             ["GET", path, _] => {
                 let key = path
