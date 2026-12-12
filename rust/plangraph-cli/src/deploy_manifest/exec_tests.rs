@@ -22,6 +22,29 @@ fn manifest(bins: &[&str]) -> Manifest {
     Manifest::parse(&text).unwrap()
 }
 
+/// Invalid escapes in an executable prevent the scan from producing consumers.
+#[test]
+fn malformed_executable_escapes_report_the_unit_and_line() {
+    for executable in [
+        r"/opt/\u00zz/short",
+        r"/opt/\x00/nul",
+        r"/opt/\000/nul",
+        r"/opt/\u0000/nul",
+        r"/opt/\U00000000/nul",
+        r"/opt/\U00110000/range",
+        r"/opt/\q/unknown",
+        r"/opt/\x1/short",
+    ] {
+        let (dir, shipped) = units(&format!("ExecCondition={executable}\n"));
+        let error = super::scan::consumers(dir.path(), &shipped).unwrap_err();
+        assert!(
+            error.contains("systemd/u.service:2") && error.contains("executable"),
+            "{error}"
+        );
+    }
+}
+
+/// Bytes and Unicode escape forms decode to the same executable paths.
 #[test]
 fn unicode_and_byte_escapes_are_decoded_before_the_path_is_judged() {
     let (dir, shipped) = units(
@@ -29,8 +52,7 @@ fn unicode_and_byte_escapes_are_decoded_before_the_path_is_judged() {
          ExecStartPre=\"\\U0000002fopt/bin/wide\"\n\
          ExecStartPost=/opt/caf\\xc3\\xa9/bytes\n\
          ExecStop=/opt/caf\\303\\251/octal\n\
-         ExecReload=/opt/caf\\u00e9/uni\n\
-         ExecCondition=/opt/\\u00zz/short\n",
+         ExecReload=/opt/caf\\u00e9/uni\n",
     );
     let found = super::scan::consumers(dir.path(), &shipped).unwrap();
     let paths: BTreeSet<&str> = found.iter().map(|c| c.path.as_str()).collect();
@@ -42,14 +64,13 @@ fn unicode_and_byte_escapes_are_decoded_before_the_path_is_judged() {
             "/opt/caf\u{e9}/bytes",
             "/opt/caf\u{e9}/octal",
             "/opt/caf\u{e9}/uni",
-            "/opt/\\u00zz/short",
         ]),
         "xc3 xa9 is the one character U+00E9, not two"
     );
     // Through the manifest: the decoded path is named until the entry declares it.
-    let m = manifest(&["pg-spawnd", "wide", "bytes", "octal", "uni", "short"]);
+    let m = manifest(&["pg-spawnd", "wide", "bytes", "octal", "uni"]);
     let problems = m.consumer_problems(&found);
-    assert_eq!(problems.len(), 6, "{problems:?}");
+    assert_eq!(problems.len(), 5, "{problems:?}");
     assert!(problems.iter().any(|p| p.contains("/opt/bin/pg-spawnd")));
     assert!(problems.iter().any(|p| p.contains("/opt/caf\u{e9}/bytes")));
     let declared = Manifest::parse(
