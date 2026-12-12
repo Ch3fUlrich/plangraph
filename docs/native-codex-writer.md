@@ -399,7 +399,10 @@ The lifecycle integration fixture supplies its cards from Rust and gives a reaso
 for testing bases on the fixture's pushed and host-local refs.
 Batch completion requires a disposition for each admitted item key. Headings in
 item descriptions do not add assignments to an admitted batch. The supervisor
-checks the same status path it publishes in the writer record.
+checks the same status path it publishes in the writer record. When items
+remain open and the writer reports a `BLOCKED` reason, the supervisor records
+that reason with the outstanding keys and ends the attempt before review or
+checks.
 
 After the lint and build steps pass, fast checks run each selected test step.
 A red receipt lists the failed steps, and the closing test block names the
