@@ -130,8 +130,11 @@ The branch names are fixed (owner, 2026-12-11); no other name is made up for a t
 
 Work moves `batch -> alpha -> beta -> main`. Dated train names (`train-1211a`) and "side-main" are retired: a text
 that still uses them means `beta` and `alpha`. To the owner a train is named by its branch and pull request number.
-After a landing, main is merged into alpha and `beta` is cut anew. While the batches in alpha cannot be separated,
-`beta` is alpha's whole tip, and the report says so and why.
+After a landing, merge main into alpha. Cut and publish the next candidate with
+`plangraph land-train tick`. Use `plangraph land-train drive` to recover a red train and
+advance a green one. The driver builds recovery candidates from the eligible parts and
+keeps the failure evidence with the red part. A dependency that cannot replay independently
+waits for its named prerequisite.
 
 - **`alpha`** gathers all implemented work; **`beta`** is the next train for main (owner, 2026-12-11). Alpha is the top
   of one growing stack: main, then the waiting trains, then everything newer. Nothing in it waits for what is below.
@@ -144,7 +147,10 @@ After a landing, main is merged into alpha and `beta` is cut anew. While the bat
   4. A red that alpha shows without the batch is alpha's, not the writer's: the batch still goes to review.
   5. A batch that still fails after two fix rounds or 30 minutes is taken out by a revert on alpha; its items reopen
      and the batches after it stay. A later repair restores the change explicitly: git remembers the reverted merge.
-  6. Reviews and small tests run on the batch's own change; the full test run only on beta.
+  6. Run only the named failing tests first and rerun them until green. Run the affected
+     suite once after they pass. Reserve a full CI run for the train. When a failure needs
+     a Python change, port the behavior and its tests to Rust in that batch, switch the
+     callers to Rust and delete the Python implementation.
   7. Beta holds accepted batches only and leaves a stuck one behind: four batches, one more after a green train, half
      after a red one, never over eight. Alpha has no limit. At most two trains are in the full run; the review of a
      train runs beside its CI; the first that is green and accepted lands, the other is put on the new main. A batch

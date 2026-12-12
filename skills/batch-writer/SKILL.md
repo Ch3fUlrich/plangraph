@@ -23,10 +23,11 @@ Use LSP for symbol navigation or `pg-ctx nav <symbol|path|key>` in Codex and agy
    If a follow-up names a brief file, open it for the item text and Run values.
    The brief carries the whole item text; if it is missing, report `BLOCKED` with the
    missing brief or item key.
-2. Test first: write the test, see it fail for the right reason, then make the smallest
-   change that passes. All code is Rust with Rust tests and Python is frozen: a fix to
-   Python becomes a Rust implementation and the Python is deleted (AGENTS.md, Language);
-   no new line in `tools/new_code_allowlist.txt` without an operator D-id.
+2. Run only the named failing tests first. Fix and rerun them until green, then run the
+   broader affected suite once. For a new regression, write the test and see it fail for
+   the right reason before fixing it. For a Python fix, port the behavior and its tests to Rust,
+   switch callers to Rust and delete the Python (AGENTS.md, Language). No new line in
+   `tools/new_code_allowlist.txt` without an operator D-id.
 3. Stay inside the item's files. One implementation per capability: extend what exists,
    add no second copy.
    For a failing test or review finding, commit a regression test for the whole class and record the search in the commit body as `Class-Search: <pattern> -> <n> hits, <m> changed`.
