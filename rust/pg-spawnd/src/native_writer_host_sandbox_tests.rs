@@ -395,6 +395,7 @@ fn prepare_context_runs_pg_ctx_from_the_recorded_path_in_the_run_worktree() {
     assert_eq!(host.prepare_context(&commit).unwrap(), None);
 }
 
+/// A lab writer uses the Landlock wrapper on Linux and fails closed elsewhere.
 #[test]
 fn lab_writer_wraps_the_native_command_in_the_worker_jail() {
     let dir = tempfile::tempdir().unwrap();
@@ -411,11 +412,15 @@ fn lab_writer_wraps_the_native_command_in_the_worker_jail() {
         jail_bin: Some(std::env::current_exe().unwrap()),
         ..Default::default()
     };
-    let command = host
-        .writer_command(std::env::current_exe().unwrap(), None, run)
-        .unwrap();
-    assert_eq!(command.get_program(), "systemd-run");
-    let args = command.get_args().collect::<Vec<_>>();
-    assert!(args.contains(&std::ffi::OsStr::new("--proc-self")));
-    assert!(args.contains(&std::ffi::OsStr::new("--rw")));
+    let command = host.writer_command(std::env::current_exe().unwrap(), None, run);
+    #[cfg(target_os = "linux")]
+    {
+        let command = command.unwrap();
+        assert_eq!(command.get_program(), "systemd-run");
+        let args = command.get_args().collect::<Vec<_>>();
+        assert!(args.contains(&std::ffi::OsStr::new("--proc-self")));
+        assert!(args.contains(&std::ffi::OsStr::new("--rw")));
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(command.unwrap_err(), "lab writer requires Linux Landlock");
 }
