@@ -10,6 +10,7 @@ pub mod build;
 #[cfg(test)]
 mod build_tests;
 mod chain;
+mod ci_full;
 pub mod cli;
 pub mod combine;
 mod cut;
@@ -67,6 +68,8 @@ mod finish_cli;
 pub mod finish_row;
 mod full_stamp;
 pub mod git;
+mod go_collect;
+mod go_collect_cli;
 mod go_statement;
 #[cfg(test)]
 mod go_statement_tests;
