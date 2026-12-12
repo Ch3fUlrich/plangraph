@@ -1,5 +1,32 @@
 use super::*;
 
+#[test]
+fn batch_driver_records_an_explicit_block_before_any_gate() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut driver = Fake {
+        statuses: vec!["DONE demo:ONE final-head\nBLOCKED dependency unavailable\n"],
+        ..fake()
+    };
+    let record = run(
+        &mut driver,
+        json!({
+            "item_keys": ["demo:ONE", "demo:TWO"],
+            "writer_status_path": temp.path().join("status.txt"),
+        }),
+        "Batch writer\n# Run values\n# Items",
+    );
+
+    assert_eq!(driver.calls, [None]);
+    assert!(driver.reviews.is_empty());
+    assert!(driver.stamped.is_empty());
+    assert!(driver.pushed.is_empty());
+    assert_eq!(record["exit_code"], 7);
+    assert_eq!(
+        record["reason"],
+        "batch blocked with demo:TWO outstanding: dependency unavailable"
+    );
+}
+
 /// Run a batch that must report a key admitted after its existing commit.
 pub(super) fn typed_steer_batch() -> (Fake, Value) {
     let temp = tempfile::tempdir().unwrap();

@@ -8,7 +8,7 @@ use super::{
 use serde_json::{json, Value};
 use std::{io::Read, path::Path};
 
-/// Collect item dispositions from the batch's status artifact.
+/// Collect outstanding items or report why the writer cannot finish them.
 fn unreported_items(record: &Value) -> Result<Vec<String>, (i32, String)> {
     let brief = record["manifest"]["brief"].as_str().unwrap_or_default();
     if crate::role_header::skill_name(brief) != "batch-writer" {
@@ -43,7 +43,23 @@ fn unreported_items(record: &Value) -> Result<Vec<String>, (i32, String)> {
             declared.remove(key);
         }
     }
-    Ok(declared.into_iter().collect())
+    let outstanding: Vec<_> = declared.into_iter().collect();
+    if !outstanding.is_empty() {
+        let blocked = status
+            .lines()
+            .filter_map(|row| row.strip_prefix("BLOCKED ").map(str::trim))
+            .find(|reason| !reason.is_empty());
+        if let Some(reason) = blocked {
+            return Err((
+                7,
+                format!(
+                    "batch blocked with {} outstanding: {reason}",
+                    outstanding.join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(outstanding)
 }
 
 /// Continue a batch after a commit or the first time an admitted key needs a status line.
