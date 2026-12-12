@@ -1,14 +1,19 @@
 use super::{output, Result, POOL_BUSY};
 use pg_worker_core::{cargo_pool, fast_check_stamp as receipt, git::git, worktree};
-use std::process::ExitStatus;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+use std::{
+    process::ExitStatus,
+    time::{Duration, Instant},
+};
 
 /// The child writes one `check` line per executed step into the file this variable names.
 pub(super) const RESULTS_ENV: &str = "PG_FAST_CHECK_RESULTS";
+/// Remaining shared lease and compiler-admission budget, handed to the owned child.
+pub(super) const PREPARE_MILLIS: &str = "PG_FAST_CHECK_PREPARE_MILLIS";
 
 /// The nested check inherits the results file from its owning check process.
 #[cfg(target_os = "linux")]
@@ -102,12 +107,12 @@ fn lease_slot(
     root: &Path,
     pin: &pg_worker_core::cargo_build_target::Placement,
     head: &str,
+    wait: Option<Duration>,
 ) -> Result<cargo_pool::SlotLease> {
     #[cfg(target_os = "linux")]
     let mount = pg_worker_core::cargo_cache::BuildMount::open(pin).map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "linux"))]
     let mount = None;
-    let wait = super::target::configured_slot_wait()?;
     super::target::resolve_cargo_target(
         root,
         &pin.primary,
@@ -141,11 +146,26 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
         git(root, &["rev-parse", "--local-env-vars"]).map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     // Only a numbered slot has a persistent checkout.
-    let lease = if super::gate::selector_at(root, &head)? {
+    let selector = super::gate::selector_at(root, &head)?;
+    let lease_started = Instant::now();
+    let wait = if selector {
+        super::target::configured_slot_wait()?
+    } else {
+        None
+    };
+    let lease = if selector {
+        super::readiness::phase(
+            "lease",
+            "started",
+            lease_started,
+            None,
+            None,
+            serde_json::Value::Null,
+        );
         if let Some(slot) = super::target::Held::from_supervisor(&pin.primary)? {
             Some(slot)
         } else {
-            lease_slot(root, &pin, &head)
+            lease_slot(root, &pin, &head, wait)
                 .map_err(|error| match error.split_once('\n') {
                     // Keep the holders with the busy outcome of the owned check.
                     Some((summary, holders)) if summary.starts_with(POOL_BUSY) => {
@@ -162,6 +182,17 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     } else {
         None
     };
+    if selector {
+        let slot = lease.as_ref().map(super::target::SlotRef::slot_index);
+        super::readiness::phase(
+            "lease",
+            "completed",
+            lease_started,
+            slot,
+            None,
+            serde_json::Value::Null,
+        );
+    }
     let owned = match &lease {
         Some(lease) if lease.warm_slot() => {
             let src = slot_checkout(&lease.path)?;
@@ -205,6 +236,13 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
             return Err("FC-REFUSED: check shares the source worktree identity".into());
         }
         verify_checkout(&checkout, &identity, &head, &tree)?;
+        check.env(
+            PREPARE_MILLIS,
+            wait.unwrap_or(super::readiness::DEFAULT_PREPARE_BUDGET)
+                .saturating_sub(lease_started.elapsed())
+                .as_millis()
+                .to_string(),
+        );
         let status = pin.revalidate().and_then(|()| check.status());
         verify_checkout(&checkout, &identity, &head, &tree)?;
         status.map_err(|error| error.to_string())

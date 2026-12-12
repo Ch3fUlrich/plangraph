@@ -796,6 +796,7 @@ case "$1" in
 clippy) test -z "$FAIL_CLIPPY";;
 test)
     case " $* " in *' --no-fail-fast '*) ;; *) exit 4;; esac
+    case " $* " in *' --no-run '*) exit 0;; esac
     echo 'test red_fixture ... FAILED'
     echo 'test result: FAILED. 0 passed; 1 failed'
     echo 'error: test failed, to rerun pass `-p case --test red`' >&2
@@ -862,4 +863,90 @@ fn fast_checks_selects_unit_tests_included_from_a_support_file() {
         command.contains("cold_start_has_independent_run_budget"),
         "{command}"
     );
+}
+
+/// Cargo admission is distinct from the observed execution of a selected harness.
+#[cfg(unix)]
+#[test]
+fn cargo_preparation_reports_cache_before_a_harness_can_run() {
+    use pg_worker_core::executable_test_support::write_script;
+    let path = std::env::var_os("PATH").expect("test executable search path");
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let cache = tempfile::tempdir().unwrap();
+    git(root, &["init", "-q"]);
+    for (name, content) in [
+        ("tools/ci_select.py", "print('rust=true')\n"),
+        ("tools/split/scrub_check.py", ""),
+        ("tools/check_file_size.py", ""),
+        ("tools/check_changelog_docs.py", ""),
+        ("tools/ci_commit_gate.py", ""),
+        ("rust/Cargo.toml", "[workspace]\nmembers = ['demo']\n"),
+        ("rust/demo/Cargo.toml", "[package]\nname = 'demo'\n"),
+        ("rust/demo/tests/selected.rs", "// base\n"),
+        ("rust/worker/Cargo.toml", "[package]\nname = 'pg-worker'\n"),
+        (
+            "rust/spikes/temporal-spike/Cargo.toml",
+            "[package]\nname = 'temporal-spike'\n",
+        ),
+    ] {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("rust/demo/tests/selected.rs"), "// candidate\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "test"]);
+    let bin = tempfile::tempdir().unwrap();
+    write_script(
+        bin.path(),
+        "python3",
+        "#!/bin/sh\ncase \"$1\" in tools/ci_select.py) echo rust=true;; esac\n",
+    );
+    write_script(
+        bin.path(),
+        "cargo",
+        r#"#!/bin/sh
+case " $* " in
+  *" test "*" --no-run "*)
+    printf '{"reason":"compiler-artifact","fresh":false}\n';;
+  *" test "*) printf '     Running tests/selected.rs (selected)\n' >&2
+              printf 'running 1 test\ntest result: ok. 1 passed; 0 failed;\n';;
+esac
+"#,
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin.path().to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .unwrap();
+    let mut launch = fast_checks_with_fixture_target(&cache.path().join("target"));
+    launch
+        .current_dir(root)
+        .args(["fast-checks", "--owned-worktree", "--base", &base])
+        .env("PATH", path)
+        .env("CARGO_HOME", bin.path())
+        .env("HOME", bin.path())
+        .env("PG_FAST_CHECK_SLOT_WAIT_S", "90");
+    let output = launch.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("FAST-CHECK-PHASE "))
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    let cache = rows
+        .iter()
+        .position(|r| r["cache_readiness"] == "rebuilt")
+        .unwrap();
+    let test = rows
+        .iter()
+        .position(|r| r["phase"] == "test" && r["tests_started"] == 1)
+        .unwrap();
+    assert!(cache < test, "{text}");
+    assert_eq!(rows[cache]["slot"], rows[test]["slot"]);
+    assert_eq!(rows[test]["binary"], "tests/selected.rs");
 }

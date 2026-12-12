@@ -265,15 +265,47 @@ fn run_step_with_state(
     cargo_pool::configure_build_command(command, lease.primary(), cargo_pool::host_cores(), None)?;
     let started = Instant::now();
     let mut child = spawn_retrying(command.stderr(Stdio::piped()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .map(|stdout| std::thread::spawn(move || observe_tests(std::io::BufReader::new(stdout))));
+    let slot = lease.slot_index();
+    let label = command
+        .get_args()
+        .collect::<Vec<_>>()
+        .join(std::ffi::OsStr::new(" "));
+    let pair = std::sync::Arc::new(std::sync::Mutex::new(
+        super::readiness::HarnessStarts::default(),
+    ));
+    let observe = move |line: &str, is_stdout: bool| {
+        let mut pair = pair.lock().unwrap_or_else(|error| error.into_inner());
+        let matched = if is_stdout {
+            pair.count(line)
+        } else {
+            pair.binary(line)
+        };
+        if let Some((binary, count)) = matched {
+            super::readiness::phase(
+                "test",
+                "started",
+                started,
+                Some(slot),
+                label.to_str(),
+                serde_json::json!({"binary": binary, "tests_started": count}),
+            );
+        }
+    };
+    let observe_stdout = observe.clone();
+    let stdout = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            observe_tests(std::io::BufReader::new(stdout), |line| {
+                observe_stdout(line, true)
+            })
+        })
+    });
     let stderr = child.stderr.take().expect("piped stderr");
     let reader = std::thread::spawn(move || {
-        observe_stderr(std::io::BufReader::new(stderr), || {
-            started.elapsed().as_millis() as u64
-        })
+        observe_stderr(
+            std::io::BufReader::new(stderr),
+            || started.elapsed().as_millis() as u64,
+            |line| observe(line, false),
+        )
     });
     let status = child.wait()?;
     let build_ms = (started.elapsed().as_millis() as u64).max(1);
@@ -415,12 +447,14 @@ fn split_packages(command: &Command) -> Option<Vec<Command>> {
 }
 
 /// Echo the test process and capture its per-binary result lines.
-fn observe_tests(mut reader: impl BufRead) -> red::RustFailures {
+fn observe_tests(mut reader: impl BufRead, mut on_line: impl FnMut(&str)) -> red::RustFailures {
     let mut observed = red::RustFailures::default();
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
         let _ = std::io::stdout().write_all(&line);
-        observed.observe(&String::from_utf8_lossy(&line));
+        let text = String::from_utf8_lossy(&line);
+        on_line(&text);
+        observed.observe(&text);
         line.clear();
     }
     observed
@@ -454,6 +488,7 @@ fn zero_test_status() -> std::process::ExitStatus {
 fn observe_stderr(
     mut reader: impl BufRead,
     mut now_ms: impl FnMut() -> u64,
+    mut on_line: impl FnMut(&str),
 ) -> (LockWaitTracker, Vec<String>) {
     let mut tracker = LockWaitTracker::default();
     let mut binaries = Vec::new();
@@ -462,6 +497,7 @@ fn observe_stderr(
         let _ = std::io::stderr().write_all(&line);
         let text = String::from_utf8_lossy(&line);
         tracker.observe(&text, now_ms());
+        on_line(&text);
         if let Some(binary) = red::cargo_target(&text) {
             if !binaries.contains(&binary) {
                 binaries.push(binary);
@@ -710,7 +746,7 @@ fn run_step_records_lock_wait_sample_only_for_cargo_steps() {
     let state = tmp.path().join("state");
     let stderr = b"Blocking waiting for file lock on build directory\n   Compiling x\n";
     let mut timestamps = [20, 180].into_iter();
-    let (elapsed, _) = observe_stderr(stderr.as_slice(), || timestamps.next().unwrap());
+    let (elapsed, _) = observe_stderr(stderr.as_slice(), || timestamps.next().unwrap(), |_| {});
     let (events, waited) = elapsed.finish(200);
     assert_eq!(events, 1);
     assert!(waited >= 150);
