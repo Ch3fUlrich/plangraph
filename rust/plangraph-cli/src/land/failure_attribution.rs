@@ -1,29 +1,39 @@
-//! Attribute named failures from one exact Tests attempt using the frozen train's own diffs.
+//! Attribute named failures from one exact Tests attempt using part CI and frozen own-file diffs.
 use super::train::{Manifest, PartIn};
 use super::{build, cli, git, split};
 use crate::ci_watch::{
     github::{Gh, Github},
-    logs,
+    logs, open_heads,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// Return a part only if every reported failure points to the same exclusive owner.
+/// Omit a part and its stack when the available evidence identifies one owner for every failure.
 pub(super) fn attribute(
     repo: &Path,
     manifest: &Manifest,
     tests: &BTreeSet<String>,
+    part_failures: &BTreeMap<String, BTreeSet<u64>>,
 ) -> Result<Option<(u64, Vec<PartIn>)>, String> {
     let owners = build::part_path_owners(repo, manifest)?;
     let mut matched = None;
     for test in tests {
-        let Some(path) = test.split("::").next().filter(|path| path.ends_with(".py")) else {
+        let file_owner = test
+            .split("::")
+            .next()
+            .filter(|path| path.ends_with(".py"))
+            .and_then(|path| owners.get(path.as_bytes()))
+            .and_then(|candidates| match candidates.as_slice() {
+                [pr] => Some(*pr),
+                _ => None,
+            });
+        let mut candidates = part_failures.get(test).cloned().unwrap_or_default();
+        candidates.extend(file_owner);
+        if candidates.len() != 1 {
             return Ok(None);
-        };
-        let Some([pr]) = owners.get(path.as_bytes()).map(Vec::as_slice) else {
-            return Ok(None);
-        };
-        if matched.replace(*pr).is_some_and(|previous| previous != *pr) {
+        }
+        let pr = *candidates.first().expect("a unique candidate");
+        if matched.replace(pr).is_some_and(|previous| previous != pr) {
             return Ok(None);
         }
     }
@@ -87,7 +97,7 @@ fn attempt_tests(
 }
 
 /// Read a frozen train and print a fresh build command after removing the implicated stack.
-pub(super) fn run(flags: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
     let need = |flag: &str| {
         flags
             .get(flag)
@@ -129,14 +139,16 @@ pub(super) fn run(flags: &BTreeMap<String, String>) -> Result<Vec<String>, Strin
     let mut gh = Gh {
         repo: crate::ci_watch::github::repository(&origin)?,
     };
-    let Some((pr, remaining)) = attribute(
-        repo,
-        &manifest,
-        &attempt_tests(&mut gh, &manifest, run, attempt)?,
-    )?
-    else {
+    let tests = attempt_tests(&mut gh, &manifest, run, attempt)?;
+    let heads = manifest
+        .parts
+        .iter()
+        .map(|part| (part.pr, part.head.as_str()))
+        .collect();
+    let part_failures = open_heads::part_failure_owners(home, &gh.repo, &heads)?;
+    let Some((pr, remaining)) = attribute(repo, &manifest, &tests, &part_failures)? else {
         return Ok(vec![format!(
-            "{candidate}: missing unique test ownership in the frozen part diffs"
+            "{candidate}: missing unique test ownership in part CI evidence or frozen test-file diffs"
         )]);
     };
     if remaining.is_empty() {
@@ -280,7 +292,7 @@ mod tests {
         retained.own_base = Some(base.clone());
         let attribute = |ids: &[&str]| {
             let tests = ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
-            attribute(fx.path(), &manifest, &tests).unwrap()
+            attribute(fx.path(), &manifest, &tests, &BTreeMap::new()).unwrap()
         };
         let (pr, rest) = attribute(&["test_root.py::test_a"]).unwrap();
         assert_eq!(pr, 1);
@@ -289,5 +301,33 @@ mod tests {
         assert!(attribute(&["test_unknown.py::test_a"]).is_none());
         assert!(attribute(&["test_shared.py::test_a"]).is_none());
         assert!(attribute(&["test_root.py::test_a", "test_other.py::test_b"]).is_none());
+    }
+
+    #[test]
+    fn exact_part_ci_can_attribute_an_unchanged_test_but_conflicts_are_ambiguous() {
+        let fx = Fx::new();
+        let base = fx.base();
+        let left = fx.commit(&base, "left.txt", "left\n");
+        let right = fx.commit(&base, "test_right.py", "right\n");
+        let parts = vec![part(1, &left, None), part(2, &right, None)];
+        let manifest = build::build(&fx.input(parts, "", None))
+            .unwrap()
+            .manifest
+            .unwrap();
+        let unchanged = "test_existing.py::test_regression".to_owned();
+        let right_test = "test_right.py::test_regression".to_owned();
+        let evidence = BTreeMap::from([
+            (unchanged.clone(), BTreeSet::from([1])),
+            (right_test.clone(), BTreeSet::from([1])),
+        ]);
+        let attribute_one =
+            |test| attribute(fx.path(), &manifest, &BTreeSet::from([test]), &evidence).unwrap();
+        let (owner, remaining) = attribute_one(unchanged).unwrap();
+        assert_eq!(owner, 1);
+        assert_eq!(
+            remaining.iter().map(|part| part.pr).collect::<Vec<_>>(),
+            [2]
+        );
+        assert!(attribute_one(right_test).is_none());
     }
 }
