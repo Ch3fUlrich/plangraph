@@ -32,7 +32,8 @@ cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli -
 They fail for a unit file or binary target the manifest does not name, for an entry whose file is not tracked, for a
 program a unit runs (`Exec*`, any directory) from a path its binary entry does not declare for the unit's roles, for an
 `EnvironmentFile` its entry omits, and for a template or `@NAME@` placeholder unit without an installer or with an
-installer script Git does not track. Nothing in them reads systemd. The
+installer script Git does not track. An invalid escape, NUL, or invalid UTF-8 in
+an executable path stops the scan with the unit and line number. Nothing in them reads systemd. The
 tables below describe the units; the manifest decides where they are installed.
 
 `plangraph deploy-status` shows how long an entry has been observed not live.
