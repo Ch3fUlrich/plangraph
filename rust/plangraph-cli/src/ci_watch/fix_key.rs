@@ -43,11 +43,15 @@ pub(super) fn belongs_to_main(repo: &str, task: &Task) -> bool {
     }
     let key = failure_key(repo, "main", &task.job, &task.test);
     let legacy = fix_key(repo, "main", &task.test);
-    [key, legacy].iter().any(|key| {
-        task.key
-            .strip_prefix(key.as_str())
-            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with("-e"))
-    })
+    [key, legacy]
+        .iter()
+        .any(|key| matches_episode(&task.key, key))
+}
+
+/// Match a persisted fix key at its base or in a subsequent episode.
+pub(super) fn matches_episode(key: &str, base: &str) -> bool {
+    key.strip_prefix(base)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with("-e"))
 }
 
 /// Share an open key across the scanner and main-freeze, including older ledger rows.

@@ -463,7 +463,7 @@ pub(super) fn run_inner(
         return super::join_check::run_cli(&flags, python);
     }
     if cmd == "attribute-failure" {
-        return super::failure_attribution::run(&flags);
+        return super::failure_attribution::run(home, &flags);
     }
     if cmd == "joined-tree" {
         return super::join_check::tree_cli(&flags, python);

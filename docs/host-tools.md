@@ -369,6 +369,9 @@ acknowledges a known recurrence. CI Watch's open fix items also cover their
 matching jobs. Use `plangraph oversight ack ID --item KEY` to acknowledge a
 finding in the local inbox.
 
+Train failure attribution can also use named failures in the local CI Watch
+ledger that match a train part's frozen PR and head.
+
 Resume digests can call `plangraph oversight inbox --role overseer --open`.
 CI Watch sends same-attempt Rust timeout advisories to this inbox after a
 successful CI run. The finding includes the run, attempt and test timings.

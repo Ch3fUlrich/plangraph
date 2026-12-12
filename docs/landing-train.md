@@ -465,11 +465,13 @@ build's `--base`, `--name`, unused `--parts` output path, `--accept-dir`,
 `--resolution-log` for a train with adopted conflict resolutions.
 
 The command checks the train replay and reads the failed jobs of that exact
-attempt. When every reported failure has a pytest path owned exclusively by
-the same part, it prints the part number and writes the remaining parts and
-their original replay bases to `--parts`. The printed build command uses the
-new base and selection and goes through the normal admission checks. Failures
-without a unique owner leave the selection unwritten. If all parts depend on
+attempt. It checks the CI Watch ledger for the same named test on each part's
+frozen PR head and checks which part exclusively changed the pytest file.
+When the evidence identifies the same single part for every failure, the
+command prints that part number and writes the remaining parts and their
+original replay bases to `--parts`. The printed build command uses the new
+base and selection and goes through the normal admission checks. Missing or
+conflicting evidence leaves the selection unwritten. If all parts depend on
 the implicated part, there is no independent train to build.
 
 ## Check the fleet before landing
