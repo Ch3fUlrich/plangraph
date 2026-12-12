@@ -267,8 +267,12 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
         },
         Ok(ledger) => {
             for row in &ledger.rows {
+                let age = row
+                    .not_live_age(ledger.written_at, ledger.written_at)
+                    .map(|seconds| format!(" (not live for {seconds}s)"))
+                    .unwrap_or_default();
                 println!(
-                    "{} {:?} {}",
+                    "{} {:?} {}{age}",
                     row.entry.key, row.entry.state, row.entry.reason
                 );
             }

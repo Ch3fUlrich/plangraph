@@ -141,6 +141,59 @@ fn status_full_writes_current_pins() {
     assert!(unknown.reason.unwrap().contains("manifest.toml"));
 }
 
+/// A sampling failure does not give an overdue deployment a new grace period.
+#[test]
+fn an_unreadable_sample_preserves_the_landing_deadline() {
+    let fixture = Fixture::new();
+    let run = || {
+        let output = fixture
+            .command()
+            .args(["deploy-status", "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Ledger>(&output.stdout).unwrap()
+    };
+    let mut first = run();
+    let since = first.written_at - 90_000;
+    first.rows[0].not_live_since = Some(since);
+    fixture.save(&first);
+
+    let manifest = fixture.repo.join("deploy/manifest.toml");
+    let content = std::fs::read(&manifest).unwrap();
+    std::fs::remove_file(&manifest).unwrap();
+    for _ in 0..2 {
+        let missing = run();
+        assert!(missing.pins.is_none());
+        assert!(missing.reason.is_some());
+    }
+    std::fs::write(manifest, content).unwrap();
+
+    assert_eq!(run().rows[0].not_live_since, Some(since));
+    let status = fixture.command().arg("deploy-status").output().unwrap();
+    assert!(status.status.success(), "{status:?}");
+    let status = String::from_utf8(status.stdout).unwrap();
+    let age = status
+        .lines()
+        .find(|line| line.starts_with("binary:sample/sample "))
+        .and_then(|line| line.rsplit_once(" (not live for "))
+        .and_then(|(_, age)| age.strip_suffix("s)"))
+        .and_then(|age| age.parse::<i64>().ok());
+    assert!(age.is_some_and(|age| age >= 90_000), "{status}");
+
+    let output = fixture
+        .command()
+        .args(["land-train", "deploy-guard", "--repo"])
+        .arg(&fixture.repo)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("deploy_not_live"),
+        "{output:?}"
+    );
+}
+
 #[test]
 fn fleet_check_prints_the_ledger_it_writes_as_one_json_line() {
     let fixture = Fixture::new();

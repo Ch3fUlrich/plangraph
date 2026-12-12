@@ -37,6 +37,15 @@ pub struct Row {
     pub not_live_since: Option<i64>,
 }
 
+impl Row {
+    /// Elapsed time from a valid observation at or before the sample and current time.
+    pub(crate) fn not_live_age(&self, sampled_at: i64, now: i64) -> Option<i64> {
+        self.not_live_since
+            .filter(|since| (1..=sampled_at.min(now)).contains(since))
+            .map(|since| now - since)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ledger {
@@ -61,10 +70,15 @@ impl Ledger {
         ))?)
     }
 
+    /// Whether the ledger can serve as current evidence for the fleet.
     pub(crate) fn complete(&self) -> bool {
+        self.reason.is_none() && self.valid_rows()
+    }
+
+    /// Validate the row keys independently of whether the host could take a sample.
+    fn valid_rows(&self) -> bool {
         let mut keys = BTreeSet::new();
         self.schema == 1
-            && self.reason.is_none()
             && !self.rows.is_empty()
             && self
                 .rows
@@ -85,24 +99,40 @@ impl Ledger {
         Ok(self)
     }
 
+    /// Carry forward the age of entries that were never observed live again.
     fn keep_pending_since(&mut self, previous: &Self) {
-        if !previous.complete() || previous.pins.is_none() {
+        if !previous.valid_rows() || (previous.pins.is_none() && previous.reason.is_none()) {
             return;
         }
         let pending: BTreeMap<_, _> = previous
             .rows
             .iter()
-            .filter(|row| row.entry.state != Live::Live)
-            .filter_map(|row| {
-                row.not_live_since
-                    .filter(|age| (1..=previous.written_at).contains(age))
-                    .map(|age| (&row.entry.key, age))
+            .filter(|row| {
+                row.entry.state != Live::Live
+                    && row
+                        .not_live_age(previous.written_at, previous.written_at)
+                        .is_some()
             })
+            .map(|row| (&row.entry.key, row))
             .collect();
+        if self.reason.is_some() {
+            // Failed snapshots can preserve history but cannot certify an entry's current state.
+            self.rows = pending
+                .into_values()
+                .cloned()
+                .map(|mut row| {
+                    row.entry.state = Live::Unknown;
+                    row.entry.reason =
+                        "host sample unavailable; age from earlier observation".into();
+                    row
+                })
+                .collect();
+            return;
+        }
         for row in &mut self.rows {
             if row.entry.state != Live::Live {
-                if let Some(since) = pending.get(&row.entry.key) {
-                    row.not_live_since = Some(*since);
+                if let Some(prior) = pending.get(&row.entry.key) {
+                    row.not_live_since = prior.not_live_since;
                 }
             }
         }
