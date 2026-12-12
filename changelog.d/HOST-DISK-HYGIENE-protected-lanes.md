@@ -1,0 +1,1 @@
+- **HOST-DISK-HYGIENE:** Lane cleanup checks site project protection for the checkout and its verified remote destination before classifying a lane for deletion. Protected lanes stay in place in report and apply modes. Deploy by rebuilding and reinstalling `plangraph`.

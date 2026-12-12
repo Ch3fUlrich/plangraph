@@ -82,7 +82,10 @@ pub(crate) fn verify_checkout(tree: &Worktree) -> io::Result<()> {
 /// No --force, and branch deletion compares the recorded SHA atomically.
 pub fn remove(repo: &Path, tree: &Worktree) -> io::Result<()> {
     verify_checkout(tree)?;
-    git(repo, &["worktree", "remove", "--", &tree.path])?;
+    let path = Path::new(&tree.path);
+    crate::cleanup_policy::remove(path, Some(repo), None, "merged-worktree-sweep", || {
+        git(repo, &["worktree", "remove", "--", &tree.path]).map(drop)
+    })?;
     if let Some(branch) = &tree.branch {
         git(repo, &["update-ref", "-d", branch, &tree.head])?;
     }
@@ -207,6 +210,7 @@ fn run_using(
             {
                 return Err(io::Error::other("outside exact targets"));
             }
+            crate::cleanup_policy::Policy::load()?.check(path, Some(options.repo))?;
             sweep_facts::terminal_run(options.state, path)?;
             let branch = current.branch.as_deref().unwrap_or(&current.head);
             let (protection, prs) = authority(options, branch)?;
@@ -291,6 +295,7 @@ fn run_using(
     }
     for target in options.remote_targets {
         let result = (|| -> io::Result<()> {
+            crate::cleanup_policy::Policy::load()?.check(options.repo, Some(options.repo))?;
             let (branch, sha) = target
                 .rsplit_once(':')
                 .ok_or_else(|| io::Error::other("invalid remote target"))?;

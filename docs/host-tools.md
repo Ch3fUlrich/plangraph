@@ -22,8 +22,9 @@ reports an alarm at 75% used or below 5 GiB available. At 80% used or below
 10 GB available, `--apply`
 reclaims ignored `target/`, `rust/target/`, `node_modules/`, and nested
 `__pycache__/` / `.pytest_cache/` in registered clean worktrees
-idle over 24 hours. It never removes worktrees or tracked source. Git probe
-failures skip that tree. Freed bytes count only removed rebuildable files.
+idle over 24 hours. The timer can also remove clean linked worktrees from
+terminal native runs. Git probe failures keep the affected checkout. Freed
+bytes include caches and eligible worktrees actually removed.
 The main checkout, locked trees, pinned paths, `plangraph-md-sync`, keeper
 `live-*` paths, active runs and process working directories are protected.
 The mandatory pins file is a JSON array of absolute paths exported by md-sync;
@@ -89,9 +90,12 @@ emits only the resolved paths. It never starts children.
 `PG_PROCESS_CWD_READER` can select an absolute path to an equivalent authoritative
 reader. The legacy modes return `[absolute_cwd_paths, build_running_boolean]`.
 Host release installs stage the same build of `pg-process-cwds` and
-`pg-disk-hygiene` in the user binary directory. Promote the staged helper to
-the root-owned path and verify both legacy modes and the new mode
-before deploying the delivery bridge and per-path hygiene binary. The helper
+`pg-disk-hygiene` in the user binary directory, with both artifact digests in
+the release receipt. The landed deployment for `bin:pg-process-cwds` uses
+the host's approved noninteractive privileged commands to prepare the new
+reader and atomically replace the root-owned copy. Its readback checks the
+artifact, owner, executable mode and capability. Verify both legacy modes
+and the new mode before enabling the updated hygiene service. The helper
 serves as the fallback after denied direct access and is authoritative in
 reader mode. If direct access and the reader fail, hygiene can still use readable
 process evidence for owner-private paths when all unreadable processes lack
@@ -113,6 +117,30 @@ An unreadable or malformed local record stops cleanup.
 Per-run Cargo targets inside a pool participate in the existing idle sweep.
 A live run, a lease, readable process references or a young target keeps the
 target. The pool's warm slots keep their existing capacity policy.
+
+### Project protection and removal journal
+
+Add exact repository names and absolute path globs to the JSON array at
+`$XDG_CONFIG_HOME/plangraph/protected-projects.json` (default
+`~/.config/plangraph/protected-projects.json`). This list adds to the built-in
+project protections. A protected Git owner keeps linked worktrees at other
+locations. A protected repository in a run record keeps its per-run Cargo
+target after the run ends. Invalid site protection data blocks cleanup.
+
+Dry runs report eligible paths. Actual filesystem removals write to
+`cleanup.ndjson` in Plangraph state. Records contain `path`, `repo` (null
+for unassigned shared caches), `rule`, `time`, and `event`. A
+`removal-started` row is written before the operation, followed by
+`removed` or `removal-failed`. A start row without a result marks an
+interrupted or unconfirmed removal.
+
+The disk hygiene timer checks terminal native worktrees under the run-state
+directory. A checkout must be clean, idle for three days, registered to its
+recorded repository, and contained in that repository's local
+`refs/remotes/origin/main`. Mounts, pins, process references and writer
+locks keep their existing protection. Run records and refs stay available
+for the separate approved reaper. When rolling out this version, retire the
+old site-local scheduled run-worktree reaper after verifying the Rust dry run.
 
 Install the service and 30-minute timer under `~/.config/systemd/user/` and the
 binary under `~/.local/bin`. Set `PG_REPO`, `PG_WORKTREES`, `PG_PINS` in

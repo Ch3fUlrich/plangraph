@@ -283,6 +283,7 @@ fn execute_with(
         budget,
         &checks,
         &final_protection,
+        Some(state),
     );
     let usable = std::cell::Cell::new(usable);
     report
@@ -302,7 +303,7 @@ fn execute_with(
             if at_floor || device.end_free_bytes.is_none() || (budget.clock)() >= end {
                 continue;
             }
-            let maintenance = disk_hygiene::sweep_checked(
+            let maintenance = disk_hygiene::sweep_checked_in(
                 &repo,
                 root,
                 &Guards::default(),
@@ -310,6 +311,7 @@ fn execute_with(
                 u64::MAX,
                 thresholds,
                 apply,
+                Some(state),
                 |tree| {
                     let item = Candidate::new(tree.to_path_buf(), root.clone(), SystemTime::now())?;
                     if !usable.get() || (budget.clock)() >= end {
@@ -328,6 +330,28 @@ fn execute_with(
                 report.sample_devices(free);
             }
         }
+    }
+    if usable.get() && (budget.clock)() < end {
+        let maintenance = disk_hygiene::sweep_finished_runs(
+            state,
+            &pins,
+            SystemTime::now(),
+            end,
+            apply,
+            &inventory,
+        )?;
+        if maintenance.freed_bytes != 0 {
+            use std::os::unix::fs::MetadataExt;
+            if let Some(device) = report
+                .devices
+                .get_mut(&state.join("runs").metadata()?.dev())
+            {
+                device.freed_bytes = device.freed_bytes.saturating_add(maintenance.freed_bytes);
+            }
+            report.sample_devices(free);
+        }
+        report.summary.actions.extend(maintenance.actions);
+        report.summary.skipped.extend(maintenance.skipped);
     }
     report.sync_timing(budget);
     let unreadable_own_processes = unreadable_own_processes.get();

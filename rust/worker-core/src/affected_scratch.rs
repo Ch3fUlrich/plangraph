@@ -118,8 +118,15 @@ pub(crate) fn reclaim(
     {
         return Ok(());
     }
+    let owner = crate::cleanup_policy::enclosing_repo(root)?;
+    if let Err(error) = crate::cleanup_policy::Policy::load()?.check(root, owner) {
+        report.skipped.push(format!("{} ({error})", root.display()));
+        return Ok(());
+    }
     if apply {
-        fs::remove_dir_all(root)?;
+        crate::cleanup_policy::remove(root, owner, None, "affected-test-scratch", || {
+            fs::remove_dir_all(root)
+        })?;
         report.freed_bytes = report.freed_bytes.saturating_add(bytes);
     }
     report.actions.push(format!(

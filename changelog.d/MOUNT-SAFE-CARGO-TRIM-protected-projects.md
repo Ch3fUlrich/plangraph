@@ -1,0 +1,1 @@
+- **MOUNT-SAFE-CARGO-TRIM:** Apply project protection and the cleanup journal at the guarded Cargo removal boundary used by profile fallback, per-unit trimming and disk hygiene. Deploy by rebuilding the worker and host tools.

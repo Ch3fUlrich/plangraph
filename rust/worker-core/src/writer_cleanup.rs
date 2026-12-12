@@ -9,7 +9,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 #[derive(Serialize, Deserialize)]
@@ -120,11 +120,14 @@ pub fn record_result(state: &Path, run_id: &str, blob: &SealedBlob) -> Result<Re
         bytes,
     })
 }
-fn remove(repo: &RepoEntry, checkout: &Path) -> Result<(), WriterError> {
+/// Remove an owned checkout with current project protection and the run's audit state.
+fn remove(repo: &RepoEntry, checkout: &Path, state: &Path) -> Result<(), WriterError> {
     if fs::symlink_metadata(checkout)?.file_type().is_symlink() {
         return Err(WriterError::Verify);
     }
     verify_owned(repo, checkout).map_err(|_| WriterError::Verify)?;
+    let root = Path::new(&repo.root);
+    crate::cleanup_policy::Policy::load()?.check(checkout, Some(root))?;
     crate::worktree::disk::remove_legacy_target(checkout)?;
     let mut cmd = crate::workspace_resolver::git_command(Path::new(&repo.root));
     cmd.args([
@@ -135,10 +138,20 @@ fn remove(repo: &RepoEntry, checkout: &Path) -> Result<(), WriterError> {
         "--force",
         "--",
     ]);
-    let out = cmd.arg(checkout).output()?;
-    if !out.status.success() {
-        return Err(WriterError::Git);
-    }
+    crate::cleanup_policy::remove(
+        checkout,
+        Some(root),
+        Some(state),
+        "recorded-writer-worktree",
+        || {
+            let output = cmd.arg(checkout).output()?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other("Git refused writer worktree removal"))
+            }
+        },
+    )?;
     Ok(())
 }
 #[rustfmt::skip]
@@ -162,7 +175,7 @@ pub fn remove_recorded_writer(repo: &RepoEntry, checkout: &Path, receipt: &Recor
         return Err(WriterError::Verify);
     }
     checked(&receipt.state, &record, blob)?;
-    remove(repo, checkout)
+    remove(repo, checkout, &receipt.state)
 }
 #[rustfmt::skip]
 pub fn janitor(
@@ -187,7 +200,8 @@ pub fn janitor(
                 serde_json::from_slice::<LifecycleRecord>(bytes).is_ok_and(|r| r.run_id == run && r.repo_id == record.repo_id && r.checkout == record.checkout && r.result_blob == record.result_blob)
             }) && record.result_blob.as_ref().is_some_and(|b| checked(state, &record, b).is_ok());
             let expired = |r: &LifecycleRecord| r.group_empty && r.failed_at_s.is_some_and(|s| now_s.saturating_sub(s) >= 86400);
-            let eligible = record.group_empty && (record.failed_at_s.is_none() || expired(&record)) && (expired(&record) || recorded);
+            let protected = crate::cleanup_policy::Policy::load()?.check(&record.checkout, Some(Path::new(&repo.root))).is_err();
+            let eligible = !protected && record.group_empty && (record.failed_at_s.is_none() || expired(&record)) && (expired(&record) || recorded);
             if apply && eligible {
                 if recorded {
                     let receipt = RecordedResult { state: state.into(), run_id: run.into(), bytes: receipt.ok_or(WriterError::Unrecorded)? };
@@ -198,13 +212,13 @@ pub fn janitor(
                     if !expired(&latest) || latest.checkout != record.checkout {
                         return Err(WriterError::Verify);
                     }
-                    remove(repo, &latest.checkout)?;
+                    remove(repo, &latest.checkout, state)?;
                 }
             }
             candidates.push(CleanupCandidate { run_id: run.into(), checkout: record.checkout, eligible });
         }
     }
-    if apply {
+    if apply && !crate::cleanup_policy::Policy::load()?.protects_repo(Path::new(&repo.root))? {
         let common = common(repo)?;
         let _guard = lock(&common.join("spawner-prune.lock"))?;
         let stamp = common.join("spawner-prune-day");

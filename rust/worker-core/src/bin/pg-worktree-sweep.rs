@@ -43,6 +43,7 @@ fn run() -> io::Result<()> {
         };
     }
     let (mut repo, mut roots, mut pins) = (None, Vec::new(), None);
+    let mut job_parents = Vec::new();
     let mut state = env::var_os("PLANGRAPH_SPAWN_STATE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
@@ -89,7 +90,7 @@ fn run() -> io::Result<()> {
             "--daily" => daily = true,
             "--delete-remote" => remote = true,
             "--include-merged" => include_merged = true,
-            "--repo" | "--root" | "--pins" | "--state" | "--claims-reader" => {
+            "--repo" | "--root" | "--job-parent" | "--pins" | "--state" | "--claims-reader" => {
                 let path = PathBuf::from(
                     args.next()
                         .ok_or_else(|| io::Error::other("missing value"))?,
@@ -100,6 +101,7 @@ fn run() -> io::Result<()> {
                 match flag.as_str() {
                     "--repo" => repo = Some(path),
                     "--root" => roots.push(path),
+                    "--job-parent" => job_parents.push(path),
                     "--pins" => pins = Some(path),
                     "--state" => state = Some(path),
                     _ => reader = Some(path),
@@ -115,6 +117,10 @@ fn run() -> io::Result<()> {
         return Err(io::Error::other("--delete-remote requires --apply"));
     }
     let repo = repo.ok_or_else(|| io::Error::other("--repo required"))?;
+    if !reap && !job_parents.is_empty() {
+        return Err(io::Error::other("--job-parent requires --reap"));
+    }
+    roots.extend(job_parents);
     if roots.is_empty() {
         return Err(io::Error::other("--root required"));
     }

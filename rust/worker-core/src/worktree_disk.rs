@@ -10,9 +10,17 @@ pub(crate) fn remove_legacy_target(worktree: &Path) -> io::Result<()> {
         _ => {}
     }
     let target = rust.join("target");
+    let repo = crate::cleanup_policy::enclosing_repo(worktree)?;
     match fs::symlink_metadata(&target) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(target),
-        Ok(_) => fs::remove_file(target),
+        Ok(meta) => {
+            crate::cleanup_policy::remove(&target, repo, None, "legacy-worktree-target", || {
+                if meta.is_dir() {
+                    fs::remove_dir_all(&target)
+                } else {
+                    fs::remove_file(&target)
+                }
+            })
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }

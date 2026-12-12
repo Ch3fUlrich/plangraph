@@ -261,3 +261,103 @@ fn approved_run_directory_deletion_leaves_creation_unlocked() {
     assert_eq!(reads, 2);
     assert!(report.contains("deleted") && !staged.exists(), "{report}");
 }
+
+/// The job parent participates only when supplied to the approved reaper.
+#[test]
+fn a_clean_merged_job_worktree_outside_the_regular_roots_can_complete_approved_reap() {
+    let f = Fixture::new();
+    let (parent, tree) = job_tree(&f);
+    let opts = options(&f);
+    let report = reap_with_authority(&opts, None, authority).unwrap();
+    assert!(!report.contains(&tree.to_string_lossy().into_owned()));
+    let roots = [f.root.clone(), parent];
+    let opts = Options {
+        roots: &roots,
+        ..opts
+    };
+    let report = reap_with_authority(&opts, None, authority).unwrap();
+    let plan = plan_for(&report, "would-quarantine", &tree);
+    reap_with_authority(&opts, Some(("D-123", &plan)), authority).unwrap();
+    let moved = mature_slot(&f).join("worktree");
+    let report = reap_with_authority(&opts, None, authority).unwrap();
+    let plan = plan_for(&report, "would-delete", &moved);
+    reap_with_authority(&opts, Some(("D-124", &plan)), authority).unwrap();
+    assert!(!tree.exists() && !moved.exists() && f.repo.join(".git").is_dir());
+}
+
+/// Dirty worktree contents and unpublished-to-main commits stay in their job worktree.
+#[test]
+fn a_pushed_unmerged_or_dirty_job_worktree_is_kept() {
+    let f = Fixture::new();
+    let (parent, tree) = job_tree(&f);
+    let roots = [f.root.clone(), parent];
+    let opts = Options {
+        roots: &roots,
+        ..options(&f)
+    };
+    fs::write(tree.join("extra"), "keep").unwrap();
+    let report = reap_with_authority(&opts, None, authority).unwrap();
+    assert!(
+        report.lines().any(|line| line.contains("/job: dirty")),
+        "{report}"
+    );
+    git(&tree, &["add", "extra"]);
+    git(&tree, &["commit", "-qm", "unmerged job"]);
+    git(&tree, &["push", "-q", "origin", "job"]);
+    age(&tree, 8 * 86_400);
+    let report = reap_with_authority(&opts, None, authority).unwrap();
+    assert!(
+        report
+            .lines()
+            .any(|line| line.starts_with("protected ") && line.contains("/job:")),
+        "{report}"
+    );
+    assert!(tree.join("extra").exists());
+}
+
+/// The locked protection refresh sees a run published after the report was approved.
+#[test]
+fn a_run_recorded_before_the_reaper_lock_keeps_the_job_worktree() {
+    let f = Fixture::new();
+    let (parent, tree) = job_tree(&f);
+    let roots = [f.root.clone(), parent];
+    let opts = Options {
+        roots: &roots,
+        ..options(&f)
+    };
+    let report = reap_with_authority(&opts, None, authority).unwrap();
+    let plan = plan_for(&report, "would-quarantine", &tree);
+    let mut reads = 0;
+    let report = reap_with_authority(&opts, Some(("D-123", &plan)), |opts, branch| {
+        reads += 1;
+        let evidence = authority(opts, branch)?;
+        if reads == 1 {
+            let run = f.state.join("runs/run-late-job");
+            fs::create_dir_all(&run)?;
+            fs::write(
+                run.join("record.json"),
+                serde_json::to_vec(&serde_json::json!({"status":"running","checkout":tree}))?,
+            )?;
+        }
+        Ok(evidence)
+    })
+    .unwrap();
+    assert!(
+        tree.exists() && !f.state.join("reap-quarantine").exists(),
+        "{report}"
+    );
+    assert!(report.contains("live-run"), "{report}");
+}
+
+/// Register a clean aged job outside the ordinary worktree root.
+fn job_tree(f: &Fixture) -> (PathBuf, PathBuf) {
+    let parent = f.root.with_file_name("jobs");
+    fs::create_dir(&parent).unwrap();
+    let tree = parent.join("job");
+    git(
+        &f.repo,
+        &["worktree", "add", "-qb", "job", tree.to_str().unwrap()],
+    );
+    age(&tree, 8 * 86_400);
+    (parent, tree)
+}

@@ -776,3 +776,6 @@ fn outbox_failure_keeps_the_pressure_report() {
     let row: serde_json::Value = serde_json::from_slice(&saved.unwrap()).unwrap();
     assert_eq!(row["error"], "disk hygiene zero progress");
 }
+
+#[path = "disk_hygiene/protected_projects.rs"]
+mod protected_projects;
