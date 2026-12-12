@@ -471,6 +471,7 @@ jobs:
             python -c 'import json, sys; plan = json.load(open(sys.argv[1])); print(json.dumps(plan), flush=True); sys.exit(0 if plan["tests"] else (print("Empty test selection", file=sys.stderr) or 5))' "$RUNNER_TEMP/plan.json"
       - uses: actions/download-artifact@v4
         if: needs.select.outputs.pytest-durations != ''
+        timeout-minutes: 3
         with:
           name: ${{ needs.select.outputs.pytest-durations }}
           path: ${{ runner.temp }}/pytest-durations-pin
@@ -793,6 +794,7 @@ jobs:
             fi
       - uses: actions/download-artifact@v4
         if: needs.select.outputs.pytest-durations != ''
+        timeout-minutes: 3
         with:
           name: ${{ needs.select.outputs.pytest-durations }}
           path: ${{ runner.temp }}/pytest-durations-pin

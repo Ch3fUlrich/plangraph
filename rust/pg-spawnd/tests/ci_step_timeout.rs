@@ -36,6 +36,46 @@ fn minutes(node: Option<&Yaml>) -> Option<i64> {
     node.and_then(Yaml::as_integer)
 }
 
+/// Recognize the workflow's test runner commands, including leading environment assignments.
+fn runs_pytest(script: &str) -> bool {
+    script.replace("\\\n", "").lines().any(|line| {
+        let Some(words) = shlex::split(line) else {
+            return false;
+        };
+        let mut args = words
+            .iter()
+            .map(String::as_str)
+            .skip_while(|arg| arg.contains('='));
+        match args.next() {
+            Some("pytest") => true,
+            Some("python" | "python3") => match args.next() {
+                Some("-m") => args.next() == Some("pytest"),
+                Some("tools/affected_tests.py") => args.any(|arg| arg == "--run"),
+                _ => false,
+            },
+            _ => false,
+        }
+    })
+}
+
+#[test]
+fn distinguishes_test_runs_from_timing_artifacts_and_plan_reads() {
+    for script in [
+        "pytest -q",
+        "PYTEST_SHARD= python -m pytest --collect-only",
+        "python3 tools/affected_tests.py --run",
+    ] {
+        assert!(runs_pytest(script), "{script}");
+    }
+    for script in [
+        r#"gh run download "$run" --pattern "pytest-durations-*-*""#,
+        r#"echo "pytest timings were unavailable""#,
+        "python tools/affected_tests.py --files-only > plan.json",
+    ] {
+        assert!(!runs_pytest(script), "{script}");
+    }
+}
+
 #[test]
 fn every_pytest_step_has_a_timeout_below_its_job() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/tests.yml");
@@ -54,18 +94,19 @@ fn every_pytest_step_has_a_timeout_below_its_job() {
         for step in steps.into_iter().flatten() {
             let with = step.as_mapping_get("with");
             let script = format!(
-                "{}{}",
+                "{}\n{}",
                 text(step.as_mapping_get("run")),
                 text(with.and_then(|with| with.as_mapping_get("command")))
             );
-            if !(name.starts_with("pytest") || script.contains("pytest")) {
+            let runs_pytest = runs_pytest(&script);
+            if !(name.starts_with("pytest") || runs_pytest) {
                 continue;
             }
             seen += 1;
             let limit = minutes(step.as_mapping_get("timeout-minutes")).unwrap_or(0);
             assert!(0 < limit && limit < job_limit, "{name}: {step:?}");
             let bounded = text(step.as_mapping_get("uses")) == "./.github/actions/bounded-step";
-            if script.contains("pytest") {
+            if runs_pytest {
                 assert!(bounded, "{name}: {step:?}");
             }
             if bounded {
