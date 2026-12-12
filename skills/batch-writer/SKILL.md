@@ -26,9 +26,15 @@ Use LSP for symbol navigation or `pg-ctx nav <symbol|path|key>` in Codex and agy
 2. Test first: write the test, see it fail for the right reason, then make the smallest
    change that passes. New code is Rust with Rust tests; no new Python, shell or Node
    source file and no new line in `tools/new_code_allowlist.txt` without an operator
-   D-id; fixes inside existing Python files stay allowed.
+   D-id. Python is frozen (owner D-7207): when an item or a failing test needs a Python
+   change, port that capability and its tests to Rust in this batch (Rust code and Rust
+   tests, callers switched, the Python module and its tests deleted once nothing imports
+   them). Never write notes, logs or workarounds in place of the port.
 3. Stay inside the item's files. One implementation per capability: extend what exists,
    add no second copy.
+   Failing tests first: when a check, CI job or finding names failing tests, run only
+   those tests, fix them and rerun only them until green; then run the affected suite
+   once. Never start a fix round with the full suite.
    For a failing test or review finding, commit a regression test for the whole class and record the search in the commit body as `Class-Search: <pattern> -> <n> hits, <m> changed`.
 4. Before the commit: apply `cargo fmt`, run the seconds-fast checks and the tests you
    changed. Build and test only the crates you touched (`-p <crate>`), into the cargo

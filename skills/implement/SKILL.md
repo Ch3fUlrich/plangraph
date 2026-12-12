@@ -24,6 +24,9 @@ Use grep for text that is not a symbol.
    is unclear. Do not guess.
 2. **Failing test first.** Write the test, run it, see it fail for the right reason, then
    write the minimal code to pass it. A bug fix starts with a test that reproduces the bug.
+   When a brief names failing tests, run only those first and rerun only them until green;
+   then the affected suite once. A needed Python change is a port of that capability to
+   Rust (owner D-7207), never a workaround.
 3. **Stay inside the listed files.** Need another file? Stop and report it instead of
    editing it. No drive-by refactors, renames or formatting.
 4. **Small commits**, each independently revertible, each message stating intent. End

@@ -75,7 +75,10 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
   lints once, with small fixes that need no further review. A test run never stands before the first review.
 - The full test suite runs only when a train is prepared for main, once per train, never for a single head.
   A batch's head is checked together with the others of its train, not once per batch.
-- At most six native writers run on the workstation, four on the second build host and two on the controller (owner, 2026-12-11, D-7204); the controller is used last.
+- At most twelve native writers run on the workstation, six on the second build host and three on the controller (owner, 2026-12-12, raising D-7204 two- to threefold); the controller is used last.
+- Never lower the writer count because a host is the bottleneck (a full build pool, a refused readiness check, a
+  missing directory): find the cause and fix it, on the host over SSH where it is host state (back up first), in the
+  code through a writer where it is a defect (owner, 2026-12-12). Fill every free place.
 - The writer reports once: head, verdicts, checks, skipped items.
 - REVIEW_CMD is the repository command `plangraph review`, which spawns the seats through the spawner. Two
   seats of families that wrote nothing in the batch: Muse Ember first, SubQ Savant second; deepseek flash
@@ -145,6 +148,12 @@ After a landing, main is merged into alpha and `beta` is cut anew. While the bat
   5. A batch that still fails after two fix rounds or 30 minutes is taken out by a revert on alpha; its items reopen
      and the batches after it stay. A later repair restores the change explicitly: git remembers the reverted merge.
   6. Reviews and small tests run on the batch's own change; the full test run only on beta.
+     Every fix round, of a batch or of a train, runs the tests that failed last first and only those until they are
+     green, then the full selection once (owner, 2026-12-12). A brief for a red names the failing test ids and the
+     command that runs just them; one writer per cause, not one writer for every red at once.
+  6a. Beta is cut and published by the land driver (`plangraph land-train`), never by hand. A red train lands its
+     green part: the batches the failing tests do not touch go on, the red batch goes back to one writer with its
+     failing tests, and the next small train starts at once (owner, 2026-12-12).
   7. Beta holds accepted batches only and leaves a stuck one behind: four batches, one more after a green train, half
      after a red one, never over eight. Alpha has no limit. At most two trains are in the full run; the review of a
      train runs beside its CI; the first that is green and accepted lands, the other is put on the new main. A batch
