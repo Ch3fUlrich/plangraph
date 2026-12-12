@@ -126,10 +126,6 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
         .admission
         .as_ref()
         .is_some_and(|admission| admission.publish)
-        && matches!(
-            value["action"].as_str(),
-            Some("test_parallel" | "recover_red")
-        )
     {
         let mut forge = Forge {
             gh: crate::ci_watch::github::Gh { repo: slug },

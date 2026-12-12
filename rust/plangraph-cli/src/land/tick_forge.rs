@@ -248,14 +248,22 @@ pub(super) fn check_expected_head(name: &str, tested: &str, actual: &str) -> Res
     }
 }
 
-/// Open one full-CI pull request per admitted candidate and report the exact PR bindings.
+/// Open full-CI pull requests for new builds and report their exact PR bindings.
 pub(super) fn publish_parallel(
     decision: &mut Value,
     mut publish: impl FnMut(&str, &Manifest) -> Result<Pull, String>,
 ) -> Result<(), String> {
-    let candidates = decision["candidates"]
-        .as_array()
-        .ok_or("drive: missing candidates")?;
+    let candidates = match decision["action"].as_str() {
+        Some("test_combination") => std::slice::from_ref(
+            decision
+                .get("candidate")
+                .ok_or("drive: missing combined candidate")?,
+        ),
+        Some("test_parallel" | "recover_red") => decision["candidates"]
+            .as_array()
+            .ok_or("drive: missing candidates")?,
+        _ => return Ok(()),
+    };
     let mut pulls = Vec::new();
     for candidate in candidates {
         let branch = candidate["branch"]
