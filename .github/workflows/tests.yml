@@ -264,9 +264,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
+      - name: Fetch main for a manual dispatch
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: git fetch origin main:refs/remotes/origin/main
       - env:
-          CHANGELOG_BASE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event_name == 'pull_request' && 'origin/main' || 'HEAD~1' }}
-        run: python3 tools/check_changelog_docs.py
+          CHANGELOG_BASE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event.merge_group.base_sha || '' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
+            echo "Dispatch head is current main. No changelog range."
+            exit 0
+          fi
+          python3 tools/check_changelog_docs.py
 
   # The gate and landing do not wait for this external container and PyPI smoke test.
   readme-clean:
