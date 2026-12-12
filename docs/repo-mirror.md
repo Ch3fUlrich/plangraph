@@ -107,3 +107,6 @@ the renderer refuses the legacy Claude trailer and a missing or shortened sessio
 For the crate's commit-keyed symbol and documentation index (pinned `--commit`
 builds, the blob-keyed syntax cache shared by all worktrees, and the byte caps of
 both caches), see [pg-ctx navigation](../rust/pg-ctx/README.md).
+Connected review packs use the same commit-pinned SCIP index to trace incoming
+and outgoing calls from the scope under review. The pack refuses a scoped path
+when that index has no SCIP coverage for it.

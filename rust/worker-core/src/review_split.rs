@@ -241,11 +241,10 @@ fn key_tail<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         .map(|s| s.trim_start_matches([' ', '\t', '*', '_', '`']))
 }
 
-fn last_unquoted_key_tail(text: &str, keys: &[&str]) -> Option<String> {
+/// Yield review lines outside Markdown fences and block quotes.
+pub fn unquoted_lines(text: &str) -> impl Iterator<Item = &str> {
     let mut fence: Option<(char, usize)> = None;
-    let mut last_line: Option<String> = None;
-
-    for raw in text.lines() {
+    text.lines().filter(move |raw| {
         if let Some((ch, min_len)) = fence {
             let trimmed = raw.trim_end_matches([' ', '\t']);
             if let Some((c, len)) = fence_marker(trimmed) {
@@ -253,23 +252,21 @@ fn last_unquoted_key_tail(text: &str, keys: &[&str]) -> Option<String> {
                     fence = None;
                 }
             }
-            continue;
+            return false;
         }
         if let Some(marker) = fence_marker(raw) {
             fence = Some(marker);
-            continue;
+            return false;
         }
-        if raw.trim_start().starts_with('>') {
-            continue;
-        }
-        for key in keys {
-            if let Some(tail) = key_tail(raw, key) {
-                last_line = Some(tail.to_owned());
-                break;
-            }
-        }
-    }
-    last_line
+        !raw.trim_start().starts_with('>')
+    })
+}
+
+fn last_unquoted_key_tail(text: &str, keys: &[&str]) -> Option<String> {
+    unquoted_lines(text)
+        .filter_map(|raw| keys.iter().find_map(|key| key_tail(raw, key)))
+        .last()
+        .map(str::to_owned)
 }
 
 /// Return the last repository-read declaration outside quoted material.

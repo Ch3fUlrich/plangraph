@@ -30,6 +30,15 @@ const CLASSES: [(&str, &[&str]); 4] = [
 /// Description of a HIGH/MED/P1/P2 finding line, or None. Accepts `HIGH: x`,
 /// `FINDING: HIGH path - x`, `1. **MED** x`; path prefixes are not classified.
 pub(crate) fn finding_description(line: &str) -> Option<&str> {
+    let (severity, tail) = finding_head(line)?;
+    matches!(severity, "HIGH" | "MED" | "P1" | "P2").then(|| {
+        tail.split_once(" - ")
+            .map_or(tail, |(_, description)| description)
+    })
+}
+
+/// Return the leading finding token and its payload for plaintext or Markdown lists.
+fn finding_head(line: &str) -> Option<(&str, &str)> {
     fn lead(s: &str) -> &str {
         s.trim_start_matches(|c: char| c.is_whitespace() || "#-*[(".contains(c))
     }
@@ -39,14 +48,36 @@ pub(crate) fn finding_description(line: &str) -> Option<&str> {
         rest = lead(digits.strip_prefix(['.', ')'])?);
     }
     rest = lead(rest.strip_prefix("FINDING:").unwrap_or(rest));
+    if let Some(tail) = rest.strip_prefix("NEW-REQ") {
+        if !tail.starts_with(char::is_alphanumeric) {
+            return Some(("NEW-REQ", tail));
+        }
+    }
     let end = rest
         .find(|c: char| !c.is_alphanumeric())
         .unwrap_or(rest.len());
-    if !matches!(&rest[..end], "HIGH" | "MED" | "P1" | "P2") {
-        return None;
+    Some(rest.split_at(end))
+}
+
+/// A standalone finding must cite the repository entry point that triggers it.
+pub(crate) fn finding_lacks_entry_point(line: &str) -> bool {
+    let Some((severity, tail)) = finding_head(line) else {
+        return false;
+    };
+    if !matches!(
+        severity,
+        "HIGH" | "MED" | "LOW" | "P1" | "P2" | "NEW-REQ" | "PROCESS"
+    ) {
+        return false;
     }
-    let tail = &rest[end..];
-    Some(tail.split_once(" - ").map_or(tail, |(_, d)| d))
+    let citation = tail
+        .rsplit_once(" - ENTRY POINT ")
+        .and_then(|(_, location)| location.trim().trim_matches('`').rsplit_once(':'));
+    !citation.is_some_and(|(path, line)| {
+        pg_worker_core::review_split::valid_diff_path(path)
+            && !path.chars().any(char::is_whitespace)
+            && line.parse::<usize>().is_ok_and(|line| line > 0)
+    })
 }
 
 fn finding_counts(directory: &Path) -> Result<[usize; 4], ToolError> {

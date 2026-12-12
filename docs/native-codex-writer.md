@@ -408,6 +408,9 @@ checks.
 After the lint and build steps pass, fast checks run each selected test step.
 A red receipt lists the failed steps, and the closing test block names the
 reported Cargo targets and pytest node IDs.
+The test vacuity command uses the same libtest result reader for Cargo runs.
+It requires an observed test result before accepting an exit status as evidence
+that a test passed at the head or failed at the comparison commit.
 
 If the deferred-slice handoff is refused, the writer record keeps the error
 under `writer_slices` with the commit it refers to. The committed head proceeds
