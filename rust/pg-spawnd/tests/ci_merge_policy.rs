@@ -405,10 +405,9 @@ for untrusted in [
 for transitive in ('iniconfig', 'pluggy', 'greenlet', 'jsonschema-specifications', 'psycopg-binary'):
     assert re.search(rf'(?m)^{transitive}==', lock), transitive
 
-workflow = re.sub(r'\\\n\s*', ' ', pathlib.Path('.github/workflows/tests.yml').read_text())
-installs = re.findall(r'(?m)\bpip3?\s+install\s+(.+)$', workflow)
-assert len(installs) == 4, installs
-assert all(line.rstrip("'") == '--quiet --require-hashes --only-binary=:all: -r requirements-ci.txt' for line in installs), installs
 "#,
+    );
+    full_tier::assert_dependency_installs(
+        &std::fs::read_to_string(root().join(".github/workflows/tests.yml")).unwrap(),
     );
 }

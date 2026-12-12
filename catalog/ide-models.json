@@ -301,17 +301,6 @@
       }
     },
     {
-      "id": "opencode-go/glm-5.3-flash",
-      "name": "OpenCode Go · glm-5.3-flash (subscription, 1M)",
-      "context": 1048576,
-      "output": 32768,
-      "surfaces": {
-        "omniroute": [
-          "opencode"
-        ]
-      }
-    },
-    {
       "id": "opencode-go/minimax-m3",
       "name": "OpenCode Go · minimax-m3 (subscription, 128k)",
       "context": 131072,
