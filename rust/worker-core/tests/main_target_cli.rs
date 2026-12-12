@@ -319,9 +319,18 @@ fn final_proof_keeps_its_lease_and_restarts_after_metadata_changes() {
             assert!(target.exists());
         } else {
             assert!(proof.advance(|| true).unwrap());
-            assert_eq!(proof.remove(true, None, || Ok(false), || true).unwrap(), None);
+            assert_eq!(
+                proof.remove(true, None, || Ok(false), || true).unwrap(),
+                None
+            );
             assert!(target.exists());
-            assert!(proof.remove(true, None, || Ok(true), || true).unwrap().unwrap() > 0);
+            assert!(
+                proof
+                    .remove(true, None, || Ok(true), || true)
+                    .unwrap()
+                    .unwrap()
+                    > 0
+            );
             assert!(!target.exists());
         }
     }
