@@ -1276,6 +1276,12 @@ jobs:
       - uses: actions/setup-python@v5
         if: needs.select.outputs.affected == 'true'
         with: {python-version: "3.12"}
+      - name: Build the disk test projection helper
+        if: needs.select.outputs.affected == 'true' && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core '))
+        run: &windows-disk-test-helper |
+          set -euo pipefail
+          cargo build --locked -p pg-spawnd --bin pg-spawnd
+          cygpath -wa "${CARGO_TARGET_DIR:-$PWD/target}/debug" >> "$GITHUB_PATH"
       - name: Affected Windows Rust tests
         if: needs.select.outputs.affected == 'true'
         working-directory: ${{ github.workspace }}
@@ -1320,6 +1326,9 @@ jobs:
           # The dev profile lives in rust/Cargo.toml: a profile change must not reuse a target directory built with the old one.
           key: rust-dev-${{ runner.os }}-core-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
           restore-keys: rust-dev-${{ runner.os }}-core-
+      - name: Build the disk test projection helper
+        if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')
+        run: *windows-disk-test-helper
       - name: cargo test -p pg-worker-core
         if: ${{ !cancelled() && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')) && needs.select.outputs.affected != 'true' }}
         run: cargo test -p pg-worker-core --no-fail-fast

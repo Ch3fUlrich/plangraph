@@ -2,9 +2,33 @@ use serde_json::json;
 use std::{
     env, fs,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
 };
+
+/// Give sequential fixture launches one local writer place on any CI runner.
+pub(super) fn write_local_registry(home: &Path, repo: &Path) {
+    let config = home.join(".config/plangraph");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("hosts.json"),
+        json!({
+            "version": 1,
+            "self": "fixture",
+            "public_repos": [],
+            "hosts": [{
+                "id": "fixture",
+                "transport": "local",
+                "writer_places": 1,
+                "repos": {"plangraph": {"root": repo}},
+                "caps": {"mem_floor_mb": 3000},
+                "warmup": {"ramp_mb": {"implement": 2048}}
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
 
 /// Configure the legacy fixture to request card data from this test binary.
 pub(super) fn command(test: &str) -> String {
