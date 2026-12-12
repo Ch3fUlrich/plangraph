@@ -1,0 +1,1 @@
+- Give the isolated landing journal stub the test PostgreSQL connection and the pytest interpreter that provides its driver.

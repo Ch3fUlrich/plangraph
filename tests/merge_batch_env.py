@@ -158,7 +158,7 @@ class Env:
                     "GIT_AUTHOR_NAME": "tester", "GIT_AUTHOR_EMAIL": "tester",
                     "GIT_COMMITTER_NAME": "tester", "GIT_COMMITTER_EMAIL": "tester", "LC_ALL": "C"}
         self.state = {"repo": "owner/proj", "default_branch": "main", "origin": str(self.origin), "prs": {},
-                      "checks": {}, "labels": ["batch-ready"], "next_pr": 100, "no_auto_merge": []}
+                      "checks": {}, "labels": ["batch-ready", "ci-full"], "next_pr": 100, "no_auto_merge": []}
         self.git("init", "-q", "--bare", "-b", "main", str(self.origin), cwd=tmp_path)
         self.git("clone", "-q", str(self.origin), str(self.repo), cwd=tmp_path)
         self.git("symbolic-ref", "HEAD", "refs/heads/main")
