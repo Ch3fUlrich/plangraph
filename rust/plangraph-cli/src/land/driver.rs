@@ -1,5 +1,5 @@
 //! Execute one verified transition of the parallel train planner.
-use super::admission::{self, Capacity};
+use super::admission::Capacity;
 use super::cli::{self, Build};
 use super::go_verify::Replay;
 use super::main_state::Answer;
@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+#[path = "driver_admission.rs"]
+mod driver_admission;
 
 #[derive(Deserialize)]
 struct Request {
@@ -171,7 +174,12 @@ fn drive_with_pace(
             continue;
         }
         let verified = load(repo, train, &request.protected)?;
-        if !heads.insert(&train.head) || ready.contains_key(&train.branch) {
+        let main_in = verified
+            .replay
+            .main_in
+            .clone()
+            .unwrap_or_else(|| verified.manifest.base.clone());
+        if !heads.insert(&train.head) || ready.insert(train.branch.clone(), verified).is_some() {
             return Err(format!("drive: repeated train {}", train.branch));
         }
         let mut ci = train.ci.clone();
@@ -197,21 +205,22 @@ fn drive_with_pace(
         }
         states.push(TrainState {
             name: train.branch.clone(),
-            main_in: verified
-                .replay
-                .main_in
-                .clone()
-                .unwrap_or_else(|| verified.manifest.base.clone()),
+            main_in,
             ci,
         });
-        ready.insert(train.branch.clone(), verified);
     }
     let step = parallel::plan(&main.tip, &states)
         .into_iter()
         .next()
         .ok_or("drive: empty plan")?;
     let result = match step {
-        Step::Wait => admit(repo, request, main, ready.values().map(|row| &row.manifest)),
+        Step::Wait => driver_admission::admit(
+            repo,
+            request,
+            main,
+            states.len(),
+            ready.values().map(|row| &row.manifest),
+        ),
         Step::Land { train } => {
             let ready = &ready[&train];
             Ok(
@@ -251,39 +260,6 @@ fn drive_with_pace(
         }
         result
     })
-}
-
-/// Start the next disjoint stacks only after previous trains need no other transition.
-fn admit<'a>(
-    repo: &Path,
-    request: &Request,
-    main: &Answer,
-    active: impl Iterator<Item = &'a Manifest>,
-) -> Result<Value, String> {
-    let wait = || json!({"action":"wait","base":main.tip});
-    let Some(capacity) = &request.admission else {
-        return Ok(wait());
-    };
-    let manifests: Vec<_> = active.cloned().collect();
-    let free = 2usize.saturating_sub(manifests.len());
-    let active = combine::source_parts(&manifests)?;
-    let ready: Vec<PartIn> = cli::read(&capacity.ready.to_string_lossy())?;
-    let candidates = admission::select(
-        repo,
-        &main.tip,
-        &ready,
-        &active,
-        capacity.free_hosts.min(free),
-        capacity.free_runners.min(free),
-    )?;
-    if candidates.is_empty() {
-        return Ok(wait());
-    }
-    let candidates = candidates
-        .into_iter()
-        .map(|parts| rebuild(repo, request, main, parts, &[]))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({"action":"test_parallel","base":main.tip,"candidates":candidates}))
 }
 
 /// Run the existing remerge command with the source's proof inputs and emit one new candidate.

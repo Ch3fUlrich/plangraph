@@ -422,7 +422,9 @@ The optional `admission` object starts new trains when no observed train needs
 a transition. It supplies the regular READY parts file as `ready`, and the
 controller's currently free `free_hosts` and `free_runners` counts after
 accounting for work already in progress. Each candidate keeps its whole stack
-and uses paths disjoint from the active trains and other candidates. A
+and uses paths disjoint from the published trains and other candidates. A
+green train parked while waiting for review releases its CI slot and keeps
+its parts reserved while the train remains open. A
 `test_parallel` result names the candidates the controller can start together.
 Set `admission.publish` to open a train PR for each admitted candidate or split
 replacement, and for the single replacement when waiting trains are combined.

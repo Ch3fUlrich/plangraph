@@ -298,3 +298,43 @@ fn driver_builds_two_parallel_candidates_when_both_capacity_sources_admit_them()
     assert_ne!(calls[0], calls[1]);
     assert_eq!(opened["pulls"][0]["head"], expected);
 }
+
+#[test]
+fn parked_review_releases_a_ci_slot_but_retains_its_parts_after_restart() {
+    let mut fixture = Fixture::new();
+    let parked = fixture.add("parked", &[1], Ci::Green);
+    let running = fixture.add("running", &[2], Ci::Running);
+    let next = fixture.add("next", &[3], Ci::Running);
+    fixture.request.trains.pop();
+    let parts = combine::combine_parts(&[parked.clone(), running, next.clone()]).unwrap();
+    let ready = fixture.data.path().join("ready.json");
+    std::fs::write(&ready, serde_json::to_vec(&parts).unwrap()).unwrap();
+    fixture.request.admission = Some(Capacity {
+        ready,
+        free_hosts: 2,
+        free_runners: 2,
+        publish: false,
+    });
+
+    let home = fixture.data.path();
+    let pace_path = home.join("pace.json");
+    let mut pace = super::super::train_pace::Pace::read(&pace_path).unwrap();
+    assert!(!pace.review_parked(&parked.train_sha, false, fixture.main.at));
+    pace.save(&pace_path).unwrap();
+    let mut pace = super::super::train_pace::Pace::read(&pace_path).unwrap();
+    fixture.main.at += 1800;
+    let output = drive_with_pace(
+        fixture.fx.path(),
+        &fixture.request,
+        &fixture.main,
+        Some((home, &mut pace)),
+    )
+    .unwrap();
+
+    assert_eq!(output["parked"][0]["head"], parked.train_sha);
+    let candidates = output["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1);
+    let replacement: Manifest = cli::read(candidates[0]["manifest"].as_str().unwrap()).unwrap();
+    assert_eq!(replacement.parts.len(), 1);
+    assert_eq!(replacement.parts[0].receipt, next.parts[0].receipt);
+}
