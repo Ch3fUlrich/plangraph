@@ -1,0 +1,1 @@
+- Exercise a non-default minimum client version in the JSON leg round-trip fixture.

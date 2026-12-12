@@ -57,11 +57,16 @@ def test_codex_writer_command_is_workspace_write_with_the_git_dir(monkeypatch):
     assert '--sandbox' not in plain and '--add-dir' not in plain
 
 
+def _stub_codex(tmp_path, monkeypatch):
+    """Resolve the emulated client while leaving Git and other tool lookups intact."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr('plangraph.routing_support.clients.resolve_codex_client',
+                        lambda *a, **k: (sys.executable, None))
+
+
 def _runner(tmp_path, monkeypatch, *, drop_grant=False):
     """The production launch path (leg_probe -> SpawnerRunner.spawn -> build_command) with a sandboxed codex."""
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(leg_probe.shutil, 'which', lambda *a, **k: '/bin/codex')
-    monkeypatch.setattr('plangraph.routing_support.clients.resolve_codex_client', lambda *a, **k: ('codex', None))
+    _stub_codex(tmp_path, monkeypatch)
     seen = []
 
     async def factory(exe, *args, **kwargs):
@@ -189,9 +194,7 @@ time.sleep(60)
 
 def test_a_denial_that_scrolled_out_of_the_live_tail_before_the_timeout_is_still_a_probe_defect(tmp_path, monkeypatch):
     """Through SpawnerRunner: a real child prints the denial, then 350 lines, then hangs until the probe times out."""
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(leg_probe.shutil, 'which', lambda *a, **k: '/bin/codex')
-    monkeypatch.setattr('plangraph.routing_support.clients.resolve_codex_client', lambda *a, **k: ('codex', None))
+    _stub_codex(tmp_path, monkeypatch)
 
     async def factory(exe, *args, **kwargs):
         return await asyncio.create_subprocess_exec(sys.executable, '-c', NOISY, **kwargs)
@@ -216,9 +219,7 @@ time.sleep(60)
 @pytest.mark.parametrize('prose', ['I did not encounter a read-only sandbox, the commit task is simply slow.',
                                    'No error was caused by the read-only sandbox'])
 def test_model_prose_about_a_read_only_sandbox_is_not_sandbox_evidence(tmp_path, monkeypatch, prose):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(leg_probe.shutil, 'which', lambda *a, **k: '/bin/codex')
-    monkeypatch.setattr('plangraph.routing_support.clients.resolve_codex_client', lambda *a, **k: ('codex', None))
+    _stub_codex(tmp_path, monkeypatch)
 
     async def factory(exe, *args, **kwargs):
         return await asyncio.create_subprocess_exec(sys.executable, '-c', PROSE, prose, **kwargs)
@@ -258,9 +259,7 @@ time.sleep(60)
 
 
 def test_a_crlf_terminated_denial_is_still_a_probe_defect(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(leg_probe.shutil, 'which', lambda *a, **k: '/bin/codex')
-    monkeypatch.setattr('plangraph.routing_support.clients.resolve_codex_client', lambda *a, **k: ('codex', None))
+    _stub_codex(tmp_path, monkeypatch)
 
     async def factory(exe, *args, **kwargs):
         return await asyncio.create_subprocess_exec(sys.executable, '-c', CRLF, **kwargs)
