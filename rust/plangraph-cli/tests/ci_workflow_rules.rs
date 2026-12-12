@@ -4,6 +4,7 @@
 use regex::Regex;
 use saphyr::{LoadableYamlNode, Scalar, Yaml};
 use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -84,28 +85,32 @@ fn every_job_has_a_distinct_name_and_every_pinned_name_exists() {
     let wf = workflow();
     let all = jobs(&wf);
     let expression = Regex::new(r"\$\{\{.*?\}\}").unwrap();
-    let mut names = vec![];
+    let partition =
+        Regex::new(r"\$\{\{ matrix\.partition == 1 && '([^']+)' \|\| '([^']+)' \}\}").unwrap();
+    let mut names = HashSet::new();
+    let mut pinned: HashMap<_, _> = python_table("JOB_DISPLAY").into_iter().collect();
     for (id, job) in all {
-        let name = job["name"].as_str().unwrap_or("").trim();
-        assert!(!name.is_empty(), "{id} has no display name");
-        names.push(expression.replace_all(name, "N").into_owned());
-    }
-    let mut unique = names.clone();
-    unique.sort();
-    unique.dedup();
-    assert_eq!(unique.len(), names.len(), "display names are not unique");
-    assert_eq!(wf["jobs"]["ci-gate"]["if"], json!("${{ always() }}"));
-    // Every job the Python readers name exists, with the name they match.
-    let shards = python_table("SHARD_DISPLAY");
-    for (id, display) in python_table("JOB_DISPLAY") {
-        let job = all
-            .get(&id)
-            .unwrap_or_else(|| panic!("JOB_DISPLAY names {id}: not a job"));
-        if id != "ci-gate" {
-            assert_eq!(job["name"].as_str().unwrap(), display, "{id}");
+        let name = job["name"].as_str().unwrap_or("");
+        assert!(!name.trim().is_empty(), "{id} has no display name");
+        let display = if id == "rust-worker" {
+            assert!(partition.is_match(name), "{id}: {name}");
+            let second = partition.replace(name, "$2");
+            assert!(names.insert(second.into_owned()), "{id}: {name}");
+            partition.replace(name, "$1")
+        } else {
+            name.into()
+        };
+        if let Some(pin) = pinned.remove(id).filter(|_| id != "ci-gate") {
+            assert_eq!(display, pin, "{id}");
         }
+        assert!(
+            names.insert(expression.replace_all(display.trim(), "N").into_owned()),
+            "duplicate name: {display}"
+        );
     }
-    for (id, prefix) in shards {
+    assert!(pinned.is_empty(), "pinned jobs missing: {pinned:?}");
+    assert_eq!(wf["jobs"]["ci-gate"]["if"], json!("${{ always() }}"));
+    for (id, prefix) in python_table("SHARD_DISPLAY") {
         let name = all
             .get(&id)
             .unwrap_or_else(|| panic!("SHARD_DISPLAY names {id}"))["name"]
