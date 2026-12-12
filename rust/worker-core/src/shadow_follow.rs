@@ -389,10 +389,10 @@ mod tests {
         let doc: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
         assert_eq!(doc["session_id"], "new-1");
         assert_eq!(doc["principal"], "p");
-        assert!(doc["transcript"]
-            .as_str()
-            .unwrap()
-            .ends_with("/-w/new-1.jsonl"));
+        assert_eq!(
+            Path::new(doc["transcript"].as_str().unwrap()),
+            home.path().join(".claude/projects/-w/new-1.jsonl")
+        );
         assert!(!follow_session(&config, home.path(), "new-1", Path::new("/w")).unwrap());
         assert!(follow_session(&config, home.path(), "../x", Path::new("/w")).is_err());
     }

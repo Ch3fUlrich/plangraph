@@ -68,6 +68,8 @@ with the measure-only hook when the role has a collector and updates the
 configured role JSON after launch. Roles with the same caps keep separate files
 when both have collectors. During migration, the installer also accepts the
 two legacy settings paths. The launcher owns the settings files.
+When the transcript file has yet to appear, the role JSON uses the expected
+Claude project path with the host's native path separators.
 
 Each scan refreshes `quota.json` using the provider snapshots read by
 `plangraph quota`, including AGY and Codex observations when available. Set
