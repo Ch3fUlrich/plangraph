@@ -15,7 +15,8 @@ use super::deploy_post::{
 };
 use super::deploy_probe::{parse_findings, Finding, Probe};
 use super::deploy_timer_block::{blocked_by_timer, landed_oneshots, refused_timers, target_name};
-use pg_worker_core::hosts::HostRegistry;
+use crate::site::host_run::sh_quote;
+use pg_worker_core::hosts::{HostRegistry, Os};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
@@ -28,6 +29,7 @@ pub struct HostCmd {
 }
 
 impl HostCmd {
+    /// Build the host command, sourcing the login environment for remote Linux deploy steps.
     pub fn argv(&self, host: &str, op: &str, unit: &str) -> Result<Vec<String>, String> {
         let entry = self
             .registry
@@ -87,6 +89,15 @@ impl HostCmd {
                 "-lc".into(),
                 format!("plangraph {}", step.join(" ")),
             ]),
+            None if entry.os == Os::Linux => {
+                let arguments = step
+                    .iter()
+                    .map(|arg| sh_quote(arg))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let command = sh_quote(&format!("exec plangraph {arguments}"));
+                argv.push(format!("bash -lc {command}"));
+            }
             None => argv.extend(["plangraph".to_owned()].into_iter().chain(step)),
         }
         Ok(argv)
