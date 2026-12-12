@@ -248,8 +248,12 @@ checks configuration trust, login, CLI version, and sandbox startup in a
 temporary directory. After startup succeeds, it checks commit access in a
 temporary linked Git worktree with both Git directories named as writable
 roots. The probes make no model call. Use `--scratch-root` for a
-filesystem matching the intended worktree. Hooks and plugins whose trust cannot
-be established cause a failed check.
+filesystem matching the intended worktree. Readiness accepts configured hooks
+with an entry in the user's Codex `[hooks.state]` for the existing source file
+and handler. Codex checks the stored hash at execution. Operators can also list
+exact hook commands in `$XDG_CONFIG_HOME/plangraph/codex-hook-allowlist.json`
+(default config root `~/.config`). The file is a JSON array of strings. Unknown
+hooks and plugin configuration cause a failed check.
 
 In text mode the tool prints `READY` on success and `MISSING` with the check failure on exit
 1. It writes both results to

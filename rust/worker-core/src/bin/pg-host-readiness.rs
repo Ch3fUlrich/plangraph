@@ -64,9 +64,19 @@ fn run() -> io::Result<bool> {
         }
     };
     let build = cargo_build_target::resolve(None);
+    let hook_allowlist = env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .map(|config| config.join("plangraph/codex-hook-allowlist.json"));
     let settings = build.as_ref().map_err(ToString::to_string).and_then(|_| {
-        host_readiness::settings(&home, &project, sandbox.clone())
-            .map_err(|_| "readiness configuration unavailable".into())
+        host_readiness::settings_with_hook_allowlist(
+            &home,
+            &project,
+            sandbox.clone(),
+            hook_allowlist.as_deref(),
+        )
+        .map_err(|_| "readiness configuration unavailable".into())
     });
     let mut report = match settings {
         Ok(settings) => {

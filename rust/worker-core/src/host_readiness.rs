@@ -7,6 +7,10 @@ use std::{
     time::Duration,
 };
 
+#[path = "host_readiness_hooks.rs"]
+mod hooks;
+use hooks::hook_source_trusted;
+
 pub const WRITER_SANDBOX: &str = "workspace-write";
 pub(crate) const MAX_AGE_SECS: u64 = 120;
 pub const SANDBOX_UNAVAILABLE: &str = "sandbox_unavailable:";
@@ -244,50 +248,25 @@ pub fn check(config: &Config, scratch: &Path, runner: &mut impl Runner) -> Repor
     }
 }
 
-/// Every hook of the user's hooks.json has the trust record Codex writes when the user accepts it.
-/// Codex compares the recorded hash itself and skips a hook that changed since, so a record is enough.
-fn user_hooks_trusted(codex_home: &Path, config: &toml::Value) -> bool {
-    let state = match config.get("hooks") {
-        None => None,
-        Some(toml::Value::Table(hooks)) if hooks.keys().all(|key| key == "state") => {
-            hooks.get("state")
-        }
-        Some(_) => return false,
-    };
-    let file = codex_home.join("hooks.json");
-    let text = match fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(e) => return e.kind() == io::ErrorKind::NotFound,
-    };
-    let hooks: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let Some(events) = hooks["hooks"].as_object() else {
-        return false;
-    };
-    events.iter().all(|(event, groups)| {
-        let mut name = String::new();
-        for c in event.chars() {
-            if c.is_ascii_uppercase() && !name.is_empty() {
-                name.push('_');
-            }
-            name.push(c.to_ascii_lowercase());
-        }
-        groups.as_array().is_some_and(|groups| {
-            groups.iter().enumerate().all(|(g, group)| {
-                let count = group["hooks"].as_array().map_or(0, Vec::len);
-                count > 0
-                    && (0..count).all(|h| {
-                        let key = format!("{}:{name}:{g}:{h}", file.display());
-                        state
-                            .and_then(|state| state.get(&key)?.get("trusted_hash")?.as_str())
-                            .is_some_and(|hash| !hash.is_empty())
-                    })
-            })
-        })
-    })
+/// Read Codex readiness settings using the user's recorded hook decisions.
+pub fn settings(codex_home: &Path, project: &Path, sandbox: String) -> io::Result<Config> {
+    settings_with_hook_allowlist(codex_home, project, sandbox, None)
 }
 
-pub fn settings(codex_home: &Path, project: &Path, sandbox: String) -> io::Result<Config> {
-    let text = fs::read_to_string(codex_home.join("config.toml"))?;
+/// Also accept exact hook commands from the operator-managed JSON allowlist, if present.
+pub fn settings_with_hook_allowlist(
+    codex_home: &Path,
+    project: &Path,
+    sandbox: String,
+    allowlist: Option<&Path>,
+) -> io::Result<Config> {
+    let allowed: Vec<String> = match allowlist.map(fs::read_to_string) {
+        Some(Ok(text)) => serde_json::from_str(&text).map_err(io::Error::other)?,
+        Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => Vec::new(),
+    };
+    let config_path = codex_home.join("config.toml");
+    let text = fs::read_to_string(&config_path)?;
     let config: toml::Value = text.parse().map_err(io::Error::other)?;
     let project = project.canonicalize()?;
     let trusted = config
@@ -305,10 +284,13 @@ pub fn settings(codex_home: &Path, project: &Path, sandbox: String) -> io::Resul
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let hooks_trusted = user_hooks_trusted(codex_home, &config)
-        && local.as_ref().is_none_or(|c| c.get("hooks").is_none())
-        && !project.join(".codex/hooks.json").exists()
-        && config.get("plugins").is_none();
+    let state = config.get("hooks").and_then(|hooks| hooks.get("state"));
+    let hooks_trusted = hook_source_trusted(&config_path, Some(&config), state, &allowed)
+        && hook_source_trusted(&local_path, local.as_ref(), state, &allowed)
+        && config.get("plugins").is_none()
+        && local
+            .as_ref()
+            .is_none_or(|config| config.get("plugins").is_none());
     Ok(Config {
         sandbox,
         project_trusted: trusted,
