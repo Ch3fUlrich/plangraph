@@ -140,30 +140,38 @@ fn quota_alarms_uses_gateway_mount_before_a_cli_store() {
 fn state_shadow_stages_both_instances_and_registers_measurement_once() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
-    let settings = [home.join("plan-order.json"), home.join("routing.json")];
+    let shared = home.join("fleet-settings.json");
     let unit = include_str!("../../../deploy/systemd/plangraph-state-shadow@.service");
     let bin = home.join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_plangraph"), bin.join("plangraph")).unwrap();
     std::os::unix::fs::symlink("/bin/true", bin.join("turn-budget-hook")).unwrap();
-    for path in &settings {
-        fs::write(path, r#"{"permissions":{"defaultMode":"default"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"existing"}]}]}}"#).unwrap();
-    }
-    let run = || {
+    fs::write(
+        &shared,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"existing"}]}]}}"#,
+    )
+    .unwrap();
+    let run = |extra: &[&Path]| {
         Command::new(env!("CARGO_BIN_EXE_host-sync"))
             .env_clear()
             .env("HOME", home)
             .args(["--install-env", "state-shadow"])
-            .args(&settings)
+            .args(extra)
             .output()
             .unwrap()
     };
     for _ in 0..2 {
-        let output = run();
+        let output = run(&[]);
         assert!(output.status.success(), "{output:?}");
     }
+    // Existing callers can still pass two paths while the launcher owns the hooks.
+    let legacy = run(&[shared.as_path(), shared.as_path()]);
+    assert!(legacy.status.success(), "{legacy:?}");
+    assert!(!fs::read_to_string(&shared)
+        .unwrap()
+        .contains("measure-only"));
     let config = home.join(".config/plangraph/state-shadow");
-    for (role, settings) in ["plan-order", "routing"].into_iter().zip(settings) {
+    for role in ["plan-order", "routing"] {
         let content = fs::read_to_string(config.join(format!("{role}.env"))).unwrap();
         for (key, suffix) in [
             ("PG_TOKEN_FILE", "token"),
@@ -175,27 +183,6 @@ fn state_shadow_stages_both_instances_and_registers_measurement_once() {
             )));
         }
         run_shadow_once(home, role, unit, &content);
-        let props: serde_json::Value =
-            serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
-        assert_eq!(props["permissions"]["defaultMode"], "default");
-        assert_eq!(props["hooks"]["Stop"][0]["hooks"][0]["command"], "existing");
-        for event in [
-            "UserPromptSubmit",
-            "Notification",
-            "PreToolUse",
-            "PostToolUse",
-            "Stop",
-        ] {
-            let groups = props["hooks"][event].as_array().unwrap();
-            let matching: Vec<_> = groups
-                .iter()
-                .flat_map(|group| group["hooks"].as_array().unwrap())
-                .filter(|hook| {
-                    hook["command"] == "\"$HOME/.local/bin/turn-budget-hook\" --measure-only"
-                })
-                .collect();
-            assert_eq!(matching.len(), 1, "{event}: {groups:?}");
-        }
         if Path::new("/usr/bin/systemd-analyze").is_file() {
             let service = temp
                 .path()
@@ -299,4 +286,62 @@ fn run_shadow_once(home: &Path, role: &str, unit: &str, environment: &str) {
     server.join().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(state.join(role).join("digest-1.txt").is_file());
+}
+
+#[test]
+fn state_shadow_generates_role_config_from_seed_and_launch_record_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let bin = home.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("/bin/true", bin.join("turn-budget-hook")).unwrap();
+    let config = home.join(".config/plangraph/state-shadow");
+    fs::create_dir_all(&config).unwrap();
+    let run = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_host-sync"))
+            .env_clear()
+            .env("HOME", home)
+            .args(["--install-env", "state-shadow"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    // Without a seed and a launch record nothing is invented.
+    assert!(run().contains("NEEDS"));
+    assert!(!config.join("routing.json").exists());
+    let projects = home.join(".claude/projects/-moved");
+    fs::create_dir_all(&projects).unwrap();
+    fs::write(projects.join("sid-7.jsonl"), "").unwrap();
+    let launch = home.join(".local/state/routing/launch");
+    fs::create_dir_all(&launch).unwrap();
+    fs::write(
+        launch.join("routing.json"),
+        r#"{"session_id":"sid-7","cwd":"/work/tree"}"#,
+    )
+    .unwrap();
+    fs::write(
+        config.join("routing.seed.json"),
+        r#"{"principal":"routing-reader","inbox":"/in","data_repo":"/d","decision_base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","github_repo":"example/demo","github_since":"2026-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    run();
+    let made: serde_json::Value =
+        serde_json::from_slice(&fs::read(config.join("routing.json")).unwrap()).unwrap();
+    assert_eq!(made["role"], "routing");
+    assert_eq!(made["principal"], "routing-reader");
+    assert_eq!(made["session_id"], "sid-7");
+    assert_eq!(
+        made["transcript"],
+        projects.join("sid-7.jsonl").to_str().unwrap()
+    );
+    assert_eq!(made["quota"], config.join("quota.json").to_str().unwrap());
+    assert!(!config.join("plan-order.json").exists());
+    // A second install keeps the file the launcher maintains.
+    fs::write(config.join("routing.json"), "{\"kept\":true}").unwrap();
+    assert!(run().contains("SAME"));
+    assert_eq!(
+        fs::read_to_string(config.join("routing.json")).unwrap(),
+        "{\"kept\":true}"
+    );
 }
