@@ -66,6 +66,6 @@ failed --reason <text>` — and re-render every surface (shape 1, step 4).
 - [ ] All five render surfaces + `sync-ide-models.py --check` green.
 - [ ] `python tools/combo-contract.py`, `python tools/registry.py check`,
       `validate`, `python tools/audit-router.py --offline` green.
-- [ ] `bash configuration/omniroute/apply.sh --dry-run` shows the pruning you
+- [ ] `bash deploy/omniroute/apply.sh --dry-run` shows the pruning you
       expect; then GO and apply (`--go <ref> --go-sha <sha>`) so the live combo
       is pruned too — see [add-modify](add-modify.md#go).

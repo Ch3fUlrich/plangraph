@@ -12,7 +12,6 @@ here; this module is imported, never run:
 
     from routing_registry_skill_lib import ...
 """
-import os
 import re
 import subprocess
 import sys
@@ -25,30 +24,17 @@ SKILL_DIR = ROOT / "skills" / "routing-registry"
 INDEX = SKILL_DIR / "SKILL.md"
 REFERENCES = SKILL_DIR / "references"
 
-# The skill documents AutoOS code (tools/registry.py, the OmniRoute appliers)
-# that stays in AutoOS until AUTOOS-INTO-PLANGRAPH moves it. The checks read
-# the vendored copy (autoos_fixture.py) unless PLANGRAPH_AUTOOS_ROOT names an
-# AutoOS checkout, which they then read live.
-_AUTOOS_ENV = os.environ.get("PLANGRAPH_AUTOOS_ROOT", "")
-AUTOOS = Path(_AUTOOS_ENV).resolve() if _AUTOOS_ENV else None
-_AUTOOS_NEEDS = ("tools/registry.py", "configuration/omniroute/apply.sh",
-                 "configuration/omniroute/apply.ps1")
-if AUTOOS is not None:
-    _absent = [p for p in _AUTOOS_NEEDS if not (AUTOOS / p).is_file()]
-    if _absent:
-        raise RuntimeError("PLANGRAPH_AUTOOS_ROOT=%s is not an AutoOS checkout "
-                           "(missing %s)" % (AUTOOS, ", ".join(_absent)))
-AUTOOS_ROOT = AUTOOS or ROOT
-VENDORED = None if AUTOOS is not None else autoos_fixture.load()
+# The skill documents the OmniRoute code that lives in this checkout since
+# OMNIROUTE-HOME (2026-12-10): tools/registry.py and deploy/omniroute/apply.*.
+# The guards read it live; the vendored AutoOS copy retired with the move.
+AUTOOS = None
+AUTOOS_ROOT = ROOT
+VENDORED = None
 
 
 def _autoos_has_script(rel):
-    """True if plangraph or AutoOS (live, or per the fixture) has `rel`."""
-    if (ROOT / rel).is_file():
-        return True
-    if VENDORED is None:
-        return (AUTOOS / rel).is_file()
-    return rel in VENDORED["script_paths"]
+    """True if this checkout has `rel`."""
+    return (ROOT / rel).is_file()
 
 
 INDEX_MAX_LINES = 150
@@ -72,7 +58,7 @@ SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 # two users: the wrap guard's shape of a repo path, and SCRIPT_RE below (a
 # script path is a repo path with a script suffix).
 REPO_DIRS = ("tools", "configuration", "catalog", "tests", "infra", "logs",
-             "docs", ".agents", "lib", ".github")
+             "docs", ".agents", "lib", ".github", "deploy")
 
 # A repo-relative script path as the skill may name one: a REPO_DIRS path
 # ending in a script suffix. Data paths are not asserted here — several name
@@ -104,7 +90,7 @@ REQUIRED_STEPS = {
         ("apply", [r"then apply"]),
         ("pytest/shellcheck/PSScriptAnalyzer step", [
             r"(?m)^## 5\. Offline checks\b",
-            r"(?m)^\s*pytest\s+tests/test_registry\.py\b",
+            r"(?m)^\s*pytest\s+tests/omniroute/test_registry\.py\b",
             r"shellcheck over every touched",
             r"PSScriptAnalyzer over every touched"]),
     ],
@@ -120,8 +106,8 @@ REQUIRED_STEPS = {
 # MED 4: the applier scripts' own argument handling is the truth about their
 # flags. apply.sh refuses unknown arguments with exit 2 by design, so a flag
 # its case arms do not carry is a command that fails when it is run.
-APPLY_SH = AUTOOS_ROOT / "configuration" / "omniroute" / "apply.sh"
-APPLY_PS1 = AUTOOS_ROOT / "configuration" / "omniroute" / "apply.ps1"
+APPLY_SH = ROOT / "deploy" / "omniroute" / "apply.sh"
+APPLY_PS1 = ROOT / "deploy" / "omniroute" / "apply.ps1"
 
 # A flag claim inside an invocation: a whitespace token starting with a dash
 # and a letter. Matched as a whole token on purpose — `--go-shaX` must not be
@@ -231,7 +217,7 @@ def _never_the_real(target):
 def _out_violations(mentions):
     """(target, path, named) per mention whose path IS the file the target's
     help refuses: equal to the name, or carrying it as a tail (help text
-    abbreviates — `combos.json` is `configuration/omniroute/combos.json`)."""
+    abbreviates — `combos.json` is `deploy/omniroute/combos.json`)."""
     return [(t, p, named) for t, p in mentions
             for named in [_never_the_real(t)]
             if named is not None and (p == named or p.endswith("/" + named)

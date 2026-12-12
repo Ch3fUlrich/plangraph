@@ -34,8 +34,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from routing_registry_skill_lib import (  # noqa: E402
     APPLY_PS1, APPLY_SH, ROOT, _apply_ps1_flags, _apply_sh_flags,
     _invocation_units, _never_the_real, _out_violations, _render_help,
-    _render_out_mentions, _render_targets, _script_paths, _skill_files,
-    _unit_flags, AUTOOS, VENDORED)
+    _render_out_mentions, _render_targets, _skill_files,
+    _unit_flags)
 import autoos_fixture  # noqa: E402
 
 
@@ -68,16 +68,16 @@ class RoutingRegistrySkillTests(unittest.TestCase):
             <= _apply_ps1_flags(),
             "apply.ps1 param() block not parsed (empty or partial)")
         self.assertEqual(
-            _unit_flags("bash configuration/omniroute/apply.sh --dry-runn"),
+            _unit_flags("bash deploy/omniroute/apply.sh --dry-runn"),
             [(APPLY_SH, "--dry-runn")])
         self.assertNotIn("--dry-runn", _apply_sh_flags())
         self.assertEqual(
-            _unit_flags("bash configuration/omniroute/apply.sh --go-shaX"),
+            _unit_flags("bash deploy/omniroute/apply.sh --go-shaX"),
             [(APPLY_SH, "--go-shaX")],
             "a malformed flag must be read as one claim, not as --go-sha")
         self.assertNotIn("--go-shaX", _apply_sh_flags())
         self.assertEqual(
-            _unit_flags("configuration/omniroute/apply.ps1 -DryRunX"),
+            _unit_flags("deploy/omniroute/apply.ps1 -DryRunX"),
             [(APPLY_PS1, "-DryRunX")])
         self.assertNotIn("-DryRunX", _apply_ps1_flags())
         self.assertEqual(
@@ -96,7 +96,7 @@ class RoutingRegistrySkillTests(unittest.TestCase):
         for name, fixture in [
                 ("omniroute/combos.json",
                  "run `python tools/registry.py render omniroute --out "
-                 "configuration/omniroute/combos.json`;"),
+                 "deploy/omniroute/combos.json`;"),
                 ("litellm/config.yaml",
                  "fix drift with render litellm --out "
                  "configuration/litellm/config.yaml"),
@@ -162,15 +162,6 @@ class RoutingRegistrySkillTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             _render_help("no-such-target")
 
-    def test_vendored_fixture_is_complete(self):
-        """CI reads the vendored copy: it must hold every part the guards
-        read, or a guard above checks against nothing."""
-        fix = VENDORED or autoos_fixture.load()
-        self.assertTrue(fix["apply_sh_argloop"] and fix["apply_ps1_param"])
-        self.assertIn("ide", fix["render_help"])
-        named = {s for p in _skill_files() for s in _script_paths(p)}
-        self.assertTrue(named and set(fix["script_paths"]) <= named)
-
     def test_ps1_param_counts_only_code_parens(self):
         """Nested parens, and parens or `]$name` inside strings and comments,
         must neither cut nor stretch the param() block."""
@@ -188,20 +179,6 @@ class RoutingRegistrySkillTests(unittest.TestCase):
             set(re.findall(r"\]\$(\w+)", autoos_fixture.strip_ps1(block))),
             {"Mode", "Note", "Empty", "Q", "Here", "DryRun"})
         self.assertEqual(autoos_fixture.ps1_param("param($Unclosed"), "")
-        # CI reads the vendored block: it must be exactly what the parser cuts
-        fix = VENDORED or autoos_fixture.load()
-        self.assertEqual(autoos_fixture.ps1_param(fix["apply_ps1_param"]),
-                         fix["apply_ps1_param"])
-
-    @unittest.skipUnless(AUTOOS is not None, "drift check needs "
-                         "PLANGRAPH_AUTOOS_ROOT; CI uses the vendored copy")
-    def test_vendored_fixture_matches_autoos(self):
-        named = {s for p in _skill_files() for s in _script_paths(p)}
-        live = autoos_fixture.build_live(AUTOOS, named)
-        fix = autoos_fixture.load()
-        live.pop("autoos_sha"), fix.pop("autoos_sha")
-        self.assertEqual(fix, live, "vendored fixture drifted from AutoOS: "
-                         "refresh with tests/autoos_fixture.py")
 
 
 if __name__ == "__main__":
