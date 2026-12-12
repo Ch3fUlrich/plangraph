@@ -228,13 +228,18 @@ changes at the round stop, 4 no verdict, 5 base or card refusal (stale or unpush
 7 final gate failure, 8 start disk refusal. Worktrees and logs remain for recovery.
 Exit 9 reports `result: BLOCKED` when writer relaunches are exhausted or their
 disk/base preparation fails. Exit 11 reports `result: QUOTA` when a turn hits the Codex
-usage limit: the run does not relaunch, books the limit for every routed Codex leg, pushes
-the committed head and sets `status_line` to `QUOTA <reset>` (`quota_limited` holds the
-message and reset time); a resume clears these fields.
+usage limit: the run books the limit for every routed Codex leg and sets
+`status_line` to `QUOTA <reset>` (`quota_limited` holds the message and reset time).
+A resume clears these fields. An interrupted review fix keeps its commits in the
+worktree for recovery. Other quota stops publish the committed head through the push gate.
 
 Run `pg-spawnd resume RUN_ID --prompt-file PATH` on the writer's host for an
 external fix round. Use `--state PATH` when the run has a custom state root.
 The run must have ended, and its worktree must still match any saved final head.
+A review fix also requires the current head to match the reviewed head and the
+tracked files to be clean. The run records the review round, input head and
+session in `writer_fix_round`. Its output head becomes eligible for review and
+publication when that turn completes with a clean worktree.
 When a native review accepts the exact checked head, its `head_acceptance.writer`
 records the session ID and worktree alongside the head and seat evidence. Earlier
 acceptances retain their writer identity when a later fix changes the current head.
@@ -451,8 +456,8 @@ head against the worktree. If cancellation interrupted the final head write,
 it resumes from the recorded worktree's current HEAD. Surviving processes
 prevent a resume. See the [native writer run contract](native-codex-writer.md).
 
-Terminal writer runs hand their committed work to alpha even when the run fails
-after its last commit. The default base is `refs/heads/alpha-good`. A card that
+Terminal writer runs hand committed work from completed review fix turns and
+other turns to alpha. The default base is `refs/heads/alpha-good`. A card that
 pins another work base supplies `base_reason`.
 Batch completion reads item dispositions from the same status path published
 in the run record. For an admitted run it uses the lane's recorded membership,

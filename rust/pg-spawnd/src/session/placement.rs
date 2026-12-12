@@ -164,7 +164,12 @@ impl Placement {
     }
 
     pub fn local(&self, host: &Host) -> bool {
-        name_is_local(&self.local, host.name())
+        self.local_name(host.name())
+    }
+
+    /// Recognize a local target before any candidate host probes run.
+    pub fn local_name(&self, name: &str) -> bool {
+        name_is_local(&self.local, name)
     }
 
     pub fn saved_local(&self, name: &str, selected: &Host) -> bool {

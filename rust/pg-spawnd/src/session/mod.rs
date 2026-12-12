@@ -122,6 +122,8 @@ pub fn run(args: Vec<String>, ops: &Path) -> i32 {
         .is_some_and(|arg| arg == "watchdog-writer-spec")
     {
         watchdog_writer::run(&args[1..], &paths, &mut out)
+    } else if args.as_slice() == [remote::FORWARDED_DRY_RUN] {
+        remote::preview(io::stdin().lock(), &mut out)
     } else {
         request::launch(args, &paths, &mut out)
     };
@@ -318,8 +320,11 @@ fn local(
         deny,
         "--append-system-prompt",
         style,
-        &prompt,
     ]);
+    if prompt.starts_with('-') {
+        argv.push("--");
+    }
+    argv.push(&prompt);
     if resume.is_some() {
         if let Err(reason) =
             resume_contract::check(&argv, &request.spec, &json!(admission.caps.caps))
@@ -402,31 +407,36 @@ fn local(
         }
     };
     let stdout = normalize(&String::from_utf8_lossy(&output.stdout));
+    let stderr = normalize(&String::from_utf8_lossy(&output.stderr));
     write!(out, "{stdout}")?;
-    io::stderr().write_all(normalize(&String::from_utf8_lossy(&output.stderr)).as_bytes())?;
-    let outcome = if output.status.success() {
-        "started"
-    } else {
-        "failed"
+    io::stderr().write_all(stderr.as_bytes())?;
+    if !output.status.success() {
+        let code = remote::exit_code(&output);
+        log("failed", Some(&name));
+        lifecycle.finish("failed", code, Some("launch_failed"))?;
+        return Ok(code);
+    }
+    let sid = match identity::session_id(&stdout, &name, launched_ms, &args.cwd, &paths.home)
+        .and_then(|id| {
+            id.or_else(|| resume.map(|resume| resume.id.clone()))
+                .ok_or_else(|| identity::missing_session_detail(&stdout, &stderr).into())
+        }) {
+        Ok(sid) => sid,
+        Err(detail) => {
+            let reason = format!("FAILED no session for {name}: {detail}");
+            log("failed", Some(&name));
+            lifecycle.finish("failed", 2, Some(&reason))?;
+            eprintln!("fleet-launch: {reason}");
+            return Ok(2);
+        }
     };
-    if !log(outcome, Some(&name))
-        && output.status.success()
+    if !log("started", Some(&name))
         && storage::ledger(admission, true, "started", Some(&name)).is_err()
     {
         eprintln!("fleet-launch: durable starting row retained; session may be live; do not retry");
     }
-    if !output.status.success() {
-        let code = remote::exit_code(&output);
-        lifecycle.finish("failed", code, Some("launch_failed"))?;
-        return Ok(code);
-    }
     writeln!(out, "fleet-launch: session {name}")?;
-    let sid = identity::session_id(&stdout, &name, launched_ms, &args.cwd)
-        .or_else(|| resume.map(|resume| resume.id.clone()));
     lifecycle.save("session_id", json!(sid))?;
-    if sid.is_none() {
-        eprintln!("fleet-launch: warning: no session id for {name}; fleet hooks will not find this session");
-    }
     let spec = storage::publish(
         request,
         paths,
@@ -434,18 +444,11 @@ fn local(
         (&mcp, &settings.path),
         &name,
         seq,
-        (&lifecycle, sid.as_deref()),
+        (&lifecycle, Some(&sid)),
     )?;
-    if let Some(sid) = sid {
-        settings.follow_collector(&paths.home, &sid, Path::new(&args.cwd));
-        storage::setup(paths, &spec, admission.caps.caps, &sid, &name)?;
-        writeln!(out, "fleet-launch: started {sid}")?;
-    } else {
-        if spec["oom_protect"] == true || spec["ctx_guard"].is_object() {
-            eprintln!("fleet-launch: warning: no session id for {name}; oom_protect/ctx_guard not applied");
-        }
-        writeln!(out, "fleet-launch: started-unknown {name}")?;
-    }
+    settings.follow_collector(&paths.home, &sid, Path::new(&args.cwd));
+    storage::setup(paths, &spec, admission.caps.caps, &sid, &name)?;
+    writeln!(out, "fleet-launch: started {sid}")?;
     Ok(0)
 }
 

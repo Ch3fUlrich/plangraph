@@ -186,19 +186,31 @@ pub fn check_launcher_contract(launcher: &Launcher) {
         .env("FLEET_DEFER_RECORD", "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", s.normalize(&output.stderr));
-    assert_eq!(
-        s.normalize(&output.stdout),
-        concat!(
-            "backgrounded no-id\nfleet-launch: session review-0002\n",
-            "fleet-launch: started-unknown review-0002\n",
-        )
-    );
-    assert_eq!(s.json("state/launch/review.json"), previous);
-    let pending = s.json("state/launch/review.pending.json");
-    assert_eq!(pending["session_name"], "review-0002");
-    assert!(pending["session_id"].is_null());
-    assert_eq!(pending, s.json("state/launch/sessions/review-0002.json"));
+    if matches!(launcher, Launcher::Rust(_)) {
+        s.expect(
+            &output,
+            2,
+            "backgrounded no-id\n",
+            "fleet-launch: FAILED no session for review-0002: backgrounded no-id\n",
+        );
+        assert_eq!(s.json("state/launch/review.json"), previous);
+        assert!(!s.path("state/launch/review.pending.json").exists());
+        assert!(!s.path("state/launch/sessions/review-0002.json").exists());
+    } else {
+        assert!(output.status.success(), "{}", s.normalize(&output.stderr));
+        assert_eq!(
+            s.normalize(&output.stdout),
+            concat!(
+                "backgrounded no-id\nfleet-launch: session review-0002\n",
+                "fleet-launch: started-unknown review-0002\n",
+            )
+        );
+        assert_eq!(s.json("state/launch/review.json"), previous);
+        let pending = s.json("state/launch/review.pending.json");
+        assert_eq!(pending["session_name"], "review-0002");
+        assert!(pending["session_id"].is_null());
+        assert_eq!(pending, s.json("state/launch/sessions/review-0002.json"));
+    }
     let child = s.json("child.json");
     let prompt = child["argv"]
         .as_array()

@@ -135,7 +135,94 @@ fn check(launcher: &sandbox::Launcher) {
         refusals::check_cargo_target_reaches_the_child(launcher);
         records::check_router_prompt(launcher);
         records::check_batch_prompt(launcher);
+        check_leading_dash_prompt(launcher);
+        check_failed_before_init(launcher);
     }
+}
+
+#[cfg(target_os = "linux")]
+/// A front matter opener reaches Claude as positional prompt text.
+fn check_leading_dash_prompt(launcher: &sandbox::Launcher) {
+    use sandbox::Sandbox;
+    use serde_json::json;
+    use std::fs;
+    let s = Sandbox::new(launcher);
+    let prompt = "---\nname: fixture\n---\nFull brief";
+    fs::write(s.path("prompt"), prompt).unwrap();
+    let out = s.launch("writer").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", s.normalize(&out.stderr));
+    let child = s.json("child.json");
+    assert!(child["argv"]
+        .as_array()
+        .unwrap()
+        .ends_with(&[json!("--"), json!(prompt)]));
+}
+
+#[cfg(target_os = "linux")]
+/// A failed background job must not become the current fleet session.
+fn check_failed_before_init(launcher: &sandbox::Launcher) {
+    use sandbox::Sandbox;
+    use serde_json::json;
+    use std::fs;
+    let s = Sandbox::new(launcher);
+    fs::write(s.path("child.stdout"), "backgrounded 12345678\n").unwrap();
+    s.write_json(
+        "home/.claude/jobs/12345678/state.json",
+        json!({"state":"failed", "detail":"exit 1 before init"}),
+    );
+    let out = s.launch("writer").output().unwrap();
+    s.expect(
+        &out,
+        2,
+        "backgrounded 12345678\n",
+        "fleet-launch: FAILED no session for writer-0001: exit 1 before init\n",
+    );
+    assert!(!s.path("state/launch/writer.json").exists());
+    assert!(!s.path("state/launch/sessions/writer-0001.json").exists());
+}
+
+#[cfg(target_os = "linux")]
+/// Deliver the actual preview payload with a caller-local brief path the peer cannot read.
+fn check_destination_preview(s: &sandbox::Sandbox, wire: &serde_json::Value) {
+    use std::fs;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let prompt = fs::read_to_string(s.path("prompt")).unwrap();
+    fs::remove_file(s.path("prompt")).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"));
+    s.isolate(&mut cmd);
+    let mut child = cmd
+        .args(["session", "--forwarded-dry-run"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(wire.as_str().unwrap().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        s.normalize(&output.stderr)
+    );
+    let preview = s.normalize(&output.stdout);
+    assert!(
+        preview.contains("--remote-control writer-0000"),
+        "{preview}"
+    );
+    assert!(
+        preview.contains(&format!("<{} chars>", prompt.chars().count())),
+        "{preview}"
+    );
+    s.no_launch();
+    fs::write(s.path("prompt"), prompt).unwrap();
 }
 
 #[cfg(not(target_os = "linux"))]

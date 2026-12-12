@@ -664,6 +664,11 @@ impl Driver for Host {
     fn head(&mut self) -> Result<String, String> {
         self.git(&["rev-parse", "HEAD"])
     }
+    /// Ignore writer artifacts and check tracked worktree and index changes.
+    fn tracked_changes(&mut self) -> Result<bool, String> {
+        self.git(&["status", "--porcelain", "--untracked-files=no"])
+            .map(|status| !status.is_empty())
+    }
     /// Pin the commit even if the intake command is unavailable.
     fn collect_alpha(&mut self, head: &str) -> Result<Option<Value>, String> {
         let reference = format!("refs/plangraph/alpha-outbox/{head}");

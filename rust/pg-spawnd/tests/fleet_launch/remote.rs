@@ -41,8 +41,15 @@ pub fn check(launcher: &Launcher) {
     );
     assert_eq!(argv.len(), 6);
     let command = argv[5].as_str().unwrap();
-    assert!(command.starts_with("bash -lc 'python3 -c "));
-    assert!(command.contains("import base64,sys;exec(base64.b64decode(sys.argv[1]))"));
+    if matches!(launcher, Launcher::Rust(_)) {
+        assert!(
+            command.contains("pg-spawnd session --forwarded-dry-run"),
+            "{command}"
+        );
+    } else {
+        assert!(command.starts_with("bash -lc 'python3 -c "));
+        assert!(command.contains("import base64,sys;exec(base64.b64decode(sys.argv[1]))"));
+    }
     let payload = hop["payload"].as_object().unwrap();
     let expected = include_str!("../fixtures/fleet-launch/remote-dry-run.json")
         .trim_end_matches('\n')
@@ -53,6 +60,9 @@ pub fn check(launcher: &Launcher) {
     );
     assert_eq!(hop["wire"], expected);
     s.no_launch();
+    if matches!(launcher, Launcher::Rust(_)) {
+        super::check_destination_preview(&s, &hop["wire"]);
+    }
 
     fs::write(s.path("windows-kb"), "12582912\n").unwrap();
     let out = s.launch("writer").arg("--dry-run").output().unwrap();
@@ -92,7 +102,7 @@ pub fn check(launcher: &Launcher) {
         .contains("--remote-control writer-0000"));
     s.no_launch();
 
-    check_mirror(&s);
+    check_mirror(&s, matches!(launcher, Launcher::Rust(_)));
     check_selection_errors(launcher);
     check_local_memory(launcher);
     check_destination(launcher);
@@ -182,6 +192,11 @@ pub fn check_interruption(launcher: &Launcher) {
         .args(["--host", REMOTE])
         .output()
         .unwrap();
+    if matches!(launcher, Launcher::Rust(_)) {
+        s.expect(&out, 2, "", "fleet-launch: FAILED no session for writer-0002: remote launcher reported an unresolved session\n");
+        assert!(!s.path("state/launch").exists());
+        return;
+    }
     s.expect(&out, 0, unknown, "");
     let mut role = record;
     role["host"] = json!(REMOTE);
@@ -191,7 +206,7 @@ pub fn check_interruption(launcher: &Launcher) {
     assert!(!s.path("guard").exists());
 }
 
-fn check_mirror(s: &Sandbox) {
+fn check_mirror(s: &Sandbox, rust: bool) {
     fs::write(s.path("windows-kb"), "20971520\n").unwrap();
     let remote_spec = json!({
         "name":"writer", "session_name":"writer-0001", "seq":1,
@@ -225,12 +240,30 @@ fn check_mirror(s: &Sandbox) {
 
     fs::remove_file(s.path("prompt")).unwrap();
     fs::remove_file(s.path("ssh.json")).unwrap();
+    let seq = fs::read_to_string(s.path("state/session-seq")).unwrap();
     let out = s
         .launch("writer")
-        .args(["--host", REMOTE, "--dry-run"])
+        .args(if rust {
+            vec!["--host", REMOTE]
+        } else {
+            vec!["--host", REMOTE, "--dry-run"]
+        })
         .output()
         .unwrap();
-    s.expect(&out, 2, "", "fleet-launch: host fixture-remote launch uncertain; do not retry: [Errno 2] No such file or directory: '$ROOT/prompt'\n");
+    if rust {
+        s.expect(
+            &out,
+            2,
+            "",
+            "fleet-launch: brief not found: [Errno 2] No such file or directory: '$ROOT/prompt'\n",
+        );
+        assert_eq!(
+            fs::read_to_string(s.path("state/session-seq")).unwrap(),
+            seq
+        );
+    } else {
+        s.expect(&out, 2, "", "fleet-launch: host fixture-remote launch uncertain; do not retry: [Errno 2] No such file or directory: '$ROOT/prompt'\n");
+    }
     assert!(!s.path("ssh.json").exists());
 }
 
@@ -276,6 +309,12 @@ fn check_destination(launcher: &Launcher) {
     let wire = s.json("ssh.json");
     let mut payload = wire["payload"].clone();
     assert_eq!(payload["seq"], 1);
+    let prompt = if matches!(launcher, Launcher::Rust(_)) {
+        "---\nname: fixture\n---\nCaller-local brief"
+    } else {
+        PROMPT
+    };
+    payload["prompt"] = json!(prompt);
     let command = wire["argv"][5].as_str().unwrap();
     let encoded = command
         .strip_suffix('\'')
@@ -338,7 +377,7 @@ fn check_destination(launcher: &Launcher) {
     assert_eq!(
         fs::read_to_string(s.path("target/.local/state/routing/launch/writer.remote-prompt.md"))
             .unwrap(),
-        PROMPT
+        prompt
     );
     assert_eq!(
         fs::read_to_string(s.path("target/.local/state/routing/launch/writer.remote-mcp.json"))
@@ -346,6 +385,10 @@ fn check_destination(launcher: &Launcher) {
         "{}\n"
     );
     let child = s.json("child.json");
+    assert_eq!(
+        child["argv"].as_array().unwrap().last(),
+        Some(&json!(prompt))
+    );
     assert_eq!(child["forwarded"], Value::Null);
     super::dry_run::assert_fixed_permission_mode(
         "forwarded writer",

@@ -14,6 +14,13 @@ field and writes only the stop fields below, in one atomic rename. It reads `cwd
 `codex`, `opencode`) and the handle: `session_id` (Claude; the job id is `job_id`),
 `thread_id` (Codex), `opencode_session` (OpenCode).
 
+`fleet-launch` passes dash-prefixed briefs as positional text. A launch without
+a resolved Claude session exits with `FAILED no session` and reports the
+startup detail when Claude provides one. When targeting another host, the
+caller reads the brief before launch. For a fresh launch preview the destination
+stages the brief and MCP configuration in private temporary files and removes
+them when the preview exits. A numbered resume preview receives its brief on stdin.
+
 The lane status file `$PG_PR_DIR/<lane>.status` (default `~/.local/state/pr`) is the
 batch-writer STATUS_FILE: a line `<lane> DONE` and a line `HEAD: <40 hex>`. The last `HEAD`
 line decides; a malformed one clears an earlier valid one.
