@@ -352,7 +352,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/fleet-helper"
-          cp rust/target/release/pg-spawnd "$RUNNER_TEMP/fleet-helper/pg-spawnd"
+          cp "${CARGO_TARGET_DIR:-rust/target}/release/pg-spawnd" "$RUNNER_TEMP/fleet-helper/pg-spawnd"
           git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/fleet-helper/tree"
       - uses: actions/upload-artifact@v4
         with:
@@ -511,6 +511,7 @@ jobs:
             elif [ -f "$SHARD_DURATIONS_INPUT" ]; then
               export PYTEST_SHARD_DURATIONS_FILE="$SHARD_DURATIONS_INPUT"
             fi
+            shopt -s nullglob
             explicit_pg=(tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py)
             mapfile -t keeper_files < <({
               printf '%s\n' "${explicit_pg[@]}" tests/test_keeper_*.py
@@ -783,6 +784,7 @@ jobs:
         with:
           seconds: 585
           command: |
+            shopt -s nullglob
             mapfile -t FILES < <({
               printf '%s\n' tests/test_keeper_*.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
               grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
@@ -832,6 +834,7 @@ jobs:
             elif [ -f "$SHARD_DURATIONS_INPUT" ]; then
               export PYTEST_SHARD_DURATIONS_FILE="$SHARD_DURATIONS_INPUT"
             fi
+            shopt -s nullglob
             mapfile -t FILES < <({
               printf '%s\n' tests/test_keeper_*.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py
               grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
