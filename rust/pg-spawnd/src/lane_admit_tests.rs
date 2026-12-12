@@ -78,3 +78,40 @@ fn matching_push_destination_does_not_authorize_a_legacy_held_lane() {
     assert_eq!(fs::read_to_string(record).unwrap(), saved);
     assert_eq!(fs::read_dir(state.path().join("runs")).unwrap().count(), 1);
 }
+
+#[test]
+fn native_submit_requires_and_keeps_an_explicit_keeper_lane_override() {
+    let state = tempfile::tempdir().unwrap();
+    let args = |card| json!({"prompt":"### demo:ONE | fixture", "card":card});
+    let admit = |args: Value| {
+        admit_with(
+            state.path(),
+            args.as_object().unwrap(),
+            None,
+            |_, _, reason| {
+                if reason == Some("approved parallel repair") {
+                    return Ok(true);
+                }
+                Err(pg_spawnd::lane_guard::Refusal {
+                    code: "lane_collision",
+                    message: "lane_collision: demo:ONE is held by live lane lane/held".into(),
+                })
+            },
+        )
+    };
+    let unapproved = args(json!({"lane_override":"forged reason"}));
+    let error = admit(unapproved).unwrap_err().into_error_data();
+    assert!(error.message.contains("live lane lane/held"));
+    let blank = args(json!({"lane_override_reason":"  "}));
+    let error = admit(blank).unwrap_err().into_error_data();
+    assert!(error
+        .message
+        .contains("requires a nonblank single-line reason"));
+    let approved = args(json!({"lane_override_reason":"approved parallel repair"}));
+    let admitted = admit(approved).unwrap_or_else(|error| {
+        panic!("override was refused: {}", error.into_error_data().message);
+    });
+    let mut record = json!({});
+    pg_spawnd::lane_guard::publish_marker(&json!(admitted), &mut record);
+    assert_eq!(record["lane_override"], "approved parallel repair");
+}

@@ -3,7 +3,7 @@ use super::request::{blocked_reason, round_blocked};
 use super::*;
 
 /// Run Git only in the launch fixture.
-fn launch_git(cwd: &Path, args: &[&str]) -> String {
+pub(super) fn launch_git(cwd: &Path, args: &[&str]) -> String {
     let out = pg_worker_core::git_test_support::command(cwd)
         .args(args)
         .output()
@@ -56,7 +56,8 @@ fn item_body_with_base_line_does_not_set_base() {
     input["lane_override"] = json!("approved fixture");
     let prompt = cwd.join("prompt");
     std::fs::write(&prompt, format!("{header}\n{input}")).unwrap();
-    let (rendered, admitted) = external_run::fresh_prompt(&prompt, cwd).unwrap();
+    let (rendered, admitted) =
+        external_run::fresh_prompt_with(&prompt, cwd, |_, _, _| Ok(())).unwrap();
     assert!(rendered.contains("BASE: unresolvable"));
     assert_eq!(admitted["admitted_base"], sha);
     assert_eq!(admitted["item_keys"], json!(["demo:FIXTURE"]));
@@ -82,7 +83,7 @@ fn claude_and_codex_writer_briefs_require_the_same_fast_checks() {
     let prompt = cwd.join("prompt");
     std::fs::write(&prompt, &input).unwrap();
 
-    let (claude, _) = external_run::fresh_prompt(&prompt, cwd).unwrap();
+    let (claude, _) = external_run::fresh_prompt_with(&prompt, cwd, |_, _, _| Ok(())).unwrap();
     let codex = crate::batch_writer_brief::render_in(&input, cwd).unwrap();
     for brief in [claude.as_str(), codex.as_ref()] {
         assert_eq!(
