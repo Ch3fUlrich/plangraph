@@ -250,6 +250,12 @@ settings and exercises the Bash and context outage alerts. The fixture execution
 runs in the Unix hook test suite.
 [Fail-closed registration](guard-hooks.md)
 
+The context guard reads transcript usage through `pg-spawnd context-usage
+TRANSCRIPT`. It reports the latest usable main-session input and cache token
+count from the last 256 KiB as JSON, or `null` when none is available.
+Assistant records marked `isSidechain: true` are skipped. Install the matching
+`pg-spawnd` build with the updated hook.
+
 The hook test suite publishes fake executables, the fixture `commit-msg` binary
 and the fixture pre-push hook through the shared Rust writer. The workspace
 guard checks literal and computed modes and direct file copies. Its exemptions

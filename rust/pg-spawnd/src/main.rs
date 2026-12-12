@@ -10,6 +10,7 @@ mod attempt_outcome;
 mod card_sandbox;
 mod cli;
 mod cli_review;
+mod context_usage;
 mod doctor_sources;
 mod empty_diff;
 #[cfg(test)]

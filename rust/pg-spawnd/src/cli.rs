@@ -209,6 +209,9 @@ pub(crate) fn execute(
     if verb.as_deref() == Some("check-install") {
         return crate::install_check::execute(rest, out);
     }
+    if verb.as_deref() == Some("context-usage") {
+        return crate::context_usage::execute(&rest, out);
+    }
     if verb.as_deref() == Some("worker-liveness") {
         return crate::worker_liveness::execute(&rest, out);
     }
