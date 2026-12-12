@@ -110,7 +110,7 @@ are one-shot launch, review, merge and row-writing scripts of finished sessions.
 | `codex-start.py`, `codex-steer.py`, `kit-20261203c/codex_interrupt.py` | Codex app-server client: start, steer, interrupt a thread | PORT: coordinator client in the spawner |
 | `kit-20261204/{auto-pass,code-seat,collect-seats,fix-review,fresh,head_checkout,seat_text,spawn-spec-seats}.py`, `kit-20261203c/{seat_out.py,seats_pass.sh}` | spawn review seats, collect verdicts | DELETE: `plangraph review` + `plangraph_agent_spawn` |
 | `kit-20261204/rotate.py` | start a coordinator successor | DELETE: `plangraph_session_relaunch` |
-| `kit-20261204/reap-runs.sh` | remove clean worktrees of old runs | DELETE: `pg-worktree-sweep` |
+| `kit-20261204/reap-runs.sh` | remove clean worktrees of old runs | DELETE on rollout: scheduled `pg-disk-hygiene` |
 | `kit-20261203c/{ws-batch-start,ws-runs}.sh`, `ci-fails.sh` | start or list spawner runs on the workstation; failed CI lines | DELETE: spawner `--host`, `ps --all-hosts`; `plangraph ci-watch` |
 | `kit-20261204/resume7.sh`, `kit-20261203c/{run-step,retrailer}.sh`, `{batch_prio,p9_uncovered,mk_lesson_items}.py`, `dup-tools/*` (15) | rollout resumes, one-shot reports and duplicate scans | DELETE |
 

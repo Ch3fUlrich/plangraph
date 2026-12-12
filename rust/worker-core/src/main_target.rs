@@ -284,8 +284,21 @@ fn sweep_owned(
         ));
         return Ok(());
     }
+    let owner = Some(repo);
+    if let Err(error) = crate::cleanup_policy::Policy::load()?.check(&canonical, owner) {
+        report
+            .skipped
+            .push(format!("{} ({error})", canonical.display()));
+        return Ok(());
+    }
     if apply {
-        fs::remove_dir_all(&canonical)?;
+        crate::cleanup_policy::remove(
+            &canonical,
+            owner,
+            None,
+            "main-checkout-cargo-target",
+            || fs::remove_dir_all(&canonical),
+        )?;
         report.freed_bytes = report.freed_bytes.saturating_add(bytes);
     }
     report.actions.push(format!(

@@ -227,7 +227,7 @@ fn pool_reaps_dead_and_terminal_leases_and_bounds_total_size_under_n_times_cap()
     );
     assert!(
         total_after <= 3 * 2048,
-        "total {total_after} exceeded N*cap {}",
+        "total {total_after} exceeded N*cap {}: {report:?}",
         3 * 2048
     );
     assert!(scan(&slots[1]).map_or(0, |x| x.0) <= 2048);
@@ -274,7 +274,7 @@ fn pool_discovery_counts_slots_and_enforce_pool_trims_idle_slots_without_slot_lo
     let mut report = Report::default();
     let total = enforce_pool(&primary, 2048, None, true, &mut report).unwrap();
     assert!(leased.path.join("debug/blob").exists(), "leased slot kept");
-    assert!(total <= 4096 + 2 * 2048, "total {total}");
+    assert!(total <= 4096 + 2 * 2048, "total {total}: {report:?}");
     assert!(scan(&found[1]).map_or(0, |x| x.0) <= 2048);
     assert!(scan(&found[2]).map_or(0, |x| x.0) <= 2048);
 }

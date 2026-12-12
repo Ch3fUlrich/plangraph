@@ -76,8 +76,11 @@ fn sweep_where(
     spec: &ProbeSpec,
     only: Option<&str>,
 ) -> Result<Report, GitError> {
-    let worktrees = list(repo)?;
     let mut report = Report::default();
+    if crate::cleanup_policy::Policy::load()?.protects_repo(repo)? {
+        return Ok(report);
+    }
+    let worktrees = list(repo)?;
     for (id, head) in attempt_branches(repo)? {
         if live.contains(&id) {
             continue;

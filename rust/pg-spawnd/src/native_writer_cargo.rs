@@ -108,7 +108,7 @@ impl Host {
             cargo_run_target::touch_run_target(&lease.path);
             return;
         }
-        match cargo_run_target::reclaim_run_target(lease) {
+        match cargo_run_target::reclaim_run_target_for(lease, Some(&self.repo), Some(&self.state)) {
             Ok(true) => {}
             Ok(false) => eprintln!("native writer {} Cargo target still in use", self.run_id),
             Err(error) => eprintln!(

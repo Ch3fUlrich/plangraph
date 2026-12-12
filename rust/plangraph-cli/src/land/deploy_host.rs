@@ -173,9 +173,21 @@ impl Step<'_> {
                     crate::deploy_manifest::MANIFEST_PATH
                 ));
             }
-            return Ok(super::deploy_host_check::check_binary(
-                &self.repo, &home, bin,
-            ));
+            let missing = super::deploy_host_check::check_binary(&self.repo, &home, bin);
+            #[cfg(target_os = "linux")]
+            let missing =
+                if bin == "pg-process-cwds" && !super::deploy_process_reader::current(self.sys)? {
+                    missing
+                        .into_iter()
+                        .chain([format!(
+                            "MISSING binary {}",
+                            super::deploy_process_reader::READER
+                        )])
+                        .collect()
+                } else {
+                    missing
+                };
+            return Ok(missing);
         }
         let entry = self.entry(&manifest, unit)?;
         Ok(super::deploy_host_check::check_unit(
@@ -190,10 +202,14 @@ impl Step<'_> {
         if let Some(bin) = unit.strip_prefix("bin:") {
             let mut argv = vec!["host-sync", "--install-release", &repo];
             argv.extend(self.release_flag(bin));
-            return match self.sys.run(&argv)? {
-                (true, _) => Ok(None),
-                _ => Err(format!("host-sync --install-release failed for {bin}")),
-            };
+            if !self.sys.run(&argv)?.0 {
+                return Err(format!("host-sync --install-release failed for {bin}"));
+            }
+            #[cfg(target_os = "linux")]
+            if bin == "pg-process-cwds" {
+                super::deploy_process_reader::install(self.sys)?;
+            }
+            return Ok(None);
         }
         let entry = self.entry(&self.manifest()?, unit)?;
         let dir = self.sys.home().join(".config/systemd/user");
@@ -247,6 +263,9 @@ impl Step<'_> {
                 }
                 Err(_) => false,
             };
+            #[cfg(target_os = "linux")]
+            let installed = installed
+                && (bin != "pg-process-cwds" || super::deploy_process_reader::current(self.sys)?);
             let is_active = if installed { "installed" } else { "stale" };
             return Ok(RunRead {
                 is_active: is_active.into(),

@@ -1,0 +1,1 @@
+- **APPROVED-JOB-WORKTREE-REAP:** Accept explicit job parent directories in the approved reaper. Discover candidates through the same Git inventory and retain the same claims, run ownership, mount and approval checks under the worktree lock. Deploy by reinstalling `pg-worktree-sweep` on hosts that use approved reaping.

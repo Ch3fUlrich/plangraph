@@ -10,12 +10,21 @@ pub(crate) fn finishing(
 ) -> FinishHook {
     #[cfg(unix)]
     if let Some((boundary, target, owned)) = private_target(state, run_id, env) {
+        let state = state.to_path_buf();
         let cleanup = move |record: &mut pg_worker_core::run::record::RunRecord, survivors| {
             let reason = if survivors {
                 Some("survivors")
             } else {
-                match pg_worker_core::cargo_cache::reclaim_finished_review_target(
-                    &boundary, &target, &owned,
+                let repo = record
+                    .get("repo")
+                    .and_then(serde_json::Value::as_str)
+                    .map(Path::new);
+                match pg_worker_core::cargo_cache::reclaim_finished_review_target_for(
+                    &boundary,
+                    &target,
+                    &owned,
+                    repo,
+                    Some(&state),
                 ) {
                     Ok(true) => None,
                     Ok(false) => Some("leased_or_changed"),

@@ -269,3 +269,76 @@ fn an_old_short_target_survives_sweep_between_turns() {
         "warm"
     );
 }
+
+/// A terminal record still owns its protected repository's target.
+#[test]
+fn terminal_protected_run_keeps_its_external_cargo_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("target");
+    let state = tmp.path().join("state");
+    let repo = tmp.path().join("basic-analysis");
+    fs::create_dir(&repo).unwrap();
+    let state_run = state.join("runs/run-protected");
+    fs::create_dir_all(&state_run).unwrap();
+    fs::write(
+        state_run.join("record.json"),
+        serde_json::to_vec(&serde_json::json!({"status":"completed","repo":repo})).unwrap(),
+    )
+    .unwrap();
+    let lease = acquire_run_target(&primary, "run-protected", 0).unwrap();
+    let target = lease.path.clone();
+    warm(&target);
+    drop(lease);
+    let now = SystemTime::now() + Duration::from_secs(7 * 86_400);
+    for apply in [false, true] {
+        let mut report = Report::default();
+        sweep_at_for_tests(&primary, Some(&state), apply, now, &mut report).unwrap();
+        assert!(target.join("debug/deps/libdep.rlib").is_file());
+        assert!(report.actions.is_empty());
+        assert!(report
+            .skipped
+            .iter()
+            .any(|line| line.contains("protected project")));
+    }
+}
+
+/// Dry-run and apply agree on a removable target, with one journal entry naming its owner.
+#[test]
+fn dead_target_cleanup_journals_actual_removal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("target");
+    let state = tmp.path().join("state");
+    let repo = tmp.path().join("fixture-project");
+    let run = state.join("runs/run-journal");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(
+        run.join("record.json"),
+        serde_json::to_vec(&serde_json::json!({"status":"completed","repo":repo})).unwrap(),
+    )
+    .unwrap();
+    let lease = acquire_run_target(&primary, "run-journal", 0).unwrap();
+    let target = lease.path.clone();
+    drop(lease);
+    let now = SystemTime::now() + Duration::from_secs(7 * 86_400);
+    let log = state.join("cleanup.ndjson");
+    for apply in [false, true] {
+        let mut report = Report::default();
+        sweep_at_for_tests(&primary, Some(&state), apply, now, &mut report).unwrap();
+        assert_eq!(target.exists(), !apply);
+        assert!(report
+            .actions
+            .iter()
+            .any(|line| line.contains(target.to_str().unwrap())));
+        assert_eq!(log.exists(), apply);
+    }
+    let lines = fs::read_to_string(log).unwrap();
+    let rows: Vec<serde_json::Value> = lines
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let removed = rows.iter().find(|row| row["event"] == "removed").unwrap();
+    assert_eq!(removed["path"], target.to_str().unwrap());
+    assert_eq!(removed["repo"], repo.to_str().unwrap());
+    assert_eq!(removed["rule"], "dead-run-cargo-target");
+    assert!(removed["time"].as_str().is_some());
+}

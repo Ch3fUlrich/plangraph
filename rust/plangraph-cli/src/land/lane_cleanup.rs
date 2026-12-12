@@ -237,8 +237,16 @@ fn sweep(args: &[String]) -> Result<i32, String> {
     let _lock = lockfile::try_lock(&cfg.state.join("lane-cleanup.lock"))
         .map_err(|e| e.to_string())?
         .ok_or("another lane cleanup is running")?;
+    let policy = pg_worker_core::cleanup_policy::Policy::load().map_err(|e| e.to_string())?;
     // Main, the open-PR evidence and the push destination must be one verified repository.
     lane_repo::verify(&cfg.repo, &cfg.remote, &cfg.gh_host, &cfg.gh_repo)?;
+    let destination = lane_repo::destination(&cfg.repo, &cfg.remote)?;
+    if policy.protects_repo(&cfg.repo).map_err(|e| e.to_string())?
+        || policy.protects_remote(&destination)
+    {
+        println!("protected project {}", cfg.repo.display());
+        return Ok(0);
+    }
     refresh(&cfg.repo, &cfg.remote)?;
     let main_ref = format!("refs/remotes/{}/main", cfg.remote);
     let main = out(&cfg.repo, &["rev-parse", "--verify", &main_ref])?

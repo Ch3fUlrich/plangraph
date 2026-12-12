@@ -44,39 +44,68 @@ fn root(state: &Path, name: &str) -> io::Result<PathBuf> {
     }
 }
 
-/// Check a per-run target, including the launcher's eight-hex-digit short run name.
-pub(crate) fn active_target_run(
+#[derive(Default)]
+pub(crate) struct TargetRunOwnership {
+    pub(crate) active: bool,
+    pub(crate) protected: bool,
+    pub(crate) known: bool,
+    pub(crate) repo: Option<PathBuf>,
+}
+
+/// Resolve a per-run target, including the launcher's eight-hex-digit short run name.
+/// Every matching record can veto removal when short names collide.
+pub(crate) fn target_run_ownership(
     state: &Path,
     id: &str,
     deadline: Option<std::time::Instant>,
-) -> io::Result<bool> {
+    policy: &crate::cleanup_policy::Policy,
+) -> io::Result<TargetRunOwnership> {
     let short = id.strip_prefix("run-").is_some_and(|suffix| {
         suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     });
+    let mut ownership = TargetRunOwnership::default();
     let records = match fs::read_dir(state.join("runs")) {
         Ok(records) => records,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ownership),
         Err(error) => return Err(error),
     };
+    let mut repos = std::collections::BTreeSet::new();
     for entry in records {
         if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let entry = entry?;
         let name = entry.file_name();
-        if name.to_str().is_some_and(|name| {
+        if !name.to_str().is_some_and(|name| {
             name == id
                 || id.strip_prefix("run-") == Some(name)
                 || (short
                     && name.len() == 36
                     && name.starts_with(id)
                     && name[4..].bytes().all(|byte| byte.is_ascii_hexdigit()))
-        }) && !finished(&read(&entry.path().join("record.json"))?)?
-        {
-            return Ok(true);
+        }) {
+            continue;
+        }
+        let row = read(&entry.path().join("record.json"))?;
+        ownership.active |= !finished(&row)?;
+        ownership.known = true;
+        if let Some(repo) = row.get("repo").filter(|repo| !repo.is_null()) {
+            let repo = PathBuf::from(
+                repo.as_str()
+                    .filter(|repo| !repo.is_empty())
+                    .ok_or_else(|| io::Error::other("invalid run repository"))?,
+            );
+            ownership.protected |= policy.protects_repo(&repo)?;
+            repos.insert(repo);
+        }
+        for checkout in paths(&row)? {
+            ownership.protected |= policy.protects_repo(&checkout)?;
         }
     }
-    Ok(false)
+    if repos.len() == 1 {
+        ownership.repo = repos.into_iter().next();
+    }
+    Ok(ownership)
 }
 
 pub(crate) fn paths(row: &Value) -> io::Result<Vec<PathBuf>> {

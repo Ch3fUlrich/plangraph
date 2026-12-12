@@ -188,3 +188,8 @@ rust/plangraph-cli/src/test_vacuity.rs -> docs/REVIEW-METHOD.md
 rust/plangraph-cli/tests/connected_review.rs -> docs/REVIEW-METHOD.md
 rust/pg-spawnd/src/native_review_verdict.rs -> docs/REVIEW-METHOD.md
 rust/pg-spawnd/src/native_writer_review_entry_point_tests.rs -> docs/REVIEW-METHOD.md
+rust/worker-core/src/cleanup_policy.rs -> docs/host-tools.md
+rust/worker-core/src/disk_finished_runs.rs -> docs/host-tools.md
+rust/worker-core/tests/disk_hygiene/protected_projects.rs -> docs/host-tools.md
+rust/plangraph-cli/tests/lane_cleanup/protected_projects.rs -> docs/pg-reap.md
+rust/plangraph-cli/src/land/deploy_process_reader.rs -> docs/host-tools.md

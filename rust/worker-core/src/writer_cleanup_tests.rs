@@ -297,7 +297,7 @@ fn foreign_marker_main_symlink_refuse_each_destructive_step() {
     for path in [&f.record.checkout, Path::new(&f.repo.root)] {
         assert!(crate::seat_pool::reset(&f.repo, path, sha.trim()).is_err());
         assert!(remove_recorded_writer(&f.repo, path, &receipt).is_err());
-        assert!(remove(&f.repo, path).is_err());
+        assert!(remove(&f.repo, path, &f.state).is_err());
         assert!(path.exists());
     }
     #[cfg(unix)]
@@ -306,7 +306,7 @@ fn foreign_marker_main_symlink_refuse_each_destructive_step() {
         std::os::unix::fs::symlink(&f.record.checkout, &link).unwrap();
         assert!(crate::seat_pool::reset(&f.repo, &link, sha.trim()).is_err());
         assert!(remove_recorded_writer(&f.repo, &link, &receipt).is_err());
-        assert!(remove(&f.repo, &link).is_err());
+        assert!(remove(&f.repo, &link, &f.state).is_err());
     }
 }
 

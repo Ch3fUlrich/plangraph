@@ -1,6 +1,7 @@
 //! Per-slot and whole-pool size trimming for idle Cargo target slots.
 use crate::{
     cargo_cache::try_exclusive_lease,
+    cleanup_policy::{self, Policy},
     disk_hygiene::{scan, Report},
     shared_target,
 };
@@ -67,13 +68,23 @@ pub(crate) fn mount_guard(boundary: &Path, path: &Path) -> io::Result<()> {
 /// lie on the way or inside it. Without `apply` it only runs those checks, so a dry run names the
 /// same refusals as the real run. The resolved path is the one removed, never the one asked for.
 pub(crate) fn remove_guarded(boundary: &Path, path: &Path, apply: bool) -> io::Result<()> {
-    remove_guarded_if(boundary, path, apply, |_| true).map(drop)
+    let repo = cleanup_policy::enclosing_repo(boundary)?;
+    remove_guarded_if(
+        boundary,
+        path,
+        apply,
+        (repo, None, "cargo-cache-trim"),
+        |_| true,
+    )
+    .map(drop)
 }
 
+/// Revalidate the path, project policy and caller's proof while holding the cleanup lease.
 pub(crate) fn remove_guarded_if(
     boundary: &Path,
     path: &Path,
     apply: bool,
+    (repo, state, rule): (Option<&Path>, Option<&Path>, &str),
     confirm: impl FnOnce(&Path) -> bool,
 ) -> io::Result<bool> {
     let boundary = boundary.canonicalize()?;
@@ -89,7 +100,9 @@ pub(crate) fn remove_guarded_if(
         return Ok(false);
     }
     if apply {
-        remove_path(&resolved)?;
+        cleanup_policy::remove(&resolved, repo, state, rule, || remove_path(&resolved))?;
+    } else {
+        Policy::load()?.check(&resolved, repo)?;
     }
     Ok(true)
 }

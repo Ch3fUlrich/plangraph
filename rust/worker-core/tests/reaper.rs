@@ -334,3 +334,40 @@ fn cli_reports_without_creating_quarantine_and_refuses_incomplete_approval() {
 
 #[path = "reaper/evidence.rs"]
 mod evidence;
+
+/// An external worktree inherits project protection from its owning repository.
+#[test]
+fn approved_reaper_keeps_a_worktree_of_a_protected_repository() {
+    use pg_worker_core::reaper::reap_with_authority;
+    let f = Fixture::new();
+    let tree = f.root.join("topic");
+    let opts = Options {
+        repo: &f.repo,
+        roots: std::slice::from_ref(&f.root),
+        targets: &[],
+        remote_targets: &[],
+        idle_minutes: 60,
+        state: &f.state,
+        pins: &f.pins,
+        claims_reader: None,
+        apply: false,
+        include_merged: false,
+        delete_remote: false,
+    };
+    age(&tree, 8 * 86_400);
+    let approved = reap_with_authority(&opts, None, authority).unwrap();
+    assert!(
+        approved.lines().any(|line| line.starts_with('{')),
+        "{approved}"
+    );
+    let protected = f.repo.with_file_name("basic-analysis");
+    fs::rename(&f.repo, &protected).unwrap();
+    git(&protected, &["worktree", "repair", tree.to_str().unwrap()]);
+    let opts = Options {
+        repo: &protected,
+        ..opts
+    };
+    let report = reap_with_authority(&opts, None, authority).unwrap();
+    assert!(report.contains("protected project"), "{report}");
+    assert!(tree.exists());
+}

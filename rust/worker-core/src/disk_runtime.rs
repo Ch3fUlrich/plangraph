@@ -343,6 +343,13 @@ fn post_run_cargo_using(
     require_cargo_output: bool,
     processes: impl FnMut() -> io::Result<(Vec<std::path::PathBuf>, bool)>,
 ) -> io::Result<Report> {
+    if crate::cleanup_policy::Policy::load()?.protects_repo(checkout)? {
+        let mut report = Report::default();
+        report
+            .skipped
+            .push(format!("{} (protected project)", checkout.display()));
+        return Ok(report);
+    }
     let guards = Guards {
         pinned: vec![checkout.canonicalize()?],
         live: vec![],
