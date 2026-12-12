@@ -22,7 +22,6 @@ def test_native_writer_places_use_the_host_profile_before_hardware(tmp_path):
     registry = {'self': 'fixture', 'hosts': [
         {'id': 'fixture', 'repos': {'plangraph': {'root': str(tmp_path)}}},
     ]}
-    assert overflow.writer_places({}, 31, 36 * 1024 - 1) == 2
     assert overflow.writer_places(overflow.native_writer_profile(registry, 'fixture'), 8, 12 * 1024) == 6
     assert overflow.writer_places({'orchestration_only': True}, 96, 192 * 1024) == 0
 

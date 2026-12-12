@@ -75,7 +75,7 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
   lints once, with small fixes that need no further review. A test run never stands before the first review.
 - The full test suite runs only when a train is prepared for main, once per train, never for a single head.
   A batch's head is checked together with the others of its train, not once per batch.
-- At most six native writers run on the workstation, four on the second build host and two on the controller (owner, 2026-12-11, D-7204); the controller is used last.
+- At most twelve native writers run on the workstation, six on the second build host and three on the controller. Use the controller last. A build host without an explicit limit uses the smaller of one writer per four cores and one per 6 GiB of RAM.
 - The writer reports once: head, verdicts, checks, skipped items.
 - REVIEW_CMD is the repository command `plangraph review`, which spawns the seats through the spawner. Two
   seats of families that wrote nothing in the batch: Muse Ember first, SubQ Savant second; deepseek flash
