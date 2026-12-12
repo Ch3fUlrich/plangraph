@@ -61,20 +61,26 @@ fn main() {
     if peers::invoke(name, rest.clone()) {
         return;
     }
-    // Speak the libtest protocol nextest uses: `--list` names the one test (and no ignored test),
+    // Speak the libtest protocol nextest uses: `--list` names the tests (and no ignored test),
     // and a run filtered with `--exact` to another name runs nothing.
     let flag = |wanted: &str| rest.iter().any(|arg| arg == wanted);
     if flag("--list") {
         if !flag("--ignored") {
             println!("fleet_launch_parity: test");
+            println!("fleet_launch_shadow: test");
         }
-        return;
-    }
-    if flag("--exact") && !rest.iter().any(|arg| arg == "fleet_launch_parity") {
         return;
     }
     use sandbox::Launcher;
     let rust = Launcher::Rust(None);
+    if !flag("--exact") || flag("fleet_launch_shadow") {
+        shadow::check_missing_seed(&rust);
+        shadow::check(&rust);
+        println!("fleet_launch_shadow passed");
+    }
+    if flag("--exact") && !rest.iter().any(|arg| arg == "fleet_launch_parity") {
+        return;
+    }
     resume::forwarded_respawn_uses_destination_record(&rust);
     println!("fleet-launch fixture resume::forwarded_respawn_uses_destination_record passed");
     resume::source_only_record_is_refused(&rust);
@@ -99,7 +105,9 @@ fn main() {
         Some(Launcher::Pinned(checkout)) => {
             let python = Launcher::Pinned(checkout.clone());
             check(&python);
-            check(&Launcher::Rust(Some(checkout.clone())));
+            let pinned_rust = Launcher::Rust(Some(checkout.clone()));
+            check(&pinned_rust);
+            shadow::check(&pinned_rust);
             interrupted::check(&python);
             interrupted::check_counter(&python, false);
             watchdog::check_launcher_contract(&python);
@@ -127,7 +135,6 @@ fn check(launcher: &sandbox::Launcher) {
         refusals::check_cargo_target_reaches_the_child(launcher);
         records::check_router_prompt(launcher);
         records::check_batch_prompt(launcher);
-        shadow::check(launcher);
     }
 }
 
