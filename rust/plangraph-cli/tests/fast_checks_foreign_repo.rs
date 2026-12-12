@@ -101,6 +101,8 @@ impl Repo {
             .unwrap_or_else(|| panic!("wrong receipt row: {receipt}; {output:?}"));
         let seconds: f64 = wall.parse().unwrap();
         assert!(seconds.is_finite() && seconds >= 0.0);
+        let tree = self.git(&["rev-parse", &format!("{head}^{{tree}}")]);
+        assert_eq!(lines.next(), Some(format!("tree {}", tree.trim()).as_str()));
         assert!(lines.next().is_none(), "{receipt}");
         let reference = local_receipt_ref(head);
         let blob = self.git(&["show", &format!("{reference}:{head}")]);

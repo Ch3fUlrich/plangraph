@@ -73,7 +73,7 @@ mod tests {
         assert_eq!(result.as_ref().err().map(String::as_str), (rc != 0).then_some("failed: affected-tests"));
         let steps = format!("check affected-tests rc={rc} wall=1.250\n{budget}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), steps);
-        assert_eq!(owned::settle(root, head, &path, owned::fixture_status(result.is_ok())).is_ok(), rc == 0);
+        assert_eq!(owned::settle(root, head, None, &path, owned::fixture_status(result.is_ok())).is_ok(), rc == 0);
         let text = format!("head {head}\nresult {}\n{steps}", if rc == 0 { "green" } else { "red" });
         assert_eq!(std::fs::read_to_string(fast_check_stamp(root, head).unwrap()).unwrap(), text);
         let tip = stamp::local_receipt_ref(head);

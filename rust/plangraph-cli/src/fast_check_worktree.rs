@@ -272,10 +272,17 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
             Err(format!("lane gate checks failed ({status})"))
         };
     }
-    settle(root, &head, &results, status)
+    settle(root, &head, Some(&tree), &results, status)
 }
 
-pub(super) fn settle(root: &Path, head: &str, results: &Path, status: ExitStatus) -> Result<()> {
+/// Publish checks with their verified checkout tree, when the caller ran in a reservation.
+pub(super) fn settle(
+    root: &Path,
+    head: &str,
+    tree: Option<&str>,
+    results: &Path,
+    status: ExitStatus,
+) -> Result<()> {
     let (mut checks, budget) = read_checks(results)?;
     if status.code() == Some(receipt::BUSY_EXIT) && checks.is_empty() {
         return Err(format!(
@@ -291,7 +298,10 @@ pub(super) fn settle(root: &Path, head: &str, results: &Path, status: ExitStatus
         });
     }
     // Publish the outcome of completed or failed checks so push and review can read it.
-    receipt::publish_with_budget(root, head, &checks, budget)?;
+    match tree {
+        Some(tree) => receipt::publish_owned(root, head, tree, &checks, budget)?,
+        None => receipt::publish_with_budget(root, head, &checks, budget)?,
+    };
     if !status.success() {
         return Err(format!("owned worktree checks failed ({status})"));
     }
