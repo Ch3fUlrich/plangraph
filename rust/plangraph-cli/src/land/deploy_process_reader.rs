@@ -5,62 +5,6 @@ use std::path::Path;
 pub(super) const READER: &str = "/usr/local/libexec/pg-process-cwds";
 const STAGING: &str = "/usr/local/libexec/.pg-process-cwds.";
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{cell::RefCell, path::PathBuf};
-
-    #[derive(Default)]
-    struct Host {
-        calls: RefCell<Vec<Vec<String>>>,
-        installed: RefCell<bool>,
-    }
-
-    impl Sys for Host {
-        fn run(&self, args: &[&str]) -> Result<(bool, String), String> {
-            self.calls
-                .borrow_mut()
-                .push(args.iter().map(|x| x.to_string()).collect());
-            match args {
-                ["cmp", "-s", _, READER] => Ok((*self.installed.borrow(), String::new())),
-                ["stat", "-c", "%u:%g:%a", READER] => Ok((true, "0:0:755".into())),
-                ["sha256sum", "--", path] => Ok((true, format!("{}  {path}", "a".repeat(64)))),
-                ["getcap", READER] => Ok((true, format!("{READER} cap_sys_ptrace=ep"))),
-                ["sudo", "-n", "mktemp", _] => Ok((true, format!("{STAGING}fixture"))),
-                ["sudo", "-n", "mv", "-fT", _, READER] => {
-                    *self.installed.borrow_mut() = true;
-                    Ok((true, String::new()))
-                }
-                ["sudo", "-n", "install", ..] | ["sudo", "-n", "setcap", ..] => {
-                    Ok((true, String::new()))
-                }
-                _ => panic!("unexpected host step {args:?}"),
-            }
-        }
-
-        fn home(&self) -> PathBuf {
-            PathBuf::from("/fixture")
-        }
-    }
-
-    /// A changed staged artifact is copied, granted capabilities and atomically promoted.
-    #[test]
-    fn stale_process_reader_is_upgraded_before_deployment_reports_installed() {
-        let host = Host::default();
-        assert!(!current(&host).unwrap());
-        install(&host).unwrap();
-        assert!(current(&host).unwrap());
-        install(&host).unwrap();
-        let calls = host.calls.borrow();
-        let stages: Vec<_> = calls
-            .iter()
-            .filter(|args| args[0] == "sudo")
-            .map(|args| args[2].as_str())
-            .collect();
-        assert_eq!(stages, ["mktemp", "install", "setcap", "mv"]);
-    }
-}
-
 /// Require the landed release artifact, root ownership, executable mode and the required capability.
 pub(super) fn current(sys: &dyn Sys) -> Result<bool, String> {
     let staged = sys.home().join(".local/bin/pg-process-cwds");
@@ -140,4 +84,60 @@ fn digest(sys: &dyn Sys, path: &str) -> Result<String, String> {
         })
         .map(str::to_owned)
         .ok_or_else(|| "process reader digest unavailable".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, path::PathBuf};
+
+    #[derive(Default)]
+    struct Host {
+        calls: RefCell<Vec<Vec<String>>>,
+        installed: RefCell<bool>,
+    }
+
+    impl Sys for Host {
+        fn run(&self, args: &[&str]) -> Result<(bool, String), String> {
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|x| x.to_string()).collect());
+            match args {
+                ["cmp", "-s", _, READER] => Ok((*self.installed.borrow(), String::new())),
+                ["stat", "-c", "%u:%g:%a", READER] => Ok((true, "0:0:755".into())),
+                ["sha256sum", "--", path] => Ok((true, format!("{}  {path}", "a".repeat(64)))),
+                ["getcap", READER] => Ok((true, format!("{READER} cap_sys_ptrace=ep"))),
+                ["sudo", "-n", "mktemp", _] => Ok((true, format!("{STAGING}fixture"))),
+                ["sudo", "-n", "mv", "-fT", _, READER] => {
+                    *self.installed.borrow_mut() = true;
+                    Ok((true, String::new()))
+                }
+                ["sudo", "-n", "install", ..] | ["sudo", "-n", "setcap", ..] => {
+                    Ok((true, String::new()))
+                }
+                _ => panic!("unexpected host step {args:?}"),
+            }
+        }
+
+        fn home(&self) -> PathBuf {
+            PathBuf::from("/fixture")
+        }
+    }
+
+    /// A changed staged artifact is copied, granted capabilities and atomically promoted.
+    #[test]
+    fn stale_process_reader_is_upgraded_before_deployment_reports_installed() {
+        let host = Host::default();
+        assert!(!current(&host).unwrap());
+        install(&host).unwrap();
+        assert!(current(&host).unwrap());
+        install(&host).unwrap();
+        let calls = host.calls.borrow();
+        let stages: Vec<_> = calls
+            .iter()
+            .filter(|args| args[0] == "sudo")
+            .map(|args| args[2].as_str())
+            .collect();
+        assert_eq!(stages, ["mktemp", "install", "setcap", "mv"]);
+    }
 }
