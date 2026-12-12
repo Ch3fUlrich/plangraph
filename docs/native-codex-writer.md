@@ -395,6 +395,11 @@ passes.
 
 The native writer unit tests share a simulated driver fixture. The fixture is
 included in the test module so check plans can keep using the existing test names.
+The lifecycle integration fixture supplies its cards from Rust and gives a reason
+for testing bases on the fixture's pushed and host-local refs.
+Batch completion requires a disposition for each admitted item key. Headings in
+item descriptions do not add assignments to an admitted batch. The supervisor
+checks the same status path it publishes in the writer record.
 
 After the lint and build steps pass, fast checks run each selected test step.
 A red receipt lists the failed steps, and the closing test block names the

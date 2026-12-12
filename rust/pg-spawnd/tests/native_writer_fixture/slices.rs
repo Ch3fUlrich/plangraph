@@ -258,7 +258,8 @@ fn serve(listener: TcpListener) -> Vec<String> {
                 let key = path
                     .strip_prefix("/v1/show?fmt=json&key=")
                     .unwrap()
-                    .replace("%3A", ":");
+                    .replace("%3A", ":")
+                    .replace("%3a", ":");
                 assert!(
                     matches!(key.as_str(), FIRST | SECOND),
                     "unexpected lookup {key}"
