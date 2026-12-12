@@ -35,6 +35,11 @@ program a unit runs (`Exec*`, any directory) from a path its binary entry does n
 installer script Git does not track. Nothing in them reads systemd. The
 tables below describe the units; the manifest decides where they are installed.
 
+`plangraph deploy-status` shows how long an entry has been observed not live.
+An unreadable sample leaves the host's status unknown and preserves pending
+ages for its next successful sample. The landing guard still refuses an
+unverified host.
+
 ## 1. Files
 
 | File | Role | Host |
