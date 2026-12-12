@@ -1,5 +1,8 @@
 //! Required status observations for accepted pull requests.
+use super::{conflict_paths, number, sha, Status};
 use crate::ci_watch::github::Github;
+use serde_json::Value;
+use std::path::Path;
 
 pub(super) type Required = Vec<(String, Option<u64>)>;
 
@@ -32,7 +35,7 @@ pub(super) fn required_checks(gh: &mut impl Github) -> Result<Required, String> 
 }
 
 pub(super) enum Gate {
-    Green,
+    Green(Option<i64>),
     Red(String),
     Pending,
 }
@@ -41,10 +44,45 @@ pub(super) enum Gate {
 pub(crate) fn release_gate(gh: &mut impl Github, head: &str) -> Result<bool, String> {
     let required = required_checks(gh)?;
     match gates(gh, head, &required)? {
-        Gate::Green => Ok(true),
+        Gate::Green(_) => Ok(true),
         Gate::Red(name) => Err(format!("required check {name} failed")),
         Gate::Pending => Ok(false),
     }
+}
+
+/// Confirm the live PR head, then report its gate state and the latest required success time.
+pub(super) fn pull_status(
+    repo: &Path,
+    gh: &mut impl Github,
+    pr: &Value,
+    head: &str,
+    required: &mut Option<Required>,
+) -> Result<(Status, Option<i64>), String> {
+    let id = number(pr)?;
+    if pr["draft"] == true {
+        return Ok((Status::Draft(id), None));
+    }
+    let detail = gh.value(&format!("pulls/{id}"))?;
+    if detail["state"] != "open" || detail["head"]["sha"] != head {
+        return Ok((Status::Pending(id), None));
+    }
+    if detail["draft"] == true {
+        return Ok((Status::Draft(id), None));
+    }
+    if detail["mergeable"] == false {
+        let files = sha(&detail["base"]["sha"])
+            .map(|base| conflict_paths(repo, base, head))
+            .unwrap_or_default();
+        return Ok((Status::Conflict(id, files), None));
+    }
+    if required.is_none() {
+        *required = Some(required_checks(gh)?);
+    }
+    Ok(match gates(gh, head, required.as_deref().unwrap_or(&[]))? {
+        Gate::Red(name) => (Status::Red(id, name), None),
+        Gate::Green(at) if detail["mergeable"] == true => (Status::Ready(id), at),
+        _ => (Status::Pending(id), None),
+    })
 }
 
 /// Name a failing required context for the exact head even when another context is still pending.
@@ -66,6 +104,7 @@ pub(super) fn gates(
         Vec::new()
     };
     let mut pending = false;
+    let mut green_at = Some(i64::MIN);
     for (name, app) in required {
         let mut green = false;
         for check in checks.iter().filter(|check| {
@@ -82,6 +121,7 @@ pub(super) fn gates(
                 return Ok(Gate::Red(name.clone()));
             } else if check["conclusion"] == "success" {
                 green = true;
+                green_at = latest_success(green_at, &check["completed_at"]);
             } else {
                 pending = true;
             }
@@ -92,7 +132,10 @@ pub(super) fn gates(
                 .find(|status| status["context"] == name.as_str())
             {
                 match status["state"].as_str() {
-                    Some("success") => green = true,
+                    Some("success") => {
+                        green = true;
+                        green_at = latest_success(green_at, &status["updated_at"]);
+                    }
                     Some("error" | "failure") => return Ok(Gate::Red(name.clone())),
                     _ => pending = true,
                 }
@@ -100,5 +143,15 @@ pub(super) fn gates(
         }
         pending |= !green;
     }
-    Ok(if pending { Gate::Pending } else { Gate::Green })
+    Ok(if pending {
+        Gate::Pending
+    } else {
+        Gate::Green(green_at)
+    })
+}
+
+/// A missing success timestamp leaves the green gate usable without proving its age.
+fn latest_success(latest: Option<i64>, timestamp: &Value) -> Option<i64> {
+    let completed = chrono::DateTime::parse_from_rfc3339(timestamp.as_str()?).ok()?;
+    Some(latest?.max(completed.timestamp()))
 }

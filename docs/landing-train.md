@@ -436,8 +436,10 @@ heads. Use the parallel driver when the one-train timer is off.
 from the local native writer journal for the repository. It reports train
 membership, draft PRs, the required context holding up a red PR, conflicts and
 their paths when the local objects are available, pending gates, and missing
-PRs. A still-counted head outside a train shows an alarm after one hour. The
-same observation feeds the `pr.ready` oversight check.
+PRs. An accepted and green main-bound PR receives a merge question after
+both conditions have held for more than an hour. The period begins at the
+later of exact-head acceptance and the latest required check completion.
+The same observation feeds the `pr.ready` oversight check.
 
 Provide `--accept-dir DIR` and optionally `--single-seat LEGS` to compare the
 historical receipt with the current train seat policy. The oversight runner

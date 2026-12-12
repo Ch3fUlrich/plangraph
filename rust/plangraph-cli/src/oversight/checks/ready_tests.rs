@@ -13,7 +13,7 @@ impl Github for Fixture {
         Ok(if endpoint.contains("check-runs") {
             vec![
                 json!({"head_sha": self.red, "name":"ci-gate", "status":"completed",
-                "conclusion":self.conclusion,"app":{"id":10}}),
+                "conclusion":self.conclusion,"app":{"id":10},"completed_at":"1970-01-01T00:10:00Z"}),
             ]
         } else {
             Vec::new()
@@ -40,6 +40,9 @@ impl Github for Fixture {
             }
             "pulls/2" => {
                 json!({"head":{"sha":self.red},"state":"open","mergeable":self.mergeable,"draft":false})
+            }
+            "pulls/9" => {
+                json!({"head":{"sha":self.train},"state":"open","mergeable":null,"draft":false})
             }
             path if path.starts_with("compare/") => {
                 // Every other accepted head diverged from main and the train.
@@ -86,8 +89,8 @@ fn the_projection_uses_exact_heads_and_keeps_missing_prs_in_the_overdue_list() {
     })
     .collect();
     let pulls = vec![
-        json!({"number":1,"draft":true,"head":{"sha":draft}}),
-        json!({"number":2,"draft":false,"head":{"sha":red}}),
+        json!({"number":1,"base":{"ref":"main"},"draft":true,"head":{"sha":draft}}),
+        json!({"number":2,"base":{"ref":"main"},"draft":false,"head":{"sha":red}}),
         json!({"number":9,"base":{"ref":"main"},"head":{"ref":"land/train-fixture",
             "sha":train,"repo":{"full_name":"owner/repo"}}}),
     ];
@@ -106,7 +109,7 @@ fn the_projection_uses_exact_heads_and_keeps_missing_prs_in_the_overdue_list() {
     )
     .unwrap();
     assert_eq!(rows.len(), 5);
-    assert_eq!(rows.iter().filter(|row| row.alarm()).count(), 4);
+    assert_eq!(rows.iter().filter(|row| row.alarm()).count(), 5);
     assert!(rows
         .iter()
         .any(|row| matches!(&row.status, Status::Red(2, check) if check == "ci-gate")));
@@ -118,7 +121,7 @@ fn the_projection_uses_exact_heads_and_keeps_missing_prs_in_the_overdue_list() {
         .any(|row| matches!(row.status, Status::Draft(1))));
     assert!(rows
         .iter()
-        .any(|row| matches!(row.status, Status::InTrain(9))));
+        .any(|row| row.head == train && matches!(row.status, Status::Pending(9))));
     assert!(rows
         .iter()
         .any(|row| matches!(row.status, Status::ReviewUncounted)));
@@ -212,11 +215,11 @@ fn a_green_gate_is_ready_when_the_pull_is_mergeable_and_pending_while_unknown() 
     let mut required = Some(vec![("ci-gate".into(), Some(10))]);
     assert!(matches!(
         pull_status(repo.path(), &mut source, &pull, &head, &mut required).unwrap(),
-        Status::Ready(2)
+        (Status::Ready(2), Some(600))
     ));
     source.mergeable = Value::Null;
     assert!(matches!(
         pull_status(repo.path(), &mut source, &pull, &head, &mut required).unwrap(),
-        Status::Pending(2)
+        (Status::Pending(2), None)
     ));
 }

@@ -188,32 +188,36 @@ fn project(
         if delivered.contains(head.as_str()) {
             continue;
         }
-        let pull = pulls.iter().find(|pr| pr["head"]["sha"] == head.as_str());
+        let pull = pulls
+            .iter()
+            .find(|pr| pr["head"]["sha"] == head.as_str() && pr["base"]["ref"] == "main");
         if contains(repo, gh, &head, main, pull.is_some())? == Some(true) {
             continue;
         }
         let mut in_train = None;
         for train in &trains {
             let train_head = pull_head(train)?;
-            if frozen
-                .get(train_head)
-                .is_some_and(|heads| heads.contains(&head))
-                || contains(repo, gh, &head, train_head, pull.is_some())? == Some(true)
+            if head != train_head
+                && (frozen
+                    .get(train_head)
+                    .is_some_and(|heads| heads.contains(&head))
+                    || contains(repo, gh, &head, train_head, pull.is_some())? == Some(true))
             {
                 in_train = Some(number(train)?);
                 break;
             }
         }
-        let status = if let Some(pr) = in_train {
-            Status::InTrain(pr)
+        let (status, green_at) = if let Some(pr) = in_train {
+            (Status::InTrain(pr), None)
         } else if uncounted.contains(&head) {
-            Status::ReviewUncounted
+            (Status::ReviewUncounted, None)
         } else if let Some(pr) = pull {
             pull_status(repo, gh, pr, &head, &mut required)?
         } else {
-            Status::NoPullRequest
+            (Status::NoPullRequest, None)
         };
         let mut waiting = Waiting::new(head, receipt.at, now, status);
+        waiting.green_at = green_at;
         waiting.recheck = receipt.recheck;
         rows.push(waiting);
     }
@@ -224,41 +228,6 @@ fn project(
             .then(left.head.cmp(&right.head))
     });
     Ok(rows)
-}
-
-/// Confirm a PR's live head before using its draft, mergeability and required gate facts.
-fn pull_status(
-    repo: &Path,
-    gh: &mut impl Github,
-    pr: &Value,
-    head: &str,
-    required: &mut Option<Required>,
-) -> Result<Status, String> {
-    let id = number(pr)?;
-    if pr["draft"] == true {
-        return Ok(Status::Draft(id));
-    }
-    let detail = gh.value(&format!("pulls/{id}"))?;
-    if detail["state"] != "open" || detail["head"]["sha"] != head {
-        return Ok(Status::Pending(id));
-    }
-    if detail["draft"] == true {
-        return Ok(Status::Draft(id));
-    }
-    if detail["mergeable"] == false {
-        let files = sha(&detail["base"]["sha"])
-            .map(|base| conflict_paths(repo, base, head))
-            .unwrap_or_default();
-        return Ok(Status::Conflict(id, files));
-    }
-    if required.is_none() {
-        *required = Some(required_checks(gh)?);
-    }
-    match gates(gh, head, required.as_deref().unwrap_or(&[]))? {
-        Gate::Red(name) => Ok(Status::Red(id, name)),
-        Gate::Green if detail["mergeable"] == true => Ok(Status::Ready(id)),
-        _ => Ok(Status::Pending(id)),
-    }
 }
 
 /// Ask Git for just the conflict paths of the two observed commits, without touching the checkout.
@@ -409,8 +378,8 @@ fn add_receipt(result: &mut BTreeMap<String, Receipt>, head: &str, at: i64, runs
 
 #[path = "ready_gate.rs"]
 mod gate;
+use gate::pull_status;
 pub(crate) use gate::release_gate;
-use gate::{gates, required_checks, Gate, Required};
 
 #[cfg(test)]
 #[path = "ready_tests.rs"]

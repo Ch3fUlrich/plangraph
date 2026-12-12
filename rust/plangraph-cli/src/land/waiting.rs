@@ -18,6 +18,8 @@ pub(crate) enum Status {
 pub(crate) struct Waiting {
     pub head: String,
     pub accepted_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub green_at: Option<i64>,
     pub age_seconds: i64,
     pub status: Status,
     #[serde(skip)]
@@ -32,6 +34,7 @@ impl Waiting {
         Self {
             head,
             accepted_at,
+            green_at: None,
             age_seconds: now.saturating_sub(accepted_at).max(0),
             status,
             recheck: None,
@@ -39,17 +42,35 @@ impl Waiting {
         }
     }
 
-    /// Flag invalidated reviews immediately and still-counted heads after an hour outside a train.
+    /// Flag invalidated reviews immediately and overdue heads outside another train.
     pub(crate) fn alarm(&self) -> bool {
         match self.status {
             Status::ReviewUncounted => true,
             Status::InTrain(_) => false,
+            Status::Ready(_) => self.overdue_ready_since().is_some(),
             _ => self.age_seconds > 3600,
         }
     }
 
+    /// Return when both readiness conditions first held, if their overlap exceeds an hour.
+    fn overdue_ready_since(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        let since = self.accepted_at.max(self.green_at?);
+        let ready_age = self
+            .age_seconds
+            .saturating_sub(since.saturating_sub(self.accepted_at));
+        (ready_age > 3600)
+            .then(|| chrono::DateTime::from_timestamp(since, 0))
+            .flatten()
+    }
+
     /// Render the reason and elapsed acceptance time for the landing owner.
     pub(crate) fn line(&self) -> String {
+        if let Status::Ready(pr) = self.status {
+            if let Some(since) = self.overdue_ready_since() {
+                let at = since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                return format!("READY {pr} {} since {at}: merge?", self.head);
+            }
+        }
         let mut reason = match &self.status {
             Status::InTrain(pr) => format!("in train #{pr}"),
             Status::Draft(pr) => format!("draft #{pr}"),
