@@ -267,11 +267,13 @@ asynchronous spawner. If the launcher never starts, or returns a definitive
 refusal or final failure, the feeder releases only the epochs this attempt
 claimed. Failed compensation is recorded in the event.
 Receipts are parsed before exit codes. Valid queued (exit 5) and unknown (exit 1)
-receipts with a run ID retain their claims and produce `pending`. Missing or
-malformed receipts after the launcher starts leave ownership uncertain, so the
-feeder retains the claims. Accepted receipts are atomically saved beside the
-card so anonymous queued PS records can recover their item, files and host
-after a restart.
+receipts with a run ID retain their claims and produce `pending`. If the
+launcher starts and produces no readable receipt, the feeder can recover an
+admission from the local run listing. The lookup gets at most 20 seconds
+within the original launch window. If it cannot identify a unique admission,
+the claims remain held. Accepted receipts are atomically saved beside the card
+so anonymous queued PS records can recover their item, files and host after
+a restart.
 Unknown or queued `run.status` in a handoff event requires reconciliation before
 execution can be confirmed. The feeder skips unreadable receipt files and prunes
 known terminal receipts only during live ticks with the switch open. Retain

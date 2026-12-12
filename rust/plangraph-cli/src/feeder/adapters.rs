@@ -19,6 +19,14 @@ fn command_error(e: std::io::Error) -> String {
 fn capture_output(cmd: &mut Command, end: Option<Instant>) -> Result<std::process::Output, String> {
     capture_until(cmd, end.map(|end| (end, end)), &mut false, false, Ok).map_err(command_error)
 }
+
+/// Bound receipt recovery by both the listing cap and the original launch deadline.
+fn listing_deadline(now: Instant) -> Option<Instant> {
+    let cap = now + Duration::from_secs(20);
+    let end = deadlines().map_or(now + Duration::from_secs(5), |d| d.launch.min(cap));
+    (now < end).then_some(end)
+}
+
 pub type Env = BTreeMap<String, String>;
 /// Run the selected checkout's Python adapter with the configured interpreter.
 pub(super) fn python(env: &Env, repo: &Path) -> Command {
@@ -343,11 +351,7 @@ impl<T: Transport> Adapters<'_, T> {
     /// Adopt only a unique admission linked to the status file reserved for this launch.
     fn listed_admission(&self, card: &Value) -> Option<Value> {
         let status_path = card["writer_status_path"].as_str()?;
-        let now = Instant::now();
-        let end = deadlines().map_or(now + Duration::from_secs(5), |d| d.launch);
-        if now >= end {
-            return None;
-        }
+        let end = listing_deadline(Instant::now())?;
         let mut command = spawner_listing(self.env, &self.repo);
         let out = capture_output(command.arg("--local").stdin(Stdio::null()), Some(end)).ok()?;
         if !out.status.success() {
@@ -434,6 +438,29 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::time::Duration;
+
+    /// The lookup never gets more than 20 seconds or the remaining launch time.
+    #[test]
+    fn listing_uses_at_most_twenty_seconds_of_the_shared_launch_window() {
+        let start = Instant::now();
+        let launch = start + Duration::from_secs(50);
+        let _guard = Deadlines {
+            work: launch,
+            launch,
+            hard: launch + Duration::from_secs(20),
+        }
+        .install();
+
+        assert_eq!(
+            listing_deadline(start),
+            Some(start + Duration::from_secs(20))
+        );
+        assert_eq!(
+            listing_deadline(start + Duration::from_secs(40)),
+            Some(launch)
+        );
+        assert_eq!(listing_deadline(launch), None);
+    }
 
     #[test]
     fn each_release_gets_a_share_of_the_remaining_hard_window() {
