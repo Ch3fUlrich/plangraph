@@ -1,0 +1,1 @@
+Skills: fix rounds run the last failing tests first, Python that must change is ported to Rust, beta goes through the land driver and a red train lands its green part, writer caps raised to 12/6/3 and never cut for a host bottleneck (owner 2026-12-12).
