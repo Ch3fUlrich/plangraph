@@ -110,6 +110,9 @@ memory and CPU. Measure and place before every job that needs resources
   has over three quarters free is a finding, filed as a lesson and a fix in the spawner's
   placement, not a manual habit.
 
+- Never cut writers for a host bottleneck: fix the host (SSH, backup first) or give the defect to a writer, and
+  keep every place filled (owner, 2026-12-12; caps in the operating model).
+
 ## Oversee
 
 - On any incident run `plangraph lessons search <symptom words>` first: a match means apply its fix or reopen its item (`plangraph lessons seen <key> --note <what recurred>`), not new research.
@@ -181,6 +184,10 @@ memory and CPU. Measure and place before every job that needs resources
 - Never restart the keeper on a schema older than the code needs: read the schema version of the
   live database and of the build first, migrate or stop. The feeder stays off until the owner
   switches it on; say so in every landing report.
+
+- Small continuous trains through the land driver; a red train lands its green part and only the red batch goes
+  back. Fix rounds run the last failing tests first, then the full selection. Python that must change is ported to
+  Rust, never worked around (owner, 2026-12-12; details in the operating model, "Integration and landing").
 
 ## Report to the owner
 
