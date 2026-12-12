@@ -1,5 +1,5 @@
 //! Gate and activate the exact landed release on one host.
-use super::refresh_main::{fetch_main, main_tip};
+use super::refresh_main::{fetch_main, verify_current};
 use super::{binary_dir, git, install_with, plan, readback, stamp_path, state_path};
 use crate::{
     atomic,
@@ -193,7 +193,7 @@ impl Cycle<'_> {
                 .map_err(|error| error.to_string())
                 .and_then(|value| tree(&value))
             {
-                return Ok(Some(self.finish_cycle(release)));
+                return self.finish_cycle(release);
             }
             fs::remove_file(&local_receipt).map_err(|error| error.to_string())?;
         }
@@ -212,18 +212,17 @@ impl Cycle<'_> {
             return Err(error);
         }
         snapshot.finish()?;
-        Ok(Some(self.finish_cycle(release)))
+        self.finish_cycle(release)
     }
 
-    /// Report a moved tracking ref without condemning an activation that passed health.
-    fn finish_cycle(&self, release: String) -> String {
-        if main_tip(&self.config.repo).as_deref().ok() != Some(self.sha.as_str()) {
-            println!("host-sync: origin/main changed or became unavailable after activation");
-        }
+    /// Check freshness after publishing the healthy activation receipt.
+    fn finish_cycle(&mut self, release: String) -> Result<Option<String>, String> {
+        self.step = "freshness";
+        verify_current(&self.config.repo, &self.sha).map_err(|e| e.to_string())?;
         if let Err(error) = oversight::release_recovered(self.home, &self.config.host) {
             eprintln!("FAIL host-sync inbox: {error}");
         }
-        release
+        Ok(Some(release))
     }
 
     /// Apply the release using the established installer and check what the unit will run.

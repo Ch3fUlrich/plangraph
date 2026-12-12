@@ -10,6 +10,25 @@ pub(super) fn main_tip(repo: &Path) -> io::Result<String> {
     git(repo, &["rev-parse", "--verify", MAIN])
 }
 
+/// Verify that the checked-out release still covers the current tracking ref.
+pub(super) fn verify_current(repo: &Path, expected: &str) -> io::Result<()> {
+    let head = git(repo, &["rev-parse", "HEAD"])?;
+    if head != expected {
+        return Err(io::Error::other(format!(
+            "checkout HEAD changed to {} after release readback",
+            head.get(..12).unwrap_or(&head)
+        )));
+    }
+    let tip = main_tip(repo)?;
+    if tip != expected {
+        return Err(io::Error::other(format!(
+            "origin/main advanced to {} during activation",
+            tip.get(..12).unwrap_or(&tip)
+        )));
+    }
+    Ok(())
+}
+
 /// Retry a failed fetch unless a concurrent fetch advanced the exact ref we need.
 pub(super) fn fetch_main(repo: &Path) -> io::Result<String> {
     for attempt in 1..=FETCH_ATTEMPTS {
@@ -54,11 +73,7 @@ fn refresh(repo: &Path, home: &Path, keeper: bool) -> io::Result<(String, String
     }
     install(repo, home, keeper)?;
     let receipt = readback(repo, &expected, home, keeper)?;
-    if main_tip(repo)? != expected {
-        return Err(io::Error::other(
-            "origin/main advanced during release install",
-        ));
-    }
+    verify_current(repo, &expected)?;
     let tree = receipt["rust_tree"]
         .as_str()
         .ok_or_else(|| io::Error::other("installed release readback is missing its Rust tree"))?;
