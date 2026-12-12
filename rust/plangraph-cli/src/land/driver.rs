@@ -6,7 +6,8 @@ use super::main_state::Answer;
 use super::parallel::{self, Ci, Step, TrainState};
 use super::tick_forge::{check_expected_head, publish_parallel, Forge, LandingForge};
 use super::train::{BuildOpen, Freeze, Manifest, PartIn};
-use super::{accept, build, combine, git, remerge, split};
+use super::train_pace::{Pace, ParkedPart};
+use super::{accept, build, combine, git, remerge};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "driver_admission.rs"]
 mod driver_admission;
+#[path = "driver_recovery.rs"]
+mod driver_recovery;
 
 #[derive(Deserialize)]
 struct Request {
@@ -29,6 +32,8 @@ struct Request {
     attributes: String,
     #[serde(default)]
     protected: Vec<String>,
+    #[serde(skip)]
+    batches: BTreeMap<String, super::own_replay::NativeBatch>,
 }
 
 #[derive(Deserialize)]
@@ -107,7 +112,8 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
             .ok_or_else(|| format!("usage: drive requires --{key}"))
     };
     let repo = Path::new(need("repo")?);
-    let request: Request = cli::read(need("request")?)?;
+    let mut request: Request = cli::read(need("request")?)?;
+    request.batches = super::own_replay::native_batches(home, repo)?;
     let origin = git::out(repo, &["remote", "get-url", "origin"])?;
     let slug = crate::ci_watch::github::repository(&origin)?;
     let (repo_id, ledger) = super::main_gh::repo_and_ledger(home, Some(&slug), "main")?;
@@ -122,7 +128,7 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
     let _lock = crate::atomic::try_lock(&state.join("train-tick.json"))
         .map_err(|e| format!("drive: lock: {e}"))?;
     let pace_path = state.join("train-pace.json");
-    let mut pace = super::train_pace::Pace::read(&pace_path)?;
+    let mut pace = Pace::read(&pace_path)?;
     let mut value = drive_with_pace(repo, &request, &main, Some((home, &mut pace)))?;
     pace.save(&pace_path)?;
     if request
@@ -142,6 +148,13 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
             forge.require_joined(repo, manifest)?;
             forge.publish(repo, branch, &manifest.train_sha)
         })?;
+        if value["action"] == "recover_red" {
+            let source = value["source_head"]
+                .as_str()
+                .ok_or("missing red source head")?;
+            pace.record_recovery(source.into());
+            pace.save(&pace_path)?;
+        }
     }
     Ok(vec![value.to_string()])
 }
@@ -157,7 +170,7 @@ fn drive_with_pace(
     repo: &Path,
     request: &Request,
     main: &Answer,
-    mut pace: Option<(&Path, &mut super::train_pace::Pace)>,
+    mut pace: Option<(&Path, &mut Pace)>,
 ) -> Result<Value, String> {
     super::train::require_open_main(&main.state).map_err(str::to_owned)?;
     let fetched = git::out(repo, &["rev-parse", "--verify", super::chain::MAIN_REF])?;
@@ -169,6 +182,12 @@ fn drive_with_pace(
     for train in &request.trains {
         if !super::chain::full_sha(&train.head) {
             return Err(format!("drive: invalid head for {}", train.branch));
+        }
+        if pace
+            .as_ref()
+            .is_some_and(|(_, pace)| pace.recovered(&train.head))
+        {
+            continue;
         }
         if git::is_ancestor(repo, &train.head, &main.tip)? {
             continue;
@@ -220,6 +239,7 @@ fn drive_with_pace(
             main,
             states.len(),
             ready.values().map(|row| &row.manifest),
+            pace.as_ref().map(|(_, pace)| &**pace),
         ),
         Step::Land { train } => {
             let ready = &ready[&train];
@@ -228,30 +248,34 @@ fn drive_with_pace(
                 "manifest":ready.train.manifest,"replay":ready.replay}),
             )
         }
-        Step::Remerge { train }
-            if ready[&train]
-                .manifest
-                .parts
-                .iter()
-                .any(|p| p.own_base.is_some()) =>
-        {
-            let parts = combine::source_parts(std::slice::from_ref(&ready[&train].manifest))?;
-            let candidate = rebuild(repo, request, main, parts, &[])?;
-            Ok(json!({"action":"test_parallel","candidates":[candidate]}))
-        }
-        Step::Remerge { train } => remerge_one(repo, request, main, &ready[&train]),
+        Step::Remerge { train } => driver_recovery::refresh(repo, request, main, &ready[&train]),
         Step::Combine { trains } => {
             let sources: Vec<_> = trains
                 .iter()
                 .map(|name| ready[name].manifest.clone())
                 .collect();
             let parts = combine::combine_parts(&sources)?;
-            let candidate = rebuild(repo, request, main, parts, &sources)?;
-            Ok(json!({"action":"test_combination","sources":trains,"candidate":candidate}))
+            let cap = pace
+                .as_ref()
+                .map_or(super::split::START_SIZE, |(_, pace)| pace.cap());
+            if parts.len() > cap {
+                driver_recovery::refresh(repo, request, main, &ready[&trains[0]])
+            } else {
+                let candidate = rebuild(repo, request, main, parts, &sources)?;
+                Ok(json!({"action":"test_combination","sources":trains,"candidate":candidate}))
+            }
         }
         Step::DropPart { train, hints, log } => {
             let ready = &ready[&train];
-            drop_parts(repo, request, main, ready, &hints, &log)
+            driver_recovery::drop_parts(
+                repo,
+                request,
+                main,
+                ready,
+                &hints,
+                &log,
+                pace.map(|(_, pace)| pace),
+            )
         }
     };
     result.map(|mut result| {
@@ -260,74 +284,6 @@ fn drive_with_pace(
         }
         result
     })
-}
-
-/// Run the existing remerge command with the source's proof inputs and emit one new candidate.
-fn remerge_one(
-    repo: &Path,
-    request: &Request,
-    main: &Answer,
-    ready: &Ready<'_>,
-) -> Result<Value, String> {
-    let train = ready.train;
-    let name = &ready.manifest.build;
-    super::push::manifest_path(repo, &format!("land/train-{name}"))?;
-    if name.contains('/') || name.contains('\\') {
-        return Err("drive: invalid build name".into());
-    }
-    std::fs::create_dir_all(&request.out).map_err(|e| e.to_string())?;
-    let out = request
-        .out
-        .join(format!("{name}-{}.manifest.json", main.tip));
-    let mut flags = BTreeMap::from([
-        ("repo".into(), repo.to_string_lossy().into_owned()),
-        ("branch".into(), train.branch.clone()),
-        ("main".into(), main.tip.clone()),
-        ("manifest".into(), train.manifest.clone()),
-        ("parts".into(), train.parts.clone()),
-        ("open".into(), train.open.clone()),
-        ("freeze".into(), train.freeze.clone()),
-        ("result".into(), train.result.clone()),
-        ("protected".into(), request.protected.join(",")),
-        ("out".into(), out.to_string_lossy().into_owned()),
-    ]);
-    if let Some(log) = &train.resolution_log {
-        flags.insert("resolution-log".into(), log.clone());
-    }
-    if request.protected.is_empty() {
-        flags.remove("protected");
-    }
-    remerge::run(&flags)?;
-    let next: Manifest = cli::read(&out.to_string_lossy())?;
-    Ok(json!({"action":"test_remerge","branch":train.branch,"head":next.train_sha,"manifest":out}))
-}
-
-/// Rebuild split candidates using the same receipt checks and complete publication as a train tick.
-fn drop_parts(
-    repo: &Path,
-    request: &Request,
-    main: &Answer,
-    ready: &Ready<'_>,
-    hints: &[u64],
-    log: &str,
-) -> Result<Value, String> {
-    let parts = combine::source_parts(std::slice::from_ref(&ready.manifest))?;
-    let (mut session, initial) = split::Session::new(parts);
-    let mut evicted = Vec::new();
-    let mut candidates = Vec::new();
-    for action in session.red(&initial.id, hints, log) {
-        match action {
-            split::Action::Evict { pr, head, .. } => evicted.push(json!({"pr":pr,"head":head})),
-            split::Action::Freeze(candidate) => {
-                candidates.push(rebuild(repo, request, main, candidate.parts, &[])?);
-            }
-            _ => (),
-        }
-    }
-    Ok(
-        json!({"action":"recover_red","branch":ready.train.branch,"evicted":evicted,
-        "log":log,"candidates":candidates,"deferred":session.deferred()}),
-    )
 }
 
 /// Publish a single complete rebased selection with its original part reviews.

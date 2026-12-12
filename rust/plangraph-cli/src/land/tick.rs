@@ -127,8 +127,13 @@ impl Plan {
     }
 }
 
-/// Select up to five uncovered parts when three are ready or the oldest has waited one hour.
-pub(super) fn select(now: i64, accepted: &[Accepted], covered: &[PartIn]) -> Vec<PartIn> {
+/// Fill the remaining train places when three parts are ready or the oldest waited an hour.
+pub(super) fn select(
+    now: i64,
+    accepted: &[Accepted],
+    covered: &[PartIn],
+    places: usize,
+) -> Vec<PartIn> {
     let waiting: Vec<_> = accepted
         .iter()
         .filter(|entry| !covered.contains(&entry.part))
@@ -142,7 +147,7 @@ pub(super) fn select(now: i64, accepted: &[Accepted], covered: &[PartIn]) -> Vec
     }
     waiting
         .into_iter()
-        .take(5)
+        .take(places)
         .map(|entry| entry.part.clone())
         .collect()
 }
@@ -193,9 +198,9 @@ fn run_mode(
         gh: Gh { repo: slug },
         check_home: home.into(),
     };
-    let bases = super::own_replay::native_bases(home, repo)?;
+    let batches = super::own_replay::native_batches(home, repo)?;
     tick_mode(
-        repo, &config, &journal, &main, &mut forge, &bases, beta_only,
+        repo, &config, &journal, &main, &mut forge, &batches, beta_only,
     )
 }
 
@@ -218,7 +223,7 @@ fn tick_mode(
     journal: &Path,
     main: &Answer,
     forge: &mut impl LandingForge,
-    bases: &BTreeMap<String, String>,
+    batches: &BTreeMap<String, super::own_replay::NativeBatch>,
     beta_only: bool,
 ) -> Result<Vec<String>, String> {
     if main.state != State::Green {
@@ -251,7 +256,8 @@ fn tick_mode(
     } else {
         let ready: Vec<Accepted> = cli::read(&config.parts.to_string_lossy())?;
         let pace = super::train_pace::Pace::read(&journal.with_file_name("train-pace.json"))?;
-        let all_pulls = forge.open_trains()?;
+        let mut all_pulls = forge.open_trains()?;
+        all_pulls.retain(|pull| !pace.recovered(&pull.head));
         let pulls: Vec<_> = all_pulls
             .iter()
             .filter(|pull| !pace.parked(&pull.head, main.at))
@@ -271,9 +277,13 @@ fn tick_mode(
                     entry.part.pr
                 ));
             }
-            if !git::is_ancestor(repo, &entry.part.head, &main.tip)? {
+            if !pace.part_is_parked(&entry.part.head)
+                && !git::is_ancestor(repo, &entry.part.head, &main.tip)?
+            {
                 if entry.part.own_base.is_none() {
-                    entry.part.own_base = bases.get(&entry.part.head).cloned();
+                    entry.part.own_base = batches
+                        .get(&entry.part.head)
+                        .map(|batch| batch.base.clone());
                 }
                 accepted.push(entry);
             }
@@ -295,7 +305,9 @@ fn tick_mode(
                     && !parts.contains(&row.part)
             });
             accepted.sort_by_key(|row| (row.accepted_at, row.part.pr));
-            if accepted.is_empty() || !beta_only && select(main.at, &accepted, &[]).is_empty() {
+            if accepted.is_empty()
+                || !beta_only && select(main.at, &accepted, &[], pace.cap()).is_empty()
+            {
                 return Ok(vec![
                     r#"{"tick":"wait","reason":"closing_threshold"}"#.into()
                 ]);
@@ -309,7 +321,13 @@ fn tick_mode(
             )?;
             (plan, Vec::new())
         } else {
-            let waiting = select(main.at, &accepted, &parts);
+            if parts.len() > pace.cap() {
+                return Ok(vec![
+                    serde_json::json!({"tick":"wait","reason":"train_capacity","cap":pace.cap()})
+                        .to_string(),
+                ]);
+            }
+            let waiting = select(main.at, &accepted, &parts, pace.cap() - parts.len());
             if waiting.is_empty() && all_pulls.len() < 2 {
                 return Ok(vec![
                     serde_json::json!({"tick":"wait","main":main.tip,"reason":"closing_threshold"})

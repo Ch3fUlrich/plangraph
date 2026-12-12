@@ -357,15 +357,29 @@ fn execute(args: &[String]) -> Result<()> {
     let mut red_tests = Vec::new();
     let mut checks = Vec::new();
     let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
-    for step in steps {
+    let previous = retry::previous_steps(&root)?;
+    for (prior, step) in previous
+        .into_iter()
+        .chain(steps.into_iter().map(|step| (None, step)))
+    {
+        if prior.is_none()
+            && failures
+                .iter()
+                .any(|label: &String| label.starts_with("previous/"))
+        {
+            break;
+        }
         let test = step.is_test();
-        if !failures.is_empty() && !test {
+        if prior.is_none() && !failures.is_empty() && !test {
             continue;
         }
         let tick = Instant::now();
         let mut command = Command::new(&step.args[0]);
         if test {
             replay::scrub_test_env(&mut command);
+        }
+        if prior.is_some() && step.label == "affected-tests" {
+            command.env("PYTHONPATH", root.join("src"));
         }
         if step.label.starts_with("pg-worker/") && step.label.ends_with("/test") {
             command
@@ -377,6 +391,7 @@ fn execute(args: &[String]) -> Result<()> {
                 .env("PG_TEST_ALLOW_UNJAILED", "1");
         }
         command
+            .env_remove("PG_FAST_CHECK_PREVIOUS_RED")
             .env_remove(LEASED_SLOT_ENV)
             .args(&step.args[1..])
             .current_dir(&root)
@@ -384,13 +399,13 @@ fn execute(args: &[String]) -> Result<()> {
             .env("NEWCODE_BASE", &base)
             .env("CHANGELOG_BASE", &base);
         if step.label.starts_with("pg-worker/") && step.label.ends_with("/test") {
-            if !step.args.iter().skip(12).any(|arg| arg == "--") {
+            if !step.args.iter().skip(9).any(|arg| arg == "--") {
                 command.arg("--");
             }
             command.arg("--show-output");
         }
         let range_start = red_tests.len();
-        if retry_unchanged && step.label == "affected-tests" {
+        if prior.is_none() && retry_unchanged && step.label == "affected-tests" {
             command.env("PG_AFFECTED_SINGLE_ATTEMPT", "1");
         }
         let status = if let Some((pin, encoded, _mount, target, cargo_path)) = &cargo {
@@ -431,7 +446,8 @@ fn execute(args: &[String]) -> Result<()> {
         }
         .map_err(|error| error.to_string())?;
         let mut success = status.success();
-        if retry_unchanged
+        if prior.is_none()
+            && retry_unchanged
             && retry::is_test_failure(&step, status.code())
             && red_tests.len() > range_start
         {
@@ -460,8 +476,16 @@ fn execute(args: &[String]) -> Result<()> {
             step.label,
             seconds
         );
+        let label = if let Some(selector) = prior {
+            if !success && red_tests.len() == range_start {
+                red_tests.push(selector);
+            }
+            format!("previous/{}", step.label)
+        } else {
+            step.label
+        };
         checks.push(stamp::Check {
-            label: step.label.clone(),
+            label: label.clone(),
             rc: if success {
                 0
             } else {
@@ -470,7 +494,7 @@ fn execute(args: &[String]) -> Result<()> {
             seconds,
         });
         if !success {
-            failures.push(step.label);
+            failures.push(label);
             if !test {
                 break;
             }

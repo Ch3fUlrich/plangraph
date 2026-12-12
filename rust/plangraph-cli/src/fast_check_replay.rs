@@ -45,7 +45,8 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String> {
     String::from_utf8(result.stdout).map_err(|e| e.to_string())
 }
 
-fn valid_node(node: &str) -> bool {
+/// Accept a single relative pytest node selector without command options.
+pub(super) fn valid_node(node: &str) -> bool {
     let Some((path, test)) = node.split_once("::") else {
         return false;
     };
