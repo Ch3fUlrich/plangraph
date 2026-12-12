@@ -104,6 +104,7 @@ rust/pg-spawnd/tests/session_lifecycle.rs -> docs/SESSION-LIFECYCLE.md
 rust/plangraph-cli/tests/host_sync_ops.rs -> docs/SESSION-LIFECYCLE.md
 deploy/systemd/pg-land-train-tick.timer -> docs/landing-train.md
 rust/plangraph-cli/src/land/driver.rs -> docs/landing-train.md
+rust/plangraph-cli/src/land/driver_admission.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/driver_tests.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/admission.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/admission_tests.rs -> docs/landing-train.md
