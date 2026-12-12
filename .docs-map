@@ -38,6 +38,7 @@ rust/pg-spawnd/src/native_writer_cargo.rs -> docs/native-codex-writer.md
 rust/pg-spawnd/src/head_gate*.rs -> docs/native-codex-writer.md
 rust/pg-spawnd/src/external_run_gate_tests.rs -> docs/operations/spawner-prompt-rules.md
 rust/pg-spawnd/src/native_writer_test_driver.rs -> docs/native-codex-writer.md
+rust/pg-spawnd/tests/native_writer_fixture/card.rs -> docs/native-codex-writer.md
 rust/pg-spawnd/src/native_writer_push.rs -> docs/native-codex-writer.md
 rust/pg-spawnd/src/native_writer_base_push_tests.rs -> docs/native-codex-writer.md
 rust/pg-keeper-backup/** -> docs/keeper-backup.md

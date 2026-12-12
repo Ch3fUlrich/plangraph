@@ -110,10 +110,7 @@ else:
         second = dict(payload['items'][0], id='SECOND-SLICE')
         payload['items'].append(second)
         status.with_suffix('.slices.json').write_text(json.dumps(payload))
-        head = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
-        if 'deferred slices stale head' in prompt:
-            head = '0' * 40
-        status.write_text(f'batch DONE\nHEAD: {head}\nREVIEW: none\nVERDICT: REQUEST_CHANGES\n')
+    subprocess.run(['fixture-writer-status', '--exact', 'card_fixture::write_status'], env=dict(os.environ, FIXTURE_STATUS_MODE='stale' if 'deferred slices stale head' in prompt else 'current'), check=True, stdout=subprocess.DEVNULL) if typed else None
     print(json.dumps({'type':'thread.started','thread_id':'fixture-session'}))
     if 'quota marker' in prompt:
         import datetime

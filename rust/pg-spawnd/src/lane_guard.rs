@@ -233,7 +233,7 @@ fn run_name(record: &Path) -> String {
 
 /// The keys one holding run record names. Its admitted `item_keys` are the whole membership when
 /// the record says they were admitted; any other record also holds the keys of its saved brief.
-fn record_keys(record: &Value) -> BTreeSet<String> {
+pub fn record_keys(record: &Value) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
     // Record keys are read by the key grammar itself, never through the heading parser.
     keys.extend(record["item_key"].as_str().and_then(record_key));
