@@ -178,3 +178,10 @@ rust/plangraph-cli/src/land/ci_full.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/go_collect*.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/fixtures/go-ci-*.json -> docs/landing-train.md
 rust/plangraph-cli/tests/site_host_run/disconnect.rs -> docs/site-config.md
+properties/*.toml -> docs/REVIEW-METHOD.md
+rust/pg-ctx/src/nav/connected.rs -> docs/REVIEW-METHOD.md
+rust/plangraph-cli/src/review_pack.rs -> docs/REVIEW-METHOD.md
+rust/plangraph-cli/src/test_vacuity.rs -> docs/REVIEW-METHOD.md
+rust/plangraph-cli/tests/connected_review.rs -> docs/REVIEW-METHOD.md
+rust/pg-spawnd/src/native_review_verdict.rs -> docs/REVIEW-METHOD.md
+rust/pg-spawnd/src/native_writer_review_entry_point_tests.rs -> docs/REVIEW-METHOD.md

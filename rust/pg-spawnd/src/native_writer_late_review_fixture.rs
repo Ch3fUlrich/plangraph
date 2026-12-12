@@ -138,7 +138,7 @@ left = seat('run-deepseek', 'opencode-go-deepseek-v4-flash', 'deepseek')
 right = seat('run-glm', 'opencode-go-glm-5.3-flash',
              {'duplicate':'deepseek', 'excluded':'openai'}.get(mode, 'zhipu'))
 if mode == 'request_changes':
-    right['stdout_tail'] = 'MED src/lib.rs:1 - fixture finding\nVERDICT: REQUEST_CHANGES\n'
+    right['stdout_tail'] = 'MED src/lib.rs:1 - fixture finding - ENTRY POINT src/main.rs:1\nVERDICT: REQUEST_CHANGES\n'
 if mode == 'wrong_head':
     right['head_sha'] = '3' * 40
 if mode == 'unwitnessed':

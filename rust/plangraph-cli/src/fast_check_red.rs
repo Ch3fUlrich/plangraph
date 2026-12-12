@@ -5,15 +5,15 @@ use std::process::{Command, ExitStatus, Stdio};
 
 /// The observations from Cargo's streamed libtest output, grouped by test binary.
 #[derive(Default)]
-pub(super) struct RustFailures {
-    pub(super) positive: bool,
-    pub(super) groups: Vec<Vec<String>>,
+pub(crate) struct RustFailures {
+    pub(crate) positive: bool,
+    pub(crate) groups: Vec<Vec<String>>,
     pending: Vec<String>,
 }
 
 impl RustFailures {
     /// Record live libtest results, retaining failure names after each binary finishes.
-    pub(super) fn observe(&mut self, line: &str) {
+    pub(crate) fn observe(&mut self, line: &str) {
         let line = line.trim();
         if let Some(name) = line
             .strip_prefix("test ")
