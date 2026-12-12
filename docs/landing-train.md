@@ -132,6 +132,9 @@ original base, train head, manifest file SHA-256 and the last replayed main comm
 GO accepts the original base only when the exact replay proves that the train contains both the
 observed main tip and the matching pull-request base. On full-tier pull requests, `ci-gate` also runs `plangraph land-train require-migration` to refuse a schema-raising PR whose body omits `MIGRATION <version>`.
 
+The `ci-gate` job uses the Rust verifier for landing evidence. The retired Python module evaluated
+caller-supplied snapshots and had no production entry point.
+
 ### Collect GO evidence
 
 Run `plangraph land-train go-collect` with the proof arguments from `land-train verify` and
