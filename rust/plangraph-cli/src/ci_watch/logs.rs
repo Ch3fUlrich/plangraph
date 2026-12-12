@@ -1,7 +1,22 @@
 use regex::Regex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const LOG_CAP: usize = 1024 * 1024;
+
+/// Extract fully qualified nextest failures for replay without changing the keeper failure IDs.
+pub(super) fn nextest_failures(log: &str) -> BTreeSet<String> {
+    let line = Regex::new(concat!(
+        r"^(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z)?[ \t]*FAIL[ \t]+",
+        r"\[[ \t]*\d+(?:\.\d+)?s\][ \t]+(?:\([ \t]*\d+/[ \t]*\d+\)[ \t]+)?",
+        r"(\S+)[ \t]+(\S+)[ \t]*$",
+    ))
+    .unwrap();
+    log.lines()
+        .filter_map(|row| line.captures(row))
+        .map(|fields| scrub(&format!("{} {}", &fields[1], &fields[2])))
+        .filter(|case| super::train_reds::rust_case(case).is_some())
+        .collect()
+}
 
 pub fn scrub(text: &str) -> String {
     let mut text = text.to_owned();
@@ -97,7 +112,20 @@ pub(super) fn pytest_id(rest: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::failures;
+    use super::{failures, nextest_failures};
+
+    #[test]
+    fn nextest_failures_keep_the_original_binary_and_reject_control_arguments() {
+        let log = "2026-01-02T03:04:05.1234567Z      FAIL [ 0.002s] ( 1/10) example::alpha tests::fails\n\
+                   FAIL [ 0.002s] example::alpha tests::fails\n\
+                   FAIL [ 0.002s] --workspace tests::fails\n\
+                   FAIL [ 0.002s] example tests::fails --ignored\n\
+                   example test wrote FAIL [ 0.002s] example::alpha tests::false_positive\n";
+        assert_eq!(
+            nextest_failures(log).into_iter().collect::<Vec<_>>(),
+            ["example::alpha tests::fails"]
+        );
+    }
 
     #[test]
     fn nextest_timeouts_keep_the_binary_and_test_in_the_failure_id() {

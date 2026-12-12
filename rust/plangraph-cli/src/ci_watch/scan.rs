@@ -216,6 +216,7 @@ fn scan_with_owner(
                 }
             };
             let mut failures = Vec::new();
+            let mut rust_regressions = BTreeSet::new();
             let mut classified = false;
             for job in jobs {
                 if !failed(&job) {
@@ -226,6 +227,9 @@ fn scan_with_owner(
                 let log = gh.log(job_id).unwrap_or_else(|_| {
                     "Job log unavailable; inspect the failed job on GitHub".into()
                 });
+                if owner_only && !dry {
+                    rust_regressions.extend(logs::nextest_failures(&log));
+                }
                 for (test, excerpt) in logs::failures(&log) {
                     let test = logs::scrub(&test);
                     // The lesson owns this failure, but a train still needs its red-run notification.
@@ -291,16 +295,20 @@ fn scan_with_owner(
                     }
                 }
             }
-            for (job, test, excerpt) in failures {
-                if owner_only && !dry {
-                    if let Some(pr) = pr {
-                        let observations =
-                            reruns.train_failures.entry(repo.to_owned()).or_default();
-                        if super::train_reds::note(observations, pr, &test) {
-                            save(&dir.join("reruns.json"), &reruns)?;
-                        }
-                    }
+            if let Some(pr) = pr.filter(|_| owner_only && !dry) {
+                let observations = reruns.train_failures.entry(repo.to_owned()).or_default();
+                let mut changed = false;
+                for selector in rust_regressions
+                    .iter()
+                    .chain(failures.iter().map(|(_, test, _)| test))
+                {
+                    changed |= super::train_reds::note(observations, pr, selector);
                 }
+                if changed {
+                    save(&dir.join("reruns.json"), &reruns)?;
+                }
+            }
+            for (job, test, excerpt) in failures {
                 if !attempted && !rerun_failed && flakes.contains_key(&test) {
                     continue;
                 }
@@ -375,34 +383,4 @@ fn scan_with_owner(
         }
     }
     Ok(output)
-}
-
-/// Persists a fix task first, so a keeper outage never loses it, then defines it in the keeper.
-pub(super) fn store_task(
-    path: &Path,
-    tasks: &mut BTreeMap<String, Task>,
-    mut task: Task,
-    define: &mut impl FnMut(&mut Task) -> Result<bool>,
-    output: &mut Vec<String>,
-) -> Result<bool> {
-    let key = task.key.clone();
-    tasks.insert(key.clone(), task.clone());
-    update_tasks(path, |rows| rows.insert(key.clone(), task.clone()))?;
-    let mut pending = false;
-    if !task.keeper_defined {
-        match define(&mut task) {
-            Ok(defined) => task.keeper_defined = defined,
-            Err(error) => {
-                pending = true;
-                output.push(format!(
-                    "keeper delivery pending: {}: {}",
-                    task.key,
-                    logs::scrub(&error)
-                ))
-            }
-        }
-    }
-    tasks.insert(key.clone(), task.clone());
-    update_tasks(path, |rows| rows.insert(key, task))?;
-    Ok(pending)
 }
