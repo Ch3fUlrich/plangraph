@@ -10,6 +10,7 @@ landed; train-pr-merge that no longer merges; single-pr that lands a train of se
 that lands; a landing with no mode in its receipt or telemetry row; a changed setting that changes nothing.
 """
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -59,12 +60,12 @@ def journal(env):
     add_principal(db, "lander", "router", [])
     db.close()
     env.env.update(PLANGRAPH_ENV_FILE=str(env.tmp / "keeper.env"), JOURNAL_DB=str(path),
+                   PG_DSN=os.environ["PG_DSN"],
                    JOURNAL_SWEEP_LOG=str(env.tmp / "sweep"), JOURNAL_LANE_LOG=str(env.tmp / "lane"),
                    JOURNAL_ORDER_LOG=str(env.tmp / "order"),
                    PG_LANE_STATE=str(env.tmp / "lanestate"))
     binary = env.stubs / "plangraph"
-    binary.write_text("""#!/usr/bin/env python3
-import json, os, subprocess, sys
+    binary.write_text(f"#!{sys.executable}\n" """import json, os, subprocess, sys
 from pathlib import Path
 from plangraph.keeper.auth import Principal
 from plangraph.keeper.db import open_db
