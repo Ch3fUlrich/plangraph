@@ -279,8 +279,9 @@ temporary linked Git worktree with both Git directories named as writable
 roots. The probes make no model call. Use `--scratch-root` for a
 filesystem matching the intended worktree. Readiness accepts configured hooks
 with an entry in the user's Codex `[hooks.state]` for the existing source file
-and handler. Codex checks the stored hash at execution. Operators can also list
-exact hook commands in `$XDG_CONFIG_HOME/plangraph/codex-hook-allowlist.json`
+and handler. On Windows, either the native or verbatim path spelling can
+identify that source file. Codex checks the stored hash at execution. Operators
+can also list exact hook commands in `$XDG_CONFIG_HOME/plangraph/codex-hook-allowlist.json`
 (default config root `~/.config`). The file is a JSON array of strings. Unknown
 hooks and plugin configuration cause a failed check.
 
