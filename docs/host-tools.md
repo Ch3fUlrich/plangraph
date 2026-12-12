@@ -123,9 +123,10 @@ target. The pool's warm slots keep their existing capacity policy.
 Add exact repository names and absolute path globs to the JSON array at
 `$XDG_CONFIG_HOME/plangraph/protected-projects.json` (default
 `~/.config/plangraph/protected-projects.json`). This list adds to the built-in
-project protections. A protected Git owner keeps linked worktrees at other
-locations. A protected repository in a run record keeps its per-run Cargo
-target after the run ends. Invalid site protection data blocks cleanup.
+project protections. An absolute glob covers its resolved directory prefix as
+well as the configured spelling. A protected Git owner keeps linked worktrees
+at other locations. A protected repository in a run record keeps its per-run
+Cargo target after the run ends. Invalid site protection data blocks cleanup.
 
 Dry runs report eligible paths. Actual filesystem removals write to
 `cleanup.ndjson` in Plangraph state. Records contain `path`, `repo` (null
