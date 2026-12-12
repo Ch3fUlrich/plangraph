@@ -50,8 +50,8 @@ _Generated from `catalog/ai-registry.json` — do not edit by hand. Run `python3
 | `cheaperinference/glm-5.2` | cheap | 128k | ~~cheaperinference `glm-5.2`~~ (unavailable) |
 | `cheaperinference/kimi-k3` | cheap | 128k | ~~cheaperinference `kimi-k3`~~ (unavailable) |
 | `class-128k` | cheap | 128k | opencode-go `kimi-k3` |
-| `class-1m` | cheap | 1M | opencode-go `glm-5.3-flash` |
-| `class-256k` | cheap | 256k | opencode-go `glm-5.3-flash` |
+| `class-1m` | cheap | 1M | opencode-go `muse-ember-1.1-free` |
+| `class-256k` | cheap | 256k | opencode-go `muse-ember-1.1-free` |
 | `deepseek-v4.1-flash` | cheap | 1M | ~~deepseek `deepseek-flash`~~ (unavailable) → ~~opencode-zen `deepseek-v4.1-flash`~~ (unavailable) |
 | `groq-qwen3.8-27b` | free | 128k | ~~groq `qwen/qwen3.8-27b`~~ (unavailable) |
 | `hf-glm-5.2` | free | 128k | ~~huggingface `zai-org/GLM-5.2`~~ (unavailable) |
@@ -98,6 +98,9 @@ _Generated from `catalog/ai-registry.json` — do not edit by hand. Run `python3
 | `spark-1.3-contributor` | cheap | 1M | ~~meta_api `muse-spark-1.3-contributor`~~ (unavailable) → ~~opencode-zen `muse-spark-1.3-contributor-free`~~ (unavailable) |
 | `t4-rag` | cheap | 128k | cohere `command-r-plus-08-2024` → openrouter `nvidia/nemotron-3-super-120b-a12b:free` → cohere `command-a-03-2025` |
 <!-- AUTOOS-MANAGED-END models-doc -->
+
+The table includes the historical GLM 5.3 Flash declaration. The OmniRoute apply
+plan omits its combo under D-7190.
 
 **l2-worker is not context-capped at 128k.** 128k is a display convention inherited
 from `opencode.jsonc`, not a curation rule: cost and quality decide what enters

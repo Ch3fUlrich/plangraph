@@ -1,14 +1,15 @@
-//! Pin the workflow fields that consume the full-tier selector.
+//! Pin the workflow fields that consume the full-tier selector and install Python packages.
 
+use regex::Regex;
 use saphyr::{LoadableYamlNode, Yaml};
 use std::collections::BTreeMap;
 
-/// Associate each selector reference with its job, step, and YAML field.
-fn collect_references(node: &Yaml<'_>, path: &str, references: &mut BTreeMap<String, usize>) {
+/// Visit scalar fields with their job and step names.
+fn visit_fields(node: &Yaml<'_>, path: &str, visit: &mut impl FnMut(&str, &str)) {
     if let Some(fields) = node.as_mapping() {
         for (key, child) in fields {
             let key = key.as_str().expect("workflow field name");
-            collect_references(child, &format!("{path}/{key}"), references);
+            visit_fields(child, &format!("{path}/{key}"), visit);
         }
     } else if let Some(entries) = node.as_sequence() {
         for (index, child) in entries.iter().enumerate() {
@@ -18,30 +19,35 @@ fn collect_references(node: &Yaml<'_>, path: &str, references: &mut BTreeMap<Str
                 .or_else(|| child.as_mapping_get("uses"))
                 .and_then(Yaml::as_str)
                 .unwrap_or(&index);
-            collect_references(child, &format!("{path}/{name}"), references);
+            visit_fields(child, &format!("{path}/{name}"), visit);
         }
     } else if let Some(text) = node.as_str() {
-        let count = text.matches("needs.select.outputs.full").count();
-        if count != 0 {
-            *references.entry(path.to_owned()).or_default() += count;
-        }
+        visit(path, text);
     }
 }
 
-/// Check the full-tier selector's consumers apart from the separately tested aggregate gate.
-pub(super) fn assert_selector_consumers(workflow: &str) {
+/// Visit the workflow's job fields.
+fn visit_jobs(workflow: &str, mut visit: impl FnMut(&str, &str)) {
     let documents = Yaml::load_from_str(workflow).expect("parse tests workflow");
     let jobs = documents[0]
         .as_mapping_get("jobs")
         .and_then(Yaml::as_mapping)
         .expect("workflow jobs");
-    let mut actual = BTreeMap::new();
     for (name, job) in jobs {
         let name = name.as_str().expect("workflow job name");
-        if name != "ci-gate" {
-            collect_references(job, name, &mut actual);
-        }
+        visit_fields(job, name, &mut visit);
     }
+}
+
+/// Check the full-tier selector's consumers apart from the separately tested aggregate gate.
+pub(super) fn assert_selector_consumers(workflow: &str) {
+    let mut actual = BTreeMap::new();
+    visit_jobs(workflow, |path, text| {
+        let count = text.matches("needs.select.outputs.full").count();
+        if count != 0 && !path.starts_with("ci-gate/") {
+            *actual.entry(path.to_owned()).or_default() += count;
+        }
+    });
     let expected = BTreeMap::from([
         "helper/if",
         "new-code-lang/steps/actions/cache/restore@v4/if",
@@ -60,4 +66,39 @@ pub(super) fn assert_selector_consumers(workflow: &str) {
         "rust-test/steps/Upload Rust timeout advisories/if",
     ].map(|path| (path.to_owned(), 1)));
     assert_eq!(actual, expected, "full-tier selector consumers");
+}
+
+/// Require lockfile installs and allow only the README's local, dependency-free install.
+pub(super) fn assert_dependency_installs(workflow: &str) {
+    let wrap = Regex::new(r"\\\r?\n[\t ]*").unwrap();
+    let install = Regex::new(r"(?m)\bpip3?[\t ]+install[\t ]+(.+)").unwrap();
+    let mut actual = BTreeMap::<String, Vec<String>>::new();
+    visit_jobs(workflow, |path, text| {
+        let text = wrap.replace_all(text, " ");
+        for command in install.captures_iter(&text) {
+            actual
+                .entry(path.to_owned())
+                .or_default()
+                .push(command[1].trim().to_owned());
+        }
+    });
+    let lock = "--quiet --require-hashes --only-binary=:all: -r requirements-ci.txt";
+    let mut expected = BTreeMap::from(["browser", "pytest", "pytest-postgres"].map(|job| {
+        (
+            format!("{job}/steps/Install test deps/with/command"),
+            vec![lock.to_owned()],
+        )
+    }));
+    expected.insert(
+        "readme-clean/steps/Run README 15-minute path in a clean Python 3.12 container/run"
+            .to_owned(),
+        vec![
+            lock.to_owned(),
+            "--quiet --no-deps -e '.[postgres]'".to_owned(),
+        ],
+    );
+    assert_eq!(
+        actual, expected,
+        "Python dependency installs by workflow field"
+    );
 }
