@@ -427,7 +427,7 @@ fn a_failed_or_missing_job_that_hosts_the_early_policy_checks_is_refused_by_name
 
 /// The jobs that run beside the suites and that ci-gate reads on top of the Python job list: the pinned matrix
 /// names them, so a run without one, or with one that did not succeed, is refused by name in every full tier.
-const ADDED_JOBS: [&str; 7] = [
+const ADDED_JOBS: [&str; 8] = [
     "Rust lint: fmt and clippy",
     "Rust cross check and doc tests",
     "Rust pg-worker-core tests on Windows",
@@ -435,6 +435,7 @@ const ADDED_JOBS: [&str; 7] = [
     "Fleet projection helper (one release build)",
     "Rust spawner and worker core tests on Windows",
     "Rust worker crate: fmt, clippy, tests",
+    "Rust worker crate: tests (shard 2 of 2)",
 ];
 
 #[test]

@@ -1190,7 +1190,11 @@ jobs:
           runnable = any(not t["ignored"] and t["filter-match"]["status"] == "matches" for s in suites for t in s["testcases"].values())
           sys.exit(0 if runnable else "selected Rust packages contain no runnable tests")'
           fi
-          "$RUST_ARCHIVE_NAMESPACE" cargo nextest run "${source_args[@]}" --no-tests=warn --partition "slice:${{ matrix.shard }}/3"
+          if [ -n "$RUST_PACKAGES" ]; then
+            "$RUST_ARCHIVE_NAMESPACE" cargo nextest run "${source_args[@]}" --no-tests=warn --partition "slice:${{ matrix.shard }}/3"
+          else
+            "$RUST_ARCHIVE_NAMESPACE" cargo nextest run "${source_args[@]}" --no-tests=warn --partition "hash:${{ matrix.shard }}/3"
+          fi
       - name: Upload per-test durations
         if: always()
         uses: actions/upload-artifact@v4
@@ -1326,9 +1330,13 @@ jobs:
           key: rust-dev-${{ runner.os }}-core-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
 
   rust-worker:
-    name: 'Rust worker crate: fmt, clippy, tests'
+    name: "Rust worker crate: ${{ matrix.partition == 1 && 'fmt, clippy, tests' || 'tests (shard 2 of 2)' }}"
     needs: select
     if: needs.select.outputs.rust-worker == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ${{ fromJSON(needs.select.outputs.affected == 'true' && '[1]' || '[1,2]') }}
     runs-on: ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_LINUX_RUNNER_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
@@ -1345,6 +1353,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           components: rustfmt, clippy
+      - uses: ./.github/actions/setup-nextest
+        if: needs.select.outputs.affected != 'true'
       - name: Hosted cargo build settings
         if: env.CI_SELF_HOSTED_RUN != '1'
         run: |
@@ -1354,7 +1364,7 @@ jobs:
         if: env.CI_SELF_HOSTED_RUN == '1'
         working-directory: ${{ github.workspace }}
         env:
-          CI_CARGO_PERSIST: ${{ (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && '1' || '0' }}
+          CI_CARGO_PERSIST: ${{ (matrix.partition == 1 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && '1' || '0' }}
         run: |
           set -euo pipefail
           # Only pushes to the default branch share a persistent target dir ($HOME/cargo-target/<repository>/<job>/<key>, key = hash of Cargo.lock and manifests); every other run builds into an empty per-run dir under RUNNER_TEMP, so a pull request never plants artifacts that later runs execute.
@@ -1372,7 +1382,7 @@ jobs:
           fi
           echo "CARGO_BUILD_JOBS=$(nproc)" >> "$GITHUB_ENV"
           # Test threads stay capped: one thread per CPU on a large runner makes the pg-spawnd launch tests flake.
-          echo "RUST_TEST_THREADS=8" >> "$GITHUB_ENV"
+          printf '%s\n' 'RUST_TEST_THREADS=8' 'NEXTEST_TEST_THREADS=8' >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
       # Restore only; the end of the job saves it on a push to the default branch alone.
       - uses: actions/cache/restore@v4
@@ -1387,20 +1397,25 @@ jobs:
           restore-keys: rust-worker-dev-${{ runner.os }}-
       - uses: ./.github/actions/setup-temporal
       - name: cargo fmt --check
+        if: matrix.partition == 1
         run: cargo fmt --check
       - name: cargo clippy
+        if: matrix.partition == 1
         run: cargo clippy --all-targets -- -D warnings
-      - name: cargo test
+      - name: Worker doc tests
+        if: matrix.partition == 1 && needs.select.outputs.affected != 'true'
+        run: cargo test --doc
+      - name: Worker nextest partition
         if: needs.select.outputs.affected != 'true'
         env:
           # Unit tests run attempts without the jail helper; the jail is covered by the rust job.
           PG_JAIL: "off"
           PG_TEST_ALLOW_UNJAILED: "1"
         run: |
-          # Inside the cached target dir: the guard's nested cargo checks stay warm between runs.
-          export PG_ADMISSION_GUARD_TARGET_DIR="$CARGO_TARGET_DIR/admission-guard"
-          # The admission-policy guard tests run in the job rust-worker-guard beside this one; every other test runs here.
-          cargo run --manifest-path ../Cargo.toml -p pg-spawnd --bin ci-temporal -- cargo test -- --skip unrestricted_policy_is_test_only --skip admission_guard_rejects_bypass_probes
+          # Admission-policy binaries run in rust-worker-guard beside these partitions.
+          cargo run --manifest-path ../Cargo.toml -p pg-spawnd --bin ci-temporal -- cargo nextest run \
+            --config-file ../.config/nextest.toml --profile ci --partition "hash:${{ matrix.partition }}/2" \
+            -E 'not binary(admission_policy_guard) & not binary(admission_policy_guard_probes)'
 
       - name: Affected worker tests
         if: needs.select.outputs.affected == 'true'
@@ -1417,7 +1432,7 @@ jobs:
           cargo run --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- fast-checks --rust-test-plan --base "$BASE_SHA" |
             python3 tools/ci_select.py run-affected-rust --family worker
       - uses: ./.github/actions/cache-save
-        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' && env.CI_SELF_HOSTED_RUN != '1' }}
+        if: ${{ success() && matrix.partition == 1 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' && env.CI_SELF_HOSTED_RUN != '1' }}
         with:
           path: |
             ~/.cargo/registry
