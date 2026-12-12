@@ -23,6 +23,8 @@ mod fleet;
 mod full;
 #[path = "fast_check_gate.rs"]
 mod gate;
+#[path = "fast_check_lane_gate.rs"]
+mod lane_gate;
 #[path = "fast_check_worktree.rs"]
 mod owned;
 #[path = "fast_check_python.rs"]
@@ -256,6 +258,7 @@ fn execute(args: &[String]) -> Result<()> {
     let mut dry = false;
     let mut owned = false;
     let mut train = false;
+    let mut lane = false;
     let mut rust_test_plan = false;
     let mut retry_unchanged = false;
     let mut retry_base = None;
@@ -265,6 +268,7 @@ fn execute(args: &[String]) -> Result<()> {
         match args[index].as_str() {
             "--plan" => dry = true,
             "--train" => train = true,
+            "--lane" => lane = true,
             "--retry-unchanged" => retry_unchanged = true,
             "--retry-base" => {
                 index += 1;
@@ -287,6 +291,12 @@ fn execute(args: &[String]) -> Result<()> {
     if retry_base.is_some() && !retry_unchanged {
         return Err("--retry-base requires --retry-unchanged".into());
     }
+    if lane && (train || rust_test_plan || retry_unchanged || files.is_some()) {
+        return Err("--lane runs only the whole-workspace gate".into());
+    }
+    if lane && !dry && !owned && std::env::var_os(owned::RESULTS_ENV).is_none() {
+        return Err("--lane requires --owned-worktree".into());
+    }
     if rust_test_plan {
         if owned || train || files.is_some() {
             return Err("--rust-test-plan requires a real affected diff".into());
@@ -303,12 +313,24 @@ fn execute(args: &[String]) -> Result<()> {
         }
         return owned::run(&root, args);
     }
-    let (gate, paths) = gate::inputs(&root, &base, files, dry)?;
+    let (gate, paths) = if lane {
+        (gate::Gate::Selector, Vec::new())
+    } else {
+        gate::inputs(&root, &base, files, dry)?
+    };
     let gate::Plan {
         selection,
         steps,
         _scratch,
-    } = gate.plan(&root, &base, &paths, train)?;
+    } = if lane {
+        gate::Plan {
+            selection: String::new(),
+            steps: lane_gate::steps(),
+            _scratch: None,
+        }
+    } else {
+        gate.plan(&root, &base, &paths, train)?
+    };
     print!("{selection}");
     if dry {
         for step in steps {
@@ -319,7 +341,9 @@ fn execute(args: &[String]) -> Result<()> {
     let retry_paths = retry_base
         .map(|base| gate::inputs(&root, base, None, true).map(|(_, paths)| paths))
         .transpose()?;
-    replay::verify(&root, &base)?;
+    if !lane {
+        replay::verify(&root, &base)?;
+    }
     // Git's diff guard does not report CRLF consistently across core.whitespace settings.
     for path in &paths {
         if path.ends_with(".rs") {
@@ -393,7 +417,11 @@ fn execute(args: &[String]) -> Result<()> {
     let mut red_tests = Vec::new();
     let mut checks = Vec::new();
     let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
-    let previous = retry::previous_steps(&root)?;
+    let previous = if lane {
+        Vec::new()
+    } else {
+        retry::previous_steps(&root)?
+    };
     let python = if steps
         .iter()
         .chain(previous.iter().map(|(_, step)| step))
@@ -453,7 +481,7 @@ fn execute(args: &[String]) -> Result<()> {
             break;
         }
         let test = step.is_test();
-        if prior.is_none() && !failures.is_empty() && !test {
+        if !lane && prior.is_none() && !failures.is_empty() && !test {
             continue;
         }
         let tick = Instant::now();
@@ -576,7 +604,7 @@ fn execute(args: &[String]) -> Result<()> {
         });
         if !success {
             failures.push(label);
-            if !test {
+            if !lane && !test {
                 break;
             }
         }

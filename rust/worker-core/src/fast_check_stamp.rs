@@ -8,6 +8,7 @@ use crate::worktree::fast_check_stamp;
 use std::path::{Path, PathBuf};
 
 pub mod full;
+pub mod landing_gate;
 mod lane;
 pub use lane::{fetch_lane_receipt, is_lane_target, push_with_receipt};
 
@@ -165,6 +166,26 @@ pub fn publish_with_budget(
 ) -> Result<PathBuf, String> {
     let text = render(head, checks) + &budget.map_or_else(String::new, |b| b.line() + "\n");
     publish_text(repo, head, &text)
+}
+
+/// Accept a legacy receipt or exactly one canonical tree row.
+fn receipt_tree(text: &str) -> Result<Option<&str>, String> {
+    let mut trees = text.lines().filter_map(|line| line.strip_prefix("tree "));
+    let tree = trees.next();
+    if tree.is_some_and(|tree| !full_oid(tree)) || trees.next().is_some() {
+        return Err("malformed receipt tree".into());
+    }
+    Ok(tree)
+}
+
+/// Verify a present tree binding against Git independently of the supplied receipt.
+fn bound_tree(repo: &Path, head: &str, text: &str) -> Result<(), String> {
+    if let Some(tree) = receipt_tree(text)? {
+        if tree != object_id(repo, &format!("{head}^{{tree}}"))? {
+            return Err(format!("receipt tree differs from commit {head}"));
+        }
+    }
+    Ok(())
 }
 
 /// Import an exact-head structured green receipt and publish it as a local push receipt.

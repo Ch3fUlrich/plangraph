@@ -334,3 +334,54 @@ fn an_owned_run_finds_the_main_checkout_pytest() {
         "{found:?}"
     );
 }
+
+/// Lane gate runs every required command, even when independent checks all fail.
+#[test]
+fn an_owned_lane_gate_names_each_failure_without_starting_tests() {
+    let repo = Repo::new();
+    repo.write(SELECTOR, "");
+    let head = repo.commit("lane gate");
+    let bin = repo.home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    write_executable(bin.join("python3"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$COMMANDS\"\nprintf 'fixture oversized document\\n'; exit 1\n");
+    write_executable(bin.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$COMMANDS\"\ncase \"$1\" in fmt) echo 'fixture fmt diff';; clippy) echo 'fixture clippy warning';; *) exit 89;; esac\nexit 1\n");
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let commands_path = repo.home.path().join("commands");
+    let output = repo
+        .command(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["fast-checks", "--lane", "--owned-worktree", "--base", &head])
+        .env("PATH", path)
+        .env("COMMANDS", &commands_path)
+        .env("CARGO_HOME", repo.home.path())
+        .env(
+            "PLANGRAPH_CARGO_TARGET_DIR",
+            repo.home.path().join("target"),
+        )
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    let commands = fs::read_to_string(commands_path).unwrap();
+    assert_eq!(commands.lines().count(), 3, "{commands}");
+    let receipt = fs::read_to_string(
+        fast_check_stamp(&repo.root, &head)
+            .unwrap()
+            .with_extension("lane-gate"),
+    )
+    .unwrap();
+    for (label, argv) in pg_worker_core::fast_check_stamp::landing_gate::COMMANDS {
+        assert!(
+            receipt.contains(&format!("check {label} rc=1")),
+            "{receipt}"
+        );
+        assert!(
+            receipt.contains(&format!("command {label} {}", argv.join(" "))),
+            "{receipt}"
+        );
+    }
+    assert!(!fast_check_stamp(&repo.root, &head).unwrap().exists());
+}

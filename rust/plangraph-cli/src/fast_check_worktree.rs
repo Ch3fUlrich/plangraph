@@ -263,6 +263,15 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
         fs::rename(&compiled, stamp.with_extension("compile.json"))
             .map_err(|error| error.to_string())?;
     }
+    if args.iter().any(|arg| arg == "--lane") && status.code() != Some(receipt::BUSY_EXIT) {
+        let (checks, _) = read_checks(&results)?;
+        receipt::landing_gate::publish(root, &head, &tree, &checks)?;
+        return if status.success() {
+            receipt::landing_gate::require_green(root, &head)
+        } else {
+            Err(format!("lane gate checks failed ({status})"))
+        };
+    }
     settle(root, &head, &results, status)
 }
 
