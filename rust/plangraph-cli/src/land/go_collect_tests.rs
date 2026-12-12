@@ -179,7 +179,7 @@ fn rejects_run_substitution_and_requires_trusted_tree_status() {
 }
 
 #[test]
-fn replays_the_archived_1303_and_1304_ci_attempts_offline() {
+fn replays_archived_ci_attempts() {
     for (snapshot, red) in [
         (include_str!("fixtures/go-ci-45581988751.json"), 0),
         (include_str!("fixtures/go-ci-45588099867.json"), 4),
@@ -194,6 +194,11 @@ fn replays_the_archived_1303_and_1304_ci_attempts_offline() {
         gh.run["path"] = row["path"].clone();
         gh.run["event"] = row["event"].clone();
         gh.jobs = row["jobs"].as_array().unwrap().clone();
+        for job in &mut gh.jobs {
+            job["head_sha"] = row["head"].clone();
+            job["run_id"] = row["run"].clone();
+            job["run_attempt"] = row["attempt"].clone();
+        }
         gh.statuses = row["statuses"].as_array().unwrap().clone();
         let mut e = green();
         e.replay.train_sha = row["head"].as_str().unwrap().into();

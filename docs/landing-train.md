@@ -151,8 +151,8 @@ path for each attempt retained for comparison.
 `land-train go-verify --evidence FILE` consumes the result. Operator-class changes still need
 head-bound grants. The collector leaves that field empty until a protected grant source is available.
 The offline fixtures for PRs #1303 and #1304 cache the Actions job rows, tested-tree statuses and
-workflow digests. They preserve historical run conclusions independently of today's workflow and
-matrix pins.
+workflow digests. Each snapshot stores the run, attempt and head once for its job rows. The fixtures
+preserve historical run conclusions independently of today's workflow and matrix pins.
 
 ## Replan after a train lands
 
