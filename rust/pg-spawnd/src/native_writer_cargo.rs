@@ -44,7 +44,7 @@ impl Host {
                 return Err("native writer cargo target is a symlink".into());
             }
         }
-        prepare_primary(&checkout, pin).map_err(|error| {
+        prepare_directory(&checkout, pin, &pin.primary).map_err(|error| {
             format!(
                 "cannot prepare primary Cargo target {}: {error}",
                 pin.primary.display()
@@ -81,7 +81,25 @@ impl Host {
         Ok(self.cargo_slot.get_or_init(|| lease))
     }
 
-    /// Release a run's lease and reclaim its target at terminal exit.
+    /// Ensure the leased directory exists on the host before passing it to a writer sandbox.
+    pub(super) fn prepare_turn_target(&self, pin: &Placement) -> Result<&Path, String> {
+        let target = &self.cargo_slot(pin)?.path;
+        let pool = target
+            .parent()
+            .ok_or("native writer Cargo pool is missing")?;
+        if !pool.symlink_metadata().is_ok_and(|meta| meta.is_dir()) || target.is_symlink() {
+            return Err("native writer Cargo pool or target is not a real directory".into());
+        }
+        prepare_directory(&self.cwd, pin, target).map_err(|error| {
+            format!(
+                "cannot prepare writer Cargo target {}: {error}",
+                target.display()
+            )
+        })?;
+        Ok(target)
+    }
+
+    /// Release the lease after writer work and reclaim its target at terminal exit.
     pub(super) fn end_cargo_target(&mut self, terminal: bool) {
         let Some(lease) = self.cargo_slot.take() else {
             return;
@@ -179,15 +197,16 @@ impl Host {
     }
 }
 
-/// Prepare the admitted primary without following a replacement mount or overlapping the checkout.
-fn prepare_primary(checkout: &Path, pin: &Placement) -> std::io::Result<()> {
-    let primary =
-        cargo_cache::require_writer_target(checkout, Some(pin.primary.as_os_str()), &pin.primary)?;
+/// Prepare a Cargo directory without following a replacement mount or overlapping the checkout.
+fn prepare_directory(checkout: &Path, pin: &Placement, path: &Path) -> std::io::Result<()> {
+    let directory = cargo_cache::require_writer_target(checkout, Some(path.as_os_str()), path)?;
     #[cfg(target_os = "linux")]
     if let Some(mount) = cargo_cache::BuildMount::open(pin)? {
-        return mount.directory(&pin.primary).map(drop);
+        return mount.directory(path).map(drop);
     }
-    std::fs::create_dir_all(primary)
+    #[cfg(not(target_os = "linux"))]
+    pin.revalidate()?;
+    std::fs::create_dir_all(directory)
 }
 
 #[cfg(all(test, unix))]
@@ -224,6 +243,19 @@ mod tests {
         assert!(!pin.primary.exists());
         assert!(target_of(&host, None).is_dir());
         assert!(pin.primary.is_dir());
+    }
+
+    /// A retained lease must still produce a writable root for the next Codex sandbox.
+    #[test]
+    fn writer_recreates_its_missing_target_before_the_second_turn() {
+        let run = tempfile::tempdir().unwrap();
+        let (host, _, _) = fixture_host(&run);
+        let target = target_of(&host, None);
+        fs::remove_dir_all(&target).unwrap();
+
+        assert_eq!(target_of(&host, Some("session")), target);
+        assert!(target.is_dir());
+        assert!(cargo_cache::try_exclusive_lease(&target).unwrap().is_none());
     }
 
     #[test]

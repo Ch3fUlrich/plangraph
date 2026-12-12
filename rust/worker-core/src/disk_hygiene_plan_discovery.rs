@@ -398,7 +398,7 @@ impl Layout<'_> {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| io::Error::other("invalid run target name"))?;
-            if crate::sweep_runs::active_target_run(state, id, end)? {
+            if crate::sweep_runs::active_target_run(state, id, Some(end))? {
                 return Ok(Some("busy"));
             }
             match fs::symlink_metadata(crate::cargo_pool::lease_file_path(&item.scope)?) {
