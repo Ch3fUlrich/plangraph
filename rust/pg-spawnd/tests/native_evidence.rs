@@ -4,14 +4,42 @@
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
-use std::path::Path;
+use std::{env, fs, path::Path};
 
 #[test]
 fn merged_review_seats_ignore_native_writers_and_origin_receipts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fixture = tempfile::tempdir().unwrap();
+    // Give the live policy one local place regardless of the runner's hardware.
+    let config = fixture.path().join("config");
+    let plangraph = config.join("plangraph");
+    fs::create_dir_all(&plangraph).unwrap();
+    fs::write(
+        plangraph.join("hosts.json"),
+        serde_json::json!({
+            "version": 1,
+            "self": "evidence-fixture",
+            "hosts": [{"id": "evidence-fixture", "writer_places": 1}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let spawnd = Path::new(env!("CARGO_BIN_EXE_pg-spawnd"));
+    let inherited = env::var_os("PATH").unwrap_or_default();
+    let path = env::join_paths(
+        std::iter::once(spawnd.parent().unwrap().to_path_buf()).chain(env::split_paths(&inherited)),
+    )
+    .unwrap();
     let out = test_python::command()
         .current_dir(&root)
         .env("PYTHONPATH", root.join("src"))
+        .env("PATH", path)
+        .env("HOME", fixture.path())
+        .env("XDG_CONFIG_HOME", config)
+        .env("XDG_STATE_HOME", fixture.path().join("state"))
+        .env("PLANGRAPH_HOST_NAME", "evidence-fixture")
+        .env_remove("PG_URL")
+        .env_remove("PG_TOKEN_FILE")
         .args(["-c", r#"
 import asyncio, json, pathlib, tempfile
 from unittest.mock import AsyncMock, patch
@@ -62,8 +90,7 @@ with tempfile.TemporaryDirectory() as tmp:
         probe.returncode = 0
         probe.communicate.return_value = (b'{"tool_path":"/fixture","resolved_tools":{},"sandbox_ok":true}', b'')
         # Fast checks can hold the cache lease while this test runs. No worker is launched here.
-        with patch('plangraph.fleet_snapshot._projection_binary', return_value='/fixture/pg-spawnd'), \
-             patch('plangraph.spawner.host_ready.build_target',
+        with patch('plangraph.spawner.host_ready.build_target',
                    return_value=dict(primary=str(root / 'cargo-target'), mount=None)), \
              patch('plangraph.spawner.overflow.lane_admit', side_effect=lambda service, card, prompt: card), \
              patch('plangraph.spawner.host_ready.cargo_lease', return_value=None), \

@@ -1,26 +1,57 @@
 //! Select integration targets and unit test filters for an affected Rust check.
 
-use super::{output, Result};
+use super::Result;
+use pg_worker_core::writer_families::python_command;
 use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Find repository tests that explicitly refer to a changed path or module.
 pub(super) fn references(root: &Path, paths: &[String]) -> Result<BTreeSet<String>> {
-    if paths.is_empty() || !root.join("tools/preflight.py").is_file() {
-        return Ok(BTreeSet::new());
+    let mut references = BTreeSet::new();
+    if !root.join("tools/preflight.py").is_file() {
+        return Ok(references);
     }
-    let mut args = ["python3", "tools/preflight.py", "brief-tests"]
-        .map(String::from)
-        .to_vec();
-    args.extend_from_slice(paths);
-    serde_json::from_str::<BTreeSet<String>>(&output(root, &args)?)
-        .map(|files| {
-            files
-                .into_iter()
-                .filter(|file| file.starts_with("rust/"))
-                .collect()
-        })
-        .map_err(|error| format!("invalid brief test inventory: {error}"))
+    for batch in reference_batches(paths) {
+        let output = python_command(None)
+            .args(["tools/preflight.py", "brief-tests", "--"])
+            .args(batch)
+            .current_dir(root)
+            .env_remove("GITHUB_OUTPUT")
+            .output()
+            .map_err(|error| format!("brief-tests: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "brief-tests: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let files = serde_json::from_slice::<Vec<String>>(&output.stdout)
+            .map_err(|error| format!("invalid brief test inventory: {error}"))?;
+        references.extend(files.into_iter().filter(|file| file.starts_with("rust/")));
+    }
+    Ok(references)
+}
+
+/// Bound both the Python argv and its Git argv, which expands each path to two quoted patterns.
+fn reference_batches(mut paths: &[String]) -> impl Iterator<Item = &[String]> {
+    const BUDGET: usize = if cfg!(windows) { 28_000 } else { 96_000 };
+    std::iter::from_fn(move || {
+        if paths.is_empty() {
+            return None;
+        }
+        let mut size = 0;
+        let count = paths
+            .iter()
+            .take_while(|path| {
+                size += 4 * path.len() + 32;
+                size <= BUDGET
+            })
+            .count()
+            .max(1);
+        let (batch, rest) = paths.split_at(count);
+        paths = rest;
+        Some(batch)
+    })
 }
 
 /// Integration tests that read every Rust file in the workspace, so any Rust change can break them.
@@ -125,6 +156,29 @@ fn unit_test_names(source: &str) -> impl Iterator<Item = String> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A train-sized diff must find references from both ends of the path list.
+    #[test]
+    fn train_sized_diff_finds_references_across_batches() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let count = if cfg!(windows) { 1_200 } else { 8_000 };
+        let mut changed = (0..count)
+            .map(|index| format!("src/{}/{index:04}-{}.rs", "d".repeat(120), "f".repeat(120)))
+            .collect::<Vec<_>>();
+        changed[0] = "tools/ci_select.py".into();
+        changed.push("tools/preflight.py".into());
+        let found = references(&root, &changed).unwrap();
+        assert_eq!(
+            found,
+            references(
+                &root,
+                &["tools/ci_select.py".into(), "tools/preflight.py".into()]
+            )
+            .unwrap()
+        );
+        assert!(found.contains("rust/pg-spawnd/tests/toolchain_pin.rs"));
+        assert!(found.contains("rust/worker-core/tests/public_scrub.rs"));
+    }
 
     /// A changed Rust file anywhere selects the repository rule tests of the packages that own them.
     #[test]

@@ -36,6 +36,14 @@ fn minutes(node: Option<&Yaml>) -> Option<i64> {
     node.and_then(Yaml::as_integer)
 }
 
+/// Recognize named pytest wrappers and direct pytest commands in the workflow.
+fn runs_pytest(name: &str, script: &str) -> bool {
+    name.starts_with("pytest (")
+        || script.lines().any(|line| {
+            line.split_whitespace().next() == Some("pytest") || line.contains("-m pytest ")
+        })
+}
+
 #[test]
 fn every_pytest_step_has_a_timeout_below_its_job() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/tests.yml");
@@ -58,14 +66,15 @@ fn every_pytest_step_has_a_timeout_below_its_job() {
                 text(step.as_mapping_get("run")),
                 text(with.and_then(|with| with.as_mapping_get("command")))
             );
-            if !(name.starts_with("pytest") || script.contains("pytest")) {
+            let invokes_pytest = runs_pytest(text(step.as_mapping_get("name")), &script);
+            if !(name.starts_with("pytest") || invokes_pytest) {
                 continue;
             }
             seen += 1;
             let limit = minutes(step.as_mapping_get("timeout-minutes")).unwrap_or(0);
             assert!(0 < limit && limit < job_limit, "{name}: {step:?}");
             let bounded = text(step.as_mapping_get("uses")) == "./.github/actions/bounded-step";
-            if script.contains("pytest") {
+            if invokes_pytest {
                 assert!(bounded, "{name}: {step:?}");
             }
             if bounded {

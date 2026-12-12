@@ -27,8 +27,18 @@ fn windows_replay_covers_the_spawn_and_worker_core_legs() {
     assert_eq!(
         commands,
         [
-            ["cargo", "test", "-p", "pg-spawnd", "--no-fail-fast"],
-            ["cargo", "test", "-p", "pg-worker-core", "--no-fail-fast"],
+            &["cargo", "test", "-p", "pg-spawnd", "--no-fail-fast"][..],
+            &[
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "plangraph-cli",
+                "--test",
+                "setup_contract",
+                "--no-fail-fast",
+            ][..],
+            &["cargo", "test", "-p", "pg-worker-core", "--no-fail-fast"][..],
         ]
     );
 }

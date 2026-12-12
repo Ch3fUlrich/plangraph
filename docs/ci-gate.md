@@ -190,6 +190,9 @@ that pytest and pytest-xdist are tested together. Use `plangraph setup apply
 --component ci-dependencies` to install the lock in an active local virtual
 environment.
 
+The clean README container imports the candidate directly from its checkout
+after installing the same locked dependencies.
+
 ### Retirement rules
 
 `configuration/retired.toml` names each retirement, its decision and date, Git
