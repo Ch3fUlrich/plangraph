@@ -90,6 +90,31 @@ fn flow_orders_both_ready_modes_and_reports_ties_and_lower_priority_dependencies
 }
 
 #[test]
+fn ready_inherits_priority_across_projects_and_drops_it_when_the_source_closes() {
+    let (mut items, mut parents, mut children, unmatched) = graph();
+    // The high-priority lane reaches b:LOW only through a:MIDDLE.
+    parents.get_mut("a:TAIL").unwrap().remove("b:LOW");
+    children.get_mut("b:LOW").unwrap().remove("a:TAIL");
+    items.get_mut("a:TAIL").unwrap().priority = 10;
+    let flow = keeper_flow(&items, &parents, &children, unmatched);
+    assert_eq!(
+        flow["value"]["ready_agent"],
+        json!(["b:LOW", "a:TIE", "a:HIGH"])
+    );
+    assert_eq!(
+        flow["value"]["top_priority_ties"],
+        json!(["a:TIE", "a:HIGH"])
+    );
+
+    items.get_mut("a:TAIL").unwrap().state = "done".into();
+    let flow = keeper_flow(&items, &parents, &children, unmatched);
+    assert_eq!(
+        flow["value"]["ready_agent"],
+        json!(["a:TIE", "a:HIGH", "b:LOW"])
+    );
+}
+
+#[test]
 fn fanout_is_transitive_survives_cycles_and_counts_unknown_idle() {
     let (items, _, children, unmatched) = graph();
     let as_of = timestamp("2026-01-01T00:00:00Z").unwrap();
