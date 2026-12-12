@@ -302,3 +302,18 @@ server tools through `PG_BIN` or use an explicitly designated test database
 through that variable. When the test interpreter needs a separate directory
 for the pinned psycopg package, set `PLANGRAPH_TEST_PG_PYTHONPATH`.
 The same service also covers watchdog delivery and hand-run attempt fixtures.
+
+## Replay a Rust test failure
+
+From a clean candidate checkout, capture the affected command with
+`plangraph baseline capture-test --base BASE --out CAPTURE -- cargo test ...`.
+Use the original Cargo test arguments or the repository's `ci-temporal` wrapper.
+Capture preserves the suite's exit status and writes its streams and receipt to a
+fresh directory.
+
+Run `plangraph baseline replay-test --receipt CAPTURE/receipt.json --out REPLAY`
+from the same repository and build placement. The comparison records the two
+pinned revisions, the original selector and environment, and both observations.
+It reports a definitive result only when the original failing test repeats on
+the candidate and the base supplies usable evidence. Inspect the separate
+stdout and stderr files if the result is inconclusive.
