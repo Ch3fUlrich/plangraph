@@ -152,9 +152,9 @@ pub(super) fn tree_cli(
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     if !recurring
         .iter()
-        .all(|test| crate::ci_watch::train_reds::valid_node(test))
+        .all(|test| crate::ci_watch::train_reds::replayable(test))
     {
-        return Err("joined-tree: invalid pytest selector".into());
+        return Err("joined-tree: invalid replay selector".into());
     }
     let start = Instant::now();
     git::out(
