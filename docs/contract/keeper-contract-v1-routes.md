@@ -40,6 +40,12 @@ Any role. Query: `n` (default 10), `all` (any value: no limit), `project`,
 dependency `done`, ordered by priority desc, `unblocks` desc, `estimate_h`,
 key. Errors: `400` for a non-integer `n`.
 
+### `GET /v1/close_pending`
+Any role. Optional `project` filter. Returns JSON
+`{items: [{key, reason, command, merged_on_default: true}]}` [ClosePending].
+Each entry is active work with a delivery on the default branch, its most
+recent automatic close refusal or pending evaluation, and a suggested command.
+
 ### `GET /v1/show`
 Any role. Query `key=K`, or the path form `GET /v1/show/K`. Default text. `fmt=json`: the item with `depends_on:[{key,state}]`,
 `unblocks[]`, `evidence[{kind,verified,at,detail,ref}]`, `reviews[{reviewer,
