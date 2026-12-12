@@ -84,12 +84,7 @@ fn lease_slot(
     let mount = pg_worker_core::cargo_cache::BuildMount::open(pin).map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "linux"))]
     let mount = None;
-    let wait_value = std::env::var_os("PG_FAST_CHECK_SLOT_WAIT_S");
-    let wait = super::slot_wait(
-        wait_value
-            .as_deref()
-            .map(|value| value.to_str().unwrap_or("")),
-    )?;
+    let wait = super::target::configured_slot_wait()?;
     super::target::resolve_cargo_target(
         root,
         &pin.primary,
@@ -119,7 +114,7 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let local_vars =
         git(root, &["rev-parse", "--local-env-vars"]).map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    // A dedicated slot has its own checkout. A shared one-slot pool uses a disposable checkout.
+    // Only a numbered slot has a persistent checkout.
     let lease = if super::gate::selector_at(root, &head)? {
         if let Some(slot) = super::target::Held::from_supervisor(&pin.primary)? {
             Some(slot)
@@ -142,12 +137,12 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
         None
     };
     let owned = match &lease {
-        Some(lease) => {
+        Some(lease) if lease.warm_slot() => {
             let src = slot_checkout(&lease.path)?;
             worktree::refresh_persistent(root, &src, &head).map_err(|error| error.to_string())?;
             Checkout::Persistent(src)
         }
-        None => Checkout::Disposable(
+        _ => Checkout::Disposable(
             worktree::Detached::add(root, &head, "fast").map_err(|error| error.to_string())?,
         ),
     };

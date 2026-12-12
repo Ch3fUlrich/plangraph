@@ -75,7 +75,7 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
   lints once, with small fixes that need no further review. A test run never stands before the first review.
 - The full test suite runs only when a train is prepared for main, once per train, never for a single head.
   A batch's head is checked together with the others of its train, not once per batch.
-- At most twelve native writers run on the workstation, six on the second build host and three on the controller (owner, 2026-12-12, raising D-7204 two- to threefold); the controller is used last.
+- At most twelve native writers run on the workstation, six on the second build host and three on the controller (owner, 2026-12-12, raising D-7204 two- to threefold); the controller is used last. A build host without an explicit limit uses the smaller of one writer per four cores and one per 6 GiB of RAM.
 - Never lower the writer count because a host is the bottleneck (a full build pool, a refused readiness check, a
   missing directory): find the cause and fix it, on the host over SSH where it is host state (back up first), in the
   code through a writer where it is a defect (owner, 2026-12-12). Fill every free place.

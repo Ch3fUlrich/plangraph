@@ -109,7 +109,7 @@ impl Fleet for Machines {
                     &words(&["plangraph", "fast-checks", "--check-capacity"]),
                     true,
                 ) else {
-                    return Some("disk or Cargo slot route unavailable".into());
+                    return Some("disk probe route unavailable".into());
                 };
                 let bytes = host_command::output_before(&mut command, PROBE_TIMEOUT, Some(cutoff));
                 match bytes
@@ -117,7 +117,7 @@ impl Fleet for Machines {
                     .and_then(|bytes| serde_json::from_slice::<Option<String>>(&bytes).ok())
                 {
                     Some(reason) => reason,
-                    None => Some("disk or Cargo slot readings unavailable".into()),
+                    None => Some("disk readings unavailable".into()),
                 }
             } else {
                 check_capacity(Path::new(&host.cwd)).err()
@@ -165,9 +165,9 @@ impl Fleet for Machines {
     }
 }
 
-/// Verify disk pressure and known Cargo slot occupancy before dispatching writer checks.
+/// Verify disk headroom before dispatching writer checks.
 pub(super) fn check_capacity(checkout: &Path) -> Result<(), String> {
-    use pg_worker_core::{cargo_build_target, cargo_pool, disk_hygiene::Thresholds, disk_runtime};
+    use pg_worker_core::{cargo_build_target, disk_hygiene::Thresholds, disk_runtime};
 
     let target = cargo_build_target::resolve_child().map_err(|error| error.to_string())?;
     let disk = |path: &Path| {
@@ -182,23 +182,7 @@ pub(super) fn check_capacity(checkout: &Path) -> Result<(), String> {
         Ok::<(), String>(())
     };
     disk(checkout)?;
-    disk(&target.primary)?;
-    let count = cargo_pool::configured_slot_count(&target.primary);
-    let slots =
-        cargo_pool::pool_slots(&target.primary, count).map_err(|error| error.to_string())?;
-    for slot in slots {
-        // A slot that has never been created has no lease. Otherwise consult the lock,
-        // because a lease record can outlive its process.
-        let parent = slot.parent().ok_or("Cargo slot has no parent directory")?;
-        if !parent.try_exists().map_err(|error| error.to_string())?
-            || pg_worker_core::cargo_cache::try_exclusive_lease(&slot)
-                .map_err(|error| error.to_string())?
-                .is_some()
-        {
-            return Ok(());
-        }
-    }
-    Err("no Cargo slots available".into())
+    disk(&target.primary)
 }
 
 fn candidates(

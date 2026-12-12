@@ -1,4 +1,4 @@
-//! Admission waits for the dedicated Cargo check slots.
+//! Admission to warm and temporary Cargo targets for fast checks.
 use super::{state_dir, MountGuard, Result, POOL_BUSY};
 use pg_worker_core::cargo_pool;
 use std::{
@@ -8,6 +8,131 @@ use std::{
 };
 
 const SLOT_RETRY_INTERVAL: Duration = Duration::from_millis(200);
+const SLOT_WAIT_ERROR: &str = "PG_FAST_CHECK_SLOT_WAIT_S must be whole seconds from 0 to 7200";
+
+pub(in crate::fast_checks) fn slot_wait(value: Option<&str>) -> Result<Duration> {
+    let Some(value) = value else {
+        return Ok(Duration::from_secs(900));
+    };
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|&seconds| seconds <= 7200 && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .map(Duration::from_secs)
+        .ok_or_else(|| SLOT_WAIT_ERROR.into())
+}
+
+/// By default the check uses an isolated target when no warm slot is ready.
+pub(in crate::fast_checks) fn configured_slot_wait() -> Result<Option<Duration>> {
+    std::env::var_os("PG_FAST_CHECK_SLOT_WAIT_S")
+        .map(|value| slot_wait(Some(value.to_str().unwrap_or(""))))
+        .transpose()
+}
+
+pub(in crate::fast_checks) fn resolve_cargo_target(
+    root: &Path,
+    primary: &Path,
+    run: &str,
+    wait: impl Into<Option<Duration>>,
+    guard: &MountGuard,
+) -> Result<cargo_pool::SlotLease> {
+    resolve_with_cap(
+        root,
+        primary,
+        run,
+        wait,
+        cargo_pool::configured_cap_bytes(),
+        guard,
+    )
+}
+
+pub(in crate::fast_checks) fn resolve_with_cap(
+    root: &Path,
+    primary: &Path,
+    run: &str,
+    wait: impl Into<Option<Duration>>,
+    cap_bytes: u64,
+    #[allow(unused_variables)] guard: &MountGuard,
+) -> Result<cargo_pool::SlotLease> {
+    let worktree = root.canonicalize().map_err(|e| e.to_string())?;
+    let count = cargo_pool::configured_slot_count(primary);
+    let slots = cargo_pool::pool_slots(primary, count).map_err(|e| e.to_string())?;
+    // Only the paths the pool creates must be plain directories; an ancestor such as
+    // `~/.cache` may legitimately be a symlink onto a work drive.
+    let pool_root = cargo_pool::pool_root(primary).map_err(|e| e.to_string())?;
+    for path in slots.iter().chain(std::iter::once(&pool_root)) {
+        if path.starts_with(&worktree)
+            || worktree.starts_with(path)
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            || path.is_symlink()
+        {
+            return Err("cargo pool must be outside the checkout and must not be a symlink".into());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(mount) = guard {
+        mount.revalidate().map_err(|error| error.to_string())?;
+    }
+    let mut report = pg_worker_core::disk_hygiene::Report::default();
+    let _ = cargo_pool::enforce_pool_cap(primary, &slots[1..], cap_bytes, true, &mut report);
+    if let Some(wait) = wait.into() {
+        refuse_without_check_slot(slots.len())?;
+        return acquire_slot_with_wait(primary, slots.len(), run, wait, guard);
+    }
+    match try_check_slot(primary, slots.len(), run, guard) {
+        Ok(slot) => return Ok(slot),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            let reason = if slots.len() == 1 {
+                "the pool has no warm check slots".to_owned()
+            } else {
+                error.to_string()
+            };
+            eprintln!("fast-checks: {reason}; using a temporary Cargo target");
+        }
+        Err(error) => return Err(format!("cargo pool: {error}")),
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(mount) = guard {
+        mount.directory(&pool_root).map_err(|e| e.to_string())?;
+    }
+    let target = cargo_pool::acquire_temporary_check_target(primary, run)
+        .map_err(|error| format!("temporary Cargo target: {error}"))?;
+    #[cfg(target_os = "linux")]
+    if let Some(mount) = guard {
+        mount.revalidate().map_err(|e| e.to_string())?;
+    }
+    Ok(target)
+}
+
+/// Slot zero belongs to the writers, so a pool of one holds no slot a check could ever lease:
+/// waiting would only run out the whole timeout.
+pub(in crate::fast_checks) fn refuse_without_check_slot(count: usize) -> Result<()> {
+    if count < 2 {
+        return Err(format!(
+            "{POOL_BUSY}: the cargo pool has {count} slot and none is reserved for checks; \
+             nothing to wait for"
+        ));
+    }
+    Ok(())
+}
+
+/// Try the non-primary slots once on the admitted filesystem.
+pub(super) fn try_check_slot(
+    primary: &Path,
+    count: usize,
+    run: &str,
+    #[allow(unused_variables)] guard: &MountGuard,
+) -> io::Result<cargo_pool::SlotLease> {
+    #[cfg(target_os = "linux")]
+    if let Some(mount) = guard {
+        return cargo_pool::acquire_check_slot_with(primary, count, run, None, |path| {
+            mount.directory(path).map(Some)
+        });
+    }
+    cargo_pool::acquire_check_slot(primary, count, run, None)
+}
 
 /// Wait for one of the non-primary slots in the Cargo pool.
 pub(super) fn acquire_slot_with_wait(
@@ -32,16 +157,10 @@ pub(super) fn acquire_slot_with_wait(
     let mut announced = false;
     let result = loop {
         #[cfg(target_os = "linux")]
-        let attempt = if let Some(mount) = guard {
+        if let Some(mount) = guard {
             mount.revalidate().map_err(|error| error.to_string())?;
-            cargo_pool::acquire_check_slot_with(primary, count, run, None, |path| {
-                mount.directory(path).map(Some)
-            })
-        } else {
-            cargo_pool::acquire_check_slot(primary, count, run, None)
-        };
-        #[cfg(not(target_os = "linux"))]
-        let attempt = cargo_pool::acquire_check_slot(primary, count, run, None);
+        }
+        let attempt = try_check_slot(primary, count, run, guard);
         let busy = match attempt {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => error,
             result => break result.map_err(|error| format!("cargo pool: {error}")),

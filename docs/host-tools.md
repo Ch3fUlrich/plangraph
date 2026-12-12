@@ -248,8 +248,12 @@ checks configuration trust, login, CLI version, and sandbox startup in a
 temporary directory. After startup succeeds, it checks commit access in a
 temporary linked Git worktree with both Git directories named as writable
 roots. The probes make no model call. Use `--scratch-root` for a
-filesystem matching the intended worktree. Hooks and plugins whose trust cannot
-be established cause a failed check.
+filesystem matching the intended worktree. Readiness accepts configured hooks
+with an entry in the user's Codex `[hooks.state]` for the existing source file
+and handler. Codex checks the stored hash at execution. Operators can also list
+exact hook commands in `$XDG_CONFIG_HOME/plangraph/codex-hook-allowlist.json`
+(default config root `~/.config`). The file is a JSON array of strings. Unknown
+hooks and plugin configuration cause a failed check.
 
 In text mode the tool prints `READY` on success and `MISSING` with the check failure on exit
 1. It writes both results to
@@ -385,16 +389,14 @@ A green PR remains pending while the forge computes mergeability.
 merge conflicts, and red joined checks. The feeder check reports writer places
 that have sat idle alongside ready work for 15 minutes.
 
-Fast checks acquire a dedicated Cargo pool slot. When every check slot is
-leased, the admission record names the lock, holder PID, and run while the
-check waits. The final record includes waited milliseconds. The
-`cargo.queue` oversight check reports a host when a wait exceeds ten minutes
-or the last hour's wait time exceeds observed build time.
-
-A one-slot pool reports busy to checks that need a dedicated slot. An owned
-check can use the native writer supervisor's private lease. Queue reads expire
-inactive records after seven days and preserve usable samples alongside
-unreadable rows.
+Fast checks use a warm check slot or a private temporary target. When a caller
+opts into waiting for a warm slot, the admission record names the lock, holder
+PID and run. The final record includes waited milliseconds. The `cargo.queue`
+oversight check reports a host when an active wait exceeds five minutes, a
+finished wait exceeds ten minutes, or the last hour's wait time exceeds build
+time. For long active waits it includes the waiting runs, lock holders and
+available local CPU, RAM and disk readings. Queue reads expire inactive
+records after seven days and preserve usable samples alongside unreadable rows.
 
 The scheduled oversight observer runs independently of the Keeper service
 check. Friction sources have independent deadlines and an unreadable source
