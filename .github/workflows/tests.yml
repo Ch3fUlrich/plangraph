@@ -308,7 +308,7 @@ jobs:
             rm "$CLONE_CONFIG"
             cd /work
             python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt
-            python -m pip install --quiet --no-deps -e '.[postgres]'
+            export PYTHONPATH="$PWD/src"
             python -m plangraph.render --snapshot examples/snapshot.json --out plan.html --cdn
             test -s plan.html
             sed -n '/^<!-- keeper-quickstart -->$/,/^```$/p' README.md | sed '1,2d;$d' > keeper-quickstart
