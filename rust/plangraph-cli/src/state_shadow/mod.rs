@@ -2,6 +2,7 @@
 mod github;
 mod journal;
 mod local;
+mod quota_file;
 mod sources;
 mod wake;
 
@@ -27,7 +28,7 @@ const SOURCES: &[&str] = &[
     "quota",
 ];
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     role: String,
@@ -175,17 +176,18 @@ fn scan(
 
 const USAGE: &str = "usage: plangraph state wait --role ROLE [--once] | state wake --role ROLE";
 
+/// Resolve the configuration used by this collector invocation.
+fn config_path(home: &std::path::Path, env: &Env, role: &str) -> PathBuf {
+    env.get("PLANGRAPH_STATE_CONFIG").map_or_else(
+        || pg_worker_core::shadow_follow::config_path(home, role),
+        PathBuf::from,
+    )
+}
+
 /// Read and validate the role's shadow configuration.
-fn load_config(home: &std::path::Path, env: &Env, role: &str) -> Result<Config> {
-    let config_path = env
-        .get("PLANGRAPH_STATE_CONFIG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            home.join(".config/plangraph/state-shadow")
-                .join(format!("{role}.json"))
-        });
+fn load_config(config_path: &std::path::Path, role: &str) -> Result<Config> {
     let config: Config = serde_json::from_slice(
-        &std::fs::read(&config_path).map_err(|_| "shadow configuration unavailable")?,
+        &std::fs::read(config_path).map_err(|_| "shadow configuration unavailable")?,
     )
     .map_err(|_| "invalid shadow configuration")?;
     if config.role != *role
@@ -204,6 +206,39 @@ fn load_config(home: &std::path::Path, env: &Env, role: &str) -> Result<Config> 
     Ok(config)
 }
 
+/// Follow the launch record, including sessions the watchdog adopts after launch.
+fn follow_session(
+    config: &Config,
+    path: &std::path::Path,
+    home: &std::path::Path,
+    state_dir: &std::path::Path,
+) -> Option<Config> {
+    use pg_worker_core::shadow_follow;
+    let fresh = load_config(path, &config.role).ok()?;
+    let (session_id, transcript) =
+        if let Some((session_id, cwd)) = shadow_follow::launch_session(state_dir, &config.role) {
+            let transcript = shadow_follow::transcript_for(home, &session_id, &cwd);
+            if session_id != fresh.session_id || transcript != fresh.transcript {
+                if let Err(error) = shadow_follow::follow_session(path, home, &session_id, &cwd) {
+                    eprintln!("state: role configuration not updated: {error}");
+                }
+            }
+            (session_id, transcript)
+        } else {
+            let transcript = if fresh.transcript.is_file() {
+                fresh.transcript
+            } else {
+                shadow_follow::find_transcript(home, &fresh.session_id).unwrap_or(fresh.transcript)
+            };
+            (fresh.session_id, transcript)
+        };
+    (session_id != config.session_id || transcript != config.transcript).then(|| Config {
+        session_id,
+        transcript,
+        ..config.clone()
+    })
+}
+
 pub fn run(home: &std::path::Path, env: &Env, args: &[String]) -> Result<()> {
     let [verb, role_flag, role, rest @ ..] = args else {
         return Err(USAGE.into());
@@ -215,7 +250,7 @@ pub fn run(home: &std::path::Path, env: &Env, args: &[String]) -> Result<()> {
         ("wait", []) => collect(home, env, role, false),
         ("wait", [once]) if once == "--once" => collect(home, env, role, true),
         ("wake", []) => {
-            let config = load_config(home, env, role)?;
+            let config = load_config(&config_path(home, env, role), role)?;
             let wake = wake::check(
                 &config.directory.join(role),
                 chrono::Utc::now().timestamp(),
@@ -230,7 +265,8 @@ pub fn run(home: &std::path::Path, env: &Env, args: &[String]) -> Result<()> {
 }
 
 fn collect(home: &std::path::Path, env: &Env, role: &str, once: bool) -> Result<()> {
-    let config = load_config(home, env, role)?;
+    let config_path = config_path(home, env, role);
+    let config = load_config(&config_path, role)?;
     let keeper = Arc::new(crate::keeper_events::Client::new(env)?);
     sources::authorize(&config, &keeper)?;
     let directory = config.directory.join(role);
@@ -240,10 +276,30 @@ fn collect(home: &std::path::Path, env: &Env, role: &str, once: bool) -> Result<
         .map_err(|_| "shadow collector already active or directory unavailable")?;
     let mut state =
         journal::load(&directory).map_err(|error| format!("shadow journal: {error}"))?;
-    let config = Arc::new(config);
+    let state_dir = pg_worker_core::shadow_follow::state_dir(
+        home,
+        env.get("ROUTING_STATE_DIR").map(String::as_str),
+    );
+    let repo = env
+        .get("PLANGRAPH_REPO")
+        .map_or_else(|| home.join("code/plangraph"), PathBuf::from);
+    let mut config = Arc::new(config);
     let mut pending = SourceReads::new();
     loop {
         let started = Instant::now();
+        if let Some(followed) = follow_session(&config, &config_path, home, &state_dir) {
+            pending.remove("transcript");
+            config = Arc::new(followed);
+        }
+        if let Err(error) = quota_file::refresh(
+            &config.quota,
+            env,
+            &repo,
+            chrono::Utc::now().timestamp(),
+            started + Duration::from_secs(10),
+        ) {
+            eprintln!("state: {role} quota refresh: {error}");
+        }
         scan(&config, &keeper, &mut state, &directory, &mut pending)?;
         if once {
             return Ok(());
@@ -263,4 +319,77 @@ fn fixture(root: &std::path::Path) -> Config {
         "lease_margin_seconds":600
     }))
     .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rewritten_role_config_moves_the_collector_to_the_new_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = fixture(dir.path());
+        let path = dir.path().join("routing.json");
+        let write = |session: &str, transcript: &std::path::Path| {
+            let mut doc = json!({
+                "role":"routing", "principal":"routing-reader", "directory":dir.path(),
+                "inbox":dir.path().join("inbox"), "transcript":transcript, "session_id":session,
+                "data_repo":dir.path(), "decision_base":"a".repeat(40),
+                "github_repo":"example/demo", "github_since":"2026-01-01T00:00:00Z",
+                "quota":dir.path().join("quota.json"), "item_keys":["demo:A"],
+                "lease_margin_seconds":600
+            });
+            doc["principal"] = json!("other-principal-after-start");
+            std::fs::write(&path, doc.to_string()).unwrap();
+        };
+        let state = dir.path().join("state");
+        write("session", &dir.path().join("session.jsonl"));
+        assert!(follow_session(&old, &path, dir.path(), &state).is_none());
+        let moved = dir.path().join(".claude/projects/-elsewhere");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::write(moved.join("next-2.jsonl"), "").unwrap();
+        write("next-2", &dir.path().join("gone/next-2.jsonl"));
+        let followed = follow_session(&old, &path, dir.path(), &state).unwrap();
+        assert_eq!(followed.session_id, "next-2");
+        assert_eq!(followed.transcript, moved.join("next-2.jsonl"));
+        assert_eq!(
+            followed.principal, "routing-reader",
+            "authorization is not re-read"
+        );
+        write("../bad", &dir.path().join("x/../bad.jsonl"));
+        assert!(follow_session(&old, &path, dir.path(), &state).is_none());
+    }
+
+    #[test]
+    fn a_replacement_adopted_later_reaches_the_collector_through_the_launch_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = fixture(dir.path());
+        let path = dir.path().join("routing.json");
+        // The role file still names the old session: the launcher could not resolve the new one.
+        let mut doc = json!({
+            "role":"routing", "principal":"routing-reader", "directory":dir.path(),
+            "inbox":dir.path().join("inbox"), "transcript":dir.path().join("session.jsonl"),
+            "session_id":"session", "data_repo":dir.path(), "decision_base":"a".repeat(40),
+            "github_repo":"example/demo", "github_since":"2026-01-01T00:00:00Z",
+            "quota":dir.path().join("quota.json")
+        });
+        doc["item_keys"] = json!(["demo:A"]);
+        std::fs::write(&path, doc.to_string()).unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(state.join("launch")).unwrap();
+        let record = state.join("launch/routing.json");
+        std::fs::write(&record, r#"{"session_id":null,"cwd":"/work/b"}"#).unwrap();
+        assert!(follow_session(&old, &path, dir.path(), &state).is_none());
+        // The watchdog adopts the replacement and commits it to the launch record.
+        std::fs::write(&record, r#"{"session_id":"adopted-3","cwd":"/work/b"}"#).unwrap();
+        let followed = follow_session(&old, &path, dir.path(), &state).unwrap();
+        assert_eq!(followed.session_id, "adopted-3");
+        let adopted = dir.path().join(".claude/projects/-work-b/adopted-3.jsonl");
+        assert_eq!(followed.transcript, adopted);
+        // The role file on disk carries both fields, so a restarted collector reads them too.
+        let disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk["session_id"], "adopted-3");
+        assert_eq!(disk["transcript"], json!(adopted));
+        assert_eq!(disk["principal"], "routing-reader");
+    }
 }

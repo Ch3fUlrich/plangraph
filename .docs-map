@@ -18,6 +18,9 @@ src/plangraph/routing_support/review_mode.py -> docs/lean-review-harness.md
 src/plangraph/spawner/** -> docs/SPAWNER.md
 rust/worker-core/src/writer_* -> docs/SPAWNER.md
 rust/worker-core/src/turn_budget/** -> docs/turn-budget-hook.md
+rust/worker-core/src/shadow_follow.rs -> docs/state-shadow.md
+rust/plangraph-cli/src/state_shadow/** -> docs/state-shadow.md
+rust/pg-spawnd/tests/fleet_launch/shadow.rs -> docs/state-shadow.md
 rust/worker-core/src/bin/turn-budget-hook.rs -> docs/turn-budget-hook.md
 rust/worker-core/src/bin/flow-watchdog.rs -> docs/flow-watchdog.md
 tests/fixtures/keeper_mcp_*.json -> docs/keeper/mcp-rust.md

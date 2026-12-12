@@ -1,62 +1,65 @@
-//! Prepare the role environments and the Claude measurement hooks together.
+//! Prepare the role environments. The measure-only hook is not registered here: the launcher
+//! writes it into each role's own settings file (a profile shared with other roles would leak it).
 use serde_json::{json, Value};
 use std::{fs, io, path::Path};
 
 const ROLES: [&str; 2] = ["plan-order", "routing"];
-const EVENTS: [&str; 5] = [
-    "UserPromptSubmit",
-    "Notification",
-    "PreToolUse",
-    "PostToolUse",
-    "Stop",
-];
-const COMMAND: &str = r#""$HOME/.local/bin/turn-budget-hook" --measure-only"#;
 
-fn prepare(bytes: &[u8]) -> io::Result<Option<Vec<u8>>> {
-    let mut document: Value = serde_json::from_slice(bytes).map_err(io::Error::other)?;
-    let settings = document
-        .as_object_mut()
-        .ok_or_else(|| io::Error::other("expected a Claude settings object"))?;
-    let hooks = settings
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(|| io::Error::other("expected a Claude hooks object"))?;
-    let mut changed = false;
-    for event in EVENTS {
-        let groups = hooks
-            .entry(event)
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .ok_or_else(|| io::Error::other(format!("expected an array for {event} hooks")))?;
-        if groups
-            .iter()
-            .filter(|group| {
-                group["matcher"]
-                    .as_str()
-                    .is_none_or(|m| m.is_empty() || m == "*")
-            })
-            .filter_map(|group| group["hooks"].as_array())
-            .flatten()
-            .any(|hook| hook["type"] == "command" && hook["command"] == COMMAND)
-        {
-            continue;
-        }
-        groups.push(json!({
-            "matcher": "",
-            "hooks": [{"type": "command", "command": COMMAND, "onFailure": "continue"}]
-        }));
-        changed = true;
+/// Build `ROLE.json` from the operator's seed (`ROLE.seed.json`: principal, inbox, data_repo,
+/// decision_base, github_repo, github_since and the optional lists) and the role's launch record
+/// (live session id and working directory). An existing file is never replaced: the launcher
+/// keeps its session and transcript current.
+fn generate_config(home: &Path, config: &Path, role: &str) -> io::Result<()> {
+    let target = pg_worker_core::shadow_follow::config_path(home, role);
+    if super::exists(&target)? {
+        println!("SAME {}", target.display());
+        return Ok(());
     }
-    if !changed {
-        return Ok(None);
+    let seed = config.join(format!("{role}.seed.json"));
+    let override_dir = std::env::var("ROUTING_STATE_DIR").ok();
+    let state = pg_worker_core::shadow_follow::state_dir(home, override_dir.as_deref());
+    let seed_bytes = match fs::read(&seed) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let session = pg_worker_core::shadow_follow::launch_session(&state, role);
+    let (Some(seed_bytes), Some((session, cwd))) = (seed_bytes, session) else {
+        println!(
+            "NEEDS {} and a launch record in {} for {}",
+            seed.display(),
+            state.display(),
+            target.display()
+        );
+        return Ok(());
+    };
+    let mut document: Value = serde_json::from_slice(&seed_bytes).map_err(io::Error::other)?;
+    let object = document
+        .as_object_mut()
+        .ok_or_else(|| io::Error::other("expected a shadow seed object"))?;
+    object.insert("role".into(), json!(role));
+    for (key, value) in [
+        (
+            "directory",
+            json!(home.join(".local/state/plangraph/state-shadow")),
+        ),
+        ("quota", json!(config.join("quota.json"))),
+    ] {
+        object.entry(key).or_insert(value);
     }
-    let mut output = serde_json::to_vec_pretty(&document).map_err(io::Error::other)?;
-    output.push(b'\n');
-    Ok(Some(output))
+    object.insert("session_id".into(), json!(session));
+    object.insert(
+        "transcript".into(),
+        json!(pg_worker_core::shadow_follow::transcript_for(
+            home, &session, &cwd
+        )),
+    );
+    let mut bytes = serde_json::to_vec_pretty(&document).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    super::create(&target, &bytes)
 }
 
-pub(super) fn install(home: &Path, config: &Path, profiles: [&Path; 2]) -> io::Result<()> {
+pub(super) fn install(home: &Path, config: &Path) -> io::Result<()> {
     let hook = home.join(".local/bin/turn-budget-hook");
     if !super::super::is_executable(&hook) {
         return Err(io::Error::other(format!(
@@ -68,18 +71,6 @@ pub(super) fn install(home: &Path, config: &Path, profiles: [&Path; 2]) -> io::R
     let _lock = pg_worker_core::lockfile::try_lock(&config.join("install.lock"))
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("another shadow install is running"))?;
-    let mut changes = Vec::new();
-    for profile in profiles {
-        let profile = profile
-            .canonicalize()
-            .map_err(|err| io::Error::other(format!("{}: {err}", profile.display())))?;
-        if let Some(bytes) = prepare(&fs::read(&profile)?)
-            .map_err(|err| io::Error::other(format!("{}: {err}", profile.display())))?
-        {
-            changes.push((profile, bytes));
-        }
-    }
-
     for role in ROLES {
         let token = super::assignment("PG_TOKEN_FILE", &config.join(format!("{role}.token")))?;
         let source = super::assignment(
@@ -90,10 +81,7 @@ pub(super) fn install(home: &Path, config: &Path, profiles: [&Path; 2]) -> io::R
             &config.join(format!("{role}.env")),
             format!("{token}{source}").as_bytes(),
         )?;
-    }
-    for (profile, bytes) in changes {
-        pg_worker_core::run::record_io::atomic_write_private(&profile, &bytes)?;
-        println!("REGISTERED {}", profile.display());
+        generate_config(home, config, role)?;
     }
     Ok(())
 }

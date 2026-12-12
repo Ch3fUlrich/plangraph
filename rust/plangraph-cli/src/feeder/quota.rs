@@ -5,7 +5,8 @@ use std::path::Path;
 pub(super) fn field<'a>(r: &'a Value, names: &[&str]) -> Option<&'a Value> {
     names.iter().find_map(|n| r.get(n).filter(|v| !v.is_null()))
 }
-pub(super) fn identity(row: &Value) -> Option<(&str, &str)> {
+/// Read the provider and account from a quota snapshot row.
+pub(crate) fn identity(row: &Value) -> Option<(&str, &str)> {
     identity_with(row, false)
 }
 /// The pool readout's identity: an empty connection id names no account, the provider suffix
@@ -237,6 +238,21 @@ pub(crate) fn windows(rows: &Value, now: i64, max_age: i64) -> Vec<Window> {
             remaining: remaining_percent(row).filter(|_| now.saturating_sub(at) <= max_age),
         })
         .collect()
+}
+
+/// Read the live quota snapshots under the collector's deadline.
+pub(crate) fn shadow_rows(
+    env: &Env,
+    repo: &Path,
+    end: std::time::Instant,
+) -> Result<Value, String> {
+    let _deadline = super::deadline::Deadlines {
+        work: end,
+        launch: end,
+        hard: end,
+    }
+    .install();
+    quota_snapshots(env, repo)
 }
 
 fn has_codex_rows(rows: &Value) -> bool {
