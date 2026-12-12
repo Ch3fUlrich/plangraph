@@ -1,1 +1,1 @@
-The feeder uses the remaining launch budget to recover an unreadable receipt from a matching spawner admission. Empty, unavailable or ambiguous listings preserve the claim leases. Deploy through the normal plangraph CLI release.
+The feeder uses up to 20 seconds of the remaining launch budget to recover an unreadable receipt from a matching spawner admission. Empty, unavailable or ambiguous listings preserve the claim leases. Deploy through the normal plangraph CLI release.
