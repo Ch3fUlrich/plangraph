@@ -119,8 +119,8 @@ session does not inherit it: the fleet hooks resolve the name through session_id
 UUID, or the 8-hex short id resolved via `claude agents --json`). --dry-run prints the command and writes nothing.
 The spec may carry oom_protect + ctx_guard (R5, design section 14): --oom-protect and --ctx-guard N,M (positive ints,
 hard > handoff) set them, --respawn keeps them; both are applied to the resolved session id after launch (one
-oom-protect-sessions line, <ctx-guard-session dir>/<id>.json). The LAST stdout line is `started <session_id>`
-(`started-unknown <session_name>` when no id resolved) so the watchdog's recycle confirm never matches a later line.
+oom-protect-sessions line, <ctx-guard-session dir>/<id>.json). Successful launches end stdout with
+`started <session_id>`. A launch with no resolved session fails with a diagnostic on stderr.
 State dir: $ROUTING_STATE_DIR, else ~/.local/state/routing.
 S3 optional metadata flags: --owner, --card (or --track), --host, --reason,
 --cap and --handoff. Role/effort use the existing positional arguments. Metadata

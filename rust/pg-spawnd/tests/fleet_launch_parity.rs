@@ -135,7 +135,26 @@ fn check(launcher: &sandbox::Launcher) {
         refusals::check_cargo_target_reaches_the_child(launcher);
         records::check_router_prompt(launcher);
         records::check_batch_prompt(launcher);
+        check_leading_dash_prompt(launcher);
     }
+}
+
+#[cfg(target_os = "linux")]
+/// A front matter opener reaches Claude as positional prompt text.
+fn check_leading_dash_prompt(launcher: &sandbox::Launcher) {
+    use sandbox::Sandbox;
+    use serde_json::json;
+    use std::fs;
+    let s = Sandbox::new(launcher);
+    let prompt = "---\nname: fixture\n---\nFull brief";
+    fs::write(s.path("prompt"), prompt).unwrap();
+    let out = s.launch("writer").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", s.normalize(&out.stderr));
+    let child = s.json("child.json");
+    assert!(child["argv"]
+        .as_array()
+        .unwrap()
+        .ends_with(&[json!("--"), json!(prompt)]));
 }
 
 #[cfg(not(target_os = "linux"))]

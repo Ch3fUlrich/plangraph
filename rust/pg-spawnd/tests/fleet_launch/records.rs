@@ -299,6 +299,18 @@ pub fn check_id_resolution(launcher: &Launcher) {
         .args(["--oom-protect", "--ctx-guard", "1,2"])
         .output()
         .unwrap();
+    if matches!(launcher, Launcher::Rust(_)) {
+        s.expect(
+            &out,
+            2,
+            "backgrounded no-id\n",
+            "fleet-launch: FAILED no session for review-0001: backgrounded no-id\n",
+        );
+        assert!(!s.path("state/launch/review.json").exists());
+        assert!(!s.path("state/launch/sessions/review-0001.json").exists());
+        assert!(!s.path("oom").exists() && !s.path("guard").exists());
+        return;
+    }
     s.expect(&out, 0, "backgrounded no-id\nfleet-launch: session review-0001\nfleet-launch: started-unknown review-0001\n",
         concat!("fleet-launch: warning: no session id for review-0001; fleet hooks will not find this session\n",
             "fleet-launch: warning: no session id for review-0001; oom_protect/ctx_guard not applied\n"));

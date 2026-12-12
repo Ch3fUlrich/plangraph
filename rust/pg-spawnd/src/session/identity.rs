@@ -19,6 +19,17 @@ static UUID: LazyLock<Regex> = LazyLock::new(|| {
 static SHORT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"backgrounded\W+([0-9a-f]{8})\b").unwrap());
 
+/// Return Claude's last diagnostic for a launch that did not resolve a session.
+pub(super) fn missing_session_detail<'a>(stdout: &'a str, stderr: &'a str) -> &'a str {
+    stderr
+        .lines()
+        .rev()
+        .chain(stdout.lines().rev())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Claude emitted no diagnostics")
+}
+
 pub(super) fn session_id(stdout: &str, name: &str, launched_ms: u128, cwd: &str) -> Option<String> {
     if let Some(id) = UUID.find(stdout) {
         return Some(id.as_str().into());
