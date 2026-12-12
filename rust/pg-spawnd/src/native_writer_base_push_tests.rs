@@ -71,6 +71,17 @@ fn host_push_reclaims_cargo_after_the_other_build_releases_its_lease() {
     fs::write(&host.record_path, record.to_string()).unwrap();
     host.fast_checks(&head).unwrap();
     assert!(host.stamped(&head));
+    let retry = |host: &mut Host, mut record: Value| {
+        let attempt = record["resume_number"].as_u64().unwrap_or_default();
+        record["resume_number"] = json!(attempt + 1);
+        record["status"] = json!("running");
+        native_writer::clear_ended(&mut record, native_writer::RESUME_REOPEN_FIELDS);
+        host.save(&record).unwrap();
+        let result = native_writer::run_resume(host, record, "fixture-session", "retry push");
+        let saved = commands::read_record(&host.record_path).unwrap();
+        assert!(saved["ledger_error"].is_null(), "{saved}");
+        result
+    };
 
     assert!(host
         .push(&head)
@@ -85,7 +96,12 @@ fn host_push_reclaims_cargo_after_the_other_build_releases_its_lease() {
 
     let git_dir = target.join(".git");
     git_in(&target, &["init", "-q"]);
-    assert!(host.push(&head).unwrap_err().contains("contains .git"));
+    let deferred = retry(&mut host, record);
+    assert_eq!(deferred["push_pending"], head);
+    assert!(deferred["push_failures"][0]["output"]
+        .as_str()
+        .unwrap()
+        .contains("contains .git"));
     assert!(git_dir.join("HEAD").is_file());
     assert!(artifact.exists());
     fs::rename(git_dir, dir.path().join("preserved-git")).unwrap();
@@ -93,8 +109,21 @@ fn host_push_reclaims_cargo_after_the_other_build_releases_its_lease() {
     let build = pg_worker_core::cargo_cache::try_shared_lease(&target)
         .unwrap()
         .unwrap();
-    assert!(host.push(&head).unwrap_err().contains("cache lease held"));
+    let writer_target = host.cargo_slot(&pin).unwrap().path.clone();
+    let deferred = retry(&mut host, deferred);
+    assert_eq!(deferred["push_pending"], head);
+    assert!(deferred["push_failures"][1]["output"]
+        .as_str()
+        .unwrap()
+        .contains("cache lease held"));
     assert!(artifact.exists());
+    assert!(writer_target.is_dir());
+    assert!(
+        pg_worker_core::cargo_cache::try_exclusive_lease(&writer_target)
+            .unwrap()
+            .is_some(),
+        "host preflight starts after handing off the writer lease"
+    );
     let origin = dir.path().join("origin.git");
     let pushed_ref = "refs/heads/phase/local-result";
     assert!(!Command::new("git")
@@ -106,7 +135,7 @@ fn host_push_reclaims_cargo_after_the_other_build_releases_its_lease() {
         .success());
     drop(build);
 
-    let done = native_writer::run_resume(&mut host, record, "fixture-session", "retry push");
+    let done = retry(&mut host, deferred);
     assert_eq!(done["status"], "completed", "{done}");
     assert_eq!(done["pushed"], pushed_ref);
     let saved = commands::read_record(&host.record_path).unwrap();

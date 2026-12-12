@@ -31,9 +31,6 @@ const STAMP: &str = ".pg-run-used";
 const MISSING_GRACE: Duration = Duration::from_secs(3600);
 /// A target of a terminal run (failed, stopped: resumable) is swept after this idle time.
 const TERMINAL_GRACE: Duration = Duration::from_secs(24 * 3600);
-/// A target of a run that still looks live but holds no lock, or of any run when no run state is
-/// known, is swept after this idle time.
-const STALE_GRACE: Duration = Duration::from_secs(48 * 3600);
 
 /// The target directory of `run_id`: the id itself when it already starts with `run-`.
 pub fn run_target_path(primary: &Path, run_id: &str) -> io::Result<PathBuf> {
@@ -224,23 +221,20 @@ pub fn reclaim_run_target(lease: SlotLease) -> io::Result<bool> {
     remove_guarded_if(&root, path, true, |_| true)
 }
 
-fn run_ended(state: Option<&Path>, name: &str) -> Option<Duration> {
-    let state = state?;
-    let id = name.strip_prefix(RUN_PREFIX).unwrap_or(name);
-    let live = [name, id]
-        .iter()
-        .any(|id| !cargo_pool::run_terminal_or_missing(state, id));
-    if live {
-        return Some(STALE_GRACE);
+/// Set the idle grace after checking the same run ownership as disk hygiene.
+fn sweep_grace(state: &Path, name: &str) -> io::Result<Option<Duration>> {
+    if crate::sweep_runs::active_target_run(state, name, None)? {
+        return Ok(None);
     }
+    let id = name.strip_prefix(RUN_PREFIX).unwrap_or(name);
     let known = [name, id]
         .iter()
         .any(|id| state.join("runs").join(id).join("record.json").exists());
-    Some(if known { TERMINAL_GRACE } else { MISSING_GRACE })
+    Ok(Some(if known { TERMINAL_GRACE } else { MISSING_GRACE }))
 }
 
 /// Remove the targets of dead runs: no lock held, no live run record, idle past its grace.
-/// Returns the bytes freed (or that would be, without `apply`).
+/// Requires run state and returns the bytes freed (or that would be, without `apply`).
 pub fn sweep_run_targets(
     primary: &Path,
     state: Option<&Path>,
@@ -268,6 +262,9 @@ fn sweep_at(
     now: SystemTime,
     report: &mut Report,
 ) -> io::Result<u64> {
+    let Some(state) = state else {
+        return Ok(0);
+    };
     let root = cargo_pool::pool_root(primary)?;
     let mut freed = 0;
     for dir in run_targets(primary) {
@@ -277,12 +274,18 @@ fn sweep_at(
         let Some(_lock) = try_exclusive_lease(&dir)? else {
             continue;
         };
-        let grace = run_ended(state, &name).unwrap_or(TERMINAL_GRACE);
         let stamp = fs::metadata(dir.join(STAMP))
             .or_else(|_| fs::metadata(&dir))
             .and_then(|m| m.modified())
             .unwrap_or(now);
-        if now.duration_since(stamp).unwrap_or_default() < grace {
+        let age = now.duration_since(stamp).unwrap_or_default();
+        if age < MISSING_GRACE {
+            continue;
+        }
+        let Some(grace) = sweep_grace(state, &name)? else {
+            continue;
+        };
+        if age < grace {
             continue;
         }
         let bytes = slot_size(&dir).unwrap_or(0);

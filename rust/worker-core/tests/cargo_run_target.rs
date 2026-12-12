@@ -193,15 +193,22 @@ fn the_sweep_keeps_a_live_runs_target_and_removes_a_dead_ones() {
         !dead_path.exists(),
         "a terminal run's idle target is removed"
     );
-    assert!(
-        running_path.exists(),
-        "an unfinished run keeps its target for two days"
-    );
+    assert!(running_path.exists(), "an unfinished run keeps its target");
     assert!(live.path.exists(), "a held target is never removed");
     sweep_at_for_tests(&primary, Some(&state), true, day(3), &mut report).unwrap();
     assert!(
+        running_path.exists(),
+        "an unfinished run keeps its target past the terminal grace"
+    );
+    fs::write(
+        state.join("runs/run-running/record.json"),
+        r#"{"status":"failed"}"#,
+    )
+    .unwrap();
+    sweep_at_for_tests(&primary, Some(&state), true, day(3), &mut report).unwrap();
+    assert!(
         !running_path.exists(),
-        "an idle target of a long-silent run goes"
+        "an idle target of a now-terminal run goes"
     );
     assert!(live.path.exists(), "a held target is never removed");
 }
@@ -226,6 +233,39 @@ fn a_touched_target_keeps_its_warm_cache_past_the_idle_grace() {
     pg_worker_core::cargo_run_target::touch_run_target(&kept_path);
     let mut report = Report::default();
     sweep_at_for_tests(&primary, None, true, SystemTime::now(), &mut report).unwrap();
+    assert!(
+        lost_path.exists(),
+        "a sweep without run state keeps the target"
+    );
+    let state = tmp.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    sweep_at_for_tests(&primary, Some(&state), true, SystemTime::now(), &mut report).unwrap();
     assert!(kept_path.exists(), "a target used this turn stays");
     assert!(!lost_path.exists(), "an idle one goes");
+}
+
+/// Pool enforcement must preserve an unlocked live target, including the legacy short name.
+#[test]
+fn an_old_short_target_survives_sweep_between_turns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("target");
+    let state = tmp.path().join("state");
+    let run = acquire_run_target(&primary, "run-12345678", 0).unwrap();
+    let target = run.path.clone();
+    fs::write(target.join("compiled"), "warm").unwrap();
+    drop(run);
+    let record = state
+        .join("runs/run-12345678abcdef000000000000000000")
+        .join("record.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, r#"{"run_kind":"native-codex","status":"waiting"}"#).unwrap();
+    let now = SystemTime::now() + Duration::from_secs(7 * 86_400);
+    let mut report = Report::default();
+
+    sweep_at_for_tests(&primary, Some(&state), true, now, &mut report).unwrap();
+    let turn_two = acquire_run_target(&primary, "run-12345678", 0).unwrap();
+    assert_eq!(
+        fs::read_to_string(turn_two.path.join("compiled")).unwrap(),
+        "warm"
+    );
 }

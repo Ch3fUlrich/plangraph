@@ -48,7 +48,7 @@ fn root(state: &Path, name: &str) -> io::Result<PathBuf> {
 pub(crate) fn active_target_run(
     state: &Path,
     id: &str,
-    deadline: std::time::Instant,
+    deadline: Option<std::time::Instant>,
 ) -> io::Result<bool> {
     let short = id.strip_prefix("run-").is_some_and(|suffix| {
         suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -59,13 +59,14 @@ pub(crate) fn active_target_run(
         Err(error) => return Err(error),
     };
     for entry in records {
-        if std::time::Instant::now() >= deadline {
+        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let entry = entry?;
         let name = entry.file_name();
         if name.to_str().is_some_and(|name| {
             name == id
+                || id.strip_prefix("run-") == Some(name)
                 || (short
                     && name.len() == 36
                     && name.starts_with(id)

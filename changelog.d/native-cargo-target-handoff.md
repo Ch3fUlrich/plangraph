@@ -1,0 +1,1 @@
+- Native writer turns recreate a missing Cargo target on the host before launching. Pool cleanup preserves unfinished runs' targets, and the host releases the writer lease before reclaiming shared Cargo output for an accepted push.
