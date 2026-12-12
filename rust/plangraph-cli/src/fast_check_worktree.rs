@@ -74,6 +74,29 @@ impl Checkout {
     }
 }
 
+/// Bind the checkout to its Git registration and committed tree at both evidence boundaries.
+fn verify_checkout(path: &Path, identity: &Path, head: &str, tree: &str) -> Result<()> {
+    let read = |args: &[&str]| git(path, args).map_err(|error| format!("FC-REFUSED: {error}"));
+    if worktree::detached::git_dir(path).map_err(|error| format!("FC-REFUSED: {error}"))?
+        != identity
+        || read(&["rev-parse", "HEAD"])? != head
+        || read(&["rev-parse", "HEAD^{tree}"])? != tree
+        || !read(&["branch", "--show-current"])?.is_empty()
+    {
+        return Err("FC-REFUSED: checkout identity, HEAD or tree changed".into());
+    }
+    let status = read(&[
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ])?;
+    if !status.is_empty() {
+        return Err(format!("FC-REFUSED: checkout changed\n{status}"));
+    }
+    Ok(())
+}
+
 /// Lease a pool slot before any checkout exists, for a head that builds with cargo.
 fn lease_slot(
     root: &Path,
@@ -108,6 +131,9 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let pin = super::resolve_placement()?;
     let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
     let head = git(root, &["rev-parse", "HEAD"]).map_err(|error| error.to_string())?;
+    let tree = git(root, &["rev-parse", &format!("{head}^{{tree}}")])
+        .map_err(|error| error.to_string())?;
+    let source = worktree::detached::git_dir(root).map_err(|error| error.to_string())?;
     let stamp = worktree::fast_check_stamp(root, &head).map_err(|error| error.to_string())?;
     let state = stamp.parent().ok_or("stamp directory missing")?;
     fs::create_dir_all(state).map_err(|error| error.to_string())?;
@@ -139,8 +165,19 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let owned = match &lease {
         Some(lease) if lease.warm_slot() => {
             let src = slot_checkout(&lease.path)?;
-            worktree::refresh_persistent(root, &src, &head).map_err(|error| error.to_string())?;
-            Checkout::Persistent(src)
+            match worktree::refresh_persistent(root, &src, &head) {
+                Ok(()) => Checkout::Persistent(src),
+                Err(pg_worker_core::git::GitError::Io(error))
+                    if error.kind() == std::io::ErrorKind::AlreadyExists =>
+                {
+                    eprintln!("{error}; reserving a disposable checkout");
+                    Checkout::Disposable(
+                        worktree::Detached::add(root, &head, "fast")
+                            .map_err(|error| error.to_string())?,
+                    )
+                }
+                Err(error) => return Err(error.to_string()),
+            }
         }
         _ => Checkout::Disposable(
             worktree::Detached::add(root, &head, "fast").map_err(|error| error.to_string())?,
@@ -162,7 +199,16 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     for variable in local_vars.lines() {
         check.env_remove(variable);
     }
-    let checked = pin.revalidate().and_then(|()| check.status());
+    let checked = (|| {
+        let identity = worktree::detached::git_dir(&checkout).map_err(|error| error.to_string())?;
+        if identity == source {
+            return Err("FC-REFUSED: check shares the source worktree identity".into());
+        }
+        verify_checkout(&checkout, &identity, &head, &tree)?;
+        let status = pin.revalidate().and_then(|()| check.status());
+        verify_checkout(&checkout, &identity, &head, &tree)?;
+        status.map_err(|error| error.to_string())
+    })();
     // A checkout Git could not remove stays registered on disk for disk hygiene.
     if let Checkout::Disposable(owned) = owned {
         if let Err(error) = owned.remove() {
@@ -170,7 +216,9 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
         }
     }
     drop(lease);
-    let status = checked.map_err(|error| error.to_string())?;
+    let status = checked.inspect_err(|_| {
+        let _ = fs::remove_file(&results);
+    })?;
     settle(root, &head, &results, status)
 }
 

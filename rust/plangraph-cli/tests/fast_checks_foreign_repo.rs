@@ -207,6 +207,7 @@ fn an_owned_run_without_a_declared_check_gets_a_green_diff_check_receipt() {
 #[test]
 fn an_owned_run_uses_the_base_declared_check_and_records_its_verdict() {
     let repo = Repo::new();
+    repo.write(".gitignore", "/generated\n");
     write_executable(
         repo.root.join(DECLARATION),
         r#"#!/bin/sh
@@ -256,4 +257,25 @@ fn deleting_a_base_selector_still_fails_closed() {
     assert!(stderr.contains("can't open file"), "{stderr}");
     assert!(stderr.contains(SELECTOR), "{stderr}");
     repo.receipt(&output, &head, "fast-checks", 1);
+}
+
+/// A check that edits a tracked source cannot publish a receipt for the original tree.
+#[test]
+fn an_owned_run_refuses_a_mutated_checkout_before_publishing() {
+    let repo = Repo::new();
+    write_executable(
+        repo.root.join(DECLARATION),
+        "#!/bin/sh\nprintf 'mutated\\n' > a.txt\n",
+    );
+    let head = repo.commit("mutating declaration");
+    let output = repo.owned(Some(&head));
+    assert_exit(&output, 1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("FC-REFUSED"), "{stderr}");
+    assert!(stderr.contains("a.txt"), "{stderr}");
+    assert!(!fast_check_stamp(&repo.root, &head).unwrap().exists());
+    assert_eq!(
+        fs::read_to_string(repo.root.join("a.txt")).unwrap(),
+        "base\n"
+    );
 }

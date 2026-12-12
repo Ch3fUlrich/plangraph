@@ -104,3 +104,48 @@ fn a_one_crate_change_in_the_slot_checkout_rebuilds_that_crate_and_its_dependent
         "nothing changed, nothing rebuilt"
     );
 }
+
+/// A detached writer registered at the requested slot path retains its own HEAD and edits.
+#[test]
+fn a_persistent_checkout_does_not_refresh_a_detached_writer() {
+    let tree = tempfile::tempdir().unwrap();
+    let repo = tree.path();
+    let identity = [
+        ("GIT_AUTHOR_NAME", "Fixture"),
+        ("GIT_COMMITTER_NAME", "Fixture"),
+        ("GIT_AUTHOR_EMAIL", "fixture@example.test"),
+        ("GIT_COMMITTER_EMAIL", "fixture@example.test"),
+    ];
+    let git = pg_worker_core::git::git;
+    let commit = |message| {
+        git(repo, &["add", "--", "README.md"]).unwrap();
+        pg_worker_core::git::git_env(repo, &["commit", "-qm", message], &identity).unwrap();
+        git(repo, &["rev-parse", "HEAD"]).unwrap()
+    };
+    git(repo, &["init", "-q", "--template="]).unwrap();
+    std::fs::write(repo.join("README.md"), "first\n").unwrap();
+    let old = commit("first");
+    std::fs::write(repo.join("README.md"), "second\n").unwrap();
+    let new = commit("second");
+    let holder = tempfile::tempdir().unwrap();
+    let writer = holder.path().join("slot-1.src");
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            writer.to_str().unwrap(),
+            &old,
+        ],
+    )
+    .unwrap();
+    std::fs::write(writer.join("README.md"), "writer edit\n").unwrap();
+    let error = refresh_persistent(repo, &writer, &new).unwrap_err();
+    assert!(error.to_string().contains("different worktree identity"));
+    assert_eq!(git(&writer, &["rev-parse", "HEAD"]).unwrap(), old);
+    assert_eq!(
+        std::fs::read_to_string(writer.join("README.md")).unwrap(),
+        "writer edit\n"
+    );
+}

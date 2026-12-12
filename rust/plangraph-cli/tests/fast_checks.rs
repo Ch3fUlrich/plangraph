@@ -393,6 +393,7 @@ fn owned_fast_checks_removes_checkout_and_keeps_exact_head_stamp() {
     let root = repo.path();
     let cache = tempfile::tempdir().unwrap();
     git(root, &["init", "-q"]);
+    fs::write(root.join(".gitignore"), "/generated\n").unwrap();
     replay::install_policy_fixture(root);
     let tools = root.join("tools");
     fs::create_dir_all(tools.join("split")).unwrap();
