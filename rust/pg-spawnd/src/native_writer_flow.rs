@@ -1,9 +1,9 @@
 //! Review the completed writer batch before running its affected checks.
 use super::{
     fast_checks_through_infra, final_gates, high_med, prompt_text, push, push_failure,
-    record_head_acceptance, record_review, resume, review_round, round_cap, round_stop, stage,
-    timing, Driver, FAST_CHECK_FIXES, NO_COMMIT_RESUMES, PUSH_FIXES, REVIEW_DEFERRED, REVIEW_TRIES,
-    STOPPED,
+    record_head_acceptance, record_review, resume, resume_review_fix, review_round, round_cap,
+    round_stop, stage, timing, verify_round_head, Driver, FAST_CHECK_FIXES, NO_COMMIT_RESUMES,
+    PUSH_FIXES, REVIEW_DEFERRED, REVIEW_TRIES, STOPPED,
 };
 use serde_json::{json, Value};
 use std::{io::Read, path::Path};
@@ -203,7 +203,12 @@ pub(super) fn writer_attempt(
     let session = if recheck {
         String::new()
     } else if let Some(session) = saved_session {
-        resume(driver, record, session, prompt)?;
+        let reviewed = record["review"]["head"].as_str().map(str::to_owned);
+        if let Some(head) = reviewed.filter(|_| record["review"]["verdict"] == "REQUEST_CHANGES") {
+            resume_review_fix(driver, record, session, &head, prompt)?;
+        } else {
+            resume(driver, record, session, prompt)?;
+        }
         record.as_object_mut().unwrap().remove("landing_resume");
         session.to_owned()
     } else {
@@ -320,6 +325,7 @@ pub(super) fn writer_attempt(
             record.as_object_mut().unwrap().remove("accepted_check_fix");
         }
         if !accepted_exactly && !accepted_check_fix {
+            verify_round_head(driver, record, &session, &head)?;
             record["review_ready"] = json!({
                 "head": head, "status": "passed", "review_base": record["review_base"],
             });
@@ -380,7 +386,7 @@ pub(super) fn writer_attempt(
                 record["round_stop"] = json!("no_session");
                 return Ok(3);
             }
-            resume(driver, record, &session, &format!("The review of your head {head} requests changes. Fix every confirmed HIGH and MED finding with a test that fails without the fix, or refute it with evidence in your final message; commit and end your turn; keep this session.\n{}", prompt_text::quote("REVIEW", &text)))?;
+            resume_review_fix(driver, record, &session, &head, &format!("The review of your head {head} requests changes. Fix every confirmed HIGH and MED finding with a test that fails without the fix, or refute it with evidence in your final message; commit and end your turn; keep this session.\n{}", prompt_text::quote("REVIEW", &text)))?;
             continue;
         }
         if record["review"]["verdict"] == "ACCEPT" {
@@ -407,9 +413,7 @@ pub(super) fn writer_attempt(
             fixes = 0;
             record.as_object_mut().unwrap().remove("check_fix_from");
             driver.gates().map_err(|error| (7, error))?;
-            if driver.head().map_err(|error| (7, error))? != head {
-                return Err((7, "HEAD changed during publication gates".into()));
-            }
+            verify_round_head(driver, record, &session, &head)?;
             record_head_acceptance(record, &head);
             driver.save(record).map_err(|error| (7, error))?;
             match push::accepted(driver, record, &head) {

@@ -21,7 +21,9 @@ mod stage;
 mod timing;
 #[cfg(target_os = "linux")]
 pub(crate) use timing::execute_turn as batch_turn;
+use timing::resume_review_fix;
 pub(crate) use timing::writer_slice_keys;
+pub(super) use timing::{begin_fix_round, complete_fix_round, verify_round_head};
 /// Drive the whole batch through review, affected checks and publication in one session.
 pub(crate) trait Driver {
     fn prepare(&mut self) -> Result<String, String>;
@@ -41,6 +43,10 @@ pub(crate) trait Driver {
     }
     fn execute(&mut self, session: Option<&str>, prompt: &str) -> Result<String, String>;
     fn head(&mut self) -> Result<String, String>;
+    /// Report staged or unstaged tracked changes in the writer worktree.
+    fn tracked_changes(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
     fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String>;
     /// Preserve a terminal writer head and hand it to alpha intake.
     fn collect_alpha(&mut self, _head: &str) -> Result<Option<Value>, String> {
@@ -277,6 +283,13 @@ pub(crate) fn run_resume(
 
 /// Revalidate the saved head through review, checks and publication without executing Codex.
 pub(crate) fn run_recheck(driver: &mut impl Driver, mut record: Value) -> Value {
+    if record["writer_fix_round"]["status"] == "running" {
+        return finish(
+            driver,
+            record,
+            Err((7, "review fix turn has not completed".into())),
+        );
+    }
     let fields = record.as_object_mut().unwrap();
     for name in [
         "review",
@@ -352,6 +365,9 @@ fn finish(
 
 /// Send only commits made beyond the original writer base to alpha.
 pub(super) fn collect_terminal_head(driver: &mut impl Driver, record: &mut Value, head: &str) {
+    if record["writer_fix_round"]["status"] == "running" {
+        return;
+    }
     let Some(base) = record["admitted_base_sha"]
         .as_str()
         .or_else(|| record["base_sha"].as_str())
@@ -433,6 +449,9 @@ fn lifecycle(
         ) {
             Err((_, error)) if error == STOPPED => return Err((10, error)),
             Err((quota::EXIT, error)) => return Err((quota::EXIT, error)),
+            Err((6, error)) if record["writer_fix_round"]["status"] == "running" => {
+                return Err((6, error));
+            }
             Err((6, error)) => {
                 record["last_writer_failure"] = json!(error);
                 driver.save(record).map_err(|e| (9, e))?;
@@ -508,6 +527,10 @@ fn quota_stop(
         return Err(failure);
     };
     record["final_head"] = json!(head);
+    if record["writer_fix_round"]["status"] == "running" {
+        // An interrupted review fix can leave commits without completing its turn.
+        return Err(failure);
+    }
     let base = record["base_sha"].as_str().unwrap_or("").to_owned();
     if !driver.has_commits_beyond(&base, &head).unwrap_or(false) {
         return Err(failure);

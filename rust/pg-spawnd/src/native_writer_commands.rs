@@ -351,7 +351,22 @@ impl ResumeMode<'_> {
 fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String> {
     let directory = run_dir(state, id).map_err(|_| "unknown run id")?;
     let path = directory.join("record.json");
-    let _owner = crate::writer_control::supervisor_guard(&path)?;
+    let _owner = crate::writer_control::supervisor_guard(&path).map_err(|reason| {
+        let active = read_record(&path).unwrap_or(Value::Null);
+        let lane = active["batch_key"]
+            .as_str()
+            .or(active["item_key"].as_str())
+            .unwrap_or(id);
+        let session = active["session_id"].as_str().unwrap_or("unknown");
+        let reviewed = active["review"]["head"].as_str().unwrap_or("unknown");
+        let current = active["cwd"]
+            .as_str()
+            .and_then(|cwd| pg_spawnd::head_gate::git(Path::new(cwd), &["rev-parse", "HEAD"]).ok());
+        format!(
+            "{reason}: lane {lane}, session {session}, reviewed head {reviewed}, actual head {}",
+            current.as_deref().unwrap_or("unknown")
+        )
+    })?;
     let mut record = read_record(&path)?;
     #[cfg(target_os = "linux")]
     super::batch_steps::check_legacy(&record)?;
@@ -399,6 +414,13 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
     }
     host.configure(&request)?;
     let head = host.head()?;
+    if let Some(reviewed) = record["review"]["head"]
+        .as_str()
+        .filter(|_| record["review"]["verdict"] == "REQUEST_CHANGES")
+    {
+        native_writer::verify_round_head(&mut host, &record, &session, reviewed)
+            .map_err(|(_, reason)| reason)?;
+    }
     // Cancellation can stop the supervisor before it records the worktree's HEAD.
     let cancelled_without_head = record["status"] == "cancelled" && record["final_head"].is_null();
     if !cancelled_without_head && record["final_head"] != head {

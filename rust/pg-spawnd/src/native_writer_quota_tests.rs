@@ -2,10 +2,10 @@ use super::*;
 
 #[test]
 fn usage_limit_turn_pushes_the_committed_head_without_relaunching() {
-    // The first turn commits, then a later turn of the same run hits the limit.
+    // Keep the committed head when repairing a check fails on quota.
     let mut driver = Fake {
         quota_from: Some(2),
-        verdicts: vec![("REQUEST_CHANGES", 1)],
+        fast_failures: 1,
         ..fake()
     };
 
@@ -55,7 +55,7 @@ fn usage_limit_on_the_first_turn_pushes_nothing() {
 fn usage_limit_with_a_refused_push_names_the_head() {
     let mut driver = Fake {
         quota_from: Some(2),
-        verdicts: vec![("REQUEST_CHANGES", 1)],
+        fast_failures: 1,
         push_failures: 1,
         ..fake()
     };
@@ -68,6 +68,32 @@ fn usage_limit_with_a_refused_push_names_the_head() {
     assert!(reason.contains("pre-push: fixture scrub hit"), "{reason}");
     assert_eq!(record["final_head"], "final-head-2");
     assert!(record["pushed"].is_null());
+}
+
+/// A stale writer footer must not release a fix turn that ended before completion.
+#[test]
+fn usage_limit_in_review_fix_does_not_publish_a_mid_round_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = dir.path().join("status.txt");
+    let mut driver = Fake {
+        statuses: vec!["DONE demo:FIX final-head\nlane DONE\nHEAD: final-head\n"],
+        quota_from: Some(2),
+        verdicts: vec![("REQUEST_CHANGES", 1)],
+        ..fake()
+    };
+
+    let record = run(
+        &mut driver,
+        json!({"item_keys":["demo:FIX"], "writer_status_path": status}),
+        "Batch writer\n# Run values\n# Items",
+    );
+
+    assert_eq!(record["exit_code"], 11);
+    assert_eq!(record["final_head"], "final-head-2");
+    assert_eq!(driver.reviews.len(), 1);
+    assert!(driver.pushed.is_empty());
+    assert!(driver.alpha_heads.is_empty());
+    assert_eq!(record["writer_fix_round"]["status"], "running");
 }
 
 #[test]

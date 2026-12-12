@@ -86,6 +86,59 @@ pub(crate) fn execute_turn(
     })
 }
 
+/// Require the quiescent writer worktree to match the review or publication receipt.
+pub(crate) fn verify_round_head(
+    driver: &mut impl Driver,
+    record: &Value,
+    session: &str,
+    expected: &str,
+) -> Result<(), (i32, String)> {
+    let actual = driver.head().map_err(|e| (7, e))?;
+    let dirty = driver.tracked_changes().map_err(|e| (7, e))?;
+    if actual == expected && !dirty {
+        return Ok(());
+    }
+    let lane = record["batch_key"]
+        .as_str()
+        .or(record["item_key"].as_str())
+        .or(record["run_id"].as_str())
+        .unwrap_or("unknown lane");
+    Err((7, format!(
+        "writer worktree refused for {lane}, session {session}: expected head {expected}, actual head {actual}, tracked changes {dirty}"
+    )))
+}
+
+/// Pin a fix receipt before the writer process starts.
+pub(crate) fn begin_fix_round(record: &mut Value, session: &str, reviewed: &str) {
+    let round = record["reviews"].as_array().map_or(0, Vec::len);
+    record["writer_fix_round"] = json!({
+        "round":round, "reviewed_head":reviewed, "session_id":session, "status":"running"
+    });
+}
+
+/// Release the exact output of a fix turn that returned with a clean worktree.
+pub(crate) fn complete_fix_round(record: &mut Value, head: &str) {
+    record["writer_fix_round"]["status"] = json!("completed");
+    record["writer_fix_round"]["head"] = json!(head);
+}
+
+/// Bind a fix to the reviewed head and release its output only after the turn returns cleanly.
+pub(super) fn resume_review_fix(
+    driver: &mut impl Driver,
+    record: &mut Value,
+    session: &str,
+    reviewed: &str,
+    prompt: &str,
+) -> Result<(), (i32, String)> {
+    verify_round_head(driver, record, session, reviewed)?;
+    begin_fix_round(record, session, reviewed);
+    super::resume(driver, record, session, prompt)?;
+    let head = driver.head().map_err(|e| (7, e))?;
+    verify_round_head(driver, record, session, &head)?;
+    complete_fix_round(record, &head);
+    driver.save(record).map_err(|e| (6, e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

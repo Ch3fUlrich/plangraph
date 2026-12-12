@@ -346,6 +346,8 @@ impl StepActions for Actions {
 
     fn fix(&mut self, head: &str, session: &str, review: &str) -> Result<Fix, String> {
         self.renew()?;
+        native_writer::verify_round_head(&mut self.host, &self.record, session, head)
+            .map_err(|(_, reason)| reason)?;
         self.clean_head(Some(head))?;
         if self.record["session_id"] != session {
             return Err("fix requested another writer session".into());
@@ -356,7 +358,10 @@ impl StepActions for Actions {
         let receipt = self.load_review(head, review, Verdict::RequestChanges)?;
         let text = receipt["text"].as_str().ok_or("missing review findings")?;
         let prompt = format!("Open findings for {head}; fix them in this writer session:\n{text}");
+        native_writer::begin_fix_round(&mut self.record, session, head);
         let (_, fixed) = self.turn(Some(session), &prompt)?;
+        native_writer::complete_fix_round(&mut self.record, &fixed);
+        self.host.save(&self.record)?;
         if fixed == head {
             return Err("fix left the batch head unchanged".into());
         }

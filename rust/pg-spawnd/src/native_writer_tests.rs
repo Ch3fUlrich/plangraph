@@ -28,6 +28,37 @@ fn native_missing_final_review_resumes_same_session_and_records_host_head() {
     assert_eq!(record["exit_code"], 0);
 }
 #[test]
+fn fix_round_refuses_when_head_moves_during_review() {
+    for (moved, dirty, diagnostic) in [
+        (
+            Some("unreviewed-head"),
+            false,
+            "actual head unreviewed-head",
+        ),
+        (None, true, "actual head final-head, tracked changes true"),
+    ] {
+        let mut driver = Fake {
+            verdicts: vec![("REQUEST_CHANGES", 1)],
+            head_after_review: moved,
+            dirty_after_review: dirty,
+            ..fake()
+        };
+        let record = run(&mut driver, json!({"item_key":"demo:FIX"}), "brief");
+        assert_eq!(driver.calls, vec![None]);
+        assert!(driver.pushed.is_empty());
+        let reason = record["reason"].as_str().unwrap();
+        for required in [
+            "demo:FIX",
+            "same-session",
+            "expected head final-head",
+            diagnostic,
+        ] {
+            assert!(reason.contains(required), "{reason}");
+        }
+    }
+}
+
+#[test]
 fn native_disk_floor_and_stale_base_prevent_execution() {
     for (mut driver, code) in [
         (Fake { disk: 4, ..fake() }, 8),

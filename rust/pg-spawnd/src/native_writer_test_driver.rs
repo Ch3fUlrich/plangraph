@@ -18,6 +18,8 @@ struct Fake {
     verdicts: Vec<(&'static str, usize)>,
     /// Head a review run reports instead of the requested one.
     review_head: Option<&'static str>,
+    head_after_review: Option<&'static str>,
+    dirty_after_review: bool,
     /// Fast-check runs that fail before the first green one.
     fast_failures: usize,
     check_fix_lines: usize,
@@ -112,6 +114,9 @@ impl Driver for Fake {
     }
     fn head(&mut self) -> Result<String, String> {
         self.heads += 1;
+        if let Some(head) = self.head_after_review.filter(|_| !self.reviews.is_empty()) {
+            return Ok(head.into());
+        }
         if let Some(head) = self
             .head_script
             .get(self.calls.len())
@@ -132,6 +137,9 @@ impl Driver for Fake {
     }
     fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String> {
         Ok(base != head)
+    }
+    fn tracked_changes(&mut self) -> Result<bool, String> {
+        Ok(self.dirty_after_review && !self.reviews.is_empty())
     }
     fn collect_alpha(&mut self, head: &str) -> Result<Option<Value>, String> {
         self.alpha_heads.push(head.into());
