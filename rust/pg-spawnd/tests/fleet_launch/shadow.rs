@@ -52,6 +52,20 @@ fn project_dir(s: &Sandbox, cwd: &str) -> String {
         .to_string()
 }
 
+/// Require the operator seed before starting a configured collector role.
+pub fn check_missing_seed(launcher: &Launcher) {
+    let s = Sandbox::new(launcher);
+    let dir = s.path("home/.config/plangraph/state-shadow");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("writer.env"), "").unwrap();
+    let out = s.launch("writer").output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", s.normalize(&out.stderr));
+    assert!(s.normalize(&out.stderr).contains("missing shadow seed"));
+    assert!(s.normalize(&out.stderr).contains("writer.seed.json"));
+    assert!(!s.path("child.json").exists());
+    assert!(!dir.join("writer.json").exists());
+}
+
 pub fn check(launcher: &Launcher) {
     let s = Sandbox::new(launcher);
     let shared = s.path("router/ops/fleet-settings.json");
@@ -87,16 +101,32 @@ pub fn check(launcher: &Launcher) {
                 _ => format!("PLANGRAPH_STATE_CONFIG=\"{}\"\n", quoted.display()),
             };
             fs::write(dir.join(format!("{role}.env")), env).unwrap();
+            fs::write(
+                dir.join(format!("{role}.seed.json")),
+                json!({"principal": "p"}).to_string(),
+            )
+            .unwrap();
             fs::create_dir_all(location(role).parent().unwrap()).unwrap();
             fs::write(
                 location(role),
-                json!({"role": role, "session_id": "stale-9", "transcript": "/gone/stale-9.jsonl", "principal": "p"})
+                json!({"role": role, "session_id": "stale-9", "transcript": "/gone/stale-9.jsonl", "principal": "stale"})
                     .to_string(),
             )
             .unwrap();
         }
     };
     stale();
+    let dry = s
+        .launch("writer")
+        .args(["--ctx-guard", "110000,170000", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0), "{}", s.normalize(&dry.stderr));
+    assert!(s
+        .normalize(&dry.stdout)
+        .contains("launch-settings/role-writer.json"));
+    assert!(!s.path("state/launch-settings/role-writer.json").exists());
+    fs::remove_file(&quoted).unwrap();
     let routing = settings_path(&launch(&s, "routing"));
     let plan_order = settings_path(&launch(&s, "plan-order"));
     let writer = settings_path(&launch(&s, "writer"));

@@ -437,7 +437,7 @@ fn local(
         (&lifecycle, sid.as_deref()),
     )?;
     if let Some(sid) = sid {
-        settings::follow_collector(paths, &args.role, &sid, &args.cwd);
+        settings.follow_collector(&paths.home, &sid, Path::new(&args.cwd));
         storage::setup(paths, &spec, admission.caps.caps, &sid, &name)?;
         writeln!(out, "fleet-launch: started {sid}")?;
     } else {
