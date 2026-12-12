@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 pub(super) type Result<T> = std::result::Result<T, String>;
 const WALL_BUDGET: Duration = Duration::from_secs(300);
 
+#[path = "fast_check_compile_baseline.rs"]
+mod compile_baseline;
 #[path = "fast_check_fleet.rs"]
 mod fleet;
 #[path = "fast_check_full.rs"]
@@ -400,6 +402,15 @@ fn execute(args: &[String]) -> Result<()> {
             let prepared = Instant::now();
             let output = readiness::prepare(&command, *deadline, target, &step.label)?;
             if !output.status.success() {
+                compile_baseline::record(
+                    &root,
+                    &base,
+                    &command,
+                    &output.stdout,
+                    target,
+                    *deadline,
+                    results.as_deref(),
+                )?;
                 let label = format!("{}/compile", step.label);
                 return finish(
                     Duration::ZERO,

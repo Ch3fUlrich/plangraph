@@ -80,7 +80,7 @@ impl Checkout {
 }
 
 /// Bind the checkout to its Git registration and committed tree at both evidence boundaries.
-fn verify_checkout(path: &Path, identity: &Path, head: &str, tree: &str) -> Result<()> {
+pub(super) fn verify_checkout(path: &Path, identity: &Path, head: &str, tree: &str) -> Result<()> {
     let read = |args: &[&str]| git(path, args).map_err(|error| format!("FC-REFUSED: {error}"));
     if worktree::detached::git_dir(path).map_err(|error| format!("FC-REFUSED: {error}"))?
         != identity
@@ -256,7 +256,13 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     drop(lease);
     let status = checked.inspect_err(|_| {
         let _ = fs::remove_file(&results);
+        let _ = fs::remove_file(results.with_extension("compile.json"));
     })?;
+    let compiled = results.with_extension("compile.json");
+    if compiled.is_file() {
+        fs::rename(&compiled, stamp.with_extension("compile.json"))
+            .map_err(|error| error.to_string())?;
+    }
     settle(root, &head, &results, status)
 }
 

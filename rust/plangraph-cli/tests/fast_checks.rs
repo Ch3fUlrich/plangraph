@@ -912,6 +912,11 @@ fn cargo_preparation_reports_cache_before_a_harness_can_run() {
         r#"#!/bin/sh
 case " $* " in
   *" test "*" --no-run "*)
+    if test "${FIXTURE_COMPILE_FAIL:-}" = 1; then
+      printf '%s\n' "$*" >> "$FIXTURE_EVENTS"
+      printf '{"reason":"compiler-message","package_id":"path+file://%s/rust/demo#demo@1.0.0","message":{"level":"error","code":{"code":"E0061"},"message":"fixture error","spans":[{"is_primary":true,"file_name":"%s/rust/demo/tests/selected.rs"}]}}\n' "$PWD" "$PWD"
+      exit 1
+    fi
     printf '{"reason":"compiler-artifact","fresh":false}\n';;
   *" test "*) printf '     Running tests/selected.rs (selected)\n' >&2
               printf 'running 1 test\ntest result: ok. 1 passed; 0 failed;\n';;
@@ -949,4 +954,27 @@ esac
     assert!(cache < test, "{text}");
     assert_eq!(rows[cache]["slot"], rows[test]["slot"]);
     assert_eq!(rows[test]["binary"], "tests/selected.rs");
+
+    let events = bin.path().join("compiler-events");
+    let output = launch
+        .env("FIXTURE_COMPILE_FAIL", "1")
+        .env("FIXTURE_EVENTS", &events)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let commands = fs::read_to_string(&events).unwrap();
+    let commands: Vec<_> = commands.lines().collect();
+    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert_eq!(commands[0], commands[1], "{commands:?}");
+    assert!(commands[0].contains("--test selected"));
+    let text = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("FAST-CHECK-COMPILE "))
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 1, "{text}");
+    assert_eq!(rows[0]["outcome"], "shared_baseline_failure", "{text}");
+    assert_eq!(rows[0]["tests_started"], 0, "{text}");
+    assert_eq!(rows[0]["base"], base, "{text}");
 }
