@@ -50,7 +50,13 @@ fn runs_pytest(script: &str) -> bool {
             Some("pytest") => true,
             Some("python" | "python3") => match args.next() {
                 Some("-m") => args.next() == Some("pytest"),
-                Some("tools/affected_tests.py") => args.any(|arg| arg == "--run"),
+                Some(script) => {
+                    // This is a command read from YAML, never a script opened by the test.
+                    let path = Path::new(script);
+                    path.extension().is_some_and(|extension| extension == "py")
+                        && path.with_extension("").ends_with("tools/affected_tests")
+                        && args.any(|arg| arg == "--run")
+                }
                 _ => false,
             },
             _ => false,
@@ -64,6 +70,7 @@ fn distinguishes_test_runs_from_timing_artifacts_and_plan_reads() {
         "pytest -q",
         "PYTEST_SHARD= python -m pytest --collect-only",
         "python3 tools/affected_tests.py --run",
+        "python ./tools/affected_tests.py --run",
     ] {
         assert!(runs_pytest(script), "{script}");
     }
@@ -71,6 +78,8 @@ fn distinguishes_test_runs_from_timing_artifacts_and_plan_reads() {
         r#"gh run download "$run" --pattern "pytest-durations-*-*""#,
         r#"echo "pytest timings were unavailable""#,
         "python tools/affected_tests.py --files-only > plan.json",
+        "python scripts/affected_tests.py --run",
+        "python tools/affected_tests.sh --run",
     ] {
         assert!(!runs_pytest(script), "{script}");
     }
