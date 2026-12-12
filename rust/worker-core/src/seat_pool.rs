@@ -146,8 +146,38 @@ fn create(repo: &RepoEntry, path: &Path, sha: &str) -> Result<(), WriterError> {
         .write_all(&binding)?;
     Ok(())
 }
-#[rustfmt::skip]
-pub fn prepare_seat(repo: &RepoEntry, workspace: &Workspace, state: &Path, run_id: &str, slot: u32) -> Result<SeatProof, WriterError> {
+/// Run a checkout operation under the current admission grant and the per-seat lock.
+fn with_granted_seat<T>(
+    repo: &RepoEntry,
+    state: &Path,
+    repo_id: &str,
+    run_id: &str,
+    slot: u32,
+    operation: impl FnOnce() -> Result<T, WriterError>,
+) -> Result<T, WriterError> {
+    slots::with_table(state, Duration::from_secs(30), |table| {
+        let mut grants = table
+            .active
+            .iter()
+            .filter(|grant| grant.repo_id == repo_id && grant.seat_slot == Some(slot));
+        let grant = grants.next().ok_or(WriterError::Verify)?;
+        if grant.run_id != run_id || grant.class != SlotClass::Seat || grants.next().is_some() {
+            return Err(WriterError::Verify);
+        }
+        let _seat = lock(&common(repo)?.join(format!("spawner-seat-{slot}.lock")))?;
+        operation()
+    })
+    .map_err(|_| WriterError::Verify)?
+}
+
+/// Prepare the granted slot as a clean, detached checkout of the pinned revision.
+pub fn prepare_seat(
+    repo: &RepoEntry,
+    workspace: &Workspace,
+    state: &Path,
+    run_id: &str,
+    slot: u32,
+) -> Result<SeatProof, WriterError> {
     workspace.validate().map_err(|_| WriterError::Invalid)?;
     if !safe_id(run_id) || slot == 0 || !matches!(workspace.mode, Mode::Seat | Mode::Read) {
         return Err(WriterError::Invalid);
@@ -156,20 +186,13 @@ pub fn prepare_seat(repo: &RepoEntry, workspace: &Workspace, state: &Path, run_i
         .revision_sha
         .as_deref()
         .ok_or(WriterError::Invalid)?;
-    if !crate::writer_result::oid(sha) { return Err(WriterError::Invalid); }
-    slots::with_table(state, Duration::from_secs(30), |table| {
-        let grants: Vec<_> = table
-            .active
-            .iter()
-            .filter(|a| a.repo_id == workspace.repo_id && a.seat_slot == Some(slot))
-            .collect();
-        if grants.len() != 1 || grants[0].run_id != run_id || grants[0].class != SlotClass::Seat {
-            return Err(WriterError::Verify);
-        }
+    if !crate::writer_result::oid(sha) {
+        return Err(WriterError::Invalid);
+    }
+    with_granted_seat(repo, state, &workspace.repo_id, run_id, slot, || {
         let checkout = Path::new(&repo.worktrees_root)
             .canonicalize()?
             .join(format!("seat-{slot:02}"));
-        let _seat = lock(&common(repo)?.join(format!("spawner-seat-{slot}.lock")))?;
         match fs::symlink_metadata(&checkout) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => create(repo, &checkout, sha)?,
             Err(e) => return Err(e.into()),
@@ -187,10 +210,10 @@ pub fn prepare_seat(repo: &RepoEntry, workspace: &Workspace, state: &Path, run_i
             base: workspace.base_sha.clone().unwrap_or_else(|| sha.into()),
         })
     })
-    .map_err(|_| WriterError::Verify)?
 }
+
+/// Verify the checkout after the review process group exits and before releasing its grant.
 pub fn finish_seat(repo: &RepoEntry, proof: &SeatProof) -> Result<WorkspaceRecord, WriterError> {
-    let _seat = lock(&common(repo)?.join(format!("spawner-seat-{}.lock", proof.slot)))?;
     let lifecycle = crate::writer_cleanup::load(&proof.state, &proof.run_id)?;
     if !lifecycle.group_empty
         || lifecycle.repo_id != proof.repo_id
@@ -198,21 +221,30 @@ pub fn finish_seat(repo: &RepoEntry, proof: &SeatProof) -> Result<WorkspaceRecor
     {
         return Err(WriterError::Verify);
     }
-    let head_at_end = match clean(repo, &proof.checkout, &proof.head_at_start) {
-        Ok(head) => head,
-        Err(_) => {
-            reset(repo, &proof.checkout, &proof.head_at_start)?;
-            return Err(WriterError::Verify);
-        }
-    };
-    Ok(WorkspaceRecord {
-        repo_id: proof.repo_id.clone(),
-        toplevel: proof.checkout.to_string_lossy().into(),
-        branch: None,
-        base_sha: proof.base.clone(),
-        head_at_start: proof.head_at_start.clone(),
-        head_at_end,
-    })
+    with_granted_seat(
+        repo,
+        &proof.state,
+        &proof.repo_id,
+        &proof.run_id,
+        proof.slot,
+        || {
+            let head_at_end = match clean(repo, &proof.checkout, &proof.head_at_start) {
+                Ok(head) => head,
+                Err(_) => {
+                    reset(repo, &proof.checkout, &proof.head_at_start)?;
+                    return Err(WriterError::Verify);
+                }
+            };
+            Ok(WorkspaceRecord {
+                repo_id: proof.repo_id.clone(),
+                toplevel: proof.checkout.to_string_lossy().into(),
+                branch: None,
+                base_sha: proof.base.clone(),
+                head_at_start: proof.head_at_start.clone(),
+                head_at_end,
+            })
+        },
+    )
 }
 #[cfg(test)]
 #[path = "seat_pool_tests.rs"]
