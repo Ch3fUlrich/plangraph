@@ -413,9 +413,26 @@ impl Host {
         self.session_excerpt(&stamp)?;
         let (mut log, _) = self.checks_run(scrub)?;
         let remote = placement["remote"].as_str();
+        let record = if self.record_path.is_file() {
+            commands::read_record(&self.record_path)?
+        } else {
+            Value::Null
+        };
+        let previous = record["previous_fast_check_failures"].as_array()
+            .filter(|tests| !tests.is_empty())
+            .map(serde_json::to_string)
+            .transpose()?;
         let shared = match remote {
-            Some(host) => self.remote_fast_checks(host, head)?,
-            None => self.fast_checks_command()?.current_dir(&self.cwd).output()?,
+            Some(host) => self.remote_fast_checks(host, head, previous.as_deref())?,
+            None => {
+                let mut command = self.fast_checks_command()?;
+                if let Some(previous) = previous {
+                    command.env("PG_FAST_CHECK_PREVIOUS_RED", previous);
+                } else {
+                    command.env_remove("PG_FAST_CHECK_PREVIOUS_RED");
+                }
+                command.current_dir(&self.cwd).output()?
+            }
         };
         let [stdout, stderr] = [&shared.stdout, &shared.stderr].map(|bytes| String::from_utf8_lossy(bytes));
         let block = format!("== plangraph fast-checks --owned-worktree ({})\nstdout:\n{stdout}{}stderr:\n{stderr}",

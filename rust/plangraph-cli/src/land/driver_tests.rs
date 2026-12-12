@@ -45,6 +45,7 @@ impl Fixture {
             snapshot_position: 1,
             attributes: String::new(),
             protected: Vec::new(),
+            batches: BTreeMap::new(),
         };
         g(
             fx.path(),
@@ -338,3 +339,6 @@ fn parked_review_releases_a_ci_slot_but_retains_its_parts_after_restart() {
     assert_eq!(replacement.parts.len(), 1);
     assert_eq!(replacement.parts[0].receipt, next.parts[0].receipt);
 }
+
+#[path = "driver_recovery_tests.rs"]
+mod recovery_tests;

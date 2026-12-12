@@ -36,6 +36,14 @@ pub(super) fn diagnose_attempt(gh: &mut impl Github, run: u64, attempt: u32) -> 
     found
 }
 
+/// Collect named failure evidence without the placeholder for an unnamed job failure.
+pub(crate) fn named_failures(log: &str) -> BTreeSet<String> {
+    nextest_failures(log)
+        .into_iter()
+        .chain(failures(log).into_keys().filter(|test| test != JOB_FAILURE))
+        .collect()
+}
+
 /// Extract fully qualified nextest failures for replay without changing the keeper failure IDs.
 pub(super) fn nextest_failures(log: &str) -> BTreeSet<String> {
     let line = Regex::new(concat!(

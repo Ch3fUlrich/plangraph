@@ -11,6 +11,7 @@ pub(super) fn admit<'a>(
     main: &Answer,
     occupied_slots: usize,
     covered: impl Iterator<Item = &'a Manifest>,
+    pace: Option<&crate::land::train_pace::Pace>,
 ) -> Result<Value, String> {
     let wait = || json!({"action":"wait","base":main.tip});
     let Some(capacity) = &request.admission else {
@@ -19,7 +20,8 @@ pub(super) fn admit<'a>(
     let manifests: Vec<_> = covered.cloned().collect();
     let reserved = combine::source_parts(&manifests)?;
     let free = 2usize.saturating_sub(occupied_slots);
-    let ready: Vec<PartIn> = cli::read(&capacity.ready.to_string_lossy())?;
+    let mut ready: Vec<PartIn> = cli::read(&capacity.ready.to_string_lossy())?;
+    ready.retain(|part| !pace.is_some_and(|pace| pace.part_is_parked(&part.head)));
     let candidates = admission::select(
         repo,
         &main.tip,
@@ -27,6 +29,7 @@ pub(super) fn admit<'a>(
         &reserved,
         capacity.free_hosts.min(free),
         capacity.free_runners.min(free),
+        pace.map_or(crate::land::split::START_SIZE, |pace| pace.cap()),
     )?;
     if candidates.is_empty() {
         return Ok(wait());

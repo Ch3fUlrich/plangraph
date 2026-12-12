@@ -43,7 +43,7 @@ fn cargo_steps(label: &str, manifest: &str, lint: &[String], test: &[String]) ->
     steps
 }
 /// Wrap worker tests using the same Temporal fixture as the full run.
-fn test_command(manifest: &str, args: Vec<String>) -> Vec<String> {
+pub(super) fn test_command(manifest: &str, args: Vec<String>) -> Vec<String> {
     if !manifest.starts_with("rust/worker/") {
         return args;
     }
