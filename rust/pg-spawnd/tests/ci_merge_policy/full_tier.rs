@@ -99,3 +99,49 @@ pub(super) fn assert_dependency_installs(workflow: &str) {
         "Python dependency installs by workflow field"
     );
 }
+
+/// Stage the artifact from the same Cargo target that built it, even on a configured runner.
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_python_helper_stages_the_configured_cargo_artifact() {
+    let root = super::root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/tests.yml")).unwrap();
+    let mut stage = None;
+    visit_jobs(&workflow, |path, command| {
+        if path == "helper/steps/Stage the helper with its tree id/run" {
+            stage = Some(command.to_owned());
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("configured target");
+    let release = target.join("release");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::create_dir(&release).unwrap();
+    std::fs::write(release.join("pg-spawnd"), b"runner artifact").unwrap();
+
+    let output = std::process::Command::new("bash")
+        .args(["-c", &stage.expect("helper artifact staging step")])
+        .current_dir(&root)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("RUNNER_TEMP", temp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let staged = temp.path().join("fleet-helper");
+    assert_eq!(
+        std::fs::read(staged.join("pg-spawnd")).unwrap(),
+        b"runner artifact"
+    );
+    let tree = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD^{tree}"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(tree.status.success());
+    assert_eq!(std::fs::read(staged.join("tree")).unwrap(), tree.stdout);
+}
