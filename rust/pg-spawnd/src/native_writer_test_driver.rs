@@ -226,7 +226,7 @@ impl Driver for Fake {
         self.quota_booked.push(limit.clone());
         Ok(())
     }
-    fn define_writer_slices(&self, record: &Value, head: &str) -> Result<Option<Value>, String> {
+    fn define_writer_slices(&self, _record: &Value, head: &str) -> Result<Option<Value>, String> {
         if let Some(reason) = self.slice_refusal {
             return Err(reason.into());
         }
@@ -235,8 +235,12 @@ impl Driver for Fake {
             return Ok(None);
         }
         assert_eq!(
-            record["final_head"], head,
-            "record the writer head before reading slices"
+            self.last_saved["final_head"], head,
+            "persist the writer head before reading slices"
+        );
+        assert_eq!(
+            self.last_saved["session_id"], "same-session",
+            "persist the session needed to resume if slice registration is interrupted"
         );
         self.malformed_slices.set(remaining - 1);
         Err("malformed writer slices: missing description How:".into())

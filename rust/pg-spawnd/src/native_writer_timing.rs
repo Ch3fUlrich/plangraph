@@ -20,8 +20,8 @@ fn registered_keys(report: &Value) -> impl Iterator<Item = &Value> {
         .flat_map(move |field| report[field].as_array().into_iter().flatten())
 }
 
-/// Persist the interval even when a writer exits with an error. An open
-/// interval identifies the current turn while Codex is executing.
+/// Persist the interval even when a writer exits with an error. Save the first
+/// turn's session and head before registering slices so cancellation can resume it.
 pub(crate) fn execute_turn(
     driver: &mut impl Driver,
     record: &mut Value,
@@ -40,6 +40,10 @@ pub(crate) fn execute_turn(
     let started = super::stage::now();
     let result = driver.execute(session, prompt);
     record["writer_turns"][index]["ended"] = json!(chrono::Utc::now().to_rfc3339());
+    if let (None, Ok(session_id)) = (session, &result) {
+        record["session_id"] = json!(session_id);
+        record["resumes"] = json!(0);
+    }
     if let Ok(head) = driver.head() {
         super::stage::record(record, "writing", &head, started);
         record["final_head"] = json!(head);
