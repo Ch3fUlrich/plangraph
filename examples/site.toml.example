@@ -1,0 +1,10 @@
+[paths]
+checkout = "~/code/plangraph"
+hosts = "~/.config/plangraph/hosts.json"
+
+[host_run]
+host = "build-host"
+repo = "plangraph"
+base = "origin/main"
+target_dir = "$HOME/.cache/plangraph/cargo-target"
+work_dir = "$HOME/.cache/plangraph"

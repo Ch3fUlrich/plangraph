@@ -10,6 +10,50 @@ use serde_json::Value;
 use std::{fs, path::PathBuf, process::Command};
 use tempfile::TempDir;
 
+/// Route with a caller's additional family exclusion and the writer exclusion together.
+#[test]
+fn explicit_family_exclusion_preserves_the_writer_exclusion() {
+    let (tmp, work, _, base) = init_repo_with_origin();
+    fs::write(work.join("example.rs"), "pub fn example() {}\n").unwrap();
+    git(&work, &["add", "example.rs"]);
+    git(&work, &["commit", "-m", "feature\n\nWriter: gpt run-1"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    let state = tmp.path().join("state");
+    let log = tmp.path().join("spawner.jsonl");
+    let mock = write_mock_spawner(tmp.path(), &state, &log, "pass");
+    let run = Command::new(plangraph_bin())
+        .args([
+            "review",
+            "--repo",
+            work.to_str().unwrap(),
+            "--base",
+            &base,
+            "--head",
+            &head,
+            "--exclude-family",
+            "google",
+            "--no-fetch",
+            "--dry-run",
+        ])
+        .env("PLANGRAPH_SPAWNER_CMD", mock)
+        .env("PYTHONPATH", repo_root().join("src"))
+        .env("XDG_STATE_HOME", tmp.path().join("site-state"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let route = fs::read_to_string(log).unwrap();
+    let event: Value = serde_json::from_str(route.lines().next().unwrap()).unwrap();
+    assert_eq!(event["verb"], "route");
+    assert_eq!(
+        event["writer_families"],
+        serde_json::json!(["openai", "google"])
+    );
+}
+
 #[test]
 fn stale_head_is_refused() {
     let (tmp, work, bare, base_sha) = init_repo_with_origin();

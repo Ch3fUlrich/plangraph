@@ -6,6 +6,7 @@ outside the repository, read by product commands. It is data, never code: a host
 needs behaviour gets a `plangraph` subcommand, not a script.
 
 - Path: `$PLANGRAPH_SITE_CONFIG`, else `~/.config/plangraph/site.toml`.
+- Copy [the example](../examples/site.toml.example) to that path before setting up a host.
 - Loader: `rust/plangraph-cli/src/site/config.rs` (`SiteConfig::load`). Unknown keys are
   refused with the key name only; values never appear in messages or logs.
 - A missing file means the defaults shown below; a command that needs an unset key
@@ -126,6 +127,16 @@ Every run of these commands (and of `plangraph landing verify-hosts` and the
 values or arguments) to `<state>/site-commands.jsonl`. `landing verify-hosts` and
 `land-train deploy-train` also fall back to `paths.hosts` from this configuration when
 `PG_LANDING_HOSTS` / `PG_LAND_DEPLOY_HOSTS` are unset.
+
+Use `plangraph host-run --host ID CHECKOUT CMD...` for a committed checkout,
+`plangraph review --repo DIR --head SHA --exclude-family FAMILY` for a review,
+and `plangraph land-train check --repo DIR --base REV --head REV` for the
+base-pinned read-only train check. Repeat `--exclude-family` to add reviewer
+exclusions to those inferred from writer trailers. The installed host-sync unit calls
+`plangraph host-sync run`. These commands record their exits in
+`site-commands.jsonl` and queue a `site-command-failed` alert for routing on a
+nonzero exit. The alert contains the command name, host, exit code, and head
+when available. Rollout steps use `train-deploy-failed` alerts.
 
 The inventory of the site scripts these commands retire is
 [site-scripts-inventory.md](site-scripts-inventory.md).
