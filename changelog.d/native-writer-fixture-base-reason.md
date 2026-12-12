@@ -1,0 +1,1 @@
+Native writer batches read dispositions from the published status path and use admitted lane membership. The lifecycle fixtures declare why they use pinned refs and exercise the current Keeper and writer status contracts.
