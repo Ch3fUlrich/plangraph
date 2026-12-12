@@ -1,7 +1,7 @@
 //! Prepare the role environments. The measure-only hook is not registered here: the launcher
 //! writes it into each role's own settings file (a profile shared with other roles would leak it).
-use serde_json::{json, Value};
-use std::{fs, io, path::Path};
+use pg_worker_core::{shadow_follow, shadow_seed::ShadowSeed};
+use std::{io, path::Path};
 
 const ROLES: [&str; 2] = ["plan-order", "routing"];
 
@@ -10,53 +10,29 @@ const ROLES: [&str; 2] = ["plan-order", "routing"];
 /// (live session id and working directory). An existing file is never replaced: the launcher
 /// keeps its session and transcript current.
 fn generate_config(home: &Path, config: &Path, role: &str) -> io::Result<()> {
-    let target = pg_worker_core::shadow_follow::config_path(home, role);
+    let target = shadow_follow::config_path(home, role);
     if super::exists(&target)? {
         println!("SAME {}", target.display());
         return Ok(());
     }
-    let seed = config.join(format!("{role}.seed.json"));
     let override_dir = std::env::var("ROUTING_STATE_DIR").ok();
-    let state = pg_worker_core::shadow_follow::state_dir(home, override_dir.as_deref());
-    let seed_bytes = match fs::read(&seed) {
-        Ok(bytes) => Some(bytes),
+    let state = shadow_follow::state_dir(home, override_dir.as_deref());
+    let seed = match ShadowSeed::load(config, role) {
+        Ok(seed) => Some(seed),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let session = pg_worker_core::shadow_follow::launch_session(&state, role);
-    let (Some(seed_bytes), Some((session, cwd))) = (seed_bytes, session) else {
+    let session = shadow_follow::launch_session(&state, role);
+    let (Some(seed), Some((session, cwd))) = (seed, session) else {
         println!(
             "NEEDS {} and a launch record in {} for {}",
-            seed.display(),
+            ShadowSeed::path(config, role).display(),
             state.display(),
             target.display()
         );
         return Ok(());
     };
-    let mut document: Value = serde_json::from_slice(&seed_bytes).map_err(io::Error::other)?;
-    let object = document
-        .as_object_mut()
-        .ok_or_else(|| io::Error::other("expected a shadow seed object"))?;
-    object.insert("role".into(), json!(role));
-    for (key, value) in [
-        (
-            "directory",
-            json!(home.join(".local/state/plangraph/state-shadow")),
-        ),
-        ("quota", json!(config.join("quota.json"))),
-    ] {
-        object.entry(key).or_insert(value);
-    }
-    object.insert("session_id".into(), json!(session));
-    object.insert(
-        "transcript".into(),
-        json!(pg_worker_core::shadow_follow::transcript_for(
-            home, &session, &cwd
-        )),
-    );
-    let mut bytes = serde_json::to_vec_pretty(&document).map_err(io::Error::other)?;
-    bytes.push(b'\n');
-    super::create(&target, &bytes)
+    super::create(&target, &seed.render(home, &session, &cwd)?)
 }
 
 pub(super) fn install(home: &Path, config: &Path) -> io::Result<()> {

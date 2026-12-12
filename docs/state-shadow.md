@@ -62,11 +62,13 @@ The shadow collector runs on the orchestration host for the `plan-order` and
 For first install, place the role's authorized source fields in
 `~/.config/plangraph/state-shadow/ROLE.seed.json`. The installer fills
 `role`, `directory`, `quota`, `session_id` and `transcript` from defaults
-and the committed launch record, then writes `ROLE.json`. It preserves existing
-role configuration. The launcher regenerates `launch-settings/role-ROLE.json`
-with the measure-only hook when the role has a collector and updates the
-configured role JSON after launch. Roles with the same caps keep separate files
-when both have collectors. During migration, the installer also accepts the
+and the committed launch record when creating the first `ROLE.json`. The
+`pg-spawnd session` launcher requires that seed for roles with a collector
+environment file and names the missing seed when it refuses the launch. It
+regenerates `launch-settings/role-ROLE.json` with the measure-only hook, then
+rewrites the configured role JSON from the seed after it records the session.
+A dry run shows the settings path without writing either file. Roles with the
+same caps keep separate files when both have collectors. During migration, the installer also accepts the
 two legacy settings paths. The launcher owns the settings files.
 
 Each scan refreshes `quota.json` using the provider snapshots read by

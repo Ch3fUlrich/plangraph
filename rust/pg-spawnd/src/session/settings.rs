@@ -3,6 +3,9 @@ use super::{
     storage::atomic_json,
     Caps,
 };
+use pg_worker_core::{
+    run::record_io::atomic_write_private, shadow_follow, shadow_seed::ShadowSeed,
+};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -13,6 +16,29 @@ pub(super) struct Settings {
     pub path: PathBuf,
     pub compact: String,
     pub generated: bool,
+    collector: Option<Collector>,
+}
+
+struct Collector {
+    config: PathBuf,
+    seed: ShadowSeed,
+}
+
+impl Settings {
+    /// Publish the operator-seeded collector configuration for the committed session.
+    pub(super) fn follow_collector(self, home: &Path, sid: &str, cwd: &Path) {
+        if let Some(Collector { config, seed }) = self.collector {
+            let result = seed
+                .render(home, sid, cwd)
+                .and_then(|bytes| atomic_write_private(&config, &bytes));
+            if let Err(error) = result {
+                eprintln!(
+                    "fleet-launch: warning: shadow config {} not updated: {error}",
+                    config.display()
+                );
+            }
+        }
+    }
 }
 
 const WINDOW: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
@@ -39,6 +65,7 @@ pub(super) fn effective_window(hard: u64) -> String {
     }
 }
 
+/// Resolve and optionally write the profile, checking any collector seed before launch.
 pub(super) fn prepare(
     paths: &Paths,
     role: &str,
@@ -54,7 +81,8 @@ pub(super) fn prepare(
         .is_ok_and(pg_worker_core::shadow_follow::remove_measure_hook);
     let handoff = cap.handoff.to_string();
     let hard = cap.hard.to_string();
-    let shadow = has_collector(paths, role);
+    let collector = collector(paths, role)?;
+    let shadow = collector.is_some();
     let pinned = doc.as_ref().map_or(true, |doc| {
         let env = &doc["env"];
         env[HANDOFF] == handoff
@@ -67,6 +95,7 @@ pub(super) fn prepare(
             path: lean,
             compact,
             generated: false,
+            collector,
         });
     }
     let compact = if needed > base {
@@ -118,37 +147,19 @@ pub(super) fn prepare(
         path,
         compact,
         generated: true,
+        collector,
     })
 }
 
-fn collector_config(paths: &Paths, role: &str) -> PathBuf {
-    pg_worker_core::shadow_follow::config_path(&paths.home, role)
-}
-
-/// A role has a state-shadow collector once `host-sync --install-env state-shadow` wrote its env file.
-fn has_collector(paths: &Paths, role: &str) -> bool {
-    pg_worker_core::turn_budget::safe_name(role)
-        && paths
-            .home
-            .join(".config/plangraph/state-shadow")
-            .join(format!("{role}.env"))
-            .is_file()
-}
-
-/// Point the role's collector at the session just launched, so it reads the new transcript.
-pub(super) fn follow_collector(paths: &Paths, role: &str, sid: &str, cwd: &str) {
-    if !has_collector(paths, role) {
-        return;
+/// Resolve the destination and require a seed when the role has a collector environment file.
+fn collector(paths: &Paths, role: &str) -> Result<Option<Collector>, String> {
+    let dir = paths.home.join(".config/plangraph/state-shadow");
+    if !pg_worker_core::turn_budget::safe_name(role) || !dir.join(format!("{role}.env")).is_file() {
+        return Ok(None);
     }
-    let config = collector_config(paths, role);
-    if let Err(error) =
-        pg_worker_core::shadow_follow::follow_session(&config, &paths.home, sid, Path::new(cwd))
-    {
-        eprintln!(
-            "fleet-launch: warning: shadow config {} not updated: {error}",
-            config.display()
-        );
-    }
+    let seed = ShadowSeed::load(&dir, role).map_err(|error| error.to_string())?;
+    let config = shadow_follow::config_path(&paths.home, role);
+    Ok(Some(Collector { config, seed }))
 }
 
 fn load(path: &Path) -> Result<Value, String> {
