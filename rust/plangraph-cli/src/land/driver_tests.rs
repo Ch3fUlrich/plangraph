@@ -239,6 +239,23 @@ fn three_waiting_trains_emit_one_combined_candidate_on_the_new_main() {
             .collect::<Vec<_>>()
     );
     assert_eq!(fixture.run(), output);
+
+    let mut opened = output;
+    let mut calls = Vec::new();
+    publish_parallel(&mut opened, |branch, manifest| {
+        calls.push(manifest.train_sha.clone());
+        Ok(Pull {
+            number: 7,
+            branch: branch.into(),
+            head: manifest.train_sha.clone(),
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        calls.as_slice(),
+        std::slice::from_ref(&replacement.train_sha)
+    );
+    assert_eq!(opened["pulls"][0]["head"], replacement.train_sha);
 }
 
 #[test]
