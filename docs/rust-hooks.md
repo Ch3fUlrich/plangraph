@@ -279,3 +279,10 @@ here-documents. The fleet-bus inventory and sourcing files outside the
 credential paths are allowed. Refusals name the affected path. Use `ls` to
 list names and `test -s`, `stat`, or `wc -c` to inspect file metadata.
 Report a credential print as `SECRET-PRINTED <file>` using only the file name.
+
+## CI changelog regression fixture
+
+The changelog job fetches `origin/main` on manual dispatch and lets the checker
+resolve the merge base. The Rust fixture exercises a multi-commit lane after
+main advances, with and without a changelog fragment in its first commit.
+The same test target checks the required jobs and the file-size ratchet.
