@@ -1677,7 +1677,8 @@
       "tool_calls": "unproven"
     },
     "glm-5.3-flash": {
-      "$comment": "D-7190, 2026-12-11: retired from routing. Keep the historical OpenCode model row and context limits (D-3828).",
+      "$comment": "D-7190, 2026-12-11: exclude the historical OpenCode model from gateway rendering. The direct OpenCode model is disabled in the shipped client configuration.",
+      "client_bound": "opencode",
       "context_advertised": 1048576,
       "context_usable": { "source": "default", "tokens": 100000 },
       "effort_ladder": [],
@@ -2504,13 +2505,6 @@
       }
     },
     "leg_rules": [
-      {
-        "id": "deny-glm-5.3-flash",
-        "match": "*[Gg][Ll][Mm]-5.3-[Ff][Ll][Aa][Ss][Hh]*",
-        "allow": false,
-        "reason": "The operator retired GLM-5.3-Flash and its free variants. Preserve historical declarations under D-3828.",
-        "source": "operator D-7190, 2026-12-11"
-      },
       {
         "id": "deny-deepseek-pro",
         "match": "*deepseek*pro*",
@@ -3837,6 +3831,12 @@
     },
     "opencode_go": {
       "id": "opencode_go",
+      "limits": {
+        "glm-5.3-flash": {
+          "plan_available": false,
+          "source": "D-7190, 2026-12-11: operator retirement"
+        }
+      },
       "omniroute_id": "opencode-go",
       "model_prefix": null,
       "litellm_env": null,
@@ -5144,12 +5144,6 @@
         "opencode-go/glm-5.3-flash"
       ],
       "strategy": "priority",
-      "unavailable_legs": {
-        "opencode-go/glm-5.3-flash": {
-          "available": false,
-          "$comment": "D-7190, 2026-12-11: retired by the operator. Preserve the declaration (D-3828) and prune its deployed combo via the omitted list."
-        }
-      },
       "surfaces": {
         "omniroute": {
           "clients": [

@@ -254,6 +254,8 @@ explicit variants), `cx-gpt-6.2-astra`, and `agy-gemini-4-hydrogen-high`, with
 is disabled under D-7190 / D-3828 and retired from all routes and catalog rows).
 OmniRoute's `class-256k` and `class-1m` use OpenCode Go Muse Ember and keep their strict context
 floors. The retired GLM combo is listed as omitted so the OmniRoute apply step prunes it.
+The legacy OpenCode gateway alias remains in the shipped provider contract. It refers to the omitted
+combo and can still appear in that client's model list.
 D-6550 (rule 3.66) uses native Codex for GPT legs. GPT falls back to the OpenCode
 gateway model when the Codex client is missing on the selected host.
 D-6667 retires the GPT-6.1 family from leg selection and explicit model launches.

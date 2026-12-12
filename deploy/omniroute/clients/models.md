@@ -85,7 +85,7 @@ _Generated from `catalog/ai-registry.json` — do not edit by hand. Run `python3
 | `local/qwen4-35b-a3b` | cheap | 32k | qwen4-win `qwen4-local` → qwen4-cloud `qwen4-35b-a3b` |
 | `mimo-v2.6-flash` | cheap | 1M | xiaomi_mimo `mimo-v2.6-flash` |
 | `mimo-v2.6-pro` | mid | 1M | xiaomi_mimo `mimo-v2.6-pro` |
-| `opencode-go/glm-5.3-flash` | cheap | 1M | ~~opencode-go `glm-5.3-flash`~~ (unavailable) |
+| `opencode-go/glm-5.3-flash` | cheap | 1M | opencode-go `glm-5.3-flash` |
 | `opencode-go/kimi-k3` | cheap | 128k | opencode-go `kimi-k3` |
 | `opencode-go/minimax-m3` | cheap | 128k | opencode-go `minimax-m3` |
 | `opencode-go/qwen3.8-flash` | cheap | 200k | opencode-go `qwen3.8-flash` |
@@ -98,6 +98,9 @@ _Generated from `catalog/ai-registry.json` — do not edit by hand. Run `python3
 | `spark-1.3-contributor` | cheap | 1M | ~~meta_api `muse-spark-1.3-contributor`~~ (unavailable) → ~~opencode-zen `muse-spark-1.3-contributor-free`~~ (unavailable) |
 | `t4-rag` | cheap | 128k | cohere `command-r-plus-08-2024` → openrouter `nvidia/nemotron-3-super-120b-a12b:free` → cohere `command-a-03-2025` |
 <!-- AUTOOS-MANAGED-END models-doc -->
+
+The table includes the historical GLM 5.3 Flash declaration. The OmniRoute apply
+plan omits its combo under D-7190.
 
 **l2-worker is not context-capped at 128k.** 128k is a display convention inherited
 from `opencode.jsonc`, not a curation rule: cost and quality decide what enters
