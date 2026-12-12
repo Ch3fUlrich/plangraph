@@ -450,7 +450,7 @@
     "opencode": {
       "models": {
         "deepseek-v4.1-flash-free": { "modelID": "deepseek-v4.1-flash-free" },
-        "glm-5.3-flash-free": { "modelID": "glm-5.3-flash-free" }
+        "glm-5.3-flash-free": { "modelID": "glm-5.3-flash-free", "disabled": true }
       }
     },
     "mimo": {
@@ -664,11 +664,6 @@
           "modelID": "or-laguna-s-2.1-free",
           "name": "Laguna-S-2.1 via OpenRouter :free",
           "limit": { "context": 262144, "output": 32768 }
-        },
-        "opencode-go/glm-5.3-flash": {
-          "modelID": "opencode-go/glm-5.3-flash",
-          "name": "OpenCode Go · glm-5.3-flash (subscription, 1M)",
-          "limit": { "context": 1048576, "output": 32768 }
         },
         "opencode-go/minimax-m3": {
           "modelID": "opencode-go/minimax-m3",
