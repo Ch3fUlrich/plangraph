@@ -73,6 +73,56 @@ fn receipt_with_a_replaced_binary_is_repaired() {
     assert_eq!(fs::read(path).unwrap(), previous);
 }
 
+/// A concurrent fetch updates main before the timer's fetch can lock it.
+#[test]
+fn timer_reuses_the_concurrent_fetch_and_reports_the_installed_tip() {
+    let fixture = Fixture::new();
+    fixture.checks(Some("success"));
+    Fixture::git_at(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/main", &fixture.base],
+    );
+    fs::write(fixture.home.join("newer-ref"), &fixture.tip).unwrap();
+    let git = fixture.tools.join("git");
+    fs::remove_file(&git).unwrap();
+    write_executable(
+        git,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = fetch ]; then
+  printf 'fetch\n' >> "$HOME/fetches"
+  /usr/bin/git update-ref refs/remotes/origin/main "$(cat "$HOME/newer-ref")"
+  echo 'error: cannot lock ref refs/remotes/origin/main: is at new but expected old' >&2
+  exit 1
+fi
+exec /usr/bin/git "$@"
+"#,
+    );
+    let installed = fixture.run();
+    assert!(installed.status.success(), "{installed:?}");
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("fetches")).unwrap(),
+        "fetch\n"
+    );
+    assert_eq!(
+        Fixture::git_at(&fixture.repo, &["rev-parse", "HEAD"]),
+        fixture.tip
+    );
+    let tree = Fixture::git_at(
+        &fixture.repo,
+        &["rev-parse", &format!("{}:rust", fixture.tip)],
+    );
+    let summary = format!("at {} installed {tree}", fixture.tip);
+    let stdout = String::from_utf8_lossy(&installed.stdout);
+    assert!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("at "))
+            .eq([summary.as_str()]),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn tracking_ref_advance_after_health_is_a_successful_activation() {
     let fixture = Fixture::new();
@@ -96,7 +146,7 @@ fn tracking_ref_advance_after_health_is_a_successful_activation() {
             "next release",
         ],
     );
-    fs::write(fixture.home.join("newer-ref"), next).unwrap();
+    fs::write(fixture.home.join("newer-ref"), &next).unwrap();
     write_executable(
         fixture.tools.join("fixture-spawn"),
         r#"#!/bin/sh
@@ -105,9 +155,19 @@ git update-ref refs/remotes/origin/main "$(cat "$HOME/newer-ref")"
 "#,
     );
     let advanced = fixture.run();
-    assert!(advanced.status.success(), "{advanced:?}");
-    assert!(String::from_utf8_lossy(&advanced.stdout).contains(&fixture.tip));
-    assert!(open_findings(&fixture).is_empty());
+    assert_eq!(advanced.status.code(), Some(1), "{advanced:?}");
+    let stderr = String::from_utf8_lossy(&advanced.stderr);
+    assert!(stderr.contains("origin/main advanced"), "{stderr}");
+    assert!(stderr.contains(&next[..12]), "{stderr}");
+    assert!(!String::from_utf8_lossy(&advanced.stdout).contains(" installed "));
+    let shared = fixture.shared.join("example~fixture");
+    let receipt = shared.join(format!("{}.first.good", fixture.tip));
+    assert_eq!(fs::read_to_string(receipt).unwrap(), fixture.tip);
+    assert!(!shared.join(format!("{}.bad", fixture.tip)).exists());
+    assert!(!fixture.home.join("requests").exists());
+    let findings = open_findings(&fixture);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0]["evidence"]["step"], "freshness");
 }
 
 #[test]
