@@ -67,6 +67,11 @@ and leaves items open continues in the same session with the remaining keys, wit
 up to six continuation turns. A turn with no commit beyond the base runs no gate.
 After two no-commit resumes the run ends exit 7 `no_commit`.
 
+Put commands intended for the orchestrator in fenced shell blocks in the status
+file. Supply concrete arguments or a named configuration file. The native worker
+refuses interactive `Read-Host` and `read` commands and angle-bracket placeholders
+in those blocks. The run record names the line and problem before review starts.
+
 Once the batch is written, the worker runs the repository's seconds-fast gates,
 including formatting and Clippy for the changed crates, file size, code and docs
 policy, item trailers and private scrub.

@@ -287,14 +287,23 @@ The Mimo path fence still applies to overrides. Review seats: [spawner-seats.md]
 CLI `probe --leg ID` / `probe --all-writers` / `probe --all-reviewers` (`--timeout S`, `--json`) and MCP `plangraph_agent_probe`: [liveness and env knobs](spawner-leg-state.md) (`PLANGRAPH_LEG_DOWN_S`, `PLANGRAPH_LEG_PROBE_TIMEOUT_S`, `PLANGRAPH_LEG_PROBE_TTL_S`). A named Hydrogen probe checks its review transport and requires the reply `OK`. AGY review streams without a result record `no_verdict` and retain the transport reason. Scheduled review probing (`deploy/systemd/plangraph-review-probe.{service,timer}`) runs `probe --all-reviewers` (routed review legs only) with a tiny `OK` prompt and the selected catalog leg. A scheduled failure books a retry time and exits 1 on the first failed sweep. A known outage waits for its retry time and leaves the unit green until another leg newly fails. The sweep runs Codex legs in a disposable git repository, records an AGY `RESOURCE_EXHAUSTED` reply as a limited leg eligible for its scheduled quota probe, and triggers `pg-spawnd check-manage-key` to emit one probe-time `missing_manage_key` alert without refusing calls. Codex writer probes use `workspace-write` and include the disposable checkout's `.git` directory. A sandbox-blocked commit reports a probe defect without recording a leg event.
 
 Review manifests bind a base and head to ordered file and hunk scopes. The
-`review_parts` policy defaults to 400 changed lines, 12 files and three attempts
-per part. `legs.<id>` can override each limit. Inline prompts also obey the
-existing byte and request limits.
+`review_parts` policy defaults to 400 changed lines, 12 files, 256 KiB of patch
+bytes and three attempts per part. Set `max_patch_bytes` to lower the byte cap.
+`legs.<id>` can override each limit within the leg's request cap. The planner can
+split a text hunk at a line boundary. A single oversized patch line or binary
+entry produces a refusal naming the file. Inline prompts also obey the
+request limit after escaping and adding context.
 
 Split review requests use the running spawner's seat admission. Reviewers read
 their assigned patch from an ignored file in the review checkout. The spawner
 saves attempt identities before launch and keeps a usable verdict for each part.
 The `pg-spawnd review-parts` transport reads a pinned request from standard input.
+The native supervisor stops a review process group after its first-output
+deadline if both output streams stay empty. The deadline defaults to three
+minutes and can be set with the admitted leg's `first_output_seconds` setting.
+The run records the leg, deadline, prompt size and patch size where available.
+Within its retry budget, a split scope sends the same prompt and patch to the
+next eligible leg in its required review slot.
 
 A split review receipt counts when independent reviewers accept every manifest
 scope in both required slots. When SubQ is unavailable on the route, its

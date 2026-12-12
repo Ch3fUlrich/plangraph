@@ -4,9 +4,7 @@ use crate::{
     launch::LaunchSpec,
     placement::{parameter, Args},
     review_part_scope::{PartDispatch, ScopePlan},
-    review_split::{
-        admit_group, aggregate_group_seats, save_seat_group, seat_verdict, SeatVerdict,
-    },
+    review_split::{admit_group, aggregate_group_seats, save_seat_group},
     runs::Runs,
 };
 use pg_worker_core::{
@@ -25,6 +23,9 @@ use std::{
 };
 
 const HEDGE_SECONDS: u64 = 25 * 60;
+#[path = "review_part_attempt.rs"]
+mod attempt;
+use attempt::{inspect, needs_attempt};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Attempt {
@@ -77,63 +78,6 @@ fn unix_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-
-fn missing_scope(text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    [
-        "could not read the diff",
-        "couldn't read the diff",
-        "could not access the diff",
-        "no diff was provided",
-        "diff was unavailable",
-        "could not run any tools",
-        "all tool calls were refused",
-        "could not see the diff",
-    ]
-    .iter()
-    .any(|message| text.contains(message))
-}
-
-fn usable_verdict(state: &Path, record: &Value) -> bool {
-    match seat_verdict(state, record) {
-        SeatVerdict::Pass => true,
-        SeatVerdict::RequestChanges => {
-            let tail = record["stdout_tail"].as_str().unwrap_or("");
-            !missing_scope(tail)
-                && !crate::review_artifacts::review_text(state, record)
-                    .is_ok_and(|text| missing_scope(&text))
-        }
-        _ => false,
-    }
-}
-
-fn inspect(state: &Path, attempts: &[Attempt]) -> (Option<Value>, Option<u64>, Option<Value>) {
-    let mut best: Option<Value> = None;
-    let mut active_since = None;
-    let mut latest = None;
-    for attempt in attempts {
-        let Ok(record) = crate::records::read_record(state, &json!(attempt.id)) else {
-            // A reserved ID without a saved record was interrupted before launch.
-            continue;
-        };
-        latest = Some(record.clone());
-        if !crate::runs::terminal(&record) {
-            active_since = Some(attempt.dispatched);
-        } else if usable_verdict(state, &record)
-            && best.as_ref().is_none_or(|prior| {
-                record["ended"].as_f64().unwrap_or_default()
-                    < prior["ended"].as_f64().unwrap_or_default()
-            })
-        {
-            best = Some(record);
-        }
-    }
-    (best, active_since, latest)
-}
-
-fn needs_attempt(count: usize, limit: usize, active_since: Option<u64>, now: u64) -> bool {
-    count < limit && active_since.is_none_or(|since| now.saturating_sub(since) >= HEDGE_SECONDS)
 }
 
 /// Execute one family slot of a manifest under the spawner's normal admission policy.
@@ -199,7 +143,7 @@ pub(crate) fn run(
                 continue;
             }
             let attempts = &saved.attempts[index];
-            let (accepted, active, _) = inspect(state, attempts);
+            let (accepted, active, latest) = inspect(state, attempts);
             if let Some(record) = accepted {
                 records.push(record);
                 continue;
@@ -208,8 +152,20 @@ pub(crate) fn run(
                 records.push(crate::records::read_record(state, &json!(attempt.id))?);
                 continue;
             }
-            let exhausted = attempts.len() >= scopes.limits.max_attempts_per_part;
+            let next_leg = attempt::next_leg(
+                route,
+                leg,
+                latest.as_ref(),
+                scopes,
+                index,
+                args.get("no_fallthrough") != Some(&json!(true)),
+            );
+            let exhausted =
+                attempts.len() >= scopes.limits.max_attempts_per_part || next_leg.is_none();
             complete &= exhausted && active.is_none();
+            let Some(next_leg) = next_leg else {
+                continue;
+            };
             if !needs_attempt(
                 attempts.len(),
                 scopes.limits.max_attempts_per_part,
@@ -222,6 +178,15 @@ pub(crate) fn run(
                 continue;
             }
             let (id, job) = (new_run_id(), new_job_id());
+            let mut alternate;
+            let route = if next_leg["id"] == leg["id"] {
+                route
+            } else {
+                alternate = route.clone();
+                alternate["first_leg"] = next_leg.clone();
+                alternate["legs"] = json!([next_leg]);
+                &alternate
+            };
             let existing = admitted == 0 && args.contains_key(crate::seat_admission::TOKEN_FIELD);
             let reservation_index = if existing { 1 } else { 2 };
             let child = admit_group(
@@ -249,7 +214,7 @@ pub(crate) fn run(
                 inline: scopes.inline,
             };
             let result = start(
-                runs, state, child, host, role, route, leg, cwd, dry, &id, &job, &part, launch,
+                runs, state, child, host, role, route, next_leg, cwd, dry, &id, &job, &part, launch,
             );
             if dry {
                 records.push(result?);
@@ -388,10 +353,10 @@ mod tests {
         assert!(!needs_attempt(1, 3, Some(now - HEDGE_SECONDS + 1), now));
         assert!(needs_attempt(1, 3, Some(now - HEDGE_SECONDS), now));
         assert!(!needs_attempt(3, 3, None, now));
-        assert!(missing_scope(
+        assert!(attempt::missing_scope(
             "Could not read the diff.\nVERDICT: REQUEST_CHANGES"
         ));
-        assert!(!missing_scope(
+        assert!(!attempt::missing_scope(
             "HIGH src/lib.rs:1 - wrong caller\nVERDICT: REQUEST_CHANGES"
         ));
     }

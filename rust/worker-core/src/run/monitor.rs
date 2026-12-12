@@ -4,6 +4,7 @@ use super::{
     group::*,
     record::{RunRecord, Status},
     resource::{self, Measurements, ResourceSample},
+    review_silence::{ReviewInput, FIRST_OUTPUT_TIMEOUT},
     scrub::Scrubber,
     supervise::*,
 };
@@ -163,6 +164,8 @@ fn attempt(
         record.set("last_activity_ts", Value::Null);
         let _ = record.transition(Status::Running, finalize::now());
         finalize::save(record);
+        let review = ReviewInput::from_record(record, spec.stdin.as_ref().map_or(0, Vec::len));
+        let launched = Instant::now();
         let c = Arc::new(Capture::new(CaptureCfg {
             live_log: Some(log),
             live_cfg: Default::default(),
@@ -192,6 +195,7 @@ fn attempt(
         metrics.observe(probe());
         let mut last = Instant::now();
         let mut seq = 0;
+        let mut silent = false;
         let (exit, was_cancelled) = loop {
             if cancelled() {
                 break (None, true);
@@ -206,6 +210,15 @@ fn attempt(
                 Ok(Some(s)) => break (Some(s), false),
                 Err(_) => break (None, false),
                 _ => {}
+            }
+            if let Some(review) = review
+                .as_ref()
+                .filter(|review| review.expired(launched.elapsed()) && !c.received_output())
+            {
+                let _ = record.push_event(review.event());
+                record.set("reason", json!(FIRST_OUTPUT_TIMEOUT));
+                silent = true;
+                break (None, false);
             }
             if last.elapsed() >= rt.cfg.save_every {
                 metrics.observe(probe());
@@ -243,7 +256,9 @@ fn attempt(
         }
         c.flush_live();
         (
-            if record
+            if silent {
+                1
+            } else if record
                 .get("reason")
                 .and_then(Value::as_str)
                 .is_some_and(|s| s.starts_with("review_quota:"))

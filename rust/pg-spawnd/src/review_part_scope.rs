@@ -18,6 +18,7 @@ use std::{
 pub(crate) struct ScopePlan {
     pub plan: ReviewPlan,
     pub limits: ReviewLimits,
+    pub policy: Value,
     pub inline: bool,
     pub reused: Vec<Value>,
 }
@@ -39,7 +40,7 @@ impl PartDispatch<'_> {
             "paths": self.manifest.parts[self.index].paths,
             "name": self.manifest.parts[self.index].name,
             "manifest_digest": self.digest, "patch_digest": self.manifest.parts[self.index].digest,
-            "base": self.manifest.base, "head": self.manifest.head,
+            "base": self.manifest.base, "head": self.manifest.head, "patch_bytes": self.bytes.len(),
         })
     }
 }
@@ -91,10 +92,6 @@ fn refuse(message: String) -> ToolError {
         message,
         legs: vec![],
     }
-}
-
-fn limits(leg: &Value) -> ReviewLimits {
-    ReviewLimits::from_policy(&core::configured_review_parts(), leg)
 }
 
 /// A patch can start inside a key block. Check both full blobs before inlining any fragment.
@@ -175,7 +172,8 @@ pub(crate) fn plan(
         || adapter_inlined
         || (!crate::cli_review::eligible(leg) && crate::prompt::configured_mode("review") == "on");
     let effective = crate::prompt::effective_prompt_leg(leg, launch);
-    let limits = limits(leg);
+    let policy = core::configured_review_parts();
+    let limits = ReviewLimits::from_policy(&policy, &effective);
     let plan = core::plan_review_parts(
         &range.base,
         &range.head,
@@ -197,6 +195,7 @@ pub(crate) fn plan(
         (launch.split_inline_diff || plan.manifest.parts.len() > 1).then_some(ScopePlan {
             plan,
             limits,
+            policy,
             inline,
             reused: vec![],
         }),
@@ -208,14 +207,11 @@ pub(crate) fn joint_plan(args: &Args, legs: &[Value]) -> Result<ScopePlan, ToolE
     let range = resolve(&args["card"]["diff_ref"])?;
     let files = core::measure_review_patches(&range.root, &range.base, &range.head, None)
         .map_err(parameter)?;
+    let policy = core::configured_review_parts();
     let combined = legs
         .iter()
-        .map(limits)
-        .reduce(|a, b| ReviewLimits {
-            max_changed_lines: a.max_changed_lines.min(b.max_changed_lines),
-            max_files: a.max_files.min(b.max_files),
-            max_attempts_per_part: a.max_attempts_per_part.min(b.max_attempts_per_part),
-        })
+        .map(|leg| ReviewLimits::from_policy(&policy, leg))
+        .reduce(ReviewLimits::restrict)
         .ok_or_else(|| parameter("split review has no admitted families"))?;
     if legs.iter().any(|leg| leg["tool_mode"] != "tools") {
         return Err(parameter(
@@ -249,6 +245,7 @@ pub(crate) fn joint_plan(args: &Args, legs: &[Value]) -> Result<ScopePlan, ToolE
     Ok(ScopePlan {
         plan,
         limits: combined,
+        policy,
         inline: false,
         reused: vec![],
     })

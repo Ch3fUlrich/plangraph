@@ -25,6 +25,7 @@ pub mod record_io;
 mod resource;
 pub mod review_quota;
 pub mod review_signal;
+pub mod review_silence;
 pub mod scrub;
 pub mod slot_bind;
 #[cfg(all(test, unix))]

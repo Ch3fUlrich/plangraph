@@ -239,6 +239,14 @@ fn decoding_lines_finish_and_seq() {
 }
 #[test]
 fn activity_only_when_processed() {
+    let raw = capture(None);
+    assert!(!raw.received_output());
+    raw.feed(Stdout, b"");
+    assert!(!raw.received_output());
+    raw.feed(Stderr, b"partial line");
+    assert!(raw.received_output());
+    assert_eq!(raw.snapshot().last_activity_ts, None);
+
     let c = capture(None);
     c.feed(Stdout, "> build · model\n".as_bytes());
     assert_eq!(c.snapshot().last_activity_ts, None);
