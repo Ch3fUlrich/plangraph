@@ -200,7 +200,9 @@ The tracked `plangraph-host-sync.timer` runs `plangraph host-sync run`. Replace
 the hand-placed service and timer together so all scheduled cycles take the CI
 and canary gates. Pending checks, a missing canary receipt, and an occupied
 rollout lock defer the cycle. A successful activation clears prior findings.
-The cycle prints the installed SHA even if main advances during the build.
+The timer reports a verified cycle as `at <main> installed <release>`. If main
+advances during activation, the cycle exits nonzero and reports the newer tip.
+The host keeps the healthy activation and its receipt for the revision it installed.
 
 
 After fast-forwarding the main checkout, run `host-sync --install-release REPO`
