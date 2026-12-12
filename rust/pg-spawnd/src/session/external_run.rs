@@ -21,6 +21,15 @@ const ADMITTED_FIELDS: [&str; 5] = [
 
 /// Read the initial launch input in the target checkout and pin its typed base.
 pub(super) fn fresh_prompt(prompt: &Path, cwd: &Path) -> io::Result<(String, Value)> {
+    fresh_prompt_with(prompt, cwd, check_writer_lanes)
+}
+
+/// Validate typed membership before handing out the writer brief.
+pub(super) fn fresh_prompt_with(
+    prompt: &Path,
+    cwd: &Path,
+    check: impl FnOnce(&Path, &[String], Option<&str>) -> io::Result<()>,
+) -> io::Result<(String, Value)> {
     let text = super::paths::read_text(prompt)?;
     let cwd = cwd.canonicalize()?;
     let (brief, batch) =
@@ -29,11 +38,27 @@ pub(super) fn fresh_prompt(prompt: &Path, cwd: &Path) -> io::Result<(String, Val
         return Ok((text, json!({})));
     };
     let base = pin_base(&cwd, &batch.base)?;
+    let keys = crate::lane_guard::canonical_keys(&batch.item_keys);
+    check(&cwd, &keys, batch.lane_override.as_deref())?;
     let admitted = json!({
-        "item_keys":batch.item_keys, "lane_override":batch.lane_override, "admitted_base":base,
+        "item_keys":keys, "lane_override":batch.lane_override, "admitted_base":base,
         "brief_path":prompt.canonicalize()?, "cwd":cwd,
     });
     Ok((super::compose_batch(&brief), admitted))
+}
+
+/// Use the same host roster and Keeper checks as the native writer adapter.
+fn check_writer_lanes(cwd: &Path, keys: &[String], reason: Option<&str>) -> io::Result<()> {
+    let state = spawner_state()?;
+    crate::lane_launch::check_writer_lanes(
+        &state,
+        Some(cwd),
+        keys,
+        reason,
+        crate::lane_keeper::admit,
+    )
+    .map(|_| ())
+    .map_err(|error| io::Error::other(error.message))
 }
 
 /// Resolve only commits actually available to git in the launch checkout.
@@ -90,6 +115,28 @@ pub(super) fn restart_admitted(state: &Path, spec: &Value) -> io::Result<Value> 
         admitted.insert(key.into(), value.clone());
     }
     Ok(Value::Object(admitted))
+}
+
+/// Recheck the fresh typed claim immediately before launch registration.
+pub(super) fn recheck(cwd: &Path, admitted: &Value) -> io::Result<()> {
+    recheck_with(cwd, admitted, check_writer_lanes)
+}
+
+/// Recheck the keys recorded in the prepared fleet launch with the supplied lane source.
+pub(super) fn recheck_with(
+    cwd: &Path,
+    admitted: &Value,
+    check: impl FnOnce(&Path, &[String], Option<&str>) -> io::Result<()>,
+) -> io::Result<()> {
+    let Some(keys) = admitted["item_keys"].as_array() else {
+        return Ok(());
+    };
+    let keys: Vec<_> = keys
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    check(cwd, &keys, admitted["lane_override"].as_str())
 }
 
 /// Register the fleet child and retain the verified admission data from its launch.

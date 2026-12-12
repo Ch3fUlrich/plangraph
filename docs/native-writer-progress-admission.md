@@ -123,11 +123,16 @@ The native-codex worker's in-session review loop also uses
 `REQUEST_CHANGES` rounds and the same maximum of eight review rounds. See
 [native-codex writer](native-codex-writer.md).
 
+Native submit and typed fleet writer briefs use the same host run and Keeper lane
+checks. The fleet launch checks again before registering a new run.
 Keeper-backed lane admission reads `show.work_exists.lanes` for each admitted key. A
 Keeper lane held outside this checkout is a collision. The launch repository's
 checked-out branch is ignored in that read. When `PG_URL` is set, an unavailable
 or malformed answer refuses with `keeper_lanes_unknown`. An explicit
-`lane_override_reason` can override a Keeper refusal. With `PG_URL` unset, the
-admission reports local-only mode and checks the local run records.
+`lane_override_reason` on a native card or `lane_override` on typed fleet input
+can override a Keeper refusal. Both require a nonblank single-line reason. Native
+admission writes an applied reason to the run record as `lane_override`. Fleet
+admission keeps the supplied reason with the admitted launch metadata.
+With `PG_URL` unset, admission reports local-only mode and checks local run records.
 Local admission and round-progress fixtures use an explicit local-only policy.
 The lane-admission CLI fixtures cover configured Keeper responses separately.
