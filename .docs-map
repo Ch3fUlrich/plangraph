@@ -197,3 +197,6 @@ rust/worker-core/src/disk_finished_runs.rs -> docs/host-tools.md
 rust/worker-core/tests/disk_hygiene/protected_projects.rs -> docs/host-tools.md
 rust/plangraph-cli/tests/lane_cleanup/protected_projects.rs -> docs/pg-reap.md
 rust/plangraph-cli/src/land/deploy_process_reader.rs -> docs/host-tools.md
+rust/plangraph-cli/src/baseline_test_replay.rs -> docs/TESTING.md
+rust/plangraph-cli/src/baseline_test_result.rs -> docs/TESTING.md
+rust/plangraph-cli/tests/baseline_test_replay.rs -> docs/TESTING.md

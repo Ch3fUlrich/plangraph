@@ -1,0 +1,1 @@
+- Capture a Cargo test failure with its exact revisions, selector and test environment, then replay it on both revisions before attributing the failure.
