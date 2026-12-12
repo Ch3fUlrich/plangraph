@@ -122,25 +122,27 @@ fn admit_with(
         &[String],
         Option<&Path>,
         Option<&str>,
-    ) -> Result<(), pg_spawnd::lane_guard::Refusal>,
+    ) -> Result<bool, pg_spawnd::lane_guard::Refusal>,
 ) -> Result<Args, ToolError> {
-    use pg_spawnd::lane_guard::{admit_launch, LaunchRequest};
+    use pg_spawnd::lane_guard::launch_keys;
     let card = &args["card"];
     let prompt = args["prompt"]
         .as_str()
         .ok_or_else(|| parameter("prompt must be a string"))?;
     let extra = card_keys(card, inherited_item);
-    let keys = admit_launch(&LaunchRequest {
-        prompt,
-        extra: &extra,
-        state,
-    })
-    .and_then(|keys| {
-        let repo = card["repo"].as_str().map(Path::new);
-        let reason = card["lane_override_reason"].as_str();
-        keeper(&keys, repo, reason)?;
-        Ok(keys)
-    })
+    let keys = launch_keys(prompt, &extra).map_err(parameter)?;
+    let repo = card["repo"].as_str().map(Path::new);
+    let reason = card
+        .get("lane_override_reason")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| parameter("lane override requires a nonblank single-line reason"))
+        })
+        .transpose()?;
+    let override_used = pg_spawnd::lane_launch::check_writer_lanes(
+        state, repo, &keys, reason, keeper,
+    )
     .map_err(|refusal| match refusal.code {
         "batch_input" => parameter(refusal.message),
         code => ToolError::Refused {
@@ -153,17 +155,21 @@ fn admit_with(
     // Only this guard may say the keys were admitted; a caller-supplied mark is dropped.
     let card = admitted["card"].as_object_mut().expect("card is an object");
     card.remove("item_keys");
+    card.remove("lane_override");
     if !keys.is_empty() {
         card.insert("item_keys".into(), serde_json::json!(keys));
     }
     card.insert("lane_admitted".into(), Value::Bool(true));
+    if let Some(reason) = override_used {
+        card.insert("lane_override".into(), Value::String(reason));
+    }
     Ok(admitted)
 }
 
 /// Admit against fixture run records and a Keeper response with no open lanes.
 #[cfg(test)]
 pub(crate) fn admit_fixture(state: &Path, args: &Args) -> Result<Args, ToolError> {
-    admit_with(state, args, None, |_, _, _| Ok(()))
+    admit_with(state, args, None, |_, _, _| Ok(false))
 }
 
 #[cfg(test)]

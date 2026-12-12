@@ -36,26 +36,26 @@ fn lanes_of(key: &str, show: &Value) -> Result<Vec<Lane>, String> {
         .collect()
 }
 
-/// Confirm every key against Keeper, allowing a deliberate override of Keeper's answer.
+/// Confirm every key against Keeper and return whether an override was needed.
 pub fn admit(
     keys: &[String],
     repo: Option<&Path>,
     override_reason: Option<&str>,
-) -> Result<(), Refusal> {
+) -> Result<bool, Refusal> {
     if keys.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let Some(fetch) = from_env() else {
         eprintln!("lane guard: local-only (PG_URL unset)");
-        return Ok(());
+        return Ok(false);
     };
     let own = repo.and_then(current_branch);
     match lanes(&fetch, keys, own.as_deref()) {
         Err(refusal) if override_reason.is_some_and(|reason| !reason.trim().is_empty()) => {
             eprintln!("lane guard: overridden {}", refusal.message);
-            Ok(())
+            Ok(true)
         }
-        result => result,
+        result => result.map(|()| false),
     }
 }
 

@@ -4,6 +4,8 @@ mod arguments;
 mod cargo_env;
 mod external_run;
 mod identity;
+#[cfg(test)]
+mod lane_tests;
 mod paths;
 mod placement;
 mod policy;
@@ -360,6 +362,16 @@ fn local(
         }
     };
     let _lease = cargo_env::lease(pin.as_ref())?;
+    let recheck = if args.respawn {
+        Ok(())
+    } else {
+        external_run::recheck(Path::new(&args.cwd), &admitted)
+    };
+    if let Err(error) = recheck {
+        log("refused", None);
+        eprintln!("fleet-launch: {error}");
+        return Ok(2);
+    }
     if storage::ledger(admission, true, "starting", Some(&name)).is_err() {
         eprintln!("fleet-launch: fallback ledger unavailable; not starting");
         return Ok(2);

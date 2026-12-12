@@ -74,24 +74,20 @@ fn record_key(value: &str) -> Option<String> {
 /// `items[].key`; any other brief assigns the keys of its statement lines. The normalized keys
 /// of the launch card come after them.
 pub fn launch_keys(prompt: &str, extra: &[String]) -> Result<Vec<String>, String> {
-    let mut keys: Vec<String> = Vec::new();
-    match crate::batch_writer_brief::typed_keys(prompt) {
-        Some(typed) => {
-            for key in typed?.iter().filter_map(|key| record_key(key)) {
-                if !keys.contains(&key) {
-                    keys.push(key);
-                }
-            }
-        }
-        None => keys = item_keys(prompt),
-    }
-    for key in extra {
-        let key = normalize(key);
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-    }
-    Ok(keys)
+    let keys = match crate::batch_writer_brief::typed_keys(prompt) {
+        Some(typed) => typed?,
+        None => item_keys(prompt),
+    };
+    Ok(canonical_keys(keys.iter().chain(extra)))
+}
+
+/// Normalize and deduplicate validated brief and card keys without changing their order.
+pub(crate) fn canonical_keys<'a>(keys: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    keys.into_iter()
+        .map(|key| normalize(key))
+        .filter(|key| seen.insert(key.clone()))
+        .collect()
 }
 
 /// The plan-item keys a plain writer brief names, one fixed statement form per line: `## key`,
@@ -254,6 +250,9 @@ pub fn record_keys(record: &Value) -> BTreeSet<String> {
 pub fn publish_marker(request: &Value, record: &mut Value) {
     if request["card"]["lane_admitted"] == true {
         record["lane_admitted"] = Value::Bool(true);
+        if let Some(reason) = request["card"]["lane_override"].as_str() {
+            record["lane_override"] = Value::String(reason.to_owned());
+        }
     }
 }
 
@@ -325,19 +324,25 @@ pub fn admit(
 ) -> Result<Vec<String>, Refusal> {
     let keys =
         launch_keys(prompt, extra).map_err(|message| Refusal::new("batch_input", message))?;
+    check_keys(&keys, source)?;
+    Ok(keys)
+}
+
+/// Check an already parsed set of launch keys against the local roster.
+pub(crate) fn check_keys(keys: &[String], source: &dyn LaneSource) -> Result<(), Refusal> {
     let lanes = if keys.is_empty() {
         Vec::new()
     } else {
-        source.lanes(&keys)
+        source.lanes(keys)
     };
-    refuse_held(&keys, &lanes)?;
+    refuse_held(keys, &lanes)?;
     if keys.len() > MAX_KEYS {
         return Err(Refusal::new(
             "lane_too_many_keys",
             format!("lane_too_many_keys: a launch holds at most {MAX_KEYS} item keys"),
         ));
     }
-    Ok(keys)
+    Ok(())
 }
 
 pub use crate::lane_launch::{admit_launch, LaunchRequest};

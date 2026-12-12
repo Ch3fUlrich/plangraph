@@ -42,6 +42,22 @@ fn keeper_open_lane_not_in_local_refs_refuses_naming_it() {
 }
 
 #[test]
+fn keeper_collision_requires_a_reason_and_returns_the_applied_override() {
+    let answer = r#"{"work_exists":{"lanes":["lane/other"]}}"#;
+    let error = keeper_admit(answer, json!({"lane_override_reason":"  "})).unwrap_err();
+    assert!(error.contains("requires a nonblank single-line reason"));
+    let card = keeper_admit(
+        answer,
+        json!({
+            "lane_override_reason":"  approved parallel repair  ",
+            "lane_override":"untrusted",
+        }),
+    )
+    .unwrap();
+    assert_eq!(card["lane_override"], "approved parallel repair");
+}
+
+#[test]
 fn keeper_unknown_answer_refuses_unless_override() {
     for answer in [
         r#"{"work_exists":{"lanes":null}}"#,
