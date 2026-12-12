@@ -15,22 +15,18 @@ pub(crate) fn dispatch(
     runs: &Runs,
     route: &Value,
 ) -> Result<Value, ToolError> {
-    let candidates = route["legs"]
-        .as_array()
-        .ok_or_else(|| parameter("review route has no legs"))?;
     use pg_worker_core::review_split as core;
-    let required = core::REQUIRED_PART_FAMILIES;
-    let families = required
+    let seat_plans = crate::seat_fallback::seat_plans(route).map_err(|error| {
+        parameter(format!(
+            "verdict=MISSING second family: {}",
+            error.into_error_data().message
+        ))
+    })?;
+    let legs: Vec<_> = seat_plans
         .iter()
-        .map(|family| {
-            candidates
-                .iter()
-                .find(|leg| leg["family"] == *family)
-                .cloned()
-                .ok_or_else(|| parameter(format!("no admitted {family} reviewer for split scopes")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut scopes = crate::review_part_scope::joint_plan(args, &families)?;
+        .map(|plan| plan["first_leg"].clone())
+        .collect();
+    let mut scopes = crate::review_part_scope::joint_plan(args, &legs)?;
     let cwd = args["card"]["review_checkout"]
         .as_str()
         .map(Path::new)
@@ -64,11 +60,9 @@ pub(crate) fn dispatch(
     }
     let scopes = &scopes;
     let groups = std::thread::scope(|thread| {
-        let handles: Vec<_> = families
+        let handles: Vec<_> = seat_plans
             .into_iter()
-            .map(|leg| {
-                let mut route = route.clone();
-                route["first_leg"] = leg.clone();
+            .map(|route| {
                 thread.spawn(move || {
                     let dry = args.get("dry_run") == Some(&json!(true));
                     crate::review_part_executor::run(
@@ -78,7 +72,7 @@ pub(crate) fn dispatch(
                         host,
                         &json!("review"),
                         &route,
-                        &leg,
+                        &route["first_leg"],
                         cwd,
                         dry,
                         scopes,

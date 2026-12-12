@@ -295,9 +295,10 @@ their assigned patch from an ignored file in the review checkout. The spawner
 saves attempt identities before launch and keeps a usable verdict for each part.
 The `pg-spawnd review-parts` transport reads a pinned request from standard input.
 
-A split review receipt counts only when the two required families independently
-accept every manifest scope. Landed approvals carry the joined receipt and
-preserve the child run identities.
+A split review receipt counts when independent reviewers accept every manifest
+scope in both required slots. When SubQ is unavailable on the route, its
+designated DeepSeek leg can fill that slot. Landed approvals carry the joined
+receipt and preserve the reviewers' actual run and family identities.
 
 Integration scopes list changed contracts with cross-scope and unchanged
 readers, with at most 150 edges per scope. The reviewer verifies references
