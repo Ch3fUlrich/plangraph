@@ -41,7 +41,7 @@ fn keeper_queries_share_the_full_graph_and_report_unknown_idle() {
              INSERT INTO baseline_fixture.items VALUES
                ('a:HIGH','a','open','lane',0,9,3), ('a:TIE','a','open','lane',0,9,1),
                ('a:MANUAL','a','open','operator_task',0,10,0), ('b:LOW','b','open','lane',0,2,1),
-               ('a:MIDDLE','a','open','lane',0,8,1), ('a:TAIL','a','open','lane',0,3,1),
+               ('a:MIDDLE','a','open','lane',0,8,1), ('a:TAIL','a','open','lane',0,10,1),
                ('a:DEAD','a','cancelled','lane',0,10,1), ('b:BLOCKED','b','open','lane',0,8,1),
                ('a:OLD','a','done','lane',0,1,1), ('a:CYCLE1','a','open','lane',0,1,1),
                ('b:CYCLE2','b','open','lane',0,1,1);
@@ -81,9 +81,9 @@ fn keeper_queries_share_the_full_graph_and_report_unknown_idle() {
     assert_eq!(flow["ready_agent"], parity[1]);
     assert_eq!(
         flow["ready"],
-        json!(["a:MANUAL", "a:TIE", "a:HIGH", "b:LOW"])
+        json!(["b:LOW", "a:MANUAL", "a:TIE", "a:HIGH"])
     );
-    assert_eq!(flow["ready_agent"], json!(["a:TIE", "a:HIGH", "b:LOW"]));
+    assert_eq!(flow["ready_agent"], json!(["b:LOW", "a:TIE", "a:HIGH"]));
     assert_eq!(
         flow["state_counts"],
         json!({
@@ -94,7 +94,11 @@ fn keeper_queries_share_the_full_graph_and_report_unknown_idle() {
     assert_eq!(flow["top_priority_ties"], json!(["a:TIE", "a:HIGH"]));
     assert_eq!(
         flow["lower_priority_dependencies"],
-        json!([["a:MIDDLE", "b:LOW"], ["a:TAIL", "b:LOW"]])
+        json!([
+            ["a:MIDDLE", "b:LOW"],
+            ["a:TAIL", "a:MIDDLE"],
+            ["a:TAIL", "b:LOW"]
+        ])
     );
     let fanout = &report["q_critical_fanout"];
     assert_eq!(fanout["value"][0]["key"], "b:LOW");

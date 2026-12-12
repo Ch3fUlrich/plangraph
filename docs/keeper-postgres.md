@@ -208,6 +208,9 @@ to the keeper schema if it differs from `keeper`. The reader needs SELECT
 on the report columns of items, edges and events. The reports share one
 repeatable-read, read-only transaction and a single timestamp. The optional
 window applies to event counts. Readiness and fanout use the full graph.
+Both ready lists sort by inherited priority, then by direct unblock count,
+estimate and item key. The tie and lower-priority dependency gauges use the
+stored priority.
 
 The PostgreSQL fixture runs with
 `cargo test -p pg-telemetry -- --ignored` from `rust`; a plain `cargo test` compiles it and skips it.

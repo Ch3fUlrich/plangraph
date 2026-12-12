@@ -38,6 +38,45 @@ fn query_result(value: Value, n: usize, unmatched: usize, unknown: usize) -> Val
     json!({"value": value, "n": n, "unmatched": unmatched, "unknown": unknown, "gap": unknown > 0 || unmatched > 0})
 }
 
+/// Compute the ready-order priority using the keeper's sorted walk over live dependants.
+fn effective_priorities<'a>(items: &'a Items, children: &'a Edges) -> BTreeMap<&'a str, i64> {
+    let mut effective = BTreeMap::new();
+    let live_children = |key: &str| {
+        children
+            .get(key)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .filter(|child| !items[*child].terminal())
+    };
+    for (root, item) in items {
+        let root = root.as_str();
+        if item.terminal() || effective.contains_key(root) {
+            continue;
+        }
+        let mut visiting = BTreeSet::from([root]);
+        let mut stack = vec![(root, live_children(root))];
+        while let Some((node, remaining)) = stack.last_mut() {
+            if let Some(child) = remaining.find(|key| !effective.contains_key(key)) {
+                // Match views.effective_priorities when the graph contains a back edge.
+                if visiting.insert(child) {
+                    stack.push((child, live_children(child)));
+                }
+            } else {
+                let node = *node;
+                let priority = live_children(node)
+                    .filter_map(|child| effective.get(child).copied())
+                    .fold(items[node].priority, i64::max);
+                effective.insert(node, priority);
+                visiting.remove(node);
+                stack.pop();
+            }
+        }
+    }
+    effective
+}
+
+/// Report readiness in keeper order and expose the stored-priority dependency gauges.
 fn keeper_flow(items: &Items, parents: &Edges, children: &Edges, unmatched: usize) -> Value {
     let mut state_counts = BTreeMap::new();
     let mut ready = vec![];
@@ -69,10 +108,10 @@ fn keeper_flow(items: &Items, parents: &Edges, children: &Edges, unmatched: usiz
             }));
         }
     }
+    let effective = effective_priorities(items, children);
     ready.sort_by(|a, b| {
-        items[*b]
-            .priority
-            .cmp(&items[*a].priority)
+        effective[b.as_str()]
+            .cmp(&effective[a.as_str()])
             .then_with(|| {
                 children
                     .get(*b)
@@ -87,15 +126,10 @@ fn keeper_flow(items: &Items, parents: &Edges, children: &Edges, unmatched: usiz
         .filter(|k| items[**k].agent())
         .copied()
         .collect();
-    let lanes: Vec<_> = agent
-        .iter()
-        .copied()
-        .filter(|k| items[*k].open_lane())
-        .collect();
+    let lanes = agent.iter().copied().filter(|k| items[*k].open_lane());
+    let top_priority = lanes.clone().map(|key| items[key].priority).max();
     let mut ties: Vec<_> = lanes
-        .iter()
-        .take_while(|k| items[**k].priority == items[lanes[0]].priority)
-        .copied()
+        .filter(|key| Some(items[*key].priority) == top_priority)
         .collect();
     if ties.len() < 2 {
         ties.clear();
