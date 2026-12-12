@@ -8,6 +8,13 @@ use std::{
 };
 
 impl Host {
+    /// Publish the same artifact paths to the active and persisted writer records.
+    pub(super) fn bind_writer_artifact_paths(&self, record: &mut Value) {
+        let (status, slices) = self.writer_artifact_paths(record);
+        record["writer_status_path"] = serde_json::json!(status);
+        record["writer_slices_path"] = serde_json::json!(slices);
+    }
+
     pub(super) fn writer_artifact_paths(&self, record: &Value) -> (PathBuf, PathBuf) {
         let status = record["writer_status_path"]
             .as_str()

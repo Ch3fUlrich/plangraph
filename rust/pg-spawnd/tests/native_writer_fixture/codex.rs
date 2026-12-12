@@ -110,7 +110,6 @@ else:
         second = dict(payload['items'][0], id='SECOND-SLICE')
         payload['items'].append(second)
         status.with_suffix('.slices.json').write_text(json.dumps(payload))
-    subprocess.run(['fixture-writer-status', '--exact', 'card_fixture::write_status'], env=dict(os.environ, FIXTURE_STATUS_MODE='stale' if 'deferred slices stale head' in prompt else 'current'), check=True, stdout=subprocess.DEVNULL) if typed else None
     print(json.dumps({'type':'thread.started','thread_id':'fixture-session'}))
     if 'quota marker' in prompt:
         import datetime
@@ -122,6 +121,7 @@ else:
         print(json.dumps({'type':'error','message':limit}))
         print(json.dumps({'type':'turn.failed','error':{'message':limit}}))
         sys.exit(1)
+if typed: subprocess.check_output(json.loads((pathlib.Path.cwd().parents[3]/'write-status-command.json').read_text()), env=dict(__import__('os').environ, PG_TEST_FIXTURE_WRITE_STATUS='1'), input='stale' if 'deferred slices stale head' in prompt else 'current', text=True)
 print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1000,'output_tokens':234}}))
 print('tokens used\n1,234')
 "#;
