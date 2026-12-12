@@ -312,16 +312,16 @@ fn final_proof_keeps_its_lease_and_restarts_after_metadata_changes() {
             })
             .unwrap());
         assert!(try_exclusive_lease(&target).unwrap().is_none());
-        assert!(proof.remove(true, || Ok(true), || true).is_err());
+        assert!(proof.remove(true, None, || Ok(true), || true).is_err());
         if changed {
             fs::File::open(&file).unwrap().set_modified(now).unwrap();
             assert_eq!(proof.advance(|| true), Err("young"));
             assert!(target.exists());
         } else {
             assert!(proof.advance(|| true).unwrap());
-            assert_eq!(proof.remove(true, || Ok(false), || true).unwrap(), None);
+            assert_eq!(proof.remove(true, None, || Ok(false), || true).unwrap(), None);
             assert!(target.exists());
-            assert!(proof.remove(true, || Ok(true), || true).unwrap().unwrap() > 0);
+            assert!(proof.remove(true, None, || Ok(true), || true).unwrap().unwrap() > 0);
             assert!(!target.exists());
         }
     }

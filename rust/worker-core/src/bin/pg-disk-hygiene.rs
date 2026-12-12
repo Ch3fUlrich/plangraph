@@ -338,7 +338,7 @@ fn execute_with(
             SystemTime::now(),
             end,
             apply,
-            &inventory,
+            inventory,
         )?;
         if maintenance.freed_bytes != 0 {
             use std::os::unix::fs::MetadataExt;
