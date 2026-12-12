@@ -192,7 +192,12 @@ impl KeeperStub {
     }
 
     pub(super) fn verify(mut self) {
-        verify_requests(&self.stop().unwrap().unwrap());
+        let requests = self.stop().unwrap().unwrap();
+        let (admission, slices): (Vec<_>, Vec<_>) = requests
+            .iter()
+            .partition(|request| request.as_str() == "admit_writer");
+        assert_eq!(admission, ["admit_writer", "admit_writer"]);
+        verify_requests(&slices);
     }
 
     fn stop(&mut self) -> Option<thread::Result<Vec<String>>> {
@@ -246,11 +251,24 @@ fn serve(listener: TcpListener) -> Vec<String> {
         reader.read_exact(&mut body).unwrap();
 
         let (status, reply) = match request.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["GET", path, _]
+                if path.eq_ignore_ascii_case("/v1/show?key=demo%3Afixture&fmt=json") =>
+            {
+                requests.push("admit_writer".to_owned());
+                ("200 OK", json!({"work_exists":{"lanes":[]}}))
+            }
             ["GET", path, _] => {
-                let key = path.strip_prefix("/v1/show?fmt=json&key=").unwrap();
-                assert!(matches!(key, FIRST | SECOND), "unexpected lookup {key}");
-                requests.push(key.to_owned());
-                match rows.get(key) {
+                let key = path
+                    .strip_prefix("/v1/show?fmt=json&key=")
+                    .unwrap()
+                    .replace("%3A", ":")
+                    .replace("%3a", ":");
+                assert!(
+                    matches!(key.as_str(), FIRST | SECOND),
+                    "unexpected lookup {key}"
+                );
+                requests.push(key.clone());
+                match rows.get(&key) {
                     Some(row) => ("200 OK", row.clone()),
                     None => ("404 Not Found", json!({"error":"not_found"})),
                 }
