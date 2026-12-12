@@ -389,16 +389,14 @@ A green PR remains pending while the forge computes mergeability.
 merge conflicts, and red joined checks. The feeder check reports writer places
 that have sat idle alongside ready work for 15 minutes.
 
-Fast checks acquire a dedicated Cargo pool slot. When every check slot is
-leased, the admission record names the lock, holder PID, and run while the
-check waits. The final record includes waited milliseconds. The
-`cargo.queue` oversight check reports a host when a wait exceeds ten minutes
-or the last hour's wait time exceeds observed build time.
-
-A one-slot pool reports busy to checks that need a dedicated slot. An owned
-check can use the native writer supervisor's private lease. Queue reads expire
-inactive records after seven days and preserve usable samples alongside
-unreadable rows.
+Fast checks use a warm check slot or a private temporary target. When a caller
+opts into waiting for a warm slot, the admission record names the lock, holder
+PID and run. The final record includes waited milliseconds. The `cargo.queue`
+oversight check reports a host when an active wait exceeds five minutes, a
+finished wait exceeds ten minutes, or the last hour's wait time exceeds build
+time. For long active waits it includes the waiting runs, lock holders and
+available local CPU, RAM and disk readings. Queue reads expire inactive
+records after seven days and preserve usable samples alongside unreadable rows.
 
 The scheduled oversight observer runs independently of the Keeper service
 check. Friction sources have independent deadlines and an unreadable source
