@@ -1,0 +1,1 @@
+- Stop the remote host-run build group when its client disconnects. Release the Cargo lease and clean up the disposable worktree.
