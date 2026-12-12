@@ -85,7 +85,10 @@ full-workspace debug test build. Post-run trimming targets 75% of the cap by
 evicting eligible [idle variants](../host-tools.md#rust-host-tools-disk-hygiene), oldest first.
 If the target is still above the cap, trimming can remove Cargo-marked debug
 profiles. Over-cap busy hosts refuse a building role with
-`cargo_target_cap`, which names the measured cache path. Native writer reviews use
+`cargo_target_cap`, which names the measured cache path. If a conflicting lease
+blocks native push preflight, the receipt identifies the holder PIDs visible to
+the Linux worker. The receipt reports when the worker cannot verify a PID.
+Native writer reviews use
 a disposable Cargo target alongside the exact-head checkout on a worker. The
 free-space floor applies to reviews, which are exempt from the shared cap. Idle hosts clear the shared cache before
 checking free space. A run keeps the
