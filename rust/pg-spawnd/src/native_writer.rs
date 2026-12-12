@@ -187,8 +187,8 @@ fn fast_checks_through_infra(
             return Err((10, STOPPED.into()));
         }
         if failure.starts_with(FAST_CHECKS_BUSY) {
-            // Once remote admission refuses or runs out of time, the writer can
-            // still check this head with the private target it already holds.
+            // Older workers can still return a busy outcome. Retry the same head
+            // on the writer's host, where checks can allocate an isolated target.
             let no_slot = failure.contains("none is reserved for checks; nothing to wait for");
             let waited = failure.contains(&format!("nothing checked; no receipt for {head}"));
             if let Some(remote) = placement["remote"].as_str().filter(|_| no_slot || waited) {

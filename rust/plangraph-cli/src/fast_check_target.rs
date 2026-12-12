@@ -11,10 +11,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const POOL_BUSY: &str = "cargo pool busy";
-const SLOT_WAIT_ERROR: &str = "PG_FAST_CHECK_SLOT_WAIT_S must be whole seconds from 0 to 7200";
 #[path = "fast_check_queue.rs"]
 mod queue;
-use queue::acquire_slot_with_wait;
+#[cfg(test)]
+use queue::{acquire_slot_with_wait, refuse_without_check_slot, resolve_with_cap, slot_wait};
+pub(super) use queue::{configured_slot_wait, resolve_cargo_target};
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -125,12 +126,15 @@ impl Held {
         }
     }
 
-    /// An owned check can use CARGO_TARGET_DIR when its direct supervisor holds that slot.
+    /// Reuse a numbered slot only when the direct supervisor holds its exclusive lease.
     pub(super) fn from_supervisor(primary: &Path) -> Result<Option<Self>> {
         #[cfg(unix)]
         if let Some(named) = std::env::var_os("CARGO_TARGET_DIR") {
             let parent = std::os::unix::process::parent_id();
-            if let Ok(held) = Self::inherited_from(primary, Path::new(&named), parent) {
+            if let Some(held) = Self::inherited_from(primary, Path::new(&named), parent)
+                .ok()
+                .filter(Self::warm_slot)
+            {
                 die_with_parent(parent)?;
                 return Ok(Some(held));
             }
@@ -138,6 +142,11 @@ impl Held {
         #[cfg(not(unix))]
         let _ = primary;
         Ok(None)
+    }
+
+    /// Only numbered slots keep a persistent checkout alongside their target.
+    pub(super) fn warm_slot(&self) -> bool {
+        self.slot_index > 0
     }
 
     /// Borrow a slot from the parent or from the supervisor of an owned-worktree check.
@@ -461,82 +470,6 @@ fn observe_stderr(
         line.clear();
     }
     (tracker, binaries)
-}
-
-pub(super) fn slot_wait(value: Option<&str>) -> Result<Duration> {
-    let Some(value) = value else {
-        return Ok(Duration::from_secs(900));
-    };
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|&seconds| seconds <= 7200 && value.bytes().all(|byte| byte.is_ascii_digit()))
-        .map(Duration::from_secs)
-        .ok_or_else(|| SLOT_WAIT_ERROR.into())
-}
-
-pub(super) fn resolve_cargo_target(
-    root: &Path,
-    primary: &Path,
-    run: &str,
-    wait: Duration,
-    guard: &MountGuard,
-) -> Result<cargo_pool::SlotLease> {
-    resolve_with_cap(
-        root,
-        primary,
-        run,
-        wait,
-        cargo_pool::configured_cap_bytes(),
-        guard,
-    )
-}
-
-pub(super) fn resolve_with_cap(
-    root: &Path,
-    primary: &Path,
-    run: &str,
-    wait: Duration,
-    cap_bytes: u64,
-    #[allow(unused_variables)] guard: &MountGuard,
-) -> Result<cargo_pool::SlotLease> {
-    let worktree = root.canonicalize().map_err(|e| e.to_string())?;
-    let count = cargo_pool::configured_slot_count(primary);
-    let slots = cargo_pool::pool_slots(primary, count).map_err(|e| e.to_string())?;
-    // Only the paths the pool creates must be plain directories; an ancestor such as
-    // `~/.cache` may legitimately be a symlink onto a work drive.
-    let pool_root = cargo_pool::pool_root(primary).map_err(|e| e.to_string())?;
-    for path in slots.iter().chain(std::iter::once(&pool_root)) {
-        if path.starts_with(&worktree)
-            || worktree.starts_with(path)
-            || path
-                .components()
-                .any(|c| c == std::path::Component::ParentDir)
-            || path.is_symlink()
-        {
-            return Err("cargo pool must be outside the checkout and must not be a symlink".into());
-        }
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(mount) = guard {
-        mount.revalidate().map_err(|error| error.to_string())?;
-    }
-    let mut report = pg_worker_core::disk_hygiene::Report::default();
-    let _ = cargo_pool::enforce_pool_cap(primary, &slots[1..], cap_bytes, true, &mut report);
-    refuse_without_check_slot(slots.len())?;
-    acquire_slot_with_wait(primary, slots.len(), run, wait, guard)
-}
-
-/// Slot zero belongs to the writers, so a pool of one holds no slot a check could ever lease:
-/// waiting would only run out the whole timeout.
-fn refuse_without_check_slot(count: usize) -> Result<()> {
-    if count < 2 {
-        return Err(format!(
-            "{POOL_BUSY}: the cargo pool has {count} slot and none is reserved for checks; \
-             nothing to wait for"
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

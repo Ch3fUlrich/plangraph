@@ -51,6 +51,7 @@ pub struct SlotLease {
     lease_file: Option<PathBuf>,
     _flock: ExclusiveLease,
     _parent: Option<fs::File>,
+    _temporary: Option<tempfile::TempDir>,
 }
 
 impl SlotLease {
@@ -64,6 +65,13 @@ impl Drop for SlotLease {
     fn drop(&mut self) {
         if let Some(path) = &self.lease_file {
             let _ = fs::remove_file(path);
+        }
+        if let Some(target) = self._temporary.take() {
+            if target.close().is_ok() {
+                if let Ok(lock) = crate::cargo_cache::lease_lock_path(&self.path) {
+                    let _ = fs::remove_file(lock);
+                }
+            }
         }
     }
 }
@@ -550,7 +558,25 @@ pub(crate) fn run_lease(
         lease_file: Some(lease_file),
         _flock: flock,
         _parent: None,
+        _temporary: None,
     })
+}
+
+/// Lease a fresh check target in the pool without waiting on another build or copying a cache.
+pub fn acquire_temporary_check_target(primary: &Path, run_id: &str) -> io::Result<SlotLease> {
+    let root = pool_root(primary)?;
+    fs::create_dir_all(&root)?;
+    if !fs::symlink_metadata(&root)?.is_dir() {
+        return Err(io::Error::other("pool root is not a real directory"));
+    }
+    let target = tempfile::Builder::new()
+        .prefix("run-fast-check-")
+        .tempdir_in(root)?;
+    let lock = try_exclusive_lease(target.path())?
+        .ok_or_else(|| io::Error::other("fresh check target unexpectedly leased"))?;
+    let mut lease = run_lease(primary, target.path(), run_id, lock)?;
+    lease._temporary = Some(target);
+    Ok(lease)
 }
 
 /// Acquire an unused slot from `0..count`, reaping stale leases first.
@@ -662,6 +688,7 @@ fn lease_idle_slot(
             lease_file: Some(lease_file),
             _flock: flock,
             _parent: parent,
+            _temporary: None,
         }));
     }
     Ok(None)

@@ -418,8 +418,9 @@ their original outcomes.
 
 A native writer selects the least-loaded eligible fleet host once per committed
 head. The run record saves the choice and reason in `fast_check_placements`.
-Selection checks memory, CPU, disk and Cargo slots, with the writer's host as
-fallback when no host qualifies. Remote checks run through `plangraph host-run`
+Selection checks available memory, CPU load and disk space. The writer's host
+is the fallback when no host qualifies. The selected host starts the check
+with an idle warm Cargo slot or an isolated temporary target. Remote checks run through `plangraph host-run`
 and the writer imports the validated green receipt for the exact head before
 review or push.
 
