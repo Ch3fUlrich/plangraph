@@ -19,6 +19,7 @@ pub(super) struct Arguments {
     pub model: String,
     pub effort: String,
     pub prompt: String,
+    pub prompt_index: usize,
     pub dry: bool,
     pub respawn: bool,
     pub oom: bool,
@@ -31,8 +32,8 @@ impl Arguments {
         let mut pos = Vec::new();
         let mut options = HashMap::new();
         let (mut dry, mut respawn, mut oom) = (false, false, false);
-        let mut iter = raw.iter().cloned().peekable();
-        while let Some(arg) = iter.next() {
+        let mut iter = raw.iter().cloned().enumerate().peekable();
+        while let Some((index, arg)) = iter.next() {
             match arg.as_str() {
                 "--dry-run" => dry = true,
                 "--respawn" => respawn = true,
@@ -44,9 +45,9 @@ impl Arguments {
                     });
                     match (key, iter.peek()) {
                         (Some(key), Some(_)) => {
-                            options.insert(key.to_owned(), iter.next().unwrap());
+                            options.insert(key.to_owned(), iter.next().unwrap().1);
                         }
-                        _ => pos.push(arg),
+                        _ => pos.push((index, arg)),
                     }
                 }
             }
@@ -61,7 +62,8 @@ impl Arguments {
                 parse().ok_or_else(|| ParseError::Guard(guard.clone()))
             })
             .transpose()?;
-        let [name, cwd, model, effort, prompt] = pos.try_into().map_err(|_| ParseError::Usage)?;
+        let [(_, name), (_, cwd), (_, model), (_, effort), (prompt_index, prompt)] =
+            pos.try_into().map_err(|_| ParseError::Usage)?;
         Ok(Self {
             raw,
             role: role_of(&name).to_owned(),
@@ -70,6 +72,7 @@ impl Arguments {
             model,
             effort,
             prompt,
+            prompt_index,
             dry,
             respawn,
             oom,

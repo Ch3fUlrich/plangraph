@@ -41,8 +41,15 @@ pub fn check(launcher: &Launcher) {
     );
     assert_eq!(argv.len(), 6);
     let command = argv[5].as_str().unwrap();
-    assert!(command.starts_with("bash -lc 'python3 -c "));
-    assert!(command.contains("import base64,sys;exec(base64.b64decode(sys.argv[1]))"));
+    if matches!(launcher, Launcher::Rust(_)) {
+        assert!(
+            command.contains("pg-spawnd session --forwarded-dry-run"),
+            "{command}"
+        );
+    } else {
+        assert!(command.starts_with("bash -lc 'python3 -c "));
+        assert!(command.contains("import base64,sys;exec(base64.b64decode(sys.argv[1]))"));
+    }
     let payload = hop["payload"].as_object().unwrap();
     let expected = include_str!("../fixtures/fleet-launch/remote-dry-run.json")
         .trim_end_matches('\n')
@@ -53,6 +60,9 @@ pub fn check(launcher: &Launcher) {
     );
     assert_eq!(hop["wire"], expected);
     s.no_launch();
+    if matches!(launcher, Launcher::Rust(_)) {
+        super::check_destination_preview(&s, &hop["wire"]);
+    }
 
     fs::write(s.path("windows-kb"), "12582912\n").unwrap();
     let out = s.launch("writer").arg("--dry-run").output().unwrap();

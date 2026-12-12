@@ -122,6 +122,8 @@ pub fn run(args: Vec<String>, ops: &Path) -> i32 {
         .is_some_and(|arg| arg == "watchdog-writer-spec")
     {
         watchdog_writer::run(&args[1..], &paths, &mut out)
+    } else if args.as_slice() == [remote::FORWARDED_DRY_RUN] {
+        remote::preview(io::stdin().lock(), &mut out)
     } else {
         request::launch(args, &paths, &mut out)
     };

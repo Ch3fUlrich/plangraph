@@ -181,6 +181,50 @@ fn check_failed_before_init(launcher: &sandbox::Launcher) {
     assert!(!s.path("state/launch/sessions/writer-0001.json").exists());
 }
 
+#[cfg(target_os = "linux")]
+/// Deliver the actual preview payload with a caller-local brief path the peer cannot read.
+fn check_destination_preview(s: &sandbox::Sandbox, wire: &serde_json::Value) {
+    use std::fs;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let prompt = fs::read_to_string(s.path("prompt")).unwrap();
+    fs::remove_file(s.path("prompt")).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"));
+    s.isolate(&mut cmd);
+    let mut child = cmd
+        .args(["session", "--forwarded-dry-run"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(wire.as_str().unwrap().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        s.normalize(&output.stderr)
+    );
+    let preview = s.normalize(&output.stdout);
+    assert!(
+        preview.contains("--remote-control writer-0000"),
+        "{preview}"
+    );
+    assert!(
+        preview.contains(&format!("<{} chars>", prompt.chars().count())),
+        "{preview}"
+    );
+    s.no_launch();
+    fs::write(s.path("prompt"), prompt).unwrap();
+}
+
 #[cfg(not(target_os = "linux"))]
 fn main() {
     eprintln!("fleet-launch parity skipped: requires Linux");
