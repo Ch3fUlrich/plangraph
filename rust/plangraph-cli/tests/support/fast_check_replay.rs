@@ -339,3 +339,55 @@ fn fast_checks_ignores_a_trailer_supplied_only_by_a_replacement_commit() {
     assert!(output.status.success(), "{output:?}");
     assert!(!String::from_utf8_lossy(&output.stdout).contains("Fails-at-Base "));
 }
+/// A named failure runs before the repository gate and prevents it from running while red.
+#[cfg(unix)]
+#[test]
+fn previous_failure_runs_before_suite_and_stops_it_if_still_red() {
+    use pg_worker_core::executable_test_support::write_script;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init"]);
+    fs::create_dir(root.join(".plangraph")).unwrap();
+    write_script(
+        &root.join(".plangraph"),
+        "fast-checks",
+        "#!/bin/sh\nprintf 'suite\\n' >> order\n",
+    );
+    write_script(
+        root,
+        "python3",
+        "#!/bin/sh\n[ \"$*\" = '-m pytest -q -- test_sample.py::test_failure' ] || exit 3\nprintf 'replay\\n' >> order\n[ -e fixed ] && exit 0\nprintf 'FAILED test_sample.py::test_failure - fixture\\n'; exit 1\n",
+    );
+    fs::write(root.join("test_sample.py"), "").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "fixture"]);
+    let path = std::env::join_paths(
+        std::iter::once(root.to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .current_dir(root)
+            .env("PATH", &path)
+            .env(
+                "PG_FAST_CHECK_PREVIOUS_RED",
+                r#"["pytest test_sample.py::test_failure"]"#,
+            )
+            .args(["fast-checks", "--base", "HEAD"])
+            .output()
+            .unwrap()
+    };
+
+    let red = run();
+    assert!(!red.status.success(), "{red:?}");
+    assert_eq!(fs::read_to_string(root.join("order")).unwrap(), "replay\n");
+    fs::write(root.join("fixed"), "").unwrap();
+    let green = run();
+    assert!(green.status.success(), "{green:?}");
+    assert_eq!(
+        fs::read_to_string(root.join("order")).unwrap(),
+        "replay\nreplay\nsuite\n"
+    );
+}

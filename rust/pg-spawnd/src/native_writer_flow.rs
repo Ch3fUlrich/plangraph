@@ -101,6 +101,12 @@ fn run_checked_head(
     record: &mut Value,
     head: &str,
 ) -> Result<Result<(), String>, (i32, String)> {
+    // Restore the previous red list from older run records before replacing their output.
+    if record["previous_fast_check_failures"].is_null() {
+        record["previous_fast_check_failures"] = json!(named_fast_check_failures(
+            record["fast_checks"]["output"].as_str().unwrap_or_default()
+        ));
+    }
     record["fast_checks"] = json!({"head":head, "status":"running"});
     driver.save(record).map_err(|e| (6, e))?;
     let started = stage::now();
@@ -110,6 +116,9 @@ fn run_checked_head(
     stage::record(record, "fast_checks", head, started);
     let checked = checked?;
     let failure = checked.as_ref().err().or(stamp_failure.as_ref());
+    record["previous_fast_check_failures"] = json!(named_fast_check_failures(
+        failure.map_or("", String::as_str)
+    ));
     record["fast_checks"] = match failure {
         None => json!({"head":head, "status":"passed"}),
         Some(failure) => json!({"head":head, "status":"failed", "output":failure}),
@@ -125,6 +134,41 @@ fn run_checked_head(
         return Err((7, failure));
     }
     Ok(checked)
+}
+
+/// Recover the gate's distinct named failures from its final report, for the next check host.
+fn named_fast_check_failures(output: &str) -> std::collections::BTreeSet<&str> {
+    output
+        .rsplit_once("fast-checks red tests:\n")
+        .map(|(_, rows)| {
+            rows.lines()
+                .take_while(|row| {
+                    row.starts_with("pytest ")
+                        || row.starts_with("rust ")
+                        || row.starts_with("pytest-timeout ")
+                })
+                .filter(|row| !row.starts_with("pytest-timeout ") && row.len() <= 512)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+#[test]
+fn previous_fast_check_failures_come_from_the_final_named_report() {
+    let failure = "FAILED test_fixture.py::unrelated\nfast-checks red tests:\n\
+                   pytest test_fixture.py::red\npytest-timeout test_fixture.py::timeout\n\
+                   rust pg-worker-core/lib unit::red\npytest test_fixture.py::red\n\
+                   stderr:\npytest test_fixture.py::not_in_the_report";
+    assert_eq!(
+        named_fast_check_failures(failure)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [
+            "pytest test_fixture.py::red",
+            "rust pg-worker-core/lib unit::red"
+        ]
+    );
 }
 
 /// Keep the writer and review sessions attached to a batch until its head is accepted and checked.

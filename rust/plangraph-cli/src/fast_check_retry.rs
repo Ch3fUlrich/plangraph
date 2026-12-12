@@ -1,8 +1,98 @@
 //! Replay a named failure once when its source file is outside the checked diff.
 
-use super::{red, target, Step};
+use super::{red, target, Result, Step};
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+
+/// Turn the previous attempt's named failures into exact test steps for this checkout.
+pub(super) fn previous_steps(root: &Path) -> Result<Vec<(Option<String>, Step)>> {
+    let Some(payload) = std::env::var_os("PG_FAST_CHECK_PREVIOUS_RED") else {
+        return Ok(Vec::new());
+    };
+    let selectors: BTreeSet<String> = serde_json::from_str(&payload.to_string_lossy())
+        .map_err(|error| format!("invalid previous fast-check failures: {error}"))?;
+    let packages = if selectors
+        .iter()
+        .any(|row| previous_rust_case(row).is_some())
+    {
+        crate::fast_check_packages::packages(root, &[], true, false)?
+    } else {
+        Vec::new()
+    };
+    let mut steps = Vec::new();
+    for selector in selectors {
+        let step = if let Some(node) = selector.strip_prefix("pytest ") {
+            if !super::replay::valid_node(node) {
+                continue;
+            }
+            super::step(
+                "affected-tests",
+                &["python3", "-m", "pytest", "-q", "--", node],
+            )
+        } else if let Some(case) = previous_rust_case(&selector) {
+            let Some(package) = packages.iter().find(|package| package.name == case.package) else {
+                return Err(format!(
+                    "previous fast check: missing package {}",
+                    case.package
+                ));
+            };
+            let mut args = [
+                "cargo",
+                "test",
+                "--manifest-path",
+                &package.manifest,
+                "-p",
+                case.package,
+            ]
+            .map(String::from)
+            .to_vec();
+            if let Some((kind, name)) = case.target {
+                args.extend([kind.into(), name.into()]);
+            } else {
+                args.push("--lib".into());
+            }
+            args.extend(["--".into(), "--exact".into(), case.test.into()]);
+            Step {
+                label: format!("{}/previous/test", case.package),
+                args: super::selector::test_command(&package.manifest, args),
+            }
+        } else {
+            continue;
+        };
+        steps.push((Some(selector), step));
+    }
+    Ok(steps)
+}
+
+/// Decode the libtest report's package/target identity using the train replay name rules.
+fn previous_rust_case(selector: &str) -> Option<crate::ci_watch::train_reds::RustCase<'_>> {
+    let (binary, test) = selector.strip_prefix("rust ")?.split_once(' ')?;
+    let (package, target) = binary.split_once('/')?;
+    let target = match target {
+        "lib" => None,
+        _ => {
+            let (kind, name) = target.split_once('/')?;
+            let flag = match kind {
+                "test" => "--test",
+                "bin" => "--bin",
+                _ => return None,
+            };
+            Some((flag, name))
+        }
+    };
+    let spelling = match target {
+        None => format!("{package} {test}"),
+        Some(("--bin", name)) => format!("{package}::bin/{name} {test}"),
+        Some((_, name)) => format!("{package}::{name} {test}"),
+    };
+    crate::ci_watch::train_reds::rust_case(&spelling)?;
+    Some(crate::ci_watch::train_reds::RustCase {
+        package,
+        target,
+        test,
+    })
+}
 
 /// Whether an exit code is a test failure: pytest and the shell exit 1, `cargo test` exits 101.
 pub(super) fn is_test_failure(step: &Step, code: Option<i32>) -> bool {
@@ -170,6 +260,25 @@ pub(super) fn replay(
 mod tests {
     use super::*;
     use pg_worker_core::executable_test_support::write_script;
+
+    /// Cargo failure rows preserve the exact target and test, including for binaries.
+    #[test]
+    fn previous_rust_failure_selects_its_package_target_and_test() {
+        for (row, target) in [
+            ("rust example/lib tests::red", None),
+            (
+                "rust example/test/smoke tests::red",
+                Some(("--test", "smoke")),
+            ),
+            ("rust example/bin/tool tests::red", Some(("--bin", "tool"))),
+        ] {
+            let case = previous_rust_case(row).unwrap();
+            assert_eq!(case.package, "example");
+            assert_eq!(case.target, target);
+            assert_eq!(case.test, "tests::red");
+        }
+        assert!(previous_rust_case("rust example/test/--bad tests::red").is_none());
+    }
 
     /// A Rust replay selects the original integration binary and exact named test.
     #[test]

@@ -134,6 +134,10 @@ eligible host. Before that host returns a red pytest check, it retries failed
 nodes in files outside the writer diff once with parallel workers disabled.
 An unchanged failure that passes this retry clears the initial failure when
 every red node recovered and the original run completed collection and execution.
+The run record also keeps the previous attempt's named pytest and Cargo failures
+for the next check host. That host runs those exact tests first on the new head.
+If any still fail, the worker reports those failures before running the affected
+suite. A passing replay proceeds through the regular receipt checks.
 
 A red check sends the whole output to the same session, up to two fix turns. The
 accepted review covers a check fix that changes at most 50 lines since the reviewed head
