@@ -359,8 +359,13 @@ print(json.dumps([outcome, calls]))
 }
 
 fn keeper_fixture(fixture: &str) {
+    run_keeper_fixture(&mut keeper_postgres::command(), fixture);
+}
+
+/// Run a keeper fixture with the caller's command environment and report whether it ran.
+fn run_keeper_fixture(command: &mut std::process::Command, fixture: &str) -> bool {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = keeper_postgres::command()
+    let output = command
         .env("PYTHONPATH", repo.join("src"))
         .current_dir(repo.join("tools"))
         .arg(fixture)
@@ -368,13 +373,14 @@ fn keeper_fixture(fixture: &str) {
         .unwrap();
     if output.status.code() == Some(77) {
         eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-        return;
+        return false;
     }
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    true
 }
 
 #[test]
@@ -484,7 +490,33 @@ with tempfile.TemporaryDirectory() as directory:
 
 #[test]
 fn landing_commands_publish_current_reviews_and_abandon_unmerged_train() {
-    keeper_fixture(
+    let tools = tempfile::tempdir().unwrap();
+    let calls = tools.path().join("calls");
+    write_script(
+        tools.path(),
+        "gh",
+        "#!/bin/sh\n\
+        printf '%s\\n' \"$*\" >> \"$PLANGRAPH_TEST_GH_CALLS\"\n\
+        [ \"$#\" = 6 ] && [ \"$1 $2 $3\" = 'api --method POST' ] &&\n\
+        [ \"$4\" = repos/example/repo/issues/17/labels ] && [ \"$5 $6\" = '-f labels[]=ci-full' ] || exit 97\n\
+        printf '%s\\n' '[{\"name\":\"ci-full\"}]'\n",
+    );
+    let mut command = keeper_postgres::command();
+    let (_, inherited_path) = command.get_envs().find(|(key, _)| *key == "PATH").unwrap();
+    let cli = Path::new(env!("CARGO_BIN_EXE_plangraph"));
+    let path = std::env::join_paths(
+        [
+            tools.path().to_path_buf(),
+            cli.parent().unwrap().to_path_buf(),
+        ]
+        .into_iter()
+        .chain(std::env::split_paths(inherited_path.unwrap())),
+    )
+    .unwrap();
+    let exercised = run_keeper_fixture(
+        command
+            .env("PATH", path)
+            .env("PLANGRAPH_TEST_GH_CALLS", &calls),
         r#"
 from contextlib import ExitStack
 from pathlib import Path
@@ -554,6 +586,12 @@ with TemporaryDirectory() as directory, ExitStack() as stack:
         ('acquire', None), ('show', 17), ('abandon', 17), ('release', None)]
 "#,
     );
+    if exercised {
+        assert_eq!(
+            std::fs::read_to_string(calls).unwrap(),
+            "api --method POST repos/example/repo/issues/17/labels -f labels[]=ci-full\n"
+        );
+    }
 }
 
 #[test]
