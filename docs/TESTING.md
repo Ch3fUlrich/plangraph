@@ -10,6 +10,8 @@ python3 tools/affected_tests.py --base origin/main --local --files-only --run
 Affected PR CI runs the selector without the local flags. The local selection stops at 39 test files,
 except for a change under `src/plangraph/spawner/`, `planner/` or `routing_support/`, which selects every
 test that reaches it (the pre-push hook keeps the bound with `--keep-local-bound`).
+The Rust workflow test replays both pytest shard commands with a fixture runner to verify
+affected selection and the general and PostgreSQL test partition.
 
 The selector's optional PostgreSQL pass needs both the server binaries and
 `psycopg` in the test interpreter to start a throwaway cluster. It reports a
