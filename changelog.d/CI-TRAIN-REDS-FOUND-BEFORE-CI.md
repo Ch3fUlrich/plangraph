@@ -2,3 +2,4 @@ Check the joined alpha or train tree with recurring train failures, CI setup fix
 
 The native writer jail test checks Landlock wrapping on Linux and the unsupported-platform refusal elsewhere.
 - Replay named pytest and Rust failures from recent red train PRs before the fixed inventory and affected checks.
+- Run apply-batch queue and Markdown sync tests with the CI PostgreSQL service used by their imported Keeper fixtures.
