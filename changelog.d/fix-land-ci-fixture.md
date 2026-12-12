@@ -1,0 +1,1 @@
+- Give the landing GitHub stub the current general Python job evidence and support both REST spellings for applying the full CI label.
