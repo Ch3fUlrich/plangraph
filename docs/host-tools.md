@@ -371,8 +371,10 @@ successful CI run. The finding includes the run, attempt and test timings.
 Handoff checks can call `plangraph oversight handoff-check`, which exits 2 and
 prints unresolved findings when friction is unacknowledged or coverage is incomplete.
 
-The same inbox alarms exact accepted heads that have waited outside a train
-for more than an hour. Run `plangraph land-train waiting --repo DIR` to see the
+For a green PR into main, the inbox and resume digest print
+`READY <pr> <head> since <time>: merge?` after an hour with both exact-head
+acceptance and green required checks. This includes the train PR itself.
+Run `plangraph land-train waiting --repo DIR` to see the
 current state and age of the repository’s accepted heads, including those with
 draft, red, conflicting, or missing pull requests. An acceptance voided by
 policy is queued for native recheck on its owning worker. Without a local

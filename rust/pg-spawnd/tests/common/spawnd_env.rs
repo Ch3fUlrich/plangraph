@@ -3,7 +3,7 @@ use std::{path::PathBuf, process::Command};
 
 /// The pg-spawnd binary under test: nextest exposes it at run time (an archive run
 /// has no compile-time path), plain `cargo test` bakes it in at compile time.
-fn spawnd_binary() -> PathBuf {
+pub fn spawnd_binary() -> PathBuf {
     std::env::var_os("NEXTEST_BIN_EXE_pg-spawnd")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pg-spawnd")))

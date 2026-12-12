@@ -7,6 +7,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "cargo_lock_holders.rs"]
+mod cargo_lock_holders;
+
 /// Atomically persist `disk-hygiene.json` and append a row to `disk-hygiene.ndjson`.
 pub fn write_hygiene_report(state: &Path, report: &serde_json::Value) -> io::Result<Vec<u8>> {
     let mut report = report.clone();
@@ -432,9 +435,12 @@ fn shared_cache_levels(
     // Hold the sibling lease through every scan, process probe and deletion.
     // See the cross-language contract in spawner-disk-admission.md.
     let Some(_lease) = crate::cargo_cache::try_exclusive_lease(path)? else {
-        report
-            .skipped
-            .push(format!("{}: cache lease held", path.display()));
+        let reason = if require_cargo_output {
+            cargo_lock_holders::preflight_refusal(path)
+        } else {
+            "cache lease held".to_owned()
+        };
+        report.skipped.push(format!("{}: {reason}", path.display()));
         return Ok(());
     };
     match fs::symlink_metadata(canonical.join(".git")) {
