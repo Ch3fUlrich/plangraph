@@ -82,7 +82,7 @@ def cargo_child_env(env, *, pin_configured=False, target=None):
 
 def _rust_build_env(env, primary=''):
     tool = find_host_tool('plangraph', path=env.get('PATH', os.defpath))[0] or find_host_tool(str(Path.home() / '.local/bin/plangraph'))[0]
-    return dict(line.split('=', 1) for line in done.stdout.splitlines() if '=' in line) if tool and not (done := subprocess.run([tool, 'rust-build', 'env', *([str(primary)] if primary else [])], env=env, capture_output=True, text=True, check=False)).returncode else {}
+    return dict(line.split('=', 1) for line in done.stdout.splitlines() if '=' in line) if tool and not (done := subprocess.run([tool, 'rust-build', 'env', *([str(primary)] if primary else [])], env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', check=False)).returncode else {}
 
 
 def _cargo_cache_env(env, primary=''):
