@@ -28,8 +28,8 @@ mod selector;
 #[path = "fast_check_target.rs"]
 mod target;
 use target::{
-    jail_binary, resolve_cargo_target, resolve_placement, run_step, slot_wait, Held,
-    LEASED_SLOT_ENV, POOL_BUSY,
+    jail_binary, resolve_cargo_target, resolve_placement, run_step, Held, LEASED_SLOT_ENV,
+    POOL_BUSY,
 };
 
 #[cfg(test)]
@@ -336,12 +336,7 @@ fn execute(args: &[String]) -> Result<()> {
         let mount = None;
         let head = pg_worker_core::git::git(&root, &["rev-parse", "HEAD"])
             .map_err(|error| error.to_string())?;
-        let wait_value = std::env::var_os("PG_FAST_CHECK_SLOT_WAIT_S");
-        let wait = slot_wait(
-            wait_value
-                .as_deref()
-                .map(|value| value.to_str().unwrap_or("")),
-        )?;
+        let wait = target::configured_slot_wait()?;
         let target = match std::env::var_os(LEASED_SLOT_ENV) {
             Some(named) => Held::inherited(&pin.primary, Path::new(&named))?,
             None => Held::leased(resolve_cargo_target(

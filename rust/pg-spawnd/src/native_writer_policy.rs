@@ -57,10 +57,19 @@ fn limit(profile: &Value, project: Option<&str>, fleet: &Value) -> Value {
     )
 }
 
+/// Derive the default native writer limit from effective CPU and total RAM in MiB.
+fn hardware_writer_places(cores: &Value, total_mb: &Value) -> Option<u64> {
+    Some((cores.as_i64()?.max(0) as u64 / 4).min(total_mb.as_i64()?.max(0) as u64 / (6 * 1024)))
+}
+
 /// Evaluate one request against compact readiness evidence or current target records.
 fn decision(request: &Value, action: &str) -> Result<Value, String> {
     Ok(match action {
         "occupancy" => occupancy(request),
+        "writer-places" => json!(hardware_writer_places(
+            &request["cores"],
+            &request["total_mb"]
+        )),
         "profile" => {
             if !request["profile"].is_object() {
                 return Err("native writer registry entry must be an object".into());
@@ -146,6 +155,18 @@ pub(crate) fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writer_places_support_one_writer_per_four_cores_and_six_gib() {
+        for (cores, total_mb, expected) in [(31, 36 * 1024 - 1, 5), (32, 96 * 1024, 8), (0, 0, 0)] {
+            let request = json!({"cores": cores, "total_mb": total_mb});
+            assert_eq!(decision(&request, "writer-places").unwrap(), expected);
+        }
+        assert_eq!(
+            decision(&json!({"profile":{}}), "writer-places").unwrap(),
+            Value::Null
+        );
+    }
 
     #[test]
     fn fleet_excludes_project_writers_and_non_writer_roles() {

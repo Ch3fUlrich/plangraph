@@ -3,7 +3,7 @@ use super::{fast_checks_with_fixture_target, fs, git, write_fixture_selector};
 #[cfg(unix)]
 #[test]
 fn a_busy_pool_exits_75_and_prints_the_holders() {
-    use pg_worker_core::{cargo_pool, executable_test_support::write_script};
+    use pg_worker_core::{cargo_pool, cargo_run_target, executable_test_support::write_script};
 
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path();
@@ -49,26 +49,34 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let run_in =
-        |state: &std::path::Path, wait, args: &[&str], leased: Option<&std::path::Path>| {
-            let mut command = fast_checks_with_fixture_target(&primary);
-            if let Some(slot) = leased {
-                command.env("CARGO_TARGET_DIR", slot);
-            }
-            command
-                .current_dir(root)
-                .args(["fast-checks", "--base", &base])
-                .args(args)
-                .env("PATH", &path)
-                .env("HOME", fixture.path())
-                .env("CARGO_HOME", fixture.path())
-                .env("PLANGRAPH_STATE_DIR", state)
-                .env("PG_FAST_CHECK_SLOT_WAIT_S", wait)
-                .output()
-                .unwrap()
-        };
+    let run_in = |state: &std::path::Path,
+                  wait: &str,
+                  args: &[&str],
+                  leased: Option<&std::path::Path>,
+                  one_slot| {
+        let mut command = fast_checks_with_fixture_target(&primary);
+        if let Some(slot) = leased {
+            command.env("CARGO_TARGET_DIR", slot);
+        }
+        command
+            .current_dir(root)
+            .args(["fast-checks", "--base", &base])
+            .args(args)
+            .env("PATH", &path)
+            .env("HOME", fixture.path())
+            .env("CARGO_HOME", fixture.path())
+            .env("PLANGRAPH_STATE_DIR", state)
+            .env("PG_FAST_CHECK_SLOT_WAIT_S", wait);
+        if wait.is_empty() {
+            command.env_remove("PG_FAST_CHECK_SLOT_WAIT_S");
+        }
+        if one_slot {
+            command.env("PLANGRAPH_POOL_SLOTS", "1");
+        }
+        command.output().unwrap()
+    };
     let run = |wait, args: &[&str], leased: Option<&std::path::Path>| {
-        run_in(&fixture.path().join("state"), wait, args, leased)
+        run_in(&fixture.path().join("state"), wait, args, leased, false)
     };
     let count = cargo_pool::configured_slot_count(&primary);
     let held: Vec<_> = (0..count)
@@ -117,6 +125,29 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
     let reference = pg_worker_core::fast_check_stamp::local_receipt_ref(&head);
     assert!(!stamp.exists());
     assert!(git(root, &["for-each-ref", &reference]).is_empty());
+    let writer = cargo_run_target::acquire_run_target(&primary, "writer-fixture", 0).unwrap();
+    for one_slot in [false, true] {
+        let isolated = run_in(
+            &fixture.path().join("state"),
+            "",
+            &["--owned-worktree"],
+            Some(&writer.path),
+            one_slot,
+        );
+        assert_eq!(isolated.status.code(), Some(1), "{isolated:?}");
+        let stderr = String::from_utf8_lossy(&isolated.stderr);
+        let target = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("fixture-cargo-ran "))
+            .expect("the check runs cargo without a warm check slot");
+        let target = std::path::Path::new(target);
+        assert!(target.starts_with(cargo_pool::pool_root(&primary).unwrap()));
+        assert!(held.iter().all(|lease| lease.path != target));
+        assert_ne!(target, writer.path);
+        assert!(!target.exists(), "the temporary target was cleaned up");
+        assert!(writer.path.exists());
+    }
+
     let direct = run("0", &[], None);
     assert_eq!(direct.status.code(), Some(75), "{direct:?}");
     assert!(String::from_utf8_lossy(&direct.stdout).contains("fast-checks slot wait seconds:"));
@@ -176,7 +207,7 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
     // A queue record that cannot be written only warns: the admitted check still runs.
     let blocked = fixture.path().join("not-a-directory");
     fs::write(&blocked, "file").unwrap();
-    let unrecorded = run_in(&blocked, "0", &["--owned-worktree"], None);
+    let unrecorded = run_in(&blocked, "0", &["--owned-worktree"], None, false);
     let stderr = String::from_utf8_lossy(&unrecorded.stderr);
     assert!(stderr.contains("fixture-cargo-ran"), "{stderr}");
 }

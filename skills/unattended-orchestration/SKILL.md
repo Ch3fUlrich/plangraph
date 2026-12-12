@@ -145,6 +145,10 @@ then the named test or role card. A rule with no disposition is not in force.
 
 ## Session-independent waits (D-6054)
 
+For a build wait, find the lock holder and measure CPU, available RAM and build
+disk on eligible hosts. Use load-balanced placement when another host can
+admit the work, and record the cause and measured limits in the keeper item.
+
 Use [the spawner watcher protocol](../plangraph-spawn/SKILL.md) for every wait
 with a pending continuation. Launch it through `plangraph watcher-launch` and
 persist the job directory in the handoff. On start, including successor sessions,

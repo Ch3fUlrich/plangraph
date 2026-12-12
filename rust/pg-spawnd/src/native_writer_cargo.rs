@@ -1,4 +1,4 @@
-//! The native writer's exclusive target for its turns, fast checks and push.
+//! The native writer's exclusive target and build-mount handoff for checks and push.
 use super::{Host, Placement, PIN_ENV};
 use pg_worker_core::{cargo_cache, cargo_pool, cargo_run_target};
 use std::{path::Path, process::Command, time::Duration};
@@ -167,7 +167,7 @@ impl Host {
         Ok(())
     }
 
-    /// Construct the owned fast-check command for the writer’s slot.
+    /// Construct the owned fast-check command with the writer's admitted build mount.
     pub(super) fn fast_checks_command(&self) -> Result<Command, String> {
         #[cfg(test)]
         if let Some(argv) = &self.fast_checks_stand_in {
@@ -190,8 +190,7 @@ impl Host {
             .arg(self.base_pin())
             .env("PLANGRAPH_STATE_DIR", &self.state)
             .env("PG_FAST_CHECK_RUN_ID", &self.run_id)
-            // A busy pool is a queue, not a failed check: the longest wait the checks accept.
-            .env("PG_FAST_CHECK_SLOT_WAIT_S", "7200");
+            .env_remove("PG_FAST_CHECK_SLOT_WAIT_S");
         self.apply_cargo_target(&mut command)?;
         Ok(command)
     }

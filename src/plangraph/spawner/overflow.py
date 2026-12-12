@@ -155,7 +155,7 @@ def writer_places(profile, cores=None, total_mb=None):
         return 0
     if type(cores) is not int or type(total_mb) is not int:
         return None
-    return max(0, min(cores // 8, total_mb // (12 * 1024)))
+    return live_native_writers(dict(cores=cores, total_mb=total_mb), 'writer-places')
 
 
 def local_writer_places(profile):
