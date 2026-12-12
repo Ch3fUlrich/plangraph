@@ -4,6 +4,33 @@
 //! statement names one pull request and one full `GO-HEAD`, and its `;`-separated fields after the first
 //! hold exactly one `MIGRATION <version>`, written as the plain decimal number and nothing else.
 use regex::Regex;
+use std::sync::LazyLock;
+
+/// Extract the single GO from a decision cell, including dated and numbered rulings.
+pub(super) fn statement(cell: &str) -> Option<&str> {
+    static DATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\(~?(?:[01][0-9]|2[0-3]):[0-5][0-9x]Z(?:, date -u)?\)\s+").unwrap()
+    });
+    static RULINGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^RULINGS\b").unwrap());
+    static RULING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:^|\s)\([0-9]{1,2}\)\s+").unwrap());
+    let go = |text: &str| text.split_whitespace().next() == Some("GO");
+    let text = DATE.find(cell).map_or(cell, |prefix| &cell[prefix.end()..]);
+    if go(text) {
+        return Some(text);
+    }
+    if !RULINGS.is_match(text) {
+        return None;
+    }
+    let marks: Vec<_> = RULING.find_iter(text).collect();
+    let mut statements = marks.iter().enumerate().filter_map(|(i, mark)| {
+        let end = marks.get(i + 1).map_or(text.len(), |next| next.start());
+        let statement = text[mark.end()..end].trim();
+        go(statement).then_some(statement)
+    });
+    let statement = statements.next()?;
+    statements.next().is_none().then_some(statement)
+}
 
 /// `(pr, head)` named by a GO statement (`GO owner/name PR #9 ... GO-HEAD <40 hex>` or `GO #9 ...`), as
 /// the keeper's GO binding reads it; `None` when it names no PR or not exactly one full head.

@@ -1,0 +1,32 @@
+{
+  "pr": 1304,
+  "run": 45591011901,
+  "attempt": 1,
+  "head": "7010ce1c76c25a6433abfef76488d7401a656809",
+  "tree": "d79f2a2deba0a14541eb3a7b51cc69a10c026bcd",
+  "path": ".github/workflows/tests.yml",
+  "event": "pull_request",
+  "workflow_sha256": "010d29393618d24675b524eb02fe528eea948bc41bf357d2b80da338a0899f90",
+  "statuses": [
+    {"state": "success", "context": "ci-full", "description": "run 45591011901 attempt 1 tree d79f2a2deba0a14541eb3a7b51cc69a10c026bcd", "creator": {"id": 41898282}}
+  ],
+  "jobs": [
+    {"id": 139124904944, "name": "Changelog fragment and docs", "conclusion": "success", "labels": []},
+    {"id": 139124905117, "name": "New code is Rust", "conclusion": "success", "labels": []},
+    {"id": 139124905195, "name": "Public scrub: no private names or secrets", "conclusion": "success", "labels": []},
+    {"id": 139124905366, "name": "File size limit (400 lines)", "conclusion": "success", "labels": []},
+    {"id": 139124905528, "name": "Select suites for this change", "conclusion": "success", "labels": []},
+    {"id": 139125014620, "name": "Rust workspace on Linux: fmt, clippy, tests", "conclusion": "success", "labels": []},
+    {"id": 139125014728, "name": "Rust worker crate: fmt, clippy, tests", "conclusion": "success", "labels": []},
+    {"id": 139125014792, "name": "UI tests in headless Chromium", "conclusion": "success", "labels": []},
+    {"id": 139125014798, "name": "Rust spawner and worker core tests on Windows", "conclusion": "success", "labels": []},
+    {"id": 139125014856, "name": "Python tests, Postgres keeper: contract and storage (shard 3 of 3)", "conclusion": "success", "labels": []},
+    {"id": 139125014877, "name": "Python tests, SQLite keeper (shard 2 of 3)", "conclusion": "success", "labels": []},
+    {"id": 139125014912, "name": "Python tests, SQLite keeper (shard 1 of 3)", "conclusion": "success", "labels": []},
+    {"id": 139125014921, "name": "Python tests, Postgres keeper: contract and storage (shard 1 of 3)", "conclusion": "success", "labels": []},
+    {"id": 139125015012, "name": "Python tests, SQLite keeper (shard 3 of 3)", "conclusion": "success", "labels": []},
+    {"id": 139125015044, "name": "Python tests, Postgres keeper: contract and storage (shard 2 of 3)", "conclusion": "success", "labels": []},
+    {"id": 139125015045, "name": "Rust replay spike tests", "conclusion": "success", "labels": []},
+    {"id": 139133614981, "name": "ci-gate", "conclusion": "success", "labels": []}
+  ]
+}

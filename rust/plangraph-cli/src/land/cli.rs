@@ -18,7 +18,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train deploy-train --base SHA --merge SHA --train-head SHA [--repo DIR] [--state-dir DIR] [--plan FILE] [--go-evidence FILE] [--rollout-handoff FILE] (PG_LAND_DEPLOY=apply|off)\n\
   plangraph land-train fold-docs --repo-dir DIR [--check 1 | --measure BASE..HEAD | --train PR --base SHA --merge SHA]\n\
   plangraph land-train require-full-stamp --repo DIR --repo-id ID --head SHA --host H --run-id R --job-id J --sha256 D (PG_LANDING_HOSTS names the registry)\n\
-  plangraph land-train go-verify --evidence FILE\n\
+  plangraph land-train go-verify --evidence FILE\n  plangraph land-train go-collect (verify proof arguments) --pr N --ci-run ID --attempt N --data-repo DIR --evidence-out FILE [--item KEY --review-run ID]\n\
   plangraph land-train keeper-schema --repo DIR --base SHA --head SHA [--go-statement TEXT --pr N --slug OWNER/NAME]\n\
   plangraph land-train require-migration --repo DIR --base SHA --head SHA --body-file FILE\n\
   plangraph land-train merge-body --repo DIR --manifest FILE --seat-records DIR [--review-runs FILE] [--check BODYFILE]\n\
@@ -281,6 +281,20 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
             }),
         );
     }
+    if args.first().is_some_and(|cmd| cmd == "go-collect") {
+        crate::site::record(
+            home,
+            serde_json::json!({
+                "command": "land-train-go-collect",
+                "pr": flag_value(args, &["--pr"]),
+                "ci_run": flag_value(args, &["--ci-run"]),
+                "attempt": flag_value(args, &["--attempt"]),
+                "duration_ms": started.elapsed().as_millis() as u64,
+                "outcome": if result.is_ok() { "ok" } else { "error" },
+                "error": result.as_ref().err().and_then(|err| err.lines().next()),
+            }),
+        );
+    }
     if let Some(cmd) = args.first().map(String::as_str).filter(|c| {
         matches!(
             *c,
@@ -527,7 +541,7 @@ pub(super) fn run_inner(
                 build_train(&b, &answer.state, &answer.tip)
             }
         }
-        "verify" | "review" | "admit" => {
+        "verify" | "review" | "admit" | "go-collect" => {
             let path = need("manifest")?;
             let manifest_bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
             let manifest: Manifest =
@@ -562,16 +576,23 @@ pub(super) fn run_inner(
                 pg_worker_core::run::record_io::atomic_write_private(Path::new(path), &bytes)
                     .map_err(|e| e.to_string())?;
             }
-            if flags.contains_key("delta-out") || cmd != "verify" {
+            let collect = cmd == "go-collect";
+            let verify_seat = cmd == "admit"
+                || (collect && (flags.contains_key("item") || flags.contains_key("review-run")));
+            let mut accepted_review = None;
+            if flags.contains_key("delta-out") || cmd == "review" || verify_seat {
                 let packet = super::delta::ReviewPacket::new(&delta, &repo, &manifest, python)?;
-                if cmd == "admit" {
+                if verify_seat {
                     let config = std::env::var_os("XDG_CONFIG_HOME")
                         .map(PathBuf::from)
                         .unwrap_or_else(|| home.join(".config"))
                         .join("plangraph/keeper.json");
                     let run = need("review-run")?;
                     packet.require_review(&config, &need("item")?, &run, python)?;
-                    super::delta::record_admission(home, &delta.train_sha, &run)?;
+                    if cmd == "admit" {
+                        super::delta::record_admission(home, &delta.train_sha, &run)?;
+                    }
+                    accepted_review = Some(run);
                 }
                 if cmd == "review" {
                     let run_id = packet.dispatch(&repo, &need("item")?, python)?;
@@ -582,6 +603,16 @@ pub(super) fn run_inner(
                     pg_worker_core::run::record_io::atomic_write_private(Path::new(path), &packet)
                         .map_err(|e| e.to_string())?;
                 }
+            }
+            if collect {
+                lines.push(super::go_collect_cli::run(
+                    home,
+                    &repo,
+                    &flags,
+                    delta.go_replay(&manifest_bytes),
+                    accepted_review,
+                    python,
+                )?);
             }
             Ok(lines)
         }
