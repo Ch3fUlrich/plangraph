@@ -32,12 +32,13 @@ Definitions have Why:/How: descriptions bounded to keeper's 200/2000-character
 title and description limits and credential guard. Keeper receives bounded,
 scrubbed copies; the full versions of test IDs and excerpts stay local.
 
-State is in `~/.local/state/plangraph/ci-watch/`: `tasks.jsonl` holds one record
-per repository/head/test, updated by later failures (each record keeps up to
-20 deduplicated `sightings` of matching failing runs, and a repeat failure on a
-new run logs `sighting: <key> run <id>` instead of repeating the task JSON); `reruns.json` records rerun
-reservations and newest completed selections (so an in-flight rerun cannot
-revive older completed failures); `recurrences.jsonl` records known flake sightings and keeper keys.
+State is in `~/.local/state/plangraph/ci-watch/`. The `tasks.jsonl` ledger holds one record
+per repository, tracked ref and failure signature. Named failures use the test ID.
+Job failures without a test ID use the job name. Later failures update the same record,
+which keeps up to 20 deduplicated `sightings`. A repeat failure on a new run logs
+`sighting: <key> run <id>`. The `reruns.json` ledger records rerun reservations and the
+newest completed selections so an in-flight rerun cannot revive older completed failures.
+The `recurrences.jsonl` ledger records known flake sightings and keeper keys.
 Concurrent writers are refused by a file lock (a busy lock is retried for up to 2 s first, so a fork that briefly holds the fd does not flake it). State replacement is atomic.
 An active keeper lane is reused on later runs. A regression after that lane
 closes gets a deterministic run-suffixed successor; `keeper_key` tracks that
@@ -104,6 +105,7 @@ Rust CLI, and keeper credentials must be available to the user service.
 ## Main-freeze handler and batch failures
 
 `plangraph ci-watch --keeper --main-freeze` (the supplied `pg-ci-watch` service runs exactly this; without `--keeper` fix tasks stay local and are not defined or cancelled in the keeper) acts on the runs `plangraph main-state` names as blocking (docs/ci-parallel.md).
+When main reads green, it closes outstanding main fixes from both the scan and main-freeze.
 The recovery table, one action per ref at a time, with a budget persisted per run in `main-freeze.json`:
 
 | Blocking run | Action |
