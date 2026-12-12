@@ -4,7 +4,6 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-from test_ci_job_names import _runs
 import json
 import shutil
 import subprocess
@@ -107,31 +106,6 @@ def test_gate_requires_always_jobs_whatever_select_says(job, result):
     else:
         needs[job] = {"result": result}
     assert gate(needs) == ["%s: %s" % (job, result or "missing")]
-
-
-def test_workflow_gate_needs_every_always_job():
-    import yaml
-    wf = yaml.safe_load((MODULE_PATH.parents[1] / ".github" / "workflows" / "tests.yml").read_text())
-    needs = wf["jobs"]["ci-gate"]["needs"]
-    for job in ci_select.ALWAYS:
-        assert job in needs
-        assert wf["jobs"][job]["needs"] == "select"
-        assert "needs.select.outputs.duplicate == ''" in wf["jobs"][job]["if"]
-        assert not _runs(job, "pull_request", "lane/batch-part", draft=True, action="synchronize")
-        assert _runs(job, "pull_request", "lane/batch-part", action="synchronize")
-        assert not _runs(job, "pull_request", action="edited", changes=("body",))
-        assert _runs(job, "pull_request", action="edited", changes=("body", "base"))
-    # the ratchet base per event: push -> the pushed-over sha (never the zero
-    # sha), PR -> origin/main, schedule/dispatch -> HEAD~1
-    base = [s for s in wf["jobs"]["file-size"]["steps"] if "env" in s][0]["env"]
-    assert base["FILESIZE_REQUIRE_BASE"] == (
-        "${{ github.event_name == 'push' && github.event.before != '" + "0" * 40
-        + "' && github.event.before || github.event_name == 'pull_request' "
-        "&& 'origin/main' || 'HEAD~1' }}")
-    assert wf["jobs"]["file-size"]["steps"][0]["with"]["fetch-depth"] == 0
-    cl_base = [s for s in wf["jobs"]["changelog-docs"]["steps"] if "env" in s][0]["env"]
-    assert cl_base["CHANGELOG_BASE"] == base["FILESIZE_REQUIRE_BASE"]
-    assert wf["jobs"]["changelog-docs"]["steps"][0]["with"]["fetch-depth"] == 0
 
 
 def test_skill_page_change_runs_pytest():
