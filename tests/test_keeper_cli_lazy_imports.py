@@ -47,8 +47,11 @@ else:
 if command in ('help', 'whoami'):
     assert all('plangraph.keeper.' + name not in sys.modules for name in deferred)
 '''
-    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / 'src'),
-               PG_KEEPER_BACKEND='sqlite')
+    paths = [str(Path(__file__).resolve().parents[1] / 'src')]
+    if os.environ.get('PYTHONPATH'):
+        paths.append(os.environ['PYTHONPATH'])
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths),
+               PG_KEEPER_BACKEND='postgres')
     argv = [sys.executable, '-c', code]
     if command == 'oversight':
         subprocess.run([*argv, 'admin', str(config), str(tmp_path)], env=env,
