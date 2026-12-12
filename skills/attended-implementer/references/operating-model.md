@@ -75,7 +75,10 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
   lints once, with small fixes that need no further review. A test run never stands before the first review.
 - The full test suite runs only when a train is prepared for main, once per train, never for a single head.
   A batch's head is checked together with the others of its train, not once per batch.
-- At most six native writers run on the workstation, four on the second build host and two on the controller (owner, 2026-12-11, D-7204); the controller is used last.
+- At most twelve native writers run on the workstation, six on the second build host and three on the controller (owner, 2026-12-12, raising D-7204 two- to threefold); the controller is used last.
+- Never lower the writer count because a host is the bottleneck (a full build pool, a refused readiness check, a
+  missing directory): find the cause and fix it, on the host over SSH where it is host state (back up first), in the
+  code through a writer where it is a defect (owner, 2026-12-12). Fill every free place.
 - The writer reports once: head, verdicts, checks, skipped items.
 - REVIEW_CMD is the repository command `plangraph review`, which spawns the seats through the spawner. Two
   seats of families that wrote nothing in the batch: Muse Ember first, SubQ Savant second; deepseek flash
@@ -130,11 +133,8 @@ The branch names are fixed (owner, 2026-12-11); no other name is made up for a t
 
 Work moves `batch -> alpha -> beta -> main`. Dated train names (`train-1211a`) and "side-main" are retired: a text
 that still uses them means `beta` and `alpha`. To the owner a train is named by its branch and pull request number.
-After a landing, merge main into alpha. Cut and publish the next candidate with
-`plangraph land-train tick`. Use `plangraph land-train drive` to recover a red train and
-advance a green one. The driver builds recovery candidates from the eligible parts and
-keeps the failure evidence with the red part. A dependency that cannot replay independently
-waits for its named prerequisite.
+After a landing, main is merged into alpha and `beta` is cut anew. While the batches in alpha cannot be separated,
+`beta` is alpha's whole tip, and the report says so and why.
 
 - **`alpha`** gathers all implemented work; **`beta`** is the next train for main (owner, 2026-12-11). Alpha is the top
   of one growing stack: main, then the waiting trains, then everything newer. Nothing in it waits for what is below.
@@ -147,10 +147,13 @@ waits for its named prerequisite.
   4. A red that alpha shows without the batch is alpha's, not the writer's: the batch still goes to review.
   5. A batch that still fails after two fix rounds or 30 minutes is taken out by a revert on alpha; its items reopen
      and the batches after it stay. A later repair restores the change explicitly: git remembers the reverted merge.
-  6. Run only the named failing tests first and rerun them until green. Run the affected
-     suite once after they pass. Reserve a full CI run for the train. When a failure needs
-     a Python change, port the behavior and its tests to Rust in that batch, switch the
-     callers to Rust and delete the Python implementation.
+  6. Reviews and small tests run on the batch's own change; the full test run only on beta.
+     Every fix round, of a batch or of a train, runs the tests that failed last first and only those until they are
+     green, then the full selection once (owner, 2026-12-12). A brief for a red names the failing test ids and the
+     command that runs just them; one writer per cause, not one writer for every red at once.
+  6a. Beta is cut and published by the land driver (`plangraph land-train`), never by hand. A red train lands its
+     green part: the batches the failing tests do not touch go on, the red batch goes back to one writer with its
+     failing tests, and the next small train starts at once (owner, 2026-12-12).
   7. Beta holds accepted batches only and leaves a stuck one behind: four batches, one more after a green train, half
      after a red one, never over eight. Alpha has no limit. At most two trains are in the full run; the review of a
      train runs beside its CI; the first that is green and accepted lands, the other is put on the new main. A batch
@@ -158,7 +161,7 @@ waits for its named prerequisite.
   8. At the start of a session and of every pass: merge unmerged heads, fill every writer place, then read reviews
      and CI. "Waiting for train X" is never a reason for an empty place, and never stands in a handoff.
 - The keeper never stops work: items close when production lands; nothing waits for a keeper state. The close
-  is one product command after the rollout (GO row, deploy rows, `merge-close`; `references/landing.md`).
+  is one scripted step after the rollout (GO row, deploy rows, `close-merged`; `references/landing.md`).
 - Exactly one full CI run per production candidate: the pull request into the production branch, opened
   first; never a manual dispatch on the same commit.
 - Closing items after a landing is the keeper's own automatic job; no session spends turns on it.
@@ -204,9 +207,6 @@ waits for its named prerequisite.
 - A large head is reviewed in small parts side by side, one seat per part, never by one seat over the whole diff
   (owner, 2026-12-11): a review of 167 files took over an hour, parts of it run at the same time. The split, the
   seats and the joined verdict are code of `plangraph review` and the writer worker, not a hand step.
-- Use `plangraph review` for a large head. It seats both families on every file and integration scope.
-  The joined verdict covers the pinned head. Read times, repeats and integration findings with
-  `plangraph review --report`. The background full-diff comparison is a measurement seat.
 - A session start never fails, and a working successor retires its predecessor (owner, 2026-12-11, D-7205); test the
   start with a dry run before the ready step. The successor runs on Opus at medium effort.
 - The basic-analysis project has its own writer limit and does not count in the fleet's (D-7205). A small fix such as a
