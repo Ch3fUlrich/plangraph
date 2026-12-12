@@ -171,8 +171,9 @@ If a create reply is lost, the command reads back the definitions it attempted
 to create. Matching read-backs are recorded as `reconciled` and remain owned by
 the writer for later revisions.
 
-The driver saves the writer's head before it registers slices. A malformed file
-gets one correction turn in the same session. The run keeps each registration
+The driver saves the writer's session ID and head before it registers slices, so
+a cancelled run can resume in the same session. A malformed file gets one
+correction turn in that session. The run keeps each registration
 result in `writer_slices` and continues to review and check the head when
 registration is refused. Operators can retry a corrected artifact with
 `plangraph slices define FILE`.
